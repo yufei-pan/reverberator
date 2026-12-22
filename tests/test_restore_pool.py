@@ -4,6 +4,7 @@ prune whose temporaries a restore of a folder passed over, and its five tests: t
 '''
 import ctypes
 import errno
+import json
 import os
 import re
 import shlex
@@ -1140,10 +1141,10 @@ def test_a_glob_pool_mounted_again_is_refused_again_by_the_same_command(job, tmp
 @pytest.mark.parametrize('state', ['folder_branches', 'folder_branches_one_disk_out', 'marked', 'mixed', 'one_disk_two_folders', 'a_bind_of_a_root_folder',
 	'a_read_only_disk', 'a_failed_disk', 'a_disk_out_of_the_list'])
 def test_a_restore_goes_on_where_nothing_can_land_under_a_mount_point(state, form, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# pin: exits 0 with no line, as on 0.56.2, fstab naming every disk. A pool over folders of mounted disks, marked or not (an unmarked one waits as a job's: it
+	# pin: exits 0, as on 0.56.2, fstab naming every disk. A pool over folders of mounted disks, marked or not (an unmarked one waits as a job's: it
 	# may be a mount point a disk left, but nothing tells); one of those disks out, its folder gone with it, so nothing can land there; a disk and a
 	# folder of another; two folders of one disk; a bind mount of a root-filesystem folder, made on purpose; a disk read-only, or failed and still
-	# mounted; a disk taken out of the list and unmounted
+	# mounted; a disk taken out of the list and unmounted. No line but for the disk out whose folder went with it, which says what that disk can bring back
 	v0_of(job)
 	d1 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'), 'f2fs')
 	d2 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd2'), 'f2fs', fake_pool.ROOT_DEVICE if state == 'a_bind_of_a_root_folder' else None)
@@ -1177,7 +1178,7 @@ def test_a_restore_goes_on_where_nothing_can_land_under_a_mount_point(state, for
 		looked.append(fake_pool.reads - before)
 	monkeypatch.setattr(rv, 'refuse_hidden_restore', counted)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
-	assert (code, err) == (0, ''), (code, out, err)
+	assert (code, err) == (0, gone_line(b, pool.pool, target) if state == 'folder_branches_one_disk_out' else ''), (code, out, err)
 	assert_restored(form, target)
 	# asked before the pick, after it and under the lock, each time of the pool's list
 	assert looked == [1, 1, 1]
@@ -2108,9 +2109,9 @@ def test_a_disk_that_takes_no_change_from_the_copy_on_is_named_for_each_folder_i
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='root searches any folder')
-def test_a_disk_whose_place_the_user_cannot_reach_is_left_to_the_pool_with_no_word(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# pin: exit 0 with no word, as before. Another user's folder on disk b hides b's place of the restored folder from the restoring user: the pool's own calls
-	# alone hand over what is there, and nothing says that the restore's own could not
+def test_a_disk_whose_place_the_user_cannot_reach_is_left_to_the_pool(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: exit 0. Another user's folder on disk b hides b's place of the restored folder from the restoring user: the pool's own calls
+	# alone hand over what is there, and nothing says that the restore's own could not. The one line is of a copy b may hold already (warn_left_copies())
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
@@ -2120,7 +2121,7 @@ def test_a_disk_whose_place_the_user_cannot_reach_is_left_to_the_pool_with_no_wo
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
 	finally:
 		os.chmod(hidden, 0o700)
-	assert (code, err) == (0, ''), (code, out, err)
+	assert (code, err) == (0, untold_line(pool.pool, target, f'{os.path.join(hidden, "proj")}: Permission denied')), (code, out, err)
 	assert_restored('a_destination', target)
 	assert assert_handed_over(job, pool, target, owners) == [['.', 'sub'], []]
 
@@ -2297,3 +2298,406 @@ def test_a_folder_whose_name_is_not_utf_8_is_handed_over_on_each_disk(job, tmp_p
 	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, named), os.path.join(job.monitor, 'out'), '--version', '0')
 	assert (code, err) == (0, ''), (code, out, err)
 	assert assert_handed_over(job, pool, os.path.join(pool.pool, 'out', named), owners, named) == [['.', inner], ['.', inner]]
+
+
+# ---- round 0.56.3, spec D3: a restore onto a pool says, in one line on stderr for each, what a disk the pool does not show now can bring back at the
+# restored place (warn_left_copies()): a disk the daemon's record says this mount listed and the list lacks, whose copy is there; a listed branch whose folder
+# went with its disk; and a disk, or the record, whose look fails. It is said under the restore lock, before anything is moved, refuses nothing and changes no
+# exit code. Which copy a real pool shows once the disk is listed again is the VM's (tests/test_pool_writer.py)
+
+def left_line(place):
+	'''The line of a disk out of the pool's list that holds something at place, the target's place on it; at the pool's own root, what <disk> holds.'''
+	return (f'Warning: {place} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it '
+		'away there by hand before that\n')
+
+
+def untold_line(pool, target, why):
+	'''The line where the record of the disks of the pool mounted at pool, or a disk, cannot be read: why, as the restore words it.'''
+	return f'Warning: whether a disk of mergerfs pool {pool} still holds a copy of {target} cannot be told: {why}\n'
+
+
+def gone_line(branch, pool, target):
+	'''The line of branch, by the name the pool mounted at pool lists it under, whose folder is not there.'''
+	return (f'Warning: {branch}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside what '
+		'is restored, or in place of it\n')
+
+
+def recorded(state, pool, mount_id, disks, boot=None):
+	'''The daemon's record in the state folder state, as PoolBranches.write_changes() writes it: the mount mount_id of pool listed disks in this boot. Its path.'''
+	os.makedirs(state, exist_ok=True)
+	path = os.path.join(state, rv.POOL_DISKS_FILE_NAME)
+	with open(path, 'w', encoding='utf-8') as f:
+		json.dump({'v': 1, 'boot_id': boot or rv.boot_id(), 'pools': {pool: {'id': mount_id, 'disks': sorted(disks)}}}, f)
+	return path
+
+
+def taken_out(tmp_path, fake_pool, pool, disk):
+	'''disk goes out of the list of pool (a ShownPool) while mounted, and the daemon's record, in the state folder the commands are given, names it. The record's path.'''
+	mount_id = fake_pool.unique_id(pool.pool)
+	path = recorded(str(tmp_path / 'state'), pool.pool, mount_id, pool.disks)
+	fake_pool.leave(pool.pool, disk)
+	pool.show()
+	record = rv.PoolBranches(read_only=True)
+	record.load(path, rv.boot_id())
+	assert record.look(pool.pool, mount_id, [each for each in pool.disks if each != disk]) == [disk]
+	return path
+
+
+def looks_fail(monkeypatch, disk):
+	'''From now on an lstat of disk, or of anything on it, fails with EIO, as on a filesystem that shut down and stays mounted. The paths that met it.'''
+	real, met = os.lstat, []
+	def lstat(path, *args, **kwargs):
+		if (os.fsdecode(path) + '/').startswith(disk + '/'):
+			met.append(os.fsdecode(path))
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	return met
+
+
+def warning_statx_fails(monkeypatch, disk):
+	'''
+	While warn_left_copies() looks, a statx (there_now()'s) of disk, or of anything on it, fails with EIO too, as such a filesystem answers neither look. Not for
+	the whole run: the restore's own sync asks every listed disk by statx once its copies are in place, and fails on one that does not answer.
+	'''
+	warn, real = rv.warn_left_copies, rv.LIBC_STATX
+	def statx(dirfd, path, flags, mask, buffer):
+		if path and (os.fsdecode(path) + '/').startswith(disk + '/'):
+			ctypes.set_errno(errno.EIO)
+			return -1
+		return real(dirfd, path, flags, mask, buffer)
+	def warning(*args):
+		with monkeypatch.context() as patched:
+			if real is not None:
+				patched.setattr(rv, 'LIBC_STATX', statx)
+			warn(*args)
+	monkeypatch.setattr(rv, 'warn_left_copies', warning)
+
+
+# the form of FORMS each case is, and what the disk out of the list holds ('link': a symlink at proj/link), beside what two_disks() put there but for
+# the_whole_job, whose disks form_on() empties first
+LEFT = {
+	'a_folder_moved_aside': ('a_folder', {}),
+	'a_folder_wholly_on_that_disk': ('a_folder', {}),
+	'a_file': ('a_file', {'proj/a.txt': 'a-old'}),
+	'a_new_entry_of_a_name_it_holds': ('a_destination', {'out/proj/old.txt': 'old'}),
+	'a_link': ('a_link', 'link'),
+	'the_whole_job': ('the_whole_job', {'keep.txt': 'k-old'}),
+	'accepted': ('accept', {'out/proj/old.txt': 'old'}),
+}
+
+
+@pytest.mark.parametrize('case', LEFT)
+def test_a_restore_says_what_a_disk_out_of_the_list_holds_at_its_place(case, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS, each case: exit 0 with no line. Disk b taken out of the pool's list while mounted, as the daemon's record tells, with a copy of the target: the
+	# restore goes on, exit 0, and says once where that copy is, which it leaves as it was. [a_folder_moved_aside] The listed disk's part alone is moved;
+	# [a_folder_wholly_on_that_disk, a_new_entry_...] the pool shows nothing at the target; [the_whole_job] the target's place on b is b itself, a mount point
+	# or a branch's own folder, which is not to be moved: the line says what b holds
+	form, more = LEFT[case]
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	if case == 'a_folder_wholly_on_that_disk':
+		shutil.rmtree(os.path.join(a, 'proj'))
+	if more == 'link':
+		os.symlink('/nowhere-old', os.path.join(b, 'proj', 'link'))
+	else:
+		write_tree(b, more)
+	taken_out(tmp_path, fake_pool, pool, b)
+	place = os.path.join(b, FORMS[form][1]) if FORMS[form][1] else b
+	assert os.path.lexists(place) and os.path.lexists(target) == (case not in ('a_folder_wholly_on_that_disk', 'a_new_entry_of_a_name_it_holds'))
+	held = stamps(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	assert code == 0, (code, out, err)
+	if case == 'the_whole_job':
+		assert err.startswith('Restoring the whole job into ') and err.endswith('\n' + left_line(f'what {b} holds')) and err.count('Warning') == 1, err
+	else:
+		assert err == left_line(place)
+	assert_restored(form, target)
+	assert stamps(b) == held
+
+
+@pytest.mark.parametrize('case', ['a_folder', 'the_pools_root_empty', 'the_pools_root_lost_and_found_alone'])
+def test_a_restore_says_nothing_of_a_disk_out_of_the_list_that_holds_nothing_there(case, job, tmp_path, capsys, fake_pool):
+	# pin: exit 0 with no line, as before. Disk b out of the list, as the record tells, holds nothing at the target's place; at the pool's own root that place
+	# is b itself, which is always there: empty, or with an empty lost+found alone, it holds nothing, as the whole job's own look at its folder judges
+	pool, a, b = two_disks(job, fake_pool)
+	form = 'a_destination' if case == 'a_folder' else 'the_whole_job'
+	argv, target = form_on(job, pool, (a, b), form)
+	if case == 'the_pools_root_lost_and_found_alone':
+		os.mkdir(os.path.join(b, 'lost+found'))
+	taken_out(tmp_path, fake_pool, pool, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0 and 'Warning' not in err and (err == '' or form == 'the_whole_job'), (code, out, err)
+	assert_restored(form, target)
+
+
+@pytest.mark.parametrize('case', ['the_record_garbled', 'the_disk_unreadable'])
+def test_what_cannot_be_told_is_said(case, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS, both: exit 0 with no line. The daemon's record cannot be decoded, or the disk it names fails every look (EIO): whether it holds a copy cannot be
+	# told, which one line says, with why, and the restore goes on, exit 0
+	pool, a, b = two_disks(job, fake_pool)
+	write_tree(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	path = taken_out(tmp_path, fake_pool, pool, b)
+	if case == 'the_record_garbled':
+		with open(path, 'w', encoding='utf-8') as f:
+			f.write('not json')
+		why = f'{path} cannot be read: Expecting value: line 1 column 1 (char 0)'
+	else:
+		met = looks_fail(monkeypatch, b)
+		why = f'{b}/out/proj: {os.strerror(errno.EIO)}'
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, untold_line(pool.pool, target, why)), (code, out, err)
+	assert_restored('a_destination', target)
+	assert case == 'the_record_garbled' or met == [f'{b}/out/proj']
+
+
+@pytest.mark.parametrize('case', ['no_file', 'of_another_boot', 'of_another_mount_id', 'off_a_pool'])
+def test_no_record_says_nothing(case, job, tmp_path, capsys, fake_pool):
+	# pin: exit 0 with no line, as before. Disk b out of the pool's list, still mounted, with a copy of the target, and nothing that tells of it: no record file
+	# (a kernel before 6.8, or no daemon in this boot), one of another boot, or one of the pool's mount before this one. [off_a_pool] A restore to a folder on no
+	# pool asks no record: one that cannot be decoded is not mentioned
+	pool, a, b = two_disks(job, fake_pool)
+	write_tree(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	path = taken_out(tmp_path, fake_pool, pool, b)
+	if case == 'no_file':
+		os.unlink(path)
+	elif case == 'of_another_boot':
+		recorded(str(tmp_path / 'state'), pool.pool, fake_pool.unique_id(pool.pool), pool.disks, boot='another boot')
+	elif case == 'of_another_mount_id':
+		before = fake_pool.unique_id(pool.pool)
+		fake_pool.mount(pool.pool)
+		assert fake_pool.unique_id(pool.pool) != before
+	else:
+		with open(path, 'w', encoding='utf-8') as f:
+			f.write('not json')
+		elsewhere = tmp_path / 'elsewhere'
+		elsewhere.mkdir()
+		argv, target = (argv[0], str(elsewhere), *argv[2:]), str(elsewhere / 'proj')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+def test_the_record_is_read_from_the_state_folder_the_command_is_given(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: exit 0 with no line. $REVERB_STATE_DIR names an empty folder and --state_dir the one the daemon's record is in: the restore reads that one
+	pool, a, b = two_disks(job, fake_pool)
+	write_tree(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	taken_out(tmp_path, fake_pool, pool, b)
+	empty = tmp_path / 'another state'
+	empty.mkdir()
+	monkeypatch.setenv('REVERB_STATE_DIR', str(empty))
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, left_line(f'{b}/out/proj')), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+def test_a_root_folder_taken_out_with_a_copy_of_the_target_goes_on_with_the_line(job, tmp_path, capsys, fake_pool):
+	# FAILS: exit 0 with no line, once the folder is out. A folder of the root filesystem that the pool lists on purpose holds a copy of the target: question 1
+	# refuses the restore as for a bare mount point; taken out by the command as printed, the same restore exits 0 and says what the folder holds, which it
+	# leaves as it was
+	v0_of(job)
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
+	pool = ShownPool(fake_pool, job.monitor, [disk, str(tmp_path / 'srv' / 'media')], fstype=None)
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.hold(b, {'out/proj/old.txt': 'old'})
+	recorded(str(tmp_path / 'state'), pool.pool, fake_pool.unique_id(pool.pool), [a, b])
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+	pool.run_command_of(text)
+	held = stamps(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, left_line(f'{b}/out/proj')), (code, out, err)
+	assert_restored('a_destination', target)
+	assert stamps(b) == held
+
+
+@pytest.mark.parametrize('case', ['question_2_refuses', 'the_version_cannot_restore_it'])
+def test_a_restore_that_is_refused_says_nothing_of_it(case, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: the refusal's own text alone, exit 1, as before, though disk b, out of the list as the record tells, holds a copy of the target: nothing is restored for
+	# that copy to show beside. [question_2_refuses] under the restore lock: the pool's policy for a rename set to act on one disk while the version is picked.
+	# [the_version_cannot_restore_it] V0's proj is a referenced backup's link to the live folder
+	v0_of(job)
+	if case == 'the_version_cannot_restore_it':
+		[v0] = rv.list_versions(job.job_vault)
+		shutil.rmtree(os.path.join(v0.path, 'proj'))
+		os.symlink(os.path.join(job.monitor, 'proj'), os.path.join(v0.path, 'proj'))
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	a, b = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None})
+	pool.hold(b, {'proj/old.txt': 'old', 'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_folder' if case == 'question_2_refuses' else 'a_destination')
+	taken_out(tmp_path, fake_pool, pool, b)
+	if case == 'question_2_refuses':
+		choose = rv.choose_version
+		def choosing(*args, **kwargs):
+			fake_pool.set_option(job.monitor, 'func.rename', 'epmfs')
+			return choose(*args, **kwargs)
+		monkeypatch.setattr(rv, 'choose_version', choosing)
+		text = rename_policy_refusal(target, pool.pool, 'epmfs')
+	else:
+		text = 'FAILED proj: not held in the vault (referenced backup)\n'
+	before = stamps(pool.pool, a, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, text), (code, out, err)
+	assert stamps(pool.pool, a, b) == before
+
+
+@pytest.mark.parametrize('record', ['no_record', 'a_record'])
+@pytest.mark.parametrize('form', ['a_folder', 'a_file', 'a_new_entry'])
+def test_a_restore_says_that_a_listed_branch_whose_folder_is_gone_can_bring_a_copy_back(form, record, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS, each: exit 0 with no line. A pool over a folder of each of two disks, one disk out and its folder with it: nothing can land there, so the restore goes
+	# on, and says once that what that disk holds of the target shows again if it comes back, with the daemon's record or with none (no record is needed for a
+	# branch the pool lists). A folder moved aside there is question 2's refusal, whose text says it already (the test of a folder in place on such a pool, above)
+	pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 2)
+	pool.hold(branches[0], {'out/': None})
+	if record == 'a_record':
+		recorded(str(tmp_path / 'state'), pool.pool, fake_pool.unique_id(pool.pool), branches)
+	pool.unmount(disks[1])
+	assert not os.path.lexists(branches[1]) and fake_pool.pools[pool.pool] == branches
+	rel, place, options = {'a_folder': ('proj', 'out/proj', None), 'a_file': ('proj/a.txt', 'proj/a.txt', IN_PLACE), 'a_new_entry': ('proj/a.txt', 'out/a.txt', None)}[form]
+	argv = (os.path.join(job.monitor, rel), *(options or (os.path.join(job.monitor, 'out'), '--version', '0')))
+	target = os.path.join(pool.pool, place)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, branches[:1]))
+	assert (code, err) == (0, gone_line(branches[1], pool.pool, target)), (code, out, err)
+	assert_restored('a_destination' if form == 'a_folder' else 'a_file', target)
+
+
+def test_two_listed_branches_whose_folders_are_gone_are_said_one_line_each(job, tmp_path, capsys, fake_pool):
+	# FAILS: exit 0 with no line. Two of three disks out, their folders with them, the third listed by a symlink: one line for each, by the name the pool lists it under
+	pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 3, link='by-label')
+	pool.hold(branches[0], {'out/': None})
+	listed = list(fake_pool.pools[pool.pool])
+	assert listed[2] == str(tmp_path / 'by-label') != branches[2]
+	for disk in disks[1:]:
+		pool.unmount(disk)
+	argv, target = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0'), os.path.join(pool.pool, 'out', 'proj')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, gone_line(listed[1], pool.pool, target) + gone_line(listed[2], pool.pool, target)), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('form', ['a_link', 'a_file', 'a_destination', 'the_whole_job'])
+def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS, each form: exit 0 with no line. A disk the pool lists answers EIO to every look, as a shut-down XFS that is still mounted does: mergerfs counts a path
+	# as there only where its lstat answers, so a copy there is hidden from the restore, and shows again once the disk is mounted anew. Whether it holds one
+	# cannot be told, which one line says, with the place and the error; the restore goes on, exit 0. [a_link] A link restored over a link, b's own behind EIO
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	if form == 'a_link':
+		os.symlink('/nowhere-old', os.path.join(b, 'proj', 'link'))
+	fake_pool.fail_disk(b)
+	met = looks_fail(monkeypatch, b)
+	warning_statx_fails(monkeypatch, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	place = os.path.join(b, FORMS[form][1]) if FORMS[form][1] else b
+	line = untold_line(pool.pool, target, f'{place}: {os.strerror(errno.EIO)}')
+	assert code == 0, (code, out, err)
+	assert err == line or (form == 'the_whole_job' and err.startswith('Restoring the whole job into ') and err.endswith('\n' + line) and err.count('Warning') == 1), err
+	assert_restored(form, target)
+	assert place in met
+
+
+def test_a_listed_disk_whose_root_answers_and_cannot_be_listed_is_said(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: exit 0 with no line. The whole job into the pool's own root, a listed disk b's root answering its lstat, as ext4 and btrfs answer it from memory, and
+	# failing its listing with EIO, its blocks to be read from a device that is gone: mergerfs's listing passes over it, so the root reads empty and the restore
+	# goes on. Whether b holds a copy cannot be told, which one line says; exit 0
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	real, failed = os.listdir, []
+	def listdir(*args, **kwargs):
+		if args and not isinstance(args[0], int) and os.fsdecode(args[0]) == b:
+			failed.append(b)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), b)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(os, 'listdir', listdir)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	line = untold_line(pool.pool, target, f'{b}: {os.strerror(errno.EIO)}')
+	assert code == 0, (code, out, err)
+	assert err.startswith('Restoring the whole job into ') and err.endswith('\n' + line) and err.count('Warning') == 1, err
+	assert_restored('the_whole_job', target)
+	assert failed == [b]
+
+
+@pytest.mark.parametrize('leads', ['to_another_disk', 'within_the_disk'])
+def test_a_link_on_the_way_is_a_copy_only_where_it_leads_on_the_same_disk(leads, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# [to_another_disk] FAILS: a line naming b's proj/a.txt, which is a's, the file being restored: proj on b, out of the list, is a link to a's proj, so the person
+	# who does as the line says moves the live file away. b holds nothing of its own there: no line. [within_the_disk] pin: the link leads to a folder of b's own,
+	# whose old file a look at b's proj/a.txt finds, as lstat(2) follows a link on the way: the line
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_file')
+	shutil.rmtree(os.path.join(b, 'proj'))
+	if leads == 'to_another_disk':
+		os.symlink(os.path.join(a, 'proj'), os.path.join(b, 'proj'))
+	else:
+		write_tree(b, {'old-proj/a.txt': 'a-old'})
+		os.symlink('old-proj', os.path.join(b, 'proj'))
+	taken_out(tmp_path, fake_pool, pool, b)
+	place = os.path.join(b, 'proj', 'a.txt')
+	assert os.path.isfile(place)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	assert (code, err) == (0, '' if leads == 'to_another_disk' else left_line(place)), (code, out, err)
+	assert_restored('a_file', target)
+
+
+def test_a_disks_name_is_printed_with_its_control_characters_escaped(job, tmp_path, capsys, fake_pool):
+	# pin, with the line: a disk's name is anyone's to choose and the restore runs as root, so an escape in it reaches the terminal as text
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b\x1b[31m'])
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.hold(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	taken_out(tmp_path, fake_pool, pool, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert '\x1b' in b and (code, err) == (0, left_line(f'{b}/out/proj'.replace('\x1b', '\\x1b'))), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root searches any folder')
+def test_a_listed_disk_below_a_folder_that_cannot_be_searched_is_said(job, tmp_path, capsys, fake_pool):
+	# FAILS: exit 0 with the sync's own WARNING alone. The mounted disk b is below a folder the user cannot search, so neither whether it is there nor what it holds can be
+	# looked at: not known to be gone, it gets the line of what cannot be told, not the one of a branch whose folder is gone
+	v0_of(job)
+	shut = tmp_path / 'shut'
+	pool = ShownPool(fake_pool, job.monitor, ['a', str(shut / 'b')])
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	os.chmod(shut, 0)
+	try:
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+	finally:
+		os.chmod(shut, 0o700)
+	assert (code, err) == (0, untold_line(pool.pool, target, f'{b}/out/proj: {os.strerror(errno.EACCES)}') + f"WARNING proj: could not sync {b}: [Errno "
+		f"{errno.EACCES}] {os.strerror(errno.EACCES)}: '{b}'; what was restored there is not known to be on disk\n"), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+def test_a_sound_pool_says_nothing_and_each_disk_is_looked_at_once(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: exit 0 with no line, as before, a record of the pool's two disks there and both listed, each holding the folder the target goes in.
+	# FAILS after that: no such function. The look costs one read of the pool's list and one lstat of the target's place on each disk; off a pool, neither
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	state = str(tmp_path / 'state')
+	recorded(state, pool.pool, fake_pool.unique_id(pool.pool), [a, b])
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+	real, looked = os.lstat, []
+	def lstat(path, *args, **kwargs):
+		looked.append(os.fsdecode(path))
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', lstat)
+		for place, lists, places in ((target, 1, [f'{a}/out/proj', f'{b}/out/proj']), (str(tmp_path / 'elsewhere'), 0, [])):
+			before = fake_pool.reads
+			looked.clear()
+			rv.warn_left_copies(place, state)
+			assert fake_pool.reads - before == lists
+			assert [path for path in looked if path.startswith((a + '/', b + '/'))] == places
+	assert capsys.readouterr().err == ''

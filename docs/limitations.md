@@ -3016,30 +3016,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder moved out, with the vault database kept: that refusal's database step exists for this reason alone.
 - **Revisit when:** the round after 0.56.2 starts, or such a removal is met.
 
-### restore --in-place does not ask the daemon's record of a pool's disks
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore `--in-place` of a folder on a mergerfs pool asks the pool before it moves
-  it aside, as the job vault's wait asks it (README line 136), but not the daemon's record of the disks each pool mount has listed
-  (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
-  control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
-  name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
-  the same pool and the daemon's record names that disk (from kernel 6.8, a disk the daemon saw the pool list in this boot), the
-  command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
-  then held private (the vault may be incomplete) and the restore exits 1, as README line 140 says, and a single entry other than a
-  folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
-  about that disk is printed, and that disk changes nothing in the exit: what else refuses the restore or makes it exit 1 is as README
-  lines 136 and 140 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
-  version is held; a backup cut part way, off a pool too).
-- **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
-  disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
-  the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
-  record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every in-place restore
-  of a folder onto a pool by such a user, the job vault's pool or not; and the daemon writes no record before
-  kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's list by hand while still mounted, and any writer
-  to the pool meets it alike (Task 13's re-review, its step back).
-- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
-
 ### A restore does not look at a disk fstab names inside the folder it restores
 
 - **Kind:** deferred.

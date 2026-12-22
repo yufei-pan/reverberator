@@ -34,6 +34,7 @@ import reverberator as rv
 from tests.harness import create_job, seed_monitor, run_backup, write_rule
 from tests.scratch_images import LoopImage, needs_ext4, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
+from tests.test_restore_pool import gone_line, untold_line
 
 
 @pytest.fixture(autouse=True)
@@ -2416,7 +2417,8 @@ def test_a_branch_not_there_at_the_claim_that_comes_on_a_handles_filesystem_is_s
 	# without, as a copy may land there: the sync judges it as a branch the pool lists since, synced through that handle.
 	# batch_as_shipped (pin: passes on 7dccd61 too). batch_of_1 (pin: passes on 7dccd61 too) has a look after the first copy, which from
 	# Task 15's fix round 4 records the filesystem it finds there (R32), and from fix round 5 the looks after it judge it by that (R35):
-	# each finds it the same, and so does the sync, which judges it so all the same
+	# each finds it the same, and so does the sync, which judges it so all the same. From round 0.56.3 the restore says before it starts that branch
+	# two is not there (warn_left_copies())
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', batch)
@@ -2425,7 +2427,7 @@ def test_a_branch_not_there_at_the_claim_that_comes_on_a_handles_filesystem_is_s
 	synced = []
 	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(os.fstat(fd).st_ino))
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert ran and (code, err) == (0, ''), stdout
+	assert ran and (code, err) == (0, gone_line(branches['two'], os.path.dirname(out), os.path.join(out, 'proj'))), stdout
 	assert 'FAILED' not in stdout and 'WARNING' not in stdout
 	# the one filesystem both are on, through branch one's handle, before the hand-over and after
 	assert synced == [os.lstat(branches['one']).st_ino] * 2
@@ -2438,7 +2440,8 @@ def test_a_branch_the_pool_lists_whose_folder_is_not_there_is_passed_over(job, t
 	# fails on 9794879 (FAILED, was unmounted, or left the pool): a pool lists a branch whose folder is not there (removed, as a missing
 	# disk's empty mount point can be: real mergerfs keeps listing it), at the claim or from the look after the first batch, and still
 	# at the sync or taken out of the list before it. Nothing can land on it, and the whole tree is on branch one: the restore is done,
-	# as off that branch. 9794879 failed every such restore at its sync, run again or not
+	# as off that branch. 9794879 failed every such restore at its sync, run again or not. From round 0.56.3 a branch listed so as the restore
+	# starts is said on stderr (warn_left_copies())
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
 	target = os.path.join(out, 'proj')
@@ -2454,7 +2457,7 @@ def test_a_branch_the_pool_lists_whose_folder_is_not_there_is_passed_over(job, t
 	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
 	ran = syncing_once_then(monkeypatch, lambda: fake_pool.leave(pool, gone) if then == 'taken_out' else None)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert ran and (code, err) == (0, ''), stdout
+	assert ran and (code, err) == (0, gone_line(gone, pool, target) if listed_by == 'the_claim' else ''), stdout
 	assert (gone in fake_pool.read(pool)) == (then == 'still_listed')
 	assert 'FAILED' not in stdout and 'WARNING' not in stdout
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
@@ -2465,7 +2468,7 @@ def test_a_branch_whose_folder_goes_during_the_restore_fails_it_and_a_run_again_
 	# the folder of branch two, there at the claim, is removed as the first copy starts (its disk unmounted and the mount point removed,
 	# say; the pool keeps listing it): copies may have landed there and gone with it, so the sync fails it as unmounted (as on 9794879,
 	# but for the line's words). The run again finds no branch there at its claim, judges it as a branch the pool lists since, and
-	# finishes (fails on 9794879: every run after failed the same)
+	# finishes, saying from round 0.56.3 that the branch is not there (fails on 9794879: every run after failed the same)
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
 	target = os.path.join(out, 'proj')
@@ -2476,7 +2479,7 @@ def test_a_branch_whose_folder_goes_during_the_restore_fails_it_and_a_run_again_
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(branches['two'])]
 	assert marker_of(target).get('recopy') == 'sync failed'
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, err) == (0, ''), stdout
+	assert (code, err) == (0, gone_line(branches['two'], os.path.dirname(out), target)), stdout
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -3729,7 +3732,8 @@ def test_a_failed_sync_of_the_markers_folders_after_a_stops_own_sync_fails_the_r
 	# a pool (its_path). c6b86a0 dropped that error (contextlib.suppress), and the marker, renamed into place before its folders' sync,
 	# said synced, so a run again would keep what is there and --accept would hand it over, though the error was reported once, to
 	# this run. From Task 15's fix round 11 (R49) the stop's step fails as the step after the sync does: its FAILED line, then the
-	# marker records a failed sync (write_error()), as the stop's line says
+	# marker records a failed sync (write_error()), as the stop's line says. [a_handle] From round 0.56.3 the restore says first that
+	# it cannot look at its folder on branch two (warn_left_copies())
 	backed_up(job)
 	if through == 'a_handle':
 		out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
@@ -3769,7 +3773,8 @@ def test_a_failed_sync_of_the_markers_folders_after_a_stops_own_sync_fails_the_r
 		if through == 'a_handle':
 			os.chmod(shut, 0o755)
 	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '')
-	assert err.splitlines() == [stopping_line(target), f'FAILED proj: its marker could not be rewritten and made durable after the sync: {error}', recopy_line(target)], err
+	said = [untold_line(os.path.dirname(out), target, f"{shut}/proj: {os.strerror(errno.EACCES)}")[:-1]] if through == 'a_handle' else []
+	assert err.splitlines() == [*said, stopping_line(target), f'FAILED proj: its marker could not be rewritten and made durable after the sync: {error}', recopy_line(target)], err
 	assert marker_of(target).get('recopy') == 'sync failed' and 'unsynced' not in marker_of(target)
 
 
@@ -4091,7 +4096,8 @@ def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys
 	# and the restore is done (fails on 9794879: was unmounted, at every run). b removed as the first copy starts, there at the claim:
 	# a branch gone since counts as replaced, so the restore fails as unmounted, and the run again, which finds no b at its claim,
 	# finishes. The pool creates by epmfs (an existing path, most free space), so with out on a alone the target and every copy are made
-	# on a: what fails is the sync's look at b alone, not a copy the pool happened to send to b (pfrd's random pick)
+	# on a: what fails is the sync's look at b alone, not a copy the pool happened to send to b (pfrd's random pick). From round 0.56.3 the
+	# restore that ends says on stderr that b is not there (warn_left_copies())
 	backed_up(job)
 	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
@@ -4111,7 +4117,7 @@ def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys
 			assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(listed[0])]
 			code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 		assert len(listed) == 1 and listed[0] in still, still
-		assert (code, err) == (0, ''), stdout
+		assert (code, err) == (0, gone_line(listed[0], os.path.realpath(pool), os.path.realpath(target))), stdout
 		assert 'FAILED' not in stdout
 		assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
@@ -4174,7 +4180,8 @@ def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refuse
 	# its check_target() looked with an lstat, which the kernel answers from its FUSE name cache for the pool's cache times, so it saw
 	# the failed run's folder, gone with b (when the cache still holds the marker's name and attributes too, its read of the marker
 	# refuses first: '<marker> cannot be read as a restore marker: [Errno 2] ...', the test below). there_now()'s statx goes to
-	# mergerfs, which finds none: the run again makes its folder on a and finishes
+	# mergerfs, which finds none: the run again makes its folder on a and finishes, saying from round 0.56.3 that b is not there
+	# (warn_left_copies())
 	backed_up(job)
 	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
@@ -4182,7 +4189,7 @@ def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refuse
 	with a_real_pool(tmp_path, [branch_b, branch_a], CACHED_FF_OPTIONS) as pool:
 		target = failed_as_its_first_disk_went(job, tmp_path, capsys, monkeypatch, pool, branch_a, branch_b)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
-		assert (code, err) == (0, ''), stdout
+		assert (code, err) == (0, gone_line(rv.read_pool_branches(pool)[0], os.path.realpath(pool), os.path.realpath(target))), stdout
 		assert 'FAILED' not in stdout and restored_whole(job, target), stdout
 
 
@@ -4192,7 +4199,7 @@ def test_a_run_again_whose_marker_only_the_cache_holds_is_not_refused(job, tmp_p
 	# FAILS: 0.55.8 exits 2 at the run again, '<marker> cannot be read as a restore marker: [Errno 2] ...': the failed run's copy hook
 	# lstats the marker just before b goes, as a resumed run's look at it does, so the run again's lstat finds it in the kernel's
 	# cache, and its open, which goes to mergerfs, finds none. read_restore_marker() takes that for no marker, and there_now() finds no
-	# folder: the run again makes its folder afresh on a and finishes. The pool of the test above
+	# folder: the run again makes its folder afresh on a and finishes, with the line of the test above, whose pool this is
 	backed_up(job)
 	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
@@ -4202,5 +4209,5 @@ def test_a_run_again_whose_marker_only_the_cache_holds_is_not_refused(job, tmp_p
 			lambda target: os.lstat(os.path.join(target, rv.RESTORE_MARKER_NAME)))
 		assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
-		assert (code, err) == (0, ''), stdout
+		assert (code, err) == (0, gone_line(rv.read_pool_branches(pool)[0], os.path.realpath(pool), os.path.realpath(target))), stdout
 		assert 'FAILED' not in stdout and restored_whole(job, target), stdout
