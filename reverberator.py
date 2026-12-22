@@ -23544,7 +23544,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				if place != dest and stat.S_ISDIR(seen.st_mode):
 					# the pool shows it handed over, and one disk's part was not
 					report.warn(entry_rel, f'{place}, its part on a disk of the pool, belongs to {seen.st_uid}:{seen.st_gid}, not to {owner[0]}:{owner[1]} as the pool shows it: '
-						f'left as it is. By hand: chown {owner[0]}:{owner[1]} {shlex.quote(place)} && chmod {stat.S_IMODE(walked.st.st_mode):o} {shlex.quote(place)}')
+						'left as it is. Restore this folder again into another folder')
 					continue
 				report.warn(entry_rel, f'{reason or "not one this restore made"}: left as it is')
 		except RestoreStopped:
