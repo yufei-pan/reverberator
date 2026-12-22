@@ -2366,7 +2366,7 @@ def version_folders(job):
 	return [os.path.join(job.job_vault, name) for name in sorted(names, key=rv.vault_version_number)]
 
 
-@pytest.mark.parametrize('state', ['named', 'after_a_failed_attempt', 'after_a_removal_by_hand'])
+@pytest.mark.parametrize('state', ['named', 'after_a_failed_attempt', 'after_a_failed_attempt_at_the_limit', 'after_a_removal_by_hand'])
 def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_again_and_the_job_goes_on(job, monkeypatch, capsys, state):
 	# pin: the way out that the PAST line, the look's line, the README and docs/limitations.md name. A vault spelled one byte longer puts a file
 	# at 4,096 bytes, which the scan names. The folder holding it is then renamed on disk, the same in all three states, and the states differ
@@ -2377,7 +2377,18 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 	# spelled as before, the retry of the same batch commits, through the roll-forward where an attempt failed. The rename puts the file at
 	# 4,096 bytes where the vault is spelled short, so that batch leaves it out at its new place with its line, and its row goes. The version
 	# before keeps the file, read by its path, but where the hand unlinked it; the version view oracle reads every version by path again, but
-	# after the hand's removal; and a full comparison then finds nothing
+	# after the hand's removal; and a full comparison then finds nothing. at_the_limit (round 0.56.3): the retry of after_a_failed_attempt runs
+	# with the job over its size limit, so the newest version is summed before the replay, where the row past the limit cannot be looked at and
+	# counts nothing: the oldest version goes by the rest, and the entry is still named by the replay's line.
+	# That state is met where the vault's link texts stop short of its paths, as on XFS (long_links_fit()); where they fit, the scan refuses
+	# first and nothing is summed, so there a symlink() that refuses as XFS does stands in
+	if state == 'after_a_failed_attempt_at_the_limit':
+		real_symlink = os.symlink
+		def short_links(text, path, *args, **kwargs):
+			if len(os.fsencode(text)) >= 1024:
+				raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+			return real_symlink(text, path, *args, **kwargs)
+		monkeypatch.setattr(os, 'symlink', short_links)
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -2413,10 +2424,15 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 		assert committed_versions(longer) == versions and len(version_folders(longer)) == 3
 		write(os.path.join(job.monitor, 'a'), 'a2')
 		at_the_scan = state == 'after_a_removal_by_hand' or long_links_fit(job)
+		at_the_limit = state == 'after_a_failed_attempt_at_the_limit'
 		with pytest.raises(rv.VaultScanError if at_the_scan else rv.JobFailure) as retry:
-			backup(longer, ('a', 'modify'))
+			backup(longer, ('a', 'modify'), **({'backup_size_limit': '1'} if at_the_limit else {}))
 		assert 'File name too long' in str(retry.value)
 		assert ('ready for its roll-forward' in str(retry.value)) if at_the_scan else str(retry.value).startswith('recording ')
+		if at_the_limit:
+			# the oldest version went. the remedy is the state's above
+			assert not at_the_scan and committed_versions(longer) == versions[1:]
+			return
 		assert committed_versions(longer) == versions
 	# the remedy: the vault's path as short as before. the oracle reads every version by path again; after a hand's removal it stays aside, as
 	# the hand moved the folder's time in the versions that share it, which the batch's record gives back

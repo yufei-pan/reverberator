@@ -6439,10 +6439,14 @@ def test_a_non_root_daemon_meets_a_0644_folder_as_the_limitation_says(job, poll_
 
 
 @needs_unreadable
-def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job, poll_fast, monkeypatch):
+@pytest.mark.parametrize('limit', ['0', '1'], ids=['under_no_limit', 'at_the_limit'])
+def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job, poll_fast, monkeypatch, limit):
 	# pin: the design check's e2b (spec section 15): through events, chmod 000 d makes a version holding d at mode 000, which a daemon not
 	# run as root cannot search. Once d is opened again (chmod 755 d), every attempt, its attrib batch and the full comparison after it
-	# alike, fails with a VersionLookError naming the new version's d, met where the batch unfolds it (unfold())
+	# alike, fails with a VersionLookError naming the new version's d, met where the batch unfolds it (unfold()). [at_the_limit] (round
+	# 0.56.3): the job is over its size limit, so each attempt sums the newest version before its replay. The attrib batch's sum is made,
+	# and the version before d's goes by it; the roll-forward's cannot look at the rows under d, counts nothing for them, and finds one
+	# version left, and the replay names d as above
 	from tests.crash_batches import attempt_events
 	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f', 'd/g.txt': 'g'})
 	before = _settled(job)
@@ -6455,12 +6459,66 @@ def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job
 		assert len(versions) == len(before) + 1
 		assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'd')).st_mode) == 0
 		os.chmod(d, 0o755)
-		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **KEPT), lambda: _backup(job)):
+		kept = {**KEPT, 'backup_size_limit': limit}
+		full = lambda: rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **kept)
+		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **kept), full):
 			with pytest.raises(rv.VersionLookError) as raised:
 				attempt()
 			tree = _version_tree(job, len(versions))
 			assert raised.value.reason.startswith(f'cannot look at {os.path.join(tree, "d")} in the version: [Errno 13] Permission denied')
 			assert 'unfold' in [entry.name for entry in raised.traceback]
-		assert committed_versions(job) == versions
+		assert committed_versions(job) == (versions[1:] if limit == '1' else versions)
+	finally:
+		_unlock_everywhere(job, 'd')
+
+
+@needs_unreadable
+@pytest.mark.parametrize('settled', [True, False], ids=['the_room_stored', 'the_room_too_young_to_store'])
+def test_a_sum_that_cannot_be_made_prunes_no_version_that_fits(job, poll_fast, monkeypatch, settled):
+	# FAILS: [the_room_stored] every version but the newest goes at the second attempt; [the_room_too_young_to_store] a roll-forward's sum
+	# raises. The state of the test above with a sparse file (64 MiB long, 1 MiB of data) beside it and four more versions, over a limit of
+	# 40 MiB by the lengths and far under it by what the copies take. The first attempt's look stores the room, in a transaction of its own
+	# that the failed batch leaves standing, so a roll-forward's look spares nothing, or finds the copy too young to store it, and each look
+	# spares it again. A roll-forward's sum cannot look at the two files under d, of 1 byte each: it counts nothing for them and all the rest,
+	# so every version stays through all three attempts
+	from tests.crash_batches import attempt_events
+	from tests.conftest import REAL_ROOM_SETTLED_SECONDS
+	if not settled:
+		monkeypatch.setattr(rv, 'ROOM_SETTLED_SECONDS', REAL_ROOM_SETTLED_SECONDS)
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f', 'd/g.txt': 'g'})
+	with open(os.path.join(job.monitor, 'never.img'), 'wb') as f:
+		f.truncate(64 << 20)
+		f.seek(32 << 20)
+		f.write(os.urandom(1 << 20))
+	_settled(job)
+	_as_root_finds_the_vault(monkeypatch)
+	for n in range(4):
+		with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+			f.write(f'a{n}')
+		_events(job, [(False, 'modify', 'a.txt', None)])
+	d = os.path.join(job.monitor, 'd')
+	os.chmod(d, 0)
+	try:
+		_events(job, [(True, 'attrib', 'd', None)])
+		versions = committed_versions(job)
+		assert len(versions) == 6
+		stored = (64 << 20) - rv.vault_room(os.lstat(os.path.join(versions[-1], 'never.img'))) if settled else 0
+		os.chmod(d, 0o755)
+		sums = []
+		real_totals = rv.tree_totals
+		def totals(*args, **kwargs):
+			found = real_totals(*args, **kwargs)
+			sums.append(found[0])
+			return found
+		monkeypatch.setattr(rv, 'tree_totals', totals)
+		kept = {**KEPT, 'backup_size_limit': str(40 << 20)}
+		full = lambda: rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **kept)
+		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **kept), full, full):
+			with pytest.raises(rv.VersionLookError):
+				attempt()
+			assert committed_versions(job) == versions
+		# the first attempt's sum, by the rows alone, then the two roll-forwards'
+		rolled = sums[0] - stored - 2
+		assert sums[0] > 64 << 20 and sums[1:] == [rolled, rolled]
 	finally:
 		_unlock_everywhere(job, 'd')

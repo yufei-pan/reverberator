@@ -16,6 +16,8 @@ pytest_plugins = ['tests.version_view_ground_truth']
 # syncfs only ever on a scratch image's own mount (tests/scratch_images.py)
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
+# the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
+REAL_ROOM_SETTLED_SECONDS = getattr(rv, 'ROOM_SETTLED_SECONDS', None)
 
 # the seconds the harness gives a wait that ends by itself on a right tree (a crash child's answer, a mount's start, a thread's end) before it
 # takes it for hung: a hang stop, not a speed check, so at least twice the slowest such wait of a healthy run on a contended host. A crash
@@ -114,6 +116,10 @@ def isolated_runtime(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'LIBC_SYNCFS', syncfs_stand_in)
 	# and never reads the host's fstab: a missing file, which a test writes with write_fstab() when it means to
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
+	# a large copy's room is stored only once the copy has been at rest a minute: 0 here, as a test's copies are made moments before the look
+	# that is to store them (tests/test_r_sizes.py has one test of the real value)
+	if REAL_ROOM_SETTLED_SECONDS is not None:
+		monkeypatch.setattr(rv, 'ROOM_SETTLED_SECONDS', 0)
 	yield
 	rv.STATUS_BOARD = None
 	rv.POOL_BRANCHES = pool_branches

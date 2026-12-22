@@ -23,7 +23,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
-from tests.harness import create_job, event_entry, recording_renames, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version, write_rule
+from tests.harness import create_job, event_entry, list_named_by_lengths, recording_renames, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version, write_rule
 from tests.test_r_readers import needs_root
 from tests.vault_oracle import check_vault, compared, landing, read_view, snapshot_tree, version_number
 from tests.vaults import FORWARD, Link, put_list, version_name, write_version
@@ -2986,6 +2986,37 @@ def test_a_private_list_of_the_named_version_under_another_record_is_named_and_k
 	os.rename(os.path.join(vault, private, other), os.path.join(vault, private, name))
 	info = rv.get_vault_info(vault)
 	assert list(info.vault_info_dict) == [0, 1, 2, 3] and list_of(r_job, 3) == name and not privates(r_job)
+	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('name', ['by_the_rows', 'by_lengths', 'neither'])
+def test_a_commit_cut_before_its_list_is_placed_is_finished_by_either_name(r_job, root_records, monkeypatch, name):
+	# FAILS: no version is kept but the newest, as the limit counts the sparse file's 64 MiB; with the column and without the second name
+	# [by_lengths] is refused with T-A. Round 0.56.3 (spec D9): V3's batch, at a limit of 40 MiB, looks at a sparse file's copy and stores its
+	# room, and its commit is cut at place_change_list. Its list is found by the name its rows give; at the name the files' lengths give,
+	# as 0.56.2 names a list whose rows keep the rooms this release stored, it is placed at that name; at neither, T-A names the rows' name
+	vault = r_job.job_vault
+	with open(os.path.join(r_job.monitor, 'never.img'), 'wb') as f:
+		f.truncate(64 << 20)
+		f.seek(32 << 20)
+		f.write(os.urandom(1 << 20))
+	monkeypatch.setitem(KEPT, 'backup_size_limit', str(40 << 20))
+	expected, by_the_rows = cut_third_batch(r_job)
+	[private] = privates(r_job)
+	named = folder_of(r_job, 3)
+	assert sorted(number for entry in os.listdir(vault) if (number := version_number(entry)) is not None) == [0, 1, 2, 3]
+	by_lengths = os.path.basename(list_named_by_lengths(r_job, named))
+	assert by_lengths != by_the_rows
+	held = {'by_the_rows': by_the_rows, 'by_lengths': by_lengths, 'neither': os.path.basename(rv.change_list_path(named, 1, 1))}[name]
+	os.rename(os.path.join(vault, private, by_the_rows), os.path.join(vault, private, held))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	if name == 'neither':
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == not_at_its_name(vault, os.path.basename(named), by_the_rows, False, [private])
+		return
+	info = rv.get_vault_info(vault)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and list_of(r_job, 3) == held and not privates(r_job)
 	assert check_vault(vault, expected, set()) == []
 
 

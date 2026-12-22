@@ -270,7 +270,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pruned. A hard link of the no-copy move adds a name, no inode or data block. With an inode limit, the estimate leaves
   out the links the hand-over and unfolds make, so a batch can pass the limit by that many until the next prune: a folder
   of 100K entries that changes makes 100K links in that version. The sizes recorded after each backup are counted, each
-  file by its size plus 4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
+  file by its length (from round 0.56.3 one of 1 MiB or more by the room its copy takes, where that is less: in the newest
+  version, once a batch that would prune for size has looked at it a minute or more after it was copied, and a copy whose
+  attributes were synced since counts its length again until the next such look) plus 4 KiB per
+  folder, and each inode in the newest version that holds it, so later prunes are right.
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
