@@ -5208,11 +5208,6 @@ MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup',
 # category.action=epall, reads epall. The job vault's wait holds unless every policy category.action lists is one of them
 # (action_policies_reason())
 MERGERFS_ALL_DISK_ACTIONS = frozenset({'all', 'epall'})
-# mergerfs's create policies under which nothing new is made on a disk that lacks the folder it goes in: its "existing path" ones, which by its
-# docs "will only consider branches where the relative path being accessed already exists". A restore passes over a disk that is not mounted
-# and lacks the target's folder where category.create lists these alone (refuse_hidden_restore(), round 0.56.3). The msp policies are not among
-# them: where no disk that holds the folder can take the entry, they go on with the folder above it
-MERGERFS_POLICIES_KEEPING_PATHS = frozenset({'epall', 'epff', 'eplfs', 'eplus', 'epmfs', 'eppfrd', 'eprand'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
 	'''
@@ -23644,16 +23639,14 @@ def refuse_hidden_restore(target:str, say:bool = False) -> None:
 	  point at target's place on it; or the branch itself, an fstab point at or above it with nothing mounted there, or nothing mounted at the
 	  branch and the mount holding it on the root filesystem's device, where most bare mount points sit (branch_mount()'s rule, a marker not
 	  counting either). An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but nothing tells (README
-	  line 77). Passed over where the folder target goes in is not on the branch and every policy category.create lists makes nothing new there
-	  (MERGERFS_POLICIES_KEEPING_PATHS): any other name, a list with one, no answer or a failed read passes over nothing, as a wrong pass-over
-	  hides files with exit 0. The option is read only once such a branch is found.
+	  line 77). The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
+	  moveonenospc, on by default, moves a write that fills its disk to any branch, so the restore could exit 0 with that file hidden.
 	Refused wider than the harm: a folder of the root filesystem listed on purpose, which nothing tells from a bare mount point, and a disk of
 	mode RO or NC, on which no new file lands. The way out holds in each: the disk mounted, or taken out of the pool's list by the command given,
 	each branch as the pool lists it, quoted where a shell needs it.
 	What cannot be read goes on: the mount table (no mount can be told) and the pool's branch list (the restore's own claim lists it, and fails),
 	silently; FSTAB_PATH with one line on stderr where say is given, by the look under the lock alone, so it comes once a restore, and the pool
-	is asked all the same. Reads the mount table and fstab, and on a pool its branch list, one lstat a branch and one more where one is not
-	mounted, and then category.create.
+	is asked all the same. Reads the mount table and fstab, and on a pool its branch list and one lstat a branch.
 	'''
 	try:
 		table = read_mount_table()
@@ -23672,8 +23665,7 @@ def refuse_hidden_restore(target:str, say:bool = False) -> None:
 	except OSError:
 		return
 	points, root = {mount for mount, _ in table}, mount_fingerprint(table, '/')
-	# each branch something could land on with no disk mounted: as the pool lists it, the fstab point below it (None: the branch itself), and
-	# target's place on it
+	# each branch something could land on with no disk mounted: as the pool lists it, and the fstab point below it (None: the branch itself)
 	bare = []
 	for branch in branches:
 		real = os.path.realpath(branch)
@@ -23682,18 +23674,10 @@ def refuse_hidden_restore(target:str, say:bool = False) -> None:
 		place = os.path.normpath(os.path.join(real, os.path.relpath(target, pool)))
 		missing = bare_fstab_point(place, table, fstab)
 		if missing is not None and missing.startswith(real.rstrip('/') + '/'):
-			bare.append((branch, missing, place))
+			bare.append((branch, missing))
 		elif missing is not None or (root is not None and real not in points and mount_fingerprint(table, real)[1:2] == root[1:2]):
-			bare.append((branch, None, place))
-	if bare:
-		try:
-			policies = read_pool_option(pool, 'category.create')
-		except OSError:
-			policies = None
-		if policies is not None and {policy.strip() for policy in policies.split(',')} <= MERGERFS_POLICIES_KEEPING_PATHS:
-			# (at the pool's own root the place is the branch itself, and the folder above it is there: kept)
-			bare = [found for found in bare if os.path.lexists(os.path.dirname(found[2]))]
-	out = [branch for branch, below, _ in bare if below is None]
+			bare.append((branch, None))
+	out = [branch for branch, below in bare if below is None]
 	if out:
 		many = len(out) > 1
 		disk, them = ('the disks', 'them') if many else ('the disk', 'it')

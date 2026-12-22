@@ -773,12 +773,9 @@ def test_a_restore_onto_a_pool_with_a_listed_disk_not_mounted_is_refused_and_eac
 	# picked_up]; [a_folder, a_link] are refused by the move's own look, with its older text; [a_file_whose_folder_was_on_that_disk] exits 2,
 	# telling to restore a folder that is on the disk that is out. Disk b of the pool not mounted, no fstab: each form refused with the
 	# branches' text, nothing changed; b mounted again, or taken out of the list by the command as printed: the same restore exits 0, but for the file whose only
-	# folder was on b, which with b taken out is told to restore that folder first, as before. The whole job meets a create policy that keeps paths, which
-	# passes over nothing at the pool's own root: the bare mount point is itself the folder its files go in
+	# folder was on b, which with b taken out is told to restore that folder first, as before
 	pool, a, b = two_disks(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
-	if form == 'the_whole_job':
-		fake_pool.set_option(job.monitor, 'category.create', 'epmfs')
 	patch = (monkeypatch, job.monitor, [a, b])
 	pool.unmount(b)
 	text = branches_text(target, pool.pool, [b])
@@ -931,41 +928,24 @@ def test_the_disk_taken_out_for_a_restore_comes_back_with_its_old_copy(order, jo
 			assert f.read() == text
 
 
-@pytest.mark.parametrize('case', ['epmfs_without_the_folder', 'ep_policies_without_the_folder', 'a_point_below_without_the_folder', 'epmfs_with_it', 'pfrd_without_it',
-	'a_list_of_both', 'an_unknown_name', 'not_answered', 'the_policy_unreadable'])
-def test_a_bare_branch_is_judged_by_whether_the_pool_could_write_there(case, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# [epmfs_without_the_folder, ep_policies_without_the_folder, a_point_below_without_the_folder] pin of behaviour: goes on, as on 0.56.2 (which fails only
-	# at the last line but one, that the policy was read): under create policies that keep paths mergerfs makes nothing on a disk that lacks the folder the
-	# target goes in, so nothing can land on b's bare mount point (or on that of a disk fstab names below b)
-	# FAILS: [the others] 0.56.2 exits 0: the folder is on the bare mount point (as an earlier write left it), or a policy is one that may make it there
-	# (pfrd, alone or in a list, a name not known), or the pool does not say (ENODATA, EIO): b mounted again, the same restore exits 0. The policy is
-	# read only once such a branch is found: not on the sound pool
-	policy, goes_on = {'epmfs_without_the_folder': ('epmfs', True), 'ep_policies_without_the_folder': ('epall, epmfs', True),
-		'a_point_below_without_the_folder': ('epmfs', True), 'epmfs_with_it': ('epmfs', False), 'pfrd_without_it': ('pfrd', False),
-		'a_list_of_both': ('epmfs,pfrd', False), 'an_unknown_name': ('epnew', False), 'not_answered': (errno.ENODATA, False),
-		'the_policy_unreadable': (errno.EIO, False)}[case]
+def test_a_bare_branch_is_judged_by_whether_the_pool_could_write_there(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0. A create policy that keeps paths (epmfs), and b's bare mount point without the folder the target goes in: nothing new is made
+	# there, but a write that fills its disk is moved to any branch (mergerfs's moveonenospc, on by default), so refused as under any policy, none asked;
+	# b mounted again, the same restore exits 0
 	v0_of(job)
 	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
 	a, b = pool.disks
-	fake_pool.set_option(job.monitor, 'category.create', policy)
+	fake_pool.set_option(job.monitor, 'category.create', 'epmfs')
 	pool.hold(a, {'proj/sub/b.txt': 'b-now'})
 	argv, target = (os.path.join(job.monitor, 'proj', 'sub', 'b.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'sub', 'b.txt')
 	patch = (monkeypatch, job.monitor, [a, b])
-	assert restoring(job, tmp_path, capsys, *argv, patch=patch)[::2] == (0, '')
-	assert (pool.pool, 'category.create') not in fake_pool.option_reads
-	if case == 'a_point_below_without_the_folder':
-		os.mkdir(os.path.join(b, 'proj'))
-		write_fstab(os.path.join(b, 'proj'))
-	else:
-		pool.unmount(b, left=('proj', 'proj/sub') if case == 'epmfs_with_it' else ())
-	if not goes_on:
-		refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv, patch=patch)
-		assert (pool.pool, 'category.create') in fake_pool.option_reads
-		pool.mount(b)
+	pool.unmount(b)
+	refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv, patch=patch)
+	pool.mount(b)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
 	assert (code, err) == (0, ''), (code, out, err)
-	assert (pool.pool, 'category.create') in fake_pool.option_reads
 	assert_restored('a_file_whose_folder_was_on_that_disk', target)
+	assert fake_pool.option_reads == []
 
 
 def test_a_glob_pool_mounted_again_is_refused_again_by_the_same_command(job, tmp_path, capsys, fake_pool, monkeypatch):
