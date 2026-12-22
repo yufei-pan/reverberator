@@ -65,7 +65,7 @@ twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.
 0.56.2, the record's "For the round after" (the watch test that fails now and then), and the 0.56.2 spec's section 15 item 13 (the
 harness's nine 30-s bounds set from the gates' measured waits). The round after 0.56.2 (0.56.3 proposed): BUILDING, at its spec, on branch
 `r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Done: its first spec,
-`specs/2026-12-21-r0563-design.md` (e31cd85); the spec check by a fresh reader with three second opinions; two design checks (the scan's
+`specs/2026-12-21-r0563-design.md` (e31cd85, now 577b647); the spec check by a fresh reader with three second opinions; two design checks (the scan's
 parts; what a restore on a pool asks); the test VM's probes of the restore states on 0.56.2 (both states real); the rulings on all of it,
 R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. The spec, revised from
 them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
@@ -73,9 +73,10 @@ them (d6038be), holds nine parts and the watch test: D1 (the database records th
 with them, Q133 withdrawn), D6
 (the scan's hold-back goes) and D9. Its second review is done (a
 fresh reader, two design checks, four second opinions) and ruled on, R32 to R61: the restore's part became smaller (three questions, each
-asked once), D1's check says nothing false, D9 holds where a filesystem counts late. Running: the spec's fix pass from those rulings. Waiting for memory on the host: the
-test VM's timing runs, which now confirm D2's and D7's numbers and no longer hold them, and a look at each filesystem's block count. Next: the
-fixed spec read again, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
+asked once), D1's check says nothing false, D9 holds where a filesystem counts late. The spec is fixed from them (577b647)
+and each new shape run on a prototype (the whole suite on it: the base's failures and the eleven tests the spec changes, nothing else). Running: a
+last re-read of the spec, and the plan beside it. Waiting for memory on the host: the test VM's timing runs, which now confirm D2's and D7's numbers and
+no longer hold them, and a look at each filesystem's block count. Next: the plan with the re-read's findings in it, then the build. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
 against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
 have fitted (the batch's own estimate already counts what the copy takes). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
