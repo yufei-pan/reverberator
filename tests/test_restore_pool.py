@@ -227,7 +227,7 @@ def test_in_place_onto_a_pool_whose_action_policy_is_not_all_or_epall_is_refused
 	# FAILS: 0.56.1 moves one disk's part aside and says '<target> was taken meanwhile, ...', and its 9e8215c successor said so after the move,
 	# with the long line (the stand-in splits the rename in both cases, as epmfs does; a real erofs refuses the rename with EROFS, pool-P1, which
 	# 0.56.1 prints as its own error); 907c45d's frame ended "put the pool right as that says". A folder with parts on both disks restored
-	# --in-place: exit 1 with the wait's reason for rename's policy in the frame (before a version is picked the move alone is known), no rename through
+	# --in-place: exit 1 with rename's policy as the reason (before a version is picked the move alone is known), no rename through
 	# the pool, every part where it was. Then the policies set to epall, the restore's run again exits 0 with one folder moved aside holding all
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	pool = os.path.realpath(job.monitor)
@@ -1724,7 +1724,7 @@ def set_as_printed(fake_pool, refusal):
 	'func.chown'])
 def test_a_folder_moved_aside_goes_on_where_a_function_other_than_rename_acts_on_one_disk(function, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: [func.setxattr, func.chmod, func.utimens, func.chown] refused under the lock; the others pin: exit 0. category.action reads epall,epmfs, but the move
-	# is one rename, and what takes the folder's place is handed over on each disk itself: exit 0, the folder moved aside whole
+	# is one rename, and what takes the folder's place is handed over on each disk itself: exit 0, the folder moved aside
 	pool, a, b = two_disks(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_folder')
 	fake_pool.set_option(job.monitor, function, 'epmfs')
@@ -1900,15 +1900,20 @@ def assert_handed_over(job, pool, target, owners, rel='proj', left=()):
 			part = os.path.normpath(os.path.join(disk, os.path.relpath(at, pool.pool)))
 			source = os.path.normpath(os.path.join(v0.path, rel, below))
 			want = os.lstat(source)
+			mode, mtime, owner = stat.S_IMODE(want.st_mode), want.st_mtime_ns, (want.st_uid, want.st_gid)
+			# a whole job's own folder gets what the monitored root had: its record, which a run as root reads (trusted.*), else what V0's folder shows
+			record = rv.version_root_record(source, print) if source == os.path.normpath(v0.path) else None
+			if record is not None:
+				mode, mtime, owner = record.mode, record.mtime_ns, (record.uid, record.gid)
 			for place in (at, part):
 				if place in left or (place == part and not os.path.isdir(part)):
 					continue
 				st = os.lstat(place)
-				assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (stat.S_IMODE(want.st_mode), want.st_mtime_ns), (place, oct(st.st_mode))
+				assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (mode, mtime), (place, oct(st.st_mode))
 				if 'user.of' in os.listxattr(source):
 					assert os.getxattr(place, 'user.of') == os.getxattr(source, 'user.of'), place
 				if place == part:
-					assert owners[part] == (want.st_uid, want.st_gid), part
+					assert owners[part] == owner, part
 					held.append(below)
 		found.append(sorted(held))
 	return found
@@ -1921,7 +1926,7 @@ def takes_no_change_text(part, target, error):
 
 
 # each form of a restore that hands a folder over: the form of FORMS it is
-HANDED_OVER = {'a_destination': 'a_destination', 'the_whole_job': 'the_whole_job', 'over_a_folder': 'a_folder', 'over_a_file': 'a_folder',
+HANDED_OVER = {'a_destination': 'a_destination', 'the_whole_job': 'the_whole_job', 'over_a_folder': 'a_folder', 'over_a_file': 'a_folder', 'over_a_link': 'a_folder',
 	'in_place_where_nothing_stands': 'a_folder', 'picked_up': 'picked_up', 'accepted': 'accept'}
 
 
@@ -1931,18 +1936,22 @@ def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_
 	# FAILS: refused in each. One of the four calls that hand a folder over acts on one disk alone (epmfs): exit 0 with no word, no policy read (but rename's, for
 	# a folder moved aside), and the pool, and each disk's part of each folder, show what the version gives it
 	pool, a, b = two_disks_of_modes(job, fake_pool)
-	if form in ('over_a_file', 'in_place_where_nothing_stands'):
+	elsewhere = str(tmp_path / 'elsewhere')
+	write_tree(elsewhere, {'a.txt': 'off the pool'})
+	if form in ('over_a_file', 'over_a_link', 'in_place_where_nothing_stands'):
 		for disk in (a, b):
 			shutil.rmtree(os.path.join(disk, 'proj'))
 		if form == 'over_a_file':
 			write_tree(a, {'proj': 'f-now'})
+		elif form == 'over_a_link':
+			os.symlink(elsewhere, os.path.join(a, 'proj'))
 	argv, target = form_on(job, pool, (a, b), HANDED_OVER[form])
 	fake_pool.set_option(job.monitor, function, 'epmfs')
 	if form in ('picked_up', 'accepted'):
 		# the marker is on a, and the first run made the folder on b too
 		os.makedirs(os.path.join(b, 'out', 'proj'), 0o700)
 	beside = [os.path.join(disk, 'out') for disk in (a, b)] if HANDED_OVER[form] == 'a_folder' else []
-	untouched = stamps(*beside)
+	untouched = stamps(*beside, elsewhere)
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
 	assert code == 0, (code, out, err)
@@ -1951,7 +1960,11 @@ def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_
 	assert_restored(HANDED_OVER[form], target)
 	folders = {'the_whole_job': ['.', 'proj', 'proj/sub'], 'accepted': ['.']}.get(form, ['.', 'sub'])
 	assert assert_handed_over(job, pool, target, owners, '' if form == 'the_whole_job' else 'proj') == [folders, folders]
-	assert stamps(*beside) == untouched
+	assert stamps(*beside, elsewhere) == untouched
+	if form == 'over_a_link':
+		# the link was moved aside as a link, what it leads to untouched
+		[aside] = moved_aside(target)
+		assert os.readlink(aside) == elsewhere
 
 
 @pytest.mark.parametrize('pool_of', ['two_disks_the_folder_on_one', 'one_disk'])
@@ -1982,7 +1995,7 @@ def test_a_tree_with_parts_on_some_disks_only_is_handed_over_where_it_is(job, tm
 	for at, _, _ in os.walk(job.monitor):
 		os.chmod(at, 0o755)
 	pool = ShownPool(fake_pool, job.monitor, ['a', 'b', 'c'])
-	disks = dict(zip('abc', pool.disks))
+	disks = dict(zip('cab', pool.disks))	# c listed first, so that the disk a one-disk policy picks is not the one with the late part
 	pool.hold(disks['a'], {'out/': None})
 	fake_pool.set_option(job.monitor, 'category.action', 'epmfs')
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [disks[name] for name in places[rel[len('out/'):]]])
@@ -1997,7 +2010,7 @@ def test_a_tree_with_parts_on_some_disks_only_is_handed_over_where_it_is(job, tm
 	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
 	assert (code, err) == (0, ''), (code, out, err)
 	assert holds() == made
-	assert assert_handed_over(job, pool, target, owners) == [['.', 'on_a', 'on_c', 'on_c/deep'], ['.', 'on_b', 'on_c', 'on_c/deep', 'on_c/deep/er'], ['.', 'on_c', 'on_c/deep']]
+	assert assert_handed_over(job, pool, target, owners) == [['.', 'on_c', 'on_c/deep'], ['.', 'on_a', 'on_c', 'on_c/deep'], ['.', 'on_b', 'on_c', 'on_c/deep', 'on_c/deep/er']]
 
 
 @pytest.mark.parametrize('setgid', [False, True], ids=['plain', 'setgid_folder'])
@@ -2130,9 +2143,9 @@ def test_a_disk_whose_place_the_user_cannot_reach_is_left_to_the_pool(job, tmp_p
 
 @pytest.mark.parametrize('at', ['the_restored_folder', 'a_folder_in_it'])
 def test_a_link_at_a_disks_place_of_a_folder_is_not_followed(at, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# A link stands on disk a where the restored folder (refused), or a folder in it (passed over), would be, planted there on the disk itself: what it leads to, and a folder in that
-	# with the name of one restored, keep their mode, time and attributes; the part on disk b is handed over, exit 0 with no word. (The pool's own calls act
-	# on b alone here: under epall mergerfs reaches through a link above the place it changes)
+	# A link stands on disk b, the second listed, where the restored folder (refused), or a folder in it (passed over), would be, planted there on the disk itself: what it leads to, and a folder in that
+	# with the name of one restored, keep their mode, time and attributes; the part on disk a is handed over, exit 0 with no word. (The pool's own calls act
+	# on a alone here, b being of mode RO by the hand-over: through b's link they would reach what it leads to, as V0 has a folder of that name there)
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	fake_pool.set_option(job.monitor, 'category.action', 'epmfs')
@@ -2140,11 +2153,11 @@ def test_a_link_at_a_disks_place_of_a_folder_is_not_followed(at, job, tmp_path, 
 	(elsewhere / 'sub').mkdir(parents=True)
 	before = stamps(str(elsewhere))
 	in_it = at == 'a_folder_in_it'
-	union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a, b] if in_it and rel == 'out/proj' else [b])
-	link = os.path.join(a, 'out', 'proj', *(['sub'] if in_it else []))
+	union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a, b] if in_it and rel == 'out/proj' else [a])
+	link = os.path.join(b, 'out', 'proj', *(['sub'] if in_it else []))
 	hand_over_folders = rv.hand_over_folders
 	if in_it:
-		monkeypatch.setattr(rv, 'hand_over_folders', lambda *args: os.symlink(elsewhere, link) or hand_over_folders(*args))
+		monkeypatch.setattr(rv, 'hand_over_folders', lambda *args: fake_pool.set_mode(job.monitor, b, 'RO') or os.symlink(elsewhere, link) or hand_over_folders(*args))
 	else:
 		os.symlink(elsewhere, link)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
@@ -2156,7 +2169,7 @@ def test_a_link_at_a_disks_place_of_a_folder_is_not_followed(at, job, tmp_path, 
 	assert (code, err) == (0, ''), (code, out, err)
 	assert_restored('a_destination', target)
 	assert os.path.islink(link) and stamps(str(elsewhere)) == before and os.listxattr(elsewhere) == os.listxattr(elsewhere / 'sub') == []
-	assert [stat.S_IMODE(os.lstat(os.path.join(b, 'out', rel)).st_mode) for rel in ('proj', 'proj/sub')] == [0o750, 0o710]
+	assert [stat.S_IMODE(os.lstat(os.path.join(a, 'out', rel)).st_mode) for rel in ('proj', 'proj/sub')] == [0o750, 0o710]
 
 
 @pytest.mark.parametrize('form', ['the_whole_job', 'picked_up', 'a_part_made_while_it_is_copied'])
@@ -2164,14 +2177,14 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 	# FAILS: refused, and on 0.56.2 b's root stays 0755. The pool's chmod acts on one disk.
 	# [the_whole_job] The monitored root was there before the restore, 0755 on both disks: other users could look in there while the job is copied, or put
 	# entries in where the root lets them write. [picked_up] So could they in a part of an unfinished restore's folder that is no longer private.
-	# [a_part_made_while_it_is_copied] The folder is on disk a alone until a copy lands on b, where mergerfs makes it with the mode the pool shows, and is
-	# handed over there with the rest
+	# [a_part_made_while_it_is_copied] The folder is on disk b alone until a copy lands on a, where mergerfs makes it with the mode the pool shows, and is
+	# handed over there with the rest, though a chmod through the pool picks b alone
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination' if form == 'a_part_made_while_it_is_copied' else form)
 	rel = os.path.relpath(target, pool.pool)
 	places = [os.path.normpath(os.path.join(disk, rel)) for disk in (a, b)]
 	fake_pool.set_option(job.monitor, 'func.chmod', 'epmfs')
-	owners, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=None if form != 'a_part_made_while_it_is_copied' else lambda rel: [a])
+	owners, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=None if form != 'a_part_made_while_it_is_copied' else lambda rel: [b])
 	if form != 'a_part_made_while_it_is_copied':
 		for place in places:
 			os.makedirs(place, exist_ok=True)
@@ -2179,7 +2192,7 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 	copying, copy = [], rv.cp_af_copy_path
 	def copied(*args, **kwargs):
 		if form == 'a_part_made_while_it_is_copied':
-			clone(b, rel)
+			clone(a, rel)
 		copying.append([stat.S_IMODE(os.stat(place).st_mode) for place in places])
 		return copy(*args, **kwargs)
 	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
@@ -2187,7 +2200,7 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 	assert code == 0 and copying and all(modes == [0o700, 0o700] for modes in copying), (code, out, err, copying)
 	assert_restored('the_whole_job' if form == 'the_whole_job' else 'a_destination', target)
 	folders = ['.', 'proj', 'proj/sub'] if form == 'the_whole_job' else ['.', 'sub']
-	assert assert_handed_over(job, pool, target, owners, '' if form == 'the_whole_job' else 'proj') == [folders, ['.'] if form == 'a_part_made_while_it_is_copied' else folders]
+	assert assert_handed_over(job, pool, target, owners, '' if form == 'the_whole_job' else 'proj') == [['.'] if form == 'a_part_made_while_it_is_copied' else folders, folders]
 
 
 def owned_by_another(monkeypatch, job, pool, owners, uid=1234):
@@ -2252,7 +2265,7 @@ def test_a_folder_is_handed_over_on_each_disk_from_the_last_listed_then_through_
 	folders = [(f'/vault/{below}'.rstrip('/'), os.path.join(target, below) if below else target, below) for below in ('', name, f'{name}/deep')]
 	given = []
 	def handing(source, dest, **kwargs):
-		given.append((source, dest))
+		given.append((source, dest, kwargs.get('top', False)))
 		if dest.startswith('/disk1'):
 			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), dest)
 	monkeypatch.setattr(rv, 'restore_folder_meta', handing)
@@ -2261,7 +2274,7 @@ def test_a_folder_is_handed_over_on_each_disk_from_the_last_listed_then_through_
 		report = rv.RestoreReport()
 		report.target = target
 		rv.hand_over_folders(folders, report, None, parts)
-		assert given == [(source, place) for source, dest, below in reversed(folders) for place in (*(f'{part}/{below}'.rstrip('/') for part in parts), dest)]
+		assert given == [(source, place, below == '') for source, dest, below in reversed(folders) for place in (*(f'{part}/{below}'.rstrip('/') for part in parts), dest)]
 		assert (report.handed_over, report.warned, report.failed) == (3, 0, 0)
 
 
@@ -2755,8 +2768,8 @@ def test_anything_but_a_folder_at_a_disks_place_of_the_target_is_refused(at, job
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
-@pytest.mark.parametrize('how', ['1777_in_the_pools_view', 'open_on_the_second_disk', 'sticky_above_a_missing_folder', 'a_link_on_the_way'])
-def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, capsys, fake_pool):
+@pytest.mark.parametrize('how', ['1777_in_the_pools_view', 'open_on_the_second_disk', 'anothers_on_the_second_disk', 'sticky_above_a_missing_folder', 'a_link_on_the_way'])
+def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: restored in each, as the pool's path alone was asked, and a sticky folder passed
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
@@ -2769,6 +2782,17 @@ def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, cap
 		os.makedirs(out_b, exist_ok=True)
 		os.chmod(out_b, 0o777)
 		named = out_b
+	elif how == 'anothers_on_the_second_disk':
+		os.makedirs(out_b, exist_ok=True)
+		named = out_b
+		lstat, others = os.lstat, os.path.realpath(out_b)
+		def looking(path, *args, **kwargs):
+			st = lstat(path, *args, **kwargs)
+			if os.fsdecode(path) != others:
+				return st
+			fields, rest = st.__reduce__()[1]
+			return os.stat_result((*fields[:4], 1234, 1234, *fields[6:]), rest)
+		monkeypatch.setattr(os, 'lstat', looking)
 	elif how == 'sticky_above_a_missing_folder':
 		shutil.rmtree(out_b, ignore_errors=True)
 		os.chmod(b, 0o1777)
@@ -2886,3 +2910,113 @@ def test_a_link_on_a_disk_is_unsafe_whatever_mode_is_reported_for_it(tmp_path, m
 		return os.stat_result((stat.S_IFLNK | 0o755, *fields[1:]), named)
 	monkeypatch.setattr(os, 'lstat', looking)
 	assert rv.unsafe_folder_on_path(link, top) == link
+
+
+def test_a_files_restore_over_a_folder_made_while_the_version_was_picked_is_refused_under_the_lock(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a version's file in place where a folder stands by the look under the lock: its move aside is asked of rename's policy there, nothing moved; with the
+	# policy put right, the folder is moved aside and the file restored
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_file')
+	fake_pool.set_option(job.monitor, 'func.rename', 'epmfs')
+	choose = rv.choose_version
+	def choosing(*args, **kwargs):
+		os.unlink(os.path.join(a, 'proj', 'a.txt'))
+		for disk in (a, b):
+			write_tree(os.path.join(disk, 'proj', 'a.txt'), {'held': 'now'})
+		pool.show()
+		return choose(*args, **kwargs)
+	patch = (monkeypatch, job.monitor, [a, b])
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'choose_version', choosing)
+		code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	text = rename_policy_refusal(target, pool.pool, 'epmfs')
+	assert (code, out, err) == (rv.EXIT_COMMAND_FAILED, '', text), (code, out, err)
+	assert os.path.isdir(target) and not moved_aside(target)
+	fake_pool.set_option(job.monitor, 'func.rename', 'epall')
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_file', target)
+	assert len(moved_aside(target)) == 1
+
+
+@pytest.mark.parametrize('form', ['picked_up', 'accept'])
+@pytest.mark.parametrize('how', ['by_its_mount', 'by_its_mode'])
+def test_an_unfinished_restore_whole_on_one_disk_that_takes_no_change_is_said_and_ends_once_it_does(how, form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: a traceback for [accept], and no way out named for [picked_up]: the claim's own chmod through the pool is refused before any part is reached
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	assert not os.path.lexists(os.path.join(b, 'out', 'proj'))
+	def takes(no):
+		if how == 'by_its_mount':
+			fake_pool.set_read_only(a, no)
+		else:
+			fake_pool.set_mode(job.monitor, a, 'RO' if no else 'RW')
+	takes(True)
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, f'{target} takes no change now ({os.strerror(errno.EROFS)}). This run restored nothing; once it can be written '
+		'again, run the restore again\n'), (code, out, err)
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	takes(False)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored(form, target)
+
+
+def test_accept_warns_of_a_folder_handed_over_in_the_pools_view_alone(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: passed over with no word, b's part keeping the restore's mode and owner. A run stopped once both parts of proj/sub were handed over, b's then
+	# stood in as not given its owner (a disk that refused it): the part the pool shows has the owner, b's has not: warned of, left as it is
+	class Killed(BaseException):
+		pass
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor)
+	owned_by_another(monkeypatch, job, pool, owners)
+	left, restore_folder_meta = [2], rv.restore_folder_meta
+	def killed(*args, **kwargs):
+		reason = restore_folder_meta(*args, **kwargs)
+		left[0] -= 1
+		if left[0] == 0:
+			raise Killed
+		return reason
+	monkeypatch.setattr(rv, 'restore_folder_meta', killed)
+	with pytest.raises(Killed):
+		restoring(job, tmp_path, capsys, *argv)
+	del owners[os.path.join(b, 'out', 'proj', 'sub')]
+	code, out, err = restoring(job, tmp_path, capsys, *argv, '--accept')
+	assert code == 0 and err.count('WARNING') == 1 and 'proj/sub: ' in err and 'belongs to uid 1234: left as it is' in err, (code, out, err)
+
+
+def test_a_part_of_another_users_is_not_restored_into(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: restored into it, its owner reading and changing what root writes there. The owner is stood in, as the test's user can give a folder to no other
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	part = os.path.join(b, 'out', 'proj')
+	os.mkdir(part)
+	os.chmod(part, 0o755)
+	fstat = os.fstat
+	def looking(fd):
+		st = fstat(fd)
+		if not stat.S_ISDIR(st.st_mode) or os.readlink(f'/proc/self/fd/{fd}') != part:
+			return st
+		fields, named = st.__reduce__()[1]
+		return os.stat_result((*fields[:4], 1234, 1234, *fields[6:]), named)
+	monkeypatch.setattr(os, 'fstat', looking)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'{part}, what {target} is on a disk of its pool, belongs to uid 1234: not restoring into it.'), (code, out, err)
+	assert os.listdir(part) == [] and stat.S_IMODE(os.lstat(part).st_mode) == 0o755
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def test_a_whole_job_goes_on_where_the_roots_others_can_write_are_made_private_on_each_disk(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin of the look after the claim: both disks' roots 0777 and writable, a chmod through the pool picking one disk: each part is made private itself, and the
+	# chmod through the pool asked again shows it so
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	for root in (pool.pool, a, b):
+		os.chmod(root, 0o777)
+	fake_pool.set_option(job.monitor, 'func.chmod', 'epmfs')
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert_restored('the_whole_job', target)
