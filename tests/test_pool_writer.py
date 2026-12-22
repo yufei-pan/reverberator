@@ -3375,21 +3375,22 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks), and with category.action set
 	# to epall after that split, run again it moved the rest aside under a second name, two folders, neither whole; 9e8215c moves one disk's
 	# part and says its long line after it; 907c45d's frame ended "put the pool right as that says". From the design check of that
-	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (refuse_pool_split()): the action policies
-	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
-	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (as the run recorded in
-	# docs/progress/r0562.md showed with epall set before its first restore; this test refuses under epmfs first and sets epall after that
-	# refusal). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
-	# ("taken meanwhile"); on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b)
+	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (refuse_pool_split()): rename's policy is the
+	# wait's reason, in the restore's frame, naming the pool and its way out (round 0.56.3: before a version is picked the move alone is known);
+	# nothing moved; the way out as the line gives it (the setfattr); then the same restore exits 0 with one folder moved aside holding all of what
+	# was there (as the run recorded in docs/progress/r0562.md showed with epall set before its first restore; this test refuses under epmfs first
+	# and sets epall after that refusal). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
+	# ("taken meanwhile"); on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b),
+	# those runs with category.action's list in the refusal, where round 0.56.3 names rename's policy
 	from tests.test_restore_pool import action_policies_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
 		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
-		actions = rv.read_pool_option(pool.vault, 'category.action')
-		assert actions != 'epall' and 'epmfs' in actions, actions
+		policy = rv.read_pool_option(pool.vault, 'func.rename')
+		assert policy == 'epmfs', policy
 		def fix():
 			subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
-		refused_then_restored_whole(job, target, there, tmp_path, capsys, action_policies_refusal(target, os.path.realpath(pool.vault), actions), fix)
+		refused_then_restored_whole(job, target, there, tmp_path, capsys, action_policies_refusal(target, os.path.realpath(pool.vault), policy), fix)
 
 
 @pytest.mark.privileged

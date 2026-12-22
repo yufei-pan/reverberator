@@ -19,10 +19,10 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `user.mergerfs.rename-exdev` are no longer read). `category.action` gives the policy of each action function (chmod, chown, link,
   removexattr, rename, rmdir, setxattr, truncate, unlink, utimens) once, comma-joined: `epall` by default, `epall,epmfs` after
   `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name. From round 0.56.3 a
-  restore of a folder that moves no folder aside reads `user.mergerfs.func.<name>` of the four calls that give a restored folder its attributes,
-  mode, times and owner, `setxattr`, `chmod`, `utimens` and `chown` (`HAND_OVER_ACTIONS`, `pool_action_policies_problem()`): 2.42.0 gives each its one
-  policy (chmod, chown and utimens read in the test VM, 2026-12-21; setxattr is the VM test's to read, tests/test_pool_writer.py); where one answers
-  ENODATA, `category.action` is judged in its place;
+  restore reads `user.mergerfs.func.<name>` of its own calls, `rename` for a folder it moves aside and, for a folder it hands over, of the four calls that
+  give it its attributes, mode, times and owner, `setxattr`, `chmod`, `utimens` and `chown` (`HAND_OVER_ACTIONS`, `pool_action_policies_problem()`):
+  2.42.0 gives each its one policy (chmod, chown and utimens read in the test VM, 2026-12-21; rename and setxattr are the VM tests' to read,
+  tests/test_pool_writer.py); where one answers ENODATA, `category.action` is judged in its place;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
   the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and
