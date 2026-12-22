@@ -8694,14 +8694,11 @@ def do_backup(backup_entries:dict,
 					# version n's again (put_back_recorded()), so its rows are the whole newest version there too. The new sum takes the old
 					# one's place in every number that holds it, as the commit takes the entry's size off vault_size again
 					rooms, spared = manifest.look_at_rooms(tree_now)
-					try:
-						counted = tree_totals(manifest,tree_now)[0]
-					except OSError:
-						# a row with no record whose look fails (a path past the limit, a folder this daemon cannot search): the number the version
-						# was named by stands for the sum, and the replay meets the entry and says so in a line of its own
-						counted = latest_version_info.size
-					# what the look spared comes off either number: by the lengths alone, versions that fit would be pruned
-					counted = max(counted - spared, 0)
+					# a row with no record whose look fails (a path past the limit, a folder this daemon cannot search) counts nothing: no number
+					# stands in for the sum, as the one the version was named by can count lengths where the rows hold rooms, and versions that fit
+					# would go. So it can prune too little, by those files, in an attempt that then makes no version: the commit sums the rows
+					# again, without unseen_ok, and raises where one the replay neither replaced nor dropped still cannot be looked at
+					counted = tree_totals(manifest,tree_now,unseen_ok=True)[0] - spared
 					if spared:
 						backuperTeeLogToTl(job_name,f'Counted what the large files of {os.path.basename(latest_version_info.path)} take in the vault: '
 							f'vault size {vault_size + counted - latest_version_info.size}, was {vault_size}')
@@ -18075,18 +18072,21 @@ def tree_usage(path:str) -> tuple:
 					size += vault_room(entry.stat(follow_symlinks=False))
 	return size, inodes
 
-def tree_totals(manifest:'VaultManifest', tree:str, lengths:bool = False) -> tuple:
+def tree_totals(manifest:'VaultManifest', tree:str, lengths:bool = False, unseen_ok:bool = False) -> tuple:
 	'''
 	(bytes, inodes) the newest version holds, from its rows (VaultManifest.totals()): a sum, with no look at each file. A row with no
 	record, as a manifest listed again from the tree has until the next comparison, is looked at (vault_room()), as the version would count
 	no bytes for it and the size limit would leave its file out. With lengths each file by its length, those with no record too: the
-	number 0.56.2 names a version's change list for.
+	number 0.56.2 names a version's change list for. A look that fails (a path past the limit, a folder this daemon cannot search) raises its
+	OSError, as the sum names a change list, but with unseen_ok, for the size limit's sum (do_backup()), its file counts no bytes, as one
+	that is gone does.
 	'''
 	size, inodes = manifest.totals(lengths)
+	uncounted = OSError if unseen_ok else (FileNotFoundError, NotADirectoryError)
 	for rel in manifest.unrecorded_files():
 		try:
 			st = os.lstat(os.path.join(tree, rel))
-		except (FileNotFoundError, NotADirectoryError):
+		except uncounted:
 			continue
 		if not stat.S_ISLNK(st.st_mode):
 			size += st.st_size if lengths else vault_room(st)

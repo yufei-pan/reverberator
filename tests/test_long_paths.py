@@ -2378,8 +2378,8 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 	# 4,096 bytes where the vault is spelled short, so that batch leaves it out at its new place with its line, and its row goes. The version
 	# before keeps the file, read by its path, but where the hand unlinked it; the version view oracle reads every version by path again, but
 	# after the hand's removal; and a full comparison then finds nothing. at_the_limit (round 0.56.3): the retry of after_a_failed_attempt runs
-	# with the job over its size limit, so the newest version is summed before the replay, where the row past the limit cannot be looked at: the
-	# number the version was named by stands for the sum, the oldest version goes by it, and the entry is still named by the replay's line.
+	# with the job over its size limit, so the newest version is summed before the replay, where the row past the limit cannot be looked at and
+	# counts nothing: the oldest version goes by the rest, and the entry is still named by the replay's line.
 	# That state is met where the vault's link texts stop short of its paths, as on XFS (long_links_fit()); where they fit, the scan refuses
 	# first and nothing is summed, so there a symlink() that refuses as XFS does stands in
 	if state == 'after_a_failed_attempt_at_the_limit':
