@@ -3269,3 +3269,99 @@ def test_a_marked_part_that_was_never_opened_or_was_closed_by_hand_goes_on(way, 
 		os.chmod(part, 0o700)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 0, (code, out, err)
+
+
+def served_by(fake_pool, point, uid):
+	'''A FUSE mount at point served by uid, as the stand-in's mount table names it.'''
+	point = os.path.realpath(point)
+	fake_pool.lines.append((point, f'900 22 0:900 / {fstab_escape(point)} rw - fuse.sshfs u@h rw,user_id={uid},group_id={uid}\n', 900, 9000))
+	fake_pool.write()
+
+
+@pytest.mark.parametrize('form', ['a_destination', 'a_folder', 'a_file', 'the_whole_job', 'picked_up', 'accept'])
+def test_a_disk_under_another_users_mount_is_refused(form, job, tmp_path, capsys, fake_pool):
+	# FAILS: restored. That user answers each look as they please (an EIO in place of the EACCES the look takes as theirs), and unmounts while root writes
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	before = stamps(a, b)
+	served_by(fake_pool, b, 1234)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and "is under a mount of uid 1234's" in err, (code, out, err)
+	assert stamps(a, b) == before
+
+
+@pytest.mark.parametrize('form', ['picked_up', 'accept'])
+def test_a_part_that_is_another_users_mount_is_refused_at_the_claim(form, job, tmp_path, capsys, fake_pool):
+	# FAILS: taken. The look before the claim asks the folder the target is in, and the part is the claim's
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	part = os.path.join(b, 'out', 'proj')
+	os.makedirs(part, 0o700)
+	served_by(fake_pool, part, 1234)
+	before = modes(target, part)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and err.startswith(f"{part}, what {target} is on a disk of its pool, is under a mount of uid 1234's:"), (code, out, err)
+	assert modes(target, part) == before
+
+
+@pytest.mark.parametrize('uid', ['root', 'this_users'])
+def test_a_mount_of_roots_or_this_users_goes_on(uid, job, tmp_path, capsys, fake_pool):
+	# pin beside the refusals above
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	served_by(fake_pool, b, 0 if uid == 'root' else os.geteuid())
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert_restored('a_destination', target)
+
+
+def test_other_users_mounts_are_those_on_top_that_another_user_serves(tmp_path, monkeypatch):
+	# FAILS: no such helper
+	table = tmp_path / 'mountinfo'
+	table.write_text('22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
+		'30 22 0:30 / /mnt/a rw - fuse.sshfs u@h rw,user_id=1234,group_id=1234\n'
+		'31 22 0:31 / /mnt/b\\040c rw - fuseblk /dev/sdb1 rw,user_id=1235,group_id=0\n'
+		'32 22 0:32 / /mnt/d rw - fuse.mergerfs pool rw,user_id=0,group_id=0\n'
+		'33 22 0:33 / /mnt/e rw - fuse.sshfs u@h rw,user_id=1234,group_id=1234\n'
+		'34 33 8:2 / /mnt/e rw - xfs /dev/sdc1 rw\n'
+		f'35 22 0:35 / /mnt/f rw - fuse.x y rw,user_id={os.geteuid()},group_id=0\n', encoding='utf-8')
+	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table))
+	assert rv.other_users_mounts() == {'/mnt/a': 1234, '/mnt/b c': 1235}
+	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(tmp_path / 'absent'))
+	assert rv.other_users_mounts() == {}
+
+
+@pytest.mark.parametrize('where', ['above_the_folder', 'at_the_folder', 'at_the_target', 'at_the_target_of_the_whole_job'])
+def test_off_a_pool_a_place_under_another_users_mount_is_refused(where, job, tmp_path, capsys, fake_pool):
+	# FAILS: restored
+	v0_of(job)
+	dest = os.path.join(os.path.realpath(tmp_path), 'over', 'out')
+	os.makedirs(dest)
+	root = os.path.realpath(job.monitor)
+	if where == 'at_the_target_of_the_whole_job':
+		emptied(root)
+		argv, point, target = (job.monitor, *IN_PLACE, '--yes'), root, root
+	else:
+		argv = (os.path.join(job.monitor, 'proj'), dest, '--version', '0')
+		target = os.path.join(dest, 'proj')
+		point = {'above_the_folder': os.path.dirname(dest), 'at_the_folder': dest, 'at_the_target': target}[where]
+		if where == 'at_the_target':
+			unfinished_at(job, target)
+	served_by(fake_pool, point, 1234)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and "is under a mount of uid 1234's" in err, (code, out, err)
+
+
+def test_an_error_on_a_disk_without_another_users_mount_goes_on(tmp_path, monkeypatch):
+	# pin: a dead disk is when a restore is needed
+	top = os.path.realpath(tmp_path)
+	out = os.path.join(top, 'disk', 'out')
+	os.makedirs(out)
+	lstat = os.lstat
+	def looking(path, *args, **kwargs):
+		if os.fsdecode(path) == out:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', looking)
+	monkeypatch.setattr(rv, 'other_users_mounts', dict)
+	assert rv.unsafe_folder_on_path(out, os.path.join(top, 'disk')) is None

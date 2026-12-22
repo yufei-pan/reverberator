@@ -4861,6 +4861,30 @@ def parse_mount_table(mountinfo:bytes) -> list:
 		mount_table.append((os.fsdecode(unescape_octal(fields[4])), (fields[0], fields[2], fields[3], source, fstype)))
 	return mount_table
 
+def other_users_mounts() -> dict:
+	'''
+	{mount point: uid} of the mounts on top at their point that are FUSE filesystems a user other than root and this process's serves, as mountinfo's super
+	option user_id names them; {} where the mount table cannot be read. Such a user answers every look at what the mount holds as they please, so no look there
+	says who can change the way. Read beside parse_mount_table(), whose pairs its callers unpack and compare, and which keep no super options.
+	'''
+	try:
+		with open(MOUNTINFO_PATH, 'rb') as f:
+			lines = f.read().splitlines()
+	except OSError:
+		return {}
+	mounts = {}
+	for line in lines:
+		for point, fingerprint in parse_mount_table(line):
+			uid = None
+			if fingerprint[4].startswith(b'fuse'):
+				uid = next((int(option[8:]) for option in line.split()[-1].split(b',') if option.startswith(b'user_id=')), None)
+			if uid in (None, 0, os.geteuid()):
+				# what is mounted last at a point stacks on top
+				mounts.pop(point, None)
+			else:
+				mounts[point] = uid
+	return mounts
+
 def mount_fingerprint(mount_table:list, path:str):
 	'''
 	Fingerprint of the mount containing path: the deepest mount point, topmost when stacked.
@@ -22510,6 +22534,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	Make target, the folder a restore fills, private (0700) for the run holding it open as lock (claim_restore_target()), and give its place on each disk
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
 	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed.
+	Asked first, of target and of every part, before it is touched: refused is one a FUSE mount of another user holds (other_users_mounts()).
 	Asked, each part opened itself, not followed: refused is a part that is no folder (a link too: mergerfs takes the name there as its folder and writes
 	through it, as its clonepath() takes mkdir's EEXIST as done), another user's, and one root is refused a look at (another user's mount).
 	A place with nothing there yet is given too:
@@ -22528,6 +22553,9 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	others = stat.S_IWGRP | stat.S_IWOTH
 	restoring = 'This run restored nothing: restore into another folder, or'
 	parts, opened, changed = [], [], []
+	mounts = other_users_mounts()
+	def mounted_by(place:str):
+		return next((uid for point, uid in mounts.items() if place == point or lies_below(place, point)), None)
 	def holds(part:str) -> bool:
 		try:
 			return not holds_nothing(part)
@@ -22539,10 +22567,18 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 				'holds could be neither replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the '
 				'restore again', EXIT_COMMAND_FAILED)
 	try:
+		uid = mounted_by(target)
+		if uid is not None:
+			raise CommandError(f"Not restoring into {target}: it is under a mount of uid {uid}'s. {restoring} unmount it and run the restore again", EXIT_COMMAND_FAILED)
 		# asked of every part before one is changed
 		for _, held in reversed(disks.held):
 			# spelled <branch>/. at the pool's own root, which would follow a link at the branch
 			part, wrong = os.path.normpath(held), None
+			# before the part is touched: that user answers the open as they please
+			uid = mounted_by(part)
+			if uid is not None:
+				raise CommandError(f"{part}, what {target} is on a disk of its pool, is under a mount of uid {uid}'s: not restoring into it. {restoring} unmount it and run the "
+					'restore again', EXIT_COMMAND_FAILED)
 			try:
 				fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 			except OSError as e:
@@ -23597,7 +23633,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	The first folder from / down to path (itself a folder, its symlinks resolved) that a user other than root and this
 	process's could change: owned by someone else, or writable by its group or others without the sticky bit, so that
 	whoever writes there could rename what lies below it and put a symlink in its place. None when there is none; a
-	folder that cannot be looked at counts as one.
+	folder that cannot be looked at counts as one, and so does a FUSE mount another user serves (other_users_mounts()), whatever it answers.
 	With disk, path is a place on that branch of a mergerfs pool, or the folder above the branch, and is asked down to the nearest folder that is
 	there, by its names as they are. Anything but a real folder on the way is unsafe, as mergerfs would go through a link there; the one link gone through is
 	root's or this user's at the branch's listed name or above it, and where it leads is asked the same way. A sticky folder is safe only above the branch's own
@@ -23626,9 +23662,12 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	while not os.path.lexists(taken):
 		taken = os.path.dirname(taken)
 	taken = path if disk is None else os.path.dirname(taken)
+	mounts = other_users_mounts()
 	names = [name for name in path.split('/') if name]
 	for depth in range(len(names) + 1):
 		folder = '/' + '/'.join(names[:depth])
+		if folder in mounts:
+			return folder
 		try:
 			st = os.lstat(folder)
 		except OSError as e:
@@ -23676,7 +23715,10 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	return None
 
 def unsafe_folder_reason(folder:str) -> str:
-	'''Why unsafe_folder_on_path() named folder: it cannot be looked at (and why), is no folder, or another user can change it.'''
+	'''Why unsafe_folder_on_path() named folder: another user's mount holds it, it cannot be looked at (and why), is no folder, or another user can change it.'''
+	uid = other_users_mounts().get(folder)
+	if uid is not None:
+		return f"{folder} is under a mount of uid {uid}'s"
 	try:
 		mode = os.lstat(folder).st_mode
 	except OSError as e:
