@@ -29,7 +29,14 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   (run on 2.42.0 under epmfs and pfrd, VM (4)); `category.action` set at runtime to `epall`, the way out of its wait on the
   action policies (run on 2.42.0 in the test VM on 2026-12-16, round 0.56.1's VM test 9: set to `epall` it read back `epall` and the
   wait ended; pool-P1 had set `func.rename` at runtime, which took at once);
-- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
+- printed for the operator to run, never run by us, from round 0.56.3: the branch list's `-` edit of `user.mergerfs.branches`,
+  `-<name>:<name>`, the way out in a restore's refusal (`refuse_hidden_restore()`; the tests take a branch out with it too). It takes out every branch whose path a name matches
+  as an `fnmatch(3)` pattern with no flags (2.42.0's source, `src/branches.cpp` `erase_fnmatch()`; not run on a pool): so each name is
+  escaped, `[`, `*`, `?` and the backslash, and a name that matches none takes nothing out with no error;
+- relied on, not read, from round 0.56.3: `moveonenospc`, on by default (`pfrd`): a write that fails with ENOSPC or EDQUOT moves its file
+  to a branch the option's policy picks and goes on, its parent folders made there (its docs, config/moveonenospc, and 2.42.0's source,
+  `src/fs_movefile_and_open.cpp`; not run). So the restore refuses a branch with no disk mounted whatever the create policy is;
+- in tests only: the branch list's `+>` (append one) edit of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
 - read on a branch folder, never through the pool, from round 0.56.2: mergerfs's branch marker, the entry `.mergerfs.branch` in the

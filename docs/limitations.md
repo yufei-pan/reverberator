@@ -3071,3 +3071,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
   question, not a few lines (reasoned, not run).
 - **Revisit when:** the round after 0.56.2 starts.
+
+### A restore does not look at a disk fstab names inside the folder it restores
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk `/etc/fstab` names inside the folder a restore writes is not mounted, and a folder or a whole job is
+  restored above it: that disk's part of the files lands in the bare mount point, exit 0, hidden once the disk is mounted, where that disk's
+  own files show (nothing of the vault or of that disk is lost). On a mergerfs pool, so too for such a disk inside the folder's place on a
+  disk of the pool (reasoned from the code, not run; README line 136 names it).
+- **Why:** the look would need the picked version's entries under each such point.
+- **Revisit when:** the round after 0.56.3.

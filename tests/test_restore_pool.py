@@ -2,6 +2,7 @@
 Round 9, Task 6: restore and history warn on stderr, and exit 1, while a disk of the vault's pool is missing. Round 0.56 removed the 0.54
 prune whose temporaries a restore of a folder passed over, and its five tests: these three run on a design R vault made by do_backup().
 '''
+import ctypes
 import errno
 import os
 import re
@@ -14,6 +15,9 @@ from tests.harness import create_job, event_entry, fstab_escape, recording_renam
 from tests.test_restore import tree
 
 pytestmark = pytest.mark.unit
+
+# fnmatch(3), as mergerfs matches the names its list's `-` edit is given (ShownPool.run_command_of())
+LIBC = ctypes.CDLL(None)
 
 
 @pytest.fixture(autouse=True)
@@ -294,13 +298,11 @@ def test_in_place_onto_a_pool_goes_on_where_nothing_is_read_only_or_split(job, t
 
 
 def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_refused_before_the_move(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# a pin of behaviour (Task 14's review, tests-restore-pool-2 1: on 2086fe7 it fails at the refusal's frame alone, which that review's commit
-	# changed, and passes in behaviour, the reason and nothing moved; the refusal asks fstab_disk_problem() of the target's resolved path, so a
-	# point ABOVE it counts, where break_pool()'s case names the folder's own place). fstab names pool/proj, a disk not mounted, and the target
-	# is pool/proj/sub: a pool's disks hold parts of the folder under their own proj, which a bare mount point's folder would hide once the disk
-	# is mounted. Refused with the wait's first rule's text in the frame (from round 0.56.3 with the text of the restore's first question, which asks it
-	# of every form), no rename through the pool, every part where it was; then fstab with
-	# no such point, the same restore exits 0 with one folder moved aside holding all
+	# a pin of behaviour (Task 14's review, tests-restore-pool-2 1). fstab names pool/proj, a disk not mounted, and the target is pool/proj/sub, so
+	# the point is ABOVE the target, where break_pool()'s case names the folder's own place: a pool's disks hold parts of the folder under their own
+	# proj, which a bare mount point's folder would hide once the disk is mounted. Refused by the restore's first question (refuse_hidden_restore(),
+	# round 0.56.3) with its text, before the move's look is reached: no rename through the pool, every part where it was; then fstab with no such
+	# point, the same restore exits 0 with one folder moved aside holding all
 	a, b, target = in_place_on_the_pool(job, fake_pool, folder='proj/sub')
 	pool = os.path.realpath(job.monitor)
 	place = os.path.join(pool, 'proj')
@@ -583,18 +585,24 @@ def hidden_text(target, point):
 		'into a folder elsewhere\n')
 
 
-def branches_text(target, pool, branches):
-	'''The line a restore to target is refused with where the mergerfs pool mounted at pool lists branches (as listed), none on a mounted disk.'''
-	command = f"setfattr -n user.mergerfs.branches -v {shlex.quote('-' + ':'.join(branches))} {shlex.quote(pool + '/.mergerfs')}"
+def branches_text(target, pool, branches, named=None, no_command=False):
+	'''
+	The line a restore to target is refused with where the mergerfs pool mounted at pool lists branches (as listed), none on a mounted disk. named:
+	the names its command takes out, where they are not the names as listed (mergerfs matches them as patterns); no_command: the pool lists no
+	other branch with a folder, so the line has none.
+	'''
+	command = f"setfattr -n user.mergerfs.branches -v {shlex.quote('-' + ':'.join(named or branches))} {shlex.quote(pool + '/.mergerfs')}"
 	if len(branches) > 1:
-		return (f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(branches)}, where no disk is mounted (plain folders of the filesystem '
-			'above them), so what is restored could land there, hidden once the disks are mounted. This run changed nothing: mount the disks; or take '
-			f"them out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what the disks still hold of "
-			f'{target} shows again once they are back, beside what is restored or in place of it; or restore into a folder off the pool\n')
-	return (f'Not restoring to {target}: mergerfs pool {pool} lists {branches[0]}, where no disk is mounted (a plain folder of the filesystem above it), '
-		'so what is restored could land there, hidden once the disk is mounted. This run changed nothing: mount the disk; or take it out of the '
-		f"pool's list until the pool is mounted again ({command}) and run the restore again, but what the disk still holds of {target} shows again "
-		'once it is back, beside what is restored or in place of it; or restore into a folder off the pool\n')
+		line = (f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(branches)}, where no disk is mounted (plain folders of the filesystem '
+			'above them), so what is restored could land there, hidden once the disks are mounted. This run changed nothing: mount the disks; ')
+		take_out = (f"or take them out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what the disks "
+			f'still hold of {target} shows again once they are back, beside what is restored or in place of it; ')
+	else:
+		line = (f'Not restoring to {target}: mergerfs pool {pool} lists {branches[0]}, where no disk is mounted (a plain folder of the filesystem above '
+			'it), so what is restored could land there, hidden once the disk is mounted. This run changed nothing: mount the disk; ')
+		take_out = (f"or take it out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what the disk still "
+			f'holds of {target} shows again once it is back, beside what is restored or in place of it; ')
+	return line + ('' if no_command else take_out) + 'or restore into a folder off the pool\n'
 
 
 def emptied(folder):
@@ -660,15 +668,17 @@ class ShownPool:
 
 	def run_command_of(self, refusal):
 		'''
-		The setfattr a refusal prints in parentheses, run as a shell reads it: mergerfs takes the branches named out of the list, each by the name
-		the pool lists it under (a name that is not in the list fails here), and shows them no more.
+		The setfattr a refusal prints in parentheses, run as a shell reads it: mergerfs 2.42.0 takes out of the list every branch whose name, as
+		listed, one of the patterns given matches (src/branches.cpp, erase_fnmatch(): fnmatch(3) with no flags), a pattern that matches none saying
+		nothing, and shows them no more.
 		'''
 		[command] = re.findall(r'\((setfattr [^)]*)\)', refusal)
 		program, *options, control = shlex.split(command)
 		assert (program, options[:-1], control) == ('setfattr', ['-n', 'user.mergerfs.branches', '-v'], os.path.join(self.pool, rv.MERGERFS_CONTROL_FILE))
 		assert options[-1].startswith('-/'), options
-		for name in options[-1][1:].split(':'):
-			self.fake.pools[self.pool].remove(name)
+		patterns = [os.fsencode(pattern) for pattern in options[-1][1:].split(':')]
+		listed = self.fake.pools[self.pool]
+		listed[:] = [name for name in listed if all(LIBC.fnmatch(pattern, os.fsencode(name), 0) for pattern in patterns)]
 		self.show()
 
 
@@ -682,8 +692,8 @@ def v0_of(job, tree=V0_TREE):
 
 def two_disks(job, fake_pool, **kwargs):
 	'''
-	V0 (v0_of()), then the monitored folder a pool of disks a and b holding what changed since: proj, out and proj/a.txt on both but the file on a
-	alone, proj/sub on b alone. (The ShownPool, a, b.)
+	V0 (v0_of()), then the monitored folder a pool of disks a and b holding what changed since: proj and out on both, proj/a.txt on a alone and
+	proj/sub on b alone. (The ShownPool, a, b.)
 	'''
 	v0_of(job)
 	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'], **kwargs)
@@ -902,33 +912,183 @@ def test_a_pool_that_lists_a_root_folder_on_purpose_is_refused_until_it_is_taken
 	assert fake_pool.pools[pool.pool] == [a, b] and stamps(b) == held
 
 
-@pytest.mark.parametrize('order', ['listed_first', 'listed_last'])
-def test_the_disk_taken_out_for_a_restore_comes_back_with_its_old_copy(order, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: 0.56.2 exits 0 at the first restore. What the text's "but" says of the way out: disk b, holding an older copy of the file, not mounted; refused,
-	# taken out, the file restored; then b mounted and listed again, first or last: its old copy is still at its place, beside what was restored (which
-	# of the two a real pool then shows is the VM's to run)
+@pytest.mark.parametrize('where', ['at_the_targets_place', 'where_fstab_names_the_folders', 'beside_it'])
+def test_a_disk_mounted_inside_a_listed_root_folder_takes_what_is_restored_there(where, job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: refused, "where no disk is mounted", which is false for what is written on a mounted disk, and "mount the disk" cannot be done. The
+	# pool lists two plain folders of the root filesystem with a disk mounted at out in each, so what is restored into out lands on a mounted disk: exit 0,
+	# fstab naming the folders or not, as a disk mounted by hand below such a point takes what is written. [beside_it] b's disk is mounted beside the
+	# target's place, not at it: refused for b alone; taken out, the same restore exits 0
 	v0_of(job)
-	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	pool = ShownPool(fake_pool, job.monitor, [str(tmp_path / 'srv' / 'a'), str(tmp_path / 'srv' / 'b')], fstype=None)
 	a, b = pool.disks
-	pool.hold(a, {'proj/': None})
-	pool.hold(b, {'proj/a.txt': 'a-old'})
+	fake_pool.add_mount(os.path.join(a, 'out'))
+	fake_pool.add_mount(os.path.join(b, 'other' if where == 'beside_it' else 'out'))
+	if where == 'where_fstab_names_the_folders':
+		write_fstab(a, b)
+	pool.show()
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	if where == 'beside_it':
+		text = branches_text(target, pool.pool, [b])
+		refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+		pool.run_command_of(text)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+def test_a_branch_out_is_named_whatever_fstab_names_below_it(job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: the point's text, naming b/out alone, with no way out for the pool: that mount point was on the disk that is out, and with its line
+	# taken out a second refusal named b. The branch itself comes first: its text and command; taken out, the same restore exits 0
+	pool, a, b = two_disks(job, fake_pool)
 	pool.unmount(b)
-	argv, target = (os.path.join(job.monitor, 'proj', 'a.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'a.txt')
+	write_fstab(a, b, os.path.join(b, 'out'))
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
 	text = branches_text(target, pool.pool, [b])
 	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
 	pool.run_command_of(text)
 	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
-	# what the pool wrote is on the one disk it lists
-	shutil.copy2(target, os.path.join(a, 'proj', 'a.txt'))
-	pool.mount(b)
-	fake_pool.pools[pool.pool].insert(0 if order == 'listed_first' else 1, b)
-	pool.show()
-	for place, text in ((os.path.join(a, 'proj', 'a.txt'), 'a-v0'), (os.path.join(b, 'proj', 'a.txt'), 'a-old')):
-		with open(place, encoding='utf-8') as f:
-			assert f.read() == text
+	assert_restored('a_destination', target)
 
 
-def test_a_bare_branch_is_judged_by_whether_the_pool_could_write_there(job, tmp_path, capsys, fake_pool, monkeypatch):
+def test_a_branch_out_is_named_before_a_point_fstab_names_below_another(job, tmp_path, capsys, fake_pool):
+	# pin, as on 427c362. fstab names out on disk a, nothing mounted there, and disk b is not mounted: the branches' text, its command naming b alone; b taken
+	# out, the point's text; mounted, the same restore exits 0
+	pool, a, b = two_disks(job, fake_pool)
+	point = os.path.join(a, 'out')
+	write_fstab(point)
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+	pool.run_command_of(text)
+	refused(job, tmp_path, capsys, hidden_text(target, point), (pool.pool, a), *argv)
+	fake_pool.add_mount(point)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+def test_a_branch_below_a_point_fstab_names_on_another_mounted_disk_is_refused(job, tmp_path, capsys, fake_pool):
+	# pin, as on 427c362. fstab names a folder of the disk at big, above a listed folder, and nothing is mounted there: the listed folder is not on the root
+	# filesystem, so fstab's point above it alone tells; mounted, the same restore exits 0
+	v0_of(job)
+	big = fake_pool.add_mount(str(tmp_path / 'mnt' / 'big'))
+	usb = os.path.join(big, 'usb')
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
+	pool = ShownPool(fake_pool, job.monitor, [disk, os.path.join(usb, 'media')], fstype=None)
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	write_fstab(usb)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv)
+	fake_pool.add_mount(usb)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('pool_of', ['two_disks', 'a_disk_and_a_folder_of_a_disk_that_is_out'])
+def test_a_pool_with_no_branch_left_is_not_told_to_empty_its_list(pool_of, job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: the line's command takes out every branch with a folder, which leaves the pool none that takes a file, and the restore then exits 2
+	# ("is not a folder"). No disk of the pool mounted, as with an enclosure off: no command; mounted again, the same restore exits 0. [a_disk_and_a_folder_...]
+	# the other branch is a folder of a disk that is out, gone with it: still listed, it takes nothing
+	v0_of(job)
+	d1 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
+	d2 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd2'))
+	pool = ShownPool(fake_pool, job.monitor, [d1, d2 if pool_of == 'two_disks' else f'{d2}/media'], fstype=None)
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.hold(b, {'out/': None})
+	pool.unmount(d1)
+	pool.unmount(d2)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	out = [a, b] if pool_of == 'two_disks' else [a]
+	refused(job, tmp_path, capsys, branches_text(target, pool.pool, out, no_command=True), (pool.pool, d1, d2), *argv)
+	pool.mount(d1)
+	pool.mount(d2)
+	code, stdout, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, stdout, err)
+	assert_restored('a_destination', target)
+
+
+def test_the_printed_command_takes_out_each_branch_it_names_and_no_other(job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: mergerfs matches each name the command gives as a pattern, and they were given as listed: "disk [1]" took out the healthy "disk 1"
+	# and left the disk that is out, "e*?" took out the healthy "exy" too, and "c\d" took out nothing. Each name escaped, the command takes out the three
+	# that are out, and the same restore exits 0
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['disk 1', 'exy', 'disk [1]', 'c\\d', 'e*?'])
+	healthy, other, bracket, backslash, star = pool.disks
+	pool.hold(healthy, {'out/': None})
+	for disk in (bracket, backslash, star):
+		pool.unmount(disk)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), (code, out, err)
+	pool.run_command_of(err)
+	assert fake_pool.pools[pool.pool] == [healthy, other]
+	named = [bracket.replace('[', '[[]'), backslash.replace('\\', '\\\\'), star.replace('*', '[*]').replace('?', '[?]')]
+	assert err == branches_text(target, pool.pool, [bracket, backslash, star], named=named)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+def test_a_disk_not_mounted_of_a_pool_that_is_itself_a_branch_is_refused(job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: exit 0, the inner pool's disks never asked. The pool lists another pool and a disk; a disk of the inner pool is not mounted: refused,
+	# naming the inner pool and its disk; the command takes it out of the inner pool's list, and the same restore exits 0
+	v0_of(job)
+	inner = ShownPool(fake_pool, str(tmp_path / 'inner'), ['ia', 'ib'])
+	ia, ib = inner.disks
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'oc'))
+	pool = ShownPool(fake_pool, job.monitor, [inner.pool, disk], fstype=None)
+	pool.hold(disk, {'out/': None})
+	inner.unmount(ib)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(target, inner.pool, [ib])
+	refused(job, tmp_path, capsys, text, (pool.pool, inner.pool, ia, ib, disk), *argv)
+	inner.run_command_of(text)
+	assert fake_pool.pools[inner.pool] == [ia]
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+def test_a_pool_that_lists_its_own_mount_point_is_not_asked_again(job, tmp_path, fake_pool):
+	# pin: goes on, as on 427c362. A glob that takes in the pool's own mount point lists it: asking it in its turn would ask the same pool for ever
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
+	fake_pool.add(job.monitor, [disk, job.monitor], fstype=None)
+	assert rv.refuse_hidden_restore(os.path.join(os.path.realpath(job.monitor), 'out')) is None
+	assert fake_pool.reads == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root searches any folder')
+def test_a_bare_branch_that_cannot_be_looked_at_counts_as_there(job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: exit 0, as os.path.lexists() answers False for EACCES too, and the branch was passed over as one whose folder is not there. b's bare
+	# mount point is below a folder the user cannot search, where mergerfs, run as root, can write: refused; taken out by the command, the same restore exits 0
+	v0_of(job)
+	shut = tmp_path / 'shut'
+	pool = ShownPool(fake_pool, job.monitor, ['a', str(shut / 'b')])
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(target, pool.pool, [b])
+	os.chmod(shut, 0)
+	try:
+		# b cannot be stamped either
+		refused(job, tmp_path, capsys, text, (pool.pool, a), *argv)
+		pool.run_command_of(text)
+		assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	finally:
+		os.chmod(shut, 0o700)
+	assert_restored('a_destination', target)
+
+
+def test_a_bare_branch_is_refused_whatever_the_create_policy(job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: 0.56.2 exits 0. A create policy that keeps paths (epmfs), and b's bare mount point without the folder the target goes in: nothing new is made
 	# there, but a write that fills its disk is moved to any branch (mergerfs's moveonenospc, on by default), so refused as under any policy, none asked;
 	# b mounted again, the same restore exits 0
@@ -998,11 +1158,19 @@ def test_a_restore_goes_on_where_nothing_can_land_under_a_mount_point(state, for
 	elif state == 'a_disk_out_of_the_list':
 		fake_pool.leave(job.monitor, b)
 		pool.unmount(b)
+	# the reads of the pool's list made by the restore's question alone: the restore's own claim lists the pool too
+	looked, look = [], rv.refuse_hidden_restore
+
+	def counted(*args, **kwargs):
+		before = fake_pool.reads
+		look(*args, **kwargs)
+		looked.append(fake_pool.reads - before)
+	monkeypatch.setattr(rv, 'refuse_hidden_restore', counted)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
 	assert (code, err) == (0, ''), (code, out, err)
 	assert_restored(form, target)
-	# the pool was asked for its disks
-	assert fake_pool.reads
+	# asked before the pick, after it and under the lock, each time of the pool's list
+	assert looked == [1, 1, 1]
 
 
 @pytest.mark.parametrize('where', ['on_a_pool', 'off_a_pool'])

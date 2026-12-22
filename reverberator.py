@@ -42,6 +42,7 @@ import marshal
 import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 import shlex
+import glob
 import shutil
 import uuid
 import urllib.parse
@@ -23623,30 +23624,29 @@ def target_pool(target:str, table:list) -> 'str | None':
 	'''
 	return mergerfs_mount(table, os.path.dirname(target) if os.path.islink(target) else target)
 
-def refuse_hidden_restore(target:str, say:bool = False) -> None:
+def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	'''
 	A CommandError (EXIT_COMMAND_FAILED) where what a restore writes at target would land, or on a mergerfs pool could land, under a mount point
-	whose disk is not mounted, hidden once it is (round 0.56.3, spec D8). On default policies, with a listed disk of the pool not mounted, the
-	restore said it was done and its files were in the bare mount point: with the disk back a folder restored to a destination was empty, and
-	a whole job showed 1 of its 12 files (run in the test VM, 2026-12-21, mergerfs 2.42.0).
-	Asked for every form, on a pool or off, by restore_target() before a version is picked and after, and by restore_command() once more under
-	the restore lock, as a disk can go while the operator is asked something or a backup is waited for; each time before what is at the target
-	is judged, as a pool with a disk out shows less than it holds. Changes nothing. Judged by the mount table and FSTAB_PATH, not by what the
-	folders hold:
-	- target's own place: an fstab point above it (or at it) with nothing mounted there (bare_fstab_point()): a plain disk, or the pool itself. A
-	  noauto line counts: with its disk not plugged in, the folder is a bare mount point.
-	- each branch the pool lists, whose folder is there (nothing can land on one that is not, as a folder branch of a disk that is out): such a
-	  point at target's place on it; or the branch itself, an fstab point at or above it with nothing mounted there, or nothing mounted at the
-	  branch and the mount holding it on the root filesystem's device, where most bare mount points sit (branch_mount()'s rule, a marker not
-	  counting either). An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but nothing tells (README
-	  line 77). The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
-	  moveonenospc, on by default, moves a write that fills its disk to any branch, so the restore could exit 0 with that file hidden.
+	whose disk is not mounted, hidden once it is (round 0.56.3, spec D8). On default policies, with a listed disk of the pool not mounted, 0.56.2
+	said it was done, its files in the bare mount point: with the disk back a whole job showed 1 of its 12 files (test VM, mergerfs 2.42.0).
+	Asked for every form, on a pool or off, by restore_target() before a version is picked and after, and by restore_command() under the restore
+	lock, as a disk can go while the operator is asked something or a backup is waited for; each time before what is at the target is judged, as
+	a pool with a disk out shows less than it holds. Changes nothing. Judged by the mount table and FSTAB_PATH, not by what the folders hold:
+	- the place looked at (target, or at): an fstab point at or above it with nothing mounted there (bare_fstab_point()): a plain disk, or the
+	  pool itself. A noauto line counts: with its disk not plugged in, the folder is a bare mount point.
+	- each branch the pool lists, but one known to have no folder (there_now()), as nothing can land there. First the branch itself, by what
+	  holds the place on it: the mount holding the branch's parent folder, where that is on the root filesystem's device, as most bare mount
+	  points are (a marker not counting), or an fstab point at or above the branch; so a disk mounted below the branch that holds the place
+	  takes the restore. Then a point fstab names below the branch; else a place on another pool is asked in its turn (at: the place; the texts
+	  name target). An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but nothing tells (README line 77).
+	  The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
+	  moveonenospc, on by default, moves a write that fills its disk to any branch.
 	Refused wider than the harm: a folder of the root filesystem listed on purpose, which nothing tells from a bare mount point, and a disk of
-	mode RO or NC, on which no new file lands. The way out holds in each: the disk mounted, or taken out of the pool's list by the command given,
-	each branch as the pool lists it, quoted where a shell needs it.
+	mode RO or NC, on which no new file lands. The way out holds in each: the disk mounted, or taken out of the pool's list by the command given;
+	no command where no branch with a folder would be left, as such a pool takes no restore.
 	What cannot be read goes on: the mount table (no mount can be told) and the pool's branch list (the restore's own claim lists it, and fails),
 	silently; FSTAB_PATH with one line on stderr where say is given, by the look under the lock alone, so it comes once a restore, and the pool
-	is asked all the same. Reads the mount table and fstab, and on a pool its branch list and one lstat a branch.
+	is asked all the same. Reads the mount table and fstab, and on a pool its branch list, one statx a branch and the place on it resolved.
 	'''
 	try:
 		table = read_mount_table()
@@ -23658,37 +23658,38 @@ def refuse_hidden_restore(target:str, say:bool = False) -> None:
 		fstab = []
 		if say:
 			print(shown(f'Warning: {FSTAB_PATH} cannot be read ({e.strerror or e}), so whether a disk it names is missing cannot be told'), file=sys.stderr)
-	point = bare_fstab_point(target, table, fstab)
-	pool = target_pool(target, table) if point is None else None
-	try:
-		branches = [] if pool is None else read_pool_branches(pool)
-	except OSError:
-		return
-	points, root = {mount for mount, _ in table}, mount_fingerprint(table, '/')
-	# each branch something could land on with no disk mounted: as the pool lists it, and the fstab point below it (None: the branch itself)
-	bare = []
-	for branch in branches:
-		real = os.path.realpath(branch)
-		if not os.path.lexists(real):
-			continue
-		place = os.path.normpath(os.path.join(real, os.path.relpath(target, pool)))
-		missing = bare_fstab_point(place, table, fstab)
-		if missing is not None and missing.startswith(real.rstrip('/') + '/'):
-			bare.append((branch, missing))
-		elif missing is not None or (root is not None and real not in points and mount_fingerprint(table, real)[1:2] == root[1:2]):
-			bare.append((branch, None))
-	out = [branch for branch, below in bare if below is None]
-	if out:
-		many = len(out) > 1
-		disk, them = ('the disks', 'them') if many else ('the disk', 'it')
-		command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + ":".join(out))} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
-		raise CommandError(f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(out)}, where no disk is mounted '
-			f'({"plain folders" if many else "a plain folder"} of the filesystem above {them}), so what is restored could land there, hidden once '
-			f"{disk} {'are' if many else 'is'} mounted. This run changed nothing: mount {disk}; or take {them} out of the pool's list until the pool is "
-			f'mounted again ({command}) and run the restore again, but what {disk} still {"hold" if many else "holds"} of {target} shows again once '
-			f'{"they are" if many else "it is"} back, beside what is restored or in place of it; or restore into a folder off the pool', EXIT_COMMAND_FAILED)
-	if point is None and bare:
-		point = bare[0][1]
+	at = at or target
+	point = bare_fstab_point(at, table, fstab)
+	if point is None and (pool := target_pool(at, table)) is not None:
+		try:
+			branches = read_pool_branches(pool)
+		except OSError:
+			return
+		there = [(branch, real) for branch in branches if there_now(real := os.path.realpath(branch))]
+		# out: the branches something could land on with no disk mounted, as the pool lists them
+		root, out = mount_fingerprint(table, '/'), []
+		for branch, real in there:
+			place = os.path.normpath(os.path.join(real, os.path.relpath(at, pool)))
+			above = mount_fingerprint(table, os.path.dirname(real))
+			if (root is not None and above[1:2] == root[1:2] and mount_fingerprint(table, place) == above
+					or bare_fstab_point(place, table, [each for each in fstab if not each.startswith(real.rstrip('/') + '/')])):
+				out.append(branch)
+			elif missing := bare_fstab_point(place, table, fstab):
+				point = point or missing
+			elif target_pool(place, table) not in (None, pool):
+				refuse_hidden_restore(target, at=place)
+		if out:
+			many = len(out) > 1
+			disk, them = ('the disks', 'them') if many else ('the disk', 'it')
+			# mergerfs takes out every branch a name matches as a pattern, where a backslash escapes
+			names = ':'.join(glob.escape(name.replace('\\', '\\\\')) for name in out)
+			command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + names)} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
+			take_out = (f"or take {them} out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what {disk} still "
+				f'{"hold" if many else "holds"} of {target} shows again once {"they are" if many else "it is"} back, beside what is restored or in place of it; ')
+			raise CommandError(f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(out)}, where no disk is mounted '
+				f'({"plain folders" if many else "a plain folder"} of the filesystem above {them}), so what is restored could land there, hidden once '
+				f"{disk} {'are' if many else 'is'} mounted. This run changed nothing: mount {disk}; {take_out if len(out) < len(there) else ''}or restore "
+				'into a folder off the pool', EXIT_COMMAND_FAILED)
 	if point is not None:
 		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored would be hidden once it is. '
 			f'This run changed nothing: mount it (or take its line out of {FSTAB_PATH}, if that disk is gone for good) and run the restore again, or '
