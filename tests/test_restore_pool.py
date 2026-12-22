@@ -2847,15 +2847,22 @@ def test_a_folder_of_a_restore_is_private_from_its_making(tmp_path):
 
 
 @pytest.mark.parametrize('disks_of', ['one', 'two'])
-def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of, job, tmp_path, capsys, fake_pool, monkeypatch):
+def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of, job, tmp_path, other_filesystem, capsys, fake_pool, monkeypatch):
 	# FAILS: exit 0, the marker gone: syncfs() of a filesystem flagged read-only answers at once and writes nothing
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	if disks_of == 'one':
 		fake_pool.leave(job.monitor, b)
+	else:
+		# b on a filesystem of its own, the one that turns: a look at the first disk alone does not see it
+		moved = os.path.join(other_filesystem, 'b')
+		shutil.move(b, moved)
+		os.symlink(moved, b)
+		fake_pool.add_mount(moved)
+	turning = os.stat(a if disks_of == 'one' else b).st_dev
 	turned, fstatvfs = [], os.fstatvfs
 	def flagged(fd):
-		return SimpleNamespace(f_flag=os.ST_RDONLY) if turned else fstatvfs(fd)
+		return SimpleNamespace(f_flag=os.ST_RDONLY) if turned and os.fstat(fd).st_dev == turning else fstatvfs(fd)
 	monkeypatch.setattr(os, 'fstatvfs', flagged)
 	finish_restore_copies = rv.finish_restore_copies
 	with monkeypatch.context() as patched:
