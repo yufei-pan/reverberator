@@ -1310,9 +1310,9 @@ def in_workers(jobs: list, rows=()) -> list:
 	the file job n adds a line to after each case. One whose file has not grown for CASE_SECONDS, from its fork on (all a job with no rows
 	has), is ended with its children, and its failure names the kernel function it waited in; the others are still waited for. Each worker's
 	longest silence is recorded (note_wait_seconds(), 'CASE_SECONDS') as the looks find it: the files are looked at once a second, so up to a
-	second over, and where a look was held by the wait for another worker's kill (HANG_SECONDS at most for each), over by that wait too.
-	The workers stay in this process's group, so what ends the call from outside (a Ctrl-C, `timeout`) reaches them too. A call that fails on its
-	own tells them to stop itself. In both cases those still running have HANG_SECONDS in all to end before they are killed.
+	second over or under, and where a look was held by the wait for another worker's kill (HANG_SECONDS at most for each), off by that wait too.
+	The workers stay in this process's group, so what ends the call from outside reaches them too: `timeout`'s SIGTERM ends it and them at once.
+	After a Ctrl-C, or where the call fails on its own, those still running have HANG_SECONDS in all to end before they are killed.
 	'''
 	sys.stdout.flush()
 	sys.stderr.flush()
@@ -1331,10 +1331,6 @@ def in_workers(jobs: list, rows=()) -> list:
 					status = 1
 					try:
 						try:
-							# what a call that fails on its own stops its workers with (below), raised here as a Ctrl-C is. A SIGUSR1 that comes before
-							# this line ends the worker, which has nothing to undo yet. Not SIGINT: one sent just after a fork is dropped by Python (2,511
-							# of 3,000 forks) or raised before this try (173), which runs the worker on in the caller's code
-							signal.signal(signal.SIGUSR1, signal.default_int_handler)
 							private_mounts()
 							# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
 							rv.do_backup = REAL_DO_BACKUP
@@ -1346,13 +1342,7 @@ def in_workers(jobs: list, rows=()) -> list:
 								f.write(traceback.format_exc().encode(errors='backslashreplace'))
 					finally:
 						os._exit(status)
-				try:
-					exited = os.pidfd_open(pid)
-				except OSError:
-					# in no list yet, so ended here: only just forked, it has nothing to undo and no FUSE call the wait for it could stall on
-					os.kill(pid, signal.SIGKILL)
-					os.waitpid(pid, 0)
-					raise
+				exited = os.pidfd_open(pid)
 				workers[exited] = SimpleNamespace(number=number, pid=pid, path=path, size=0, heard=time.monotonic(), longest=0)
 				waiting.register(exited, select.POLLIN)
 			while workers:
@@ -1381,14 +1371,10 @@ def in_workers(jobs: list, rows=()) -> list:
 					with contextlib.suppress(FileNotFoundError), open(worker.path, 'rb') as f:
 						failure = f.read().decode(errors='replace') or failure
 					failures[worker.number] = failure
-		except Exception:
-			# the call failed on its own (a fork, a pidfd, a file): unlike a Ctrl-C, nothing has told the workers to stop
-			for worker in workers.values():
-				os.kill(worker.pid, signal.SIGUSR1)
-			raise
 		finally:
-			# workers are left only where the call raises. A Ctrl-C reached them too, with this process's group, and an Exception told them above:
-			# they take down their own mounts and loop devices, so they have HANG_SECONDS in all to end by themselves
+			# workers are left only where the call raises, and have HANG_SECONDS in all to end by themselves before they are killed with their
+			# children. After a Ctrl-C, which reached them too, they undo their own mounts and images; after a failure of the call's own nobody told
+			# them to stop, and what one killed here held stays until the machine is cleaned
 			until = time.monotonic() + HANG_SECONDS
 			for exited, worker in workers.items():
 				has_ended(exited, until - time.monotonic())

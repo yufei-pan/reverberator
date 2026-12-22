@@ -1522,8 +1522,7 @@ def test_a_worker_its_kill_does_not_end_is_named_and_not_waited_for(pool_cut, mo
 def test_a_call_that_raises_leaves_no_worker(pool_cut, tmp_path, monkeypatch):
 	# FAILS: the parent's call leaves both workers behind, and the first sleeps on. A Ctrl-C reaches the workers too, and they undo their own mounts
 	# and images: the second, which cleans up for half a second from the interrupt on, is let do so, and the first is ended HANG_SECONDS after it,
-	# not waited for to its own end. The alarm leaves both forks and the first worker's start several seconds on a busy host, and no worker sends it
-	# sooner: one that reaches the parent still in its fork is dropped by Python, raised in an after-fork callback (59 of 200 copies under load)
+	# not waited for to its own end. The call raises the interrupt itself, at its first look at a worker's rows, both forks behind it
 	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 8)
 	started, interrupted, cleaned = tmp_path / 'started', tmp_path / 'interrupted', tmp_path / 'cleaned'
 	def sleeps_on():
@@ -1533,19 +1532,15 @@ def test_a_call_that_raises_leaves_no_worker(pool_cut, tmp_path, monkeypatch):
 		wait_until(interrupted.exists, timeout=60, interval=0.01)
 		time.sleep(0.5)
 		cleaned.write_text('cleaned')
-	def interrupt(*_):
-		interrupted.touch()
-		raise KeyboardInterrupt
-	handler = signal.signal(signal.SIGALRM, interrupt)
-	signal.alarm(8)
-	try:
-		begun = time.monotonic()
-		with pytest.raises(KeyboardInterrupt):
-			pool_cut.in_workers([sleeps_on, cleans_up])
-		took = time.monotonic() - begun
-	finally:
-		signal.alarm(0)
-		signal.signal(signal.SIGALRM, handler)
+	class Rows:
+		def __getitem__(self, number):
+			wait_until(lambda: started.exists() and started.read_text(), timeout=60, message='the first worker did not start')
+			interrupted.touch()
+			raise KeyboardInterrupt
+	begun = time.monotonic()
+	with pytest.raises(KeyboardInterrupt):
+		pool_cut.in_workers([sleeps_on, cleans_up], rows=Rows())
+	took = time.monotonic() - begun
 	worker = int(started.read_text())
 	try:
 		assert took < 30, took
@@ -1574,51 +1569,6 @@ def test_a_worker_that_ends_while_another_is_killed_is_judged_as_it_ended(pool_c
 		wait_until(killing.exists, interval=0.01)
 	failures = pool_cut.in_workers([lambda: time.sleep(60), ends_meanwhile])
 	assert 'gave no sign of life' in failures[0] and failures[1] is None, failures
-
-
-def test_a_call_that_fails_on_its_own_tells_its_workers_to_stop(pool_cut, tmp_path, monkeypatch):
-	# FAILS: the second fork fails and the first worker, told nothing, works on until it is killed, with what it was to undo left
-	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 8)
-	started, cleaned = tmp_path / 'started', tmp_path / 'cleaned'
-	def job():
-		try:
-			started.write_text(str(os.getpid()))
-			time.sleep(60)
-		finally:
-			cleaned.write_text('cleaned')
-	real_fork, forked = os.fork, []
-	def fork():
-		if forked:
-			wait_until(started.exists, message='the first worker did not start')
-			raise OSError(errno.EAGAIN, 'no more processes')
-		forked.append(real_fork())
-		return forked[0]
-	monkeypatch.setattr(os, 'fork', fork)
-	with pytest.raises(OSError, match='no more processes'):
-		pool_cut.in_workers([job, job])
-	assert cleaned.read_text() == 'cleaned'
-
-
-def test_a_worker_whose_pidfd_cannot_be_opened_is_not_left(pool_cut, monkeypatch):
-	# FAILS: a worker whose pidfd_open() fails is in no list: it runs on, and nothing reaps it
-	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 8)
-	real_pidfd_open, opened = os.pidfd_open, []
-	def pidfd_open(pid):
-		opened.append(pid)
-		if len(opened) == 2:
-			raise OSError(errno.EMFILE, 'too many open files')
-		return real_pidfd_open(pid)
-	monkeypatch.setattr(os, 'pidfd_open', pidfd_open)
-	try:
-		with pytest.raises(OSError, match='too many open files'):
-			pool_cut.in_workers([lambda: time.sleep(60), lambda: time.sleep(60)])
-		for worker in opened:
-			with pytest.raises(ChildProcessError):
-				os.waitpid(worker, os.WNOHANG)
-	finally:
-		for worker in opened:
-			with contextlib.suppress(ProcessLookupError):
-				os.kill(worker, signal.SIGKILL)
 
 
 def test_a_signal_to_the_runners_group_ends_its_workers(pool_cut, tmp_path):

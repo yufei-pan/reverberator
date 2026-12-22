@@ -50,14 +50,14 @@ def note_wait_seconds(seconds:float, bound:str, limit:float) -> None:
 	'''
 	One wait's seconds, the label of the bound it waits under, the seconds that bound held for this wait (limit) and its test module, a line of
 	a second kind in the session's file (CHILD_SECONDS), `<seconds> wait:<bound>@<limit> <module>`; nothing where no session named one. The
-	limit is the one in force, which a test may set otherwise (tests/test_r_batch.py sets KILLED_GONE_SECONDS, STOP_SECONDS and CASE_SECONDS to
-	1 s), so the slowest of each label is read beside the limit it ran under.
+	limit is the one in force, which a test may set otherwise (tests/test_r_batch.py sets KILLED_GONE_SECONDS and STOP_SECONDS to 1 s,
+	CASE_SECONDS to 1 s or 8 s), so the slowest of each label is read beside the limit it ran under.
 	The harness's hang stops (HANG_SECONDS), and the longest silence of each worker of the pool-cut sweep (in_workers()), each noted after its wait
 	and before any assert or raise of its outcome, so one that reached its bound is recorded too, with its label: the bound's constant where it
 	has one (KILLED_GONE_SECONDS, STOP_SECONDS, CASE_SECONDS), else <module>:<the function or test holding the wait>, with a short suffix where
 	one function holds two (a line number would name other code in every version). A session prints the slowest of each label and limit at its
 	end (pytest_terminal_summary()).
-	Three hang stops are not noted here: a crash child's answer (in_child() records the seconds of one whose pipe ended, under its kind, and
+	Hang stops not noted here include a crash child's answer (in_child() records the seconds of one whose pipe ended, under its kind, and
 	nothing of one that ran out), end_worker()'s wait for the worker it killed, and the time in_workers() gives the workers of a call that raised.
 	'''
 	note_child_seconds(seconds, f'wait:{bound}@{limit:g}')
