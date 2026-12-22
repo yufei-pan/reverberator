@@ -57,6 +57,8 @@ def note_wait_seconds(seconds:float, bound:str, limit:float) -> None:
 	has one (KILLED_GONE_SECONDS, STOP_SECONDS, CASE_SECONDS), else <module>:<the function or test holding the wait>, with a short suffix where
 	one function holds two (a line number would name other code in every version). A session prints the slowest of each label and limit at its
 	end (pytest_terminal_summary()).
+	Three hang stops are not noted here: a crash child's answer (in_child() records the seconds of one whose pipe ended, under its kind, and
+	nothing of one that ran out), end_worker()'s wait for the worker it killed, and the time in_workers() gives the workers of a call that raised.
 	'''
 	note_child_seconds(seconds, f'wait:{bound}@{limit:g}')
 

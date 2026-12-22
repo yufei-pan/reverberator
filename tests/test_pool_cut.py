@@ -1309,8 +1309,10 @@ def in_workers(jobs: list, rows=()) -> list:
 	A worker stalled in a FUSE call of its own is bounded by its silence, not by its whole run, which grows with the cases it is given: rows[n] is
 	the file job n adds a line to after each case. One whose file has not grown for CASE_SECONDS, from its fork on (all a job with no rows
 	has), is ended with its children, and its failure names the kernel function it waited in; the others are still waited for. Each worker's
-	longest silence is recorded (note_wait_seconds(), 'CASE_SECONDS'), up to a second over, as the files are looked at once a second.
-	The workers stay in this process's group, so what ends the call from outside (a Ctrl-C, `timeout`) reaches them too.
+	longest silence is recorded (note_wait_seconds(), 'CASE_SECONDS') as the looks find it: the files are looked at once a second, so up to a
+	second over, and where a look was held by the wait for another worker's kill (HANG_SECONDS at most for each), over by that wait too.
+	The workers stay in this process's group, so what ends the call from outside (a Ctrl-C, `timeout`) reaches them too. A call that fails on its
+	own tells them to stop itself. In both cases those still running have HANG_SECONDS in all to end before they are killed.
 	'''
 	sys.stdout.flush()
 	sys.stderr.flush()
@@ -1329,6 +1331,10 @@ def in_workers(jobs: list, rows=()) -> list:
 					status = 1
 					try:
 						try:
+							# what a call that fails on its own stops its workers with (below), raised here as a Ctrl-C is. A SIGUSR1 that comes before
+							# this line ends the worker, which has nothing to undo yet. Not SIGINT: one sent just after a fork is dropped by Python (2,511
+							# of 3,000 forks) or raised before this try (173), which runs the worker on in the caller's code
+							signal.signal(signal.SIGUSR1, signal.default_int_handler)
 							private_mounts()
 							# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
 							rv.do_backup = REAL_DO_BACKUP
@@ -1340,18 +1346,26 @@ def in_workers(jobs: list, rows=()) -> list:
 								f.write(traceback.format_exc().encode(errors='backslashreplace'))
 					finally:
 						os._exit(status)
-				exited = os.pidfd_open(pid)
+				try:
+					exited = os.pidfd_open(pid)
+				except OSError:
+					# in no list yet, so ended here: only just forked, it has nothing to undo and no FUSE call the wait for it could stall on
+					os.kill(pid, signal.SIGKILL)
+					os.waitpid(pid, 0)
+					raise
 				workers[exited] = SimpleNamespace(number=number, pid=pid, path=path, size=0, heard=time.monotonic(), longest=0)
 				waiting.register(exited, select.POLLIN)
 			while workers:
-				ended = {exited for exited, _ in waiting.poll(1000)}
+				# a second between looks, cut short by a worker's end
+				waiting.poll(1000)
 				for exited, worker in list(workers.items()):
 					now = time.monotonic()
 					worker.longest = max(worker.longest, now - worker.heard)
 					size = os.path.getsize(rows[worker.number]) if rows and os.path.exists(rows[worker.number]) else 0
 					if size != worker.size:
 						worker.size, worker.heard = size, now
-					if exited in ended:
+					# asked for each worker as it is judged: the kill of one before it may have taken HANG_SECONDS, and this one ended meanwhile
+					if has_ended(exited, 0):
 						_, status = os.waitpid(worker.pid, 0)
 						failure = f'worker ended with status {status:#x}' if status else None
 					elif now - worker.heard >= CASE_SECONDS:
@@ -1367,9 +1381,14 @@ def in_workers(jobs: list, rows=()) -> list:
 					with contextlib.suppress(FileNotFoundError), open(worker.path, 'rb') as f:
 						failure = f.read().decode(errors='replace') or failure
 					failures[worker.number] = failure
+		except Exception:
+			# the call failed on its own (a fork, a pidfd, a file): unlike a Ctrl-C, nothing has told the workers to stop
+			for worker in workers.values():
+				os.kill(worker.pid, signal.SIGUSR1)
+			raise
 		finally:
-			# workers are left only where the call raises (a Ctrl-C, a fork that failed). They take down their own mounts and loop devices, so they
-			# have HANG_SECONDS in all to end by themselves
+			# workers are left only where the call raises. A Ctrl-C reached them too, with this process's group, and an Exception told them above:
+			# they take down their own mounts and loop devices, so they have HANG_SECONDS in all to end by themselves
 			until = time.monotonic() + HANG_SECONDS
 			for exited, worker in workers.items():
 				has_ended(exited, until - time.monotonic())
@@ -1433,8 +1452,13 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 						'placed': os.path.exists(placed)}) + '\n')
 					f.flush()
 		return job
+	rows = [f'{results}.{number}' for number in range(count)]
+	# a run that failed left its workers' files: one would pass for this run's sign of life, or name a case this run never ran
+	for path in rows:
+		with contextlib.suppress(FileNotFoundError):
+			os.remove(path)
 	told = []
-	for number, failure in enumerate(in_workers([worker(number) for number in range(count)], rows=[f'{results}.{number}' for number in range(count)])):
+	for number, failure in enumerate(in_workers([worker(number) for number in range(count)], rows=rows)):
 		if failure:
 			# a case's row is written once it ends, so the case the worker was at is the one after its rows
 			done = 0
