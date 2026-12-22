@@ -24210,13 +24210,14 @@ def restore_command(args) -> int:
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
 	at (check_target()), what is
 	restored would land under a mount point whose disk is not mounted, in any form, on a pool or off (refuse_hidden_restore(), round 0.56.3; asked
-	before a version is picked, after, and under the restore lock before anything is moved or written), or
+	before a version is picked, and again under the restore lock before anything is moved or written), or
 	with --in-place, the target is a folder on a mergerfs pool whose move aside could be split (a mount at its own place on a disk of the pool; or
 	where the job vault's wait would hold for its path: a disk of the pool that counts as not mounted, failed, or is read-only and holds part of it,
 	an unreadable fstab, branch list, modes or branch, or a policy of rename that is neither all nor epall or cannot be told), refused before a version is
 	picked, and again under the restore lock before anything is moved (refuse_pool_split(), round 0.56.2, spec section 5, and round 0.56.3), or an
 	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool, or the way to it, is one another
-	user can change, is another user's or no folder, or the pool's disks cannot be listed (claim_parts(), unsafe_folder_on_disks(), round 0.56.3; in any form),
+	user can change, is under another user's mount, is another user's or no folder, or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
+	before a version is picked and again under the restore lock; claim_parts(), round 0.56.3; in any form),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
@@ -24296,7 +24297,7 @@ def restore_command(args) -> int:
 					locked = reading._replace(job=None)
 					if pick_refused(versions, lambda version: read_walked(job_vault, version.number, rel, locked).kind != 'missing', args.version, args.at):
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
-			# refused before a version is picked, and again once one is, as picking can take a while
+			# refused before a version is picked, and again under the restore lock below, as picking can take a while
 			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
 			if first == 'move aside':
@@ -24307,7 +24308,6 @@ def restore_command(args) -> int:
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
-		target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 		if args.in_place and not rel and not args.accept:
 			# the daemon as it is now, not before the picking; asked before the monitored path is looked at for the last
 			# time, as an answer can take a while
@@ -24329,7 +24329,9 @@ def restore_command(args) -> int:
 			version = next((kept for kept in versions if kept.name == picked.name), None)
 			if version is None:
 				raise CommandError(f'V{picked.number} ({picked.name}) is no longer kept in the vault {job_vault}: run the restore again to pick another version', EXIT_COMMAND_FAILED)
-			# asked again under the lock: a disk can have gone while the version was picked, the operator was asked or a backup was waited for
+			# asked again under the lock, the way to target too: a disk can have gone, and another user can have changed the way, while the version was picked, the
+			# operator was asked or a backup was waited for
+			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 			refuse_hidden_restore(target, say=True)
 			# with --accept, a marker there is one of this restore's or a CommandError
 			found = check_target(target, rule.job_name, rel, args.in_place, version, accept=args.accept)

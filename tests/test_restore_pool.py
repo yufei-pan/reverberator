@@ -3359,3 +3359,24 @@ def test_a_pool_on_a_folder_of_a_pool_has_both_pools_disks_asked(open_above, tmp
 	above = os.path.dirname(stores[open_above])
 	os.chmod(above, 0o777)
 	assert rv.unsafe_folder_on_disks(outer, inner) == above
+
+
+@pytest.mark.parametrize('form', ['a_destination', 'a_folder', 'accept'])
+def test_the_way_to_the_target_is_asked_again_under_the_restore_lock(form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: restored, as the second look stood between the pick and the wait for the lock
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	opened = b if form == 'a_folder' else os.path.join(b, 'out')
+	os.makedirs(opened, exist_ok=True)
+	picked, choose, locks = [], rv.choose_version, rv.command_restore_locks
+	monkeypatch.setattr(rv, 'choose_version', lambda *args: picked.append(True) or choose(*args))
+	def locking(*args):
+		# once the version is picked: while the restore waits for its lock
+		if picked:
+			os.chmod(opened, 0o777)
+		return locks(*args)
+	monkeypatch.setattr(rv, 'command_restore_locks', locking)
+	before = stamps(a)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 2 and f'another user can change {opened}' in err, (code, out, err)
+	assert stamps(a) == before
