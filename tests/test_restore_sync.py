@@ -724,6 +724,8 @@ def write_error_line(disk):
 def test_a_restore_onto_a_nested_mount_of_a_branch_reports_its_write_error(job, tmp_path, capsys, monkeypatch, fake_pool, errseq, other_filesystem):
 	# fails on main (says done): its one handle is the branch root's, on another filesystem than the folder's place
 	backed_up(job)
+	# the link stands for a mount at the folder's place, which is a folder to the claim; a real link there is refused (claim_parts())
+	monkeypatch.setattr(rv, 'claim_parts', lambda *args: [])
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
 	nested = nested_at(fake_pool, branches['one'], other_filesystem)
 	ran = at_the_first_copy(monkeypatch, lambda: errseq.fail(nested))
@@ -739,6 +741,8 @@ def test_a_restore_onto_a_nested_mount_of_a_branch_reports_its_write_error(job, 
 def test_a_restore_syncs_both_filesystems_of_branches_of_one_disk(job, tmp_path, capsys, monkeypatch, fake_pool, errseq, other_filesystem):
 	# fails on main: one handle per disk name, the first branch's that opens, so the second filesystem is never synced
 	backed_up(job)
+	# the link stands for a mount at the folder's place, which is a folder to the claim; a real link there is refused (claim_parts())
+	monkeypatch.setattr(rv, 'claim_parts', lambda *args: [])
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one-a', 'one-b']})
 	nested = nested_at(fake_pool, branches['one-b'], other_filesystem)
 	ran = at_the_first_copy(monkeypatch, lambda: errseq.fail(nested))
@@ -2604,6 +2608,8 @@ def test_a_place_on_a_mount_of_its_own_that_cannot_be_looked_at_at_the_sync_fail
 	# failing. 7dccd61 judged the place by the folder above it (nearest_existing_folder()'s isdir() passes over the error), on the
 	# branch's filesystem, not the one the claim found at the place: unmounted. The place's own error is said: it cannot be told
 	backed_up(job)
+	# the link stands for a mount at the folder's place, which is a folder to the claim; a real link there is refused (claim_parts())
+	monkeypatch.setattr(rv, 'claim_parts', lambda *args: [])
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
 	nested = nested_at(fake_pool, branches['two'], other_filesystem)
 	held = os.path.join(branches['two'], 'out', 'proj')
@@ -3413,6 +3419,10 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/{rel}', into, '--version', '0')
 	finally:
 		os.chmod(shut, 0o755)
+	if listed == 'a_symlink_on_the_way':
+		# a link on the way to the target's place on a disk is refused before anything is written (unsafe_folder_on_disks())
+		assert code == 2 and 'another user can change' in err, (code, stdout, err)
+		return
 	assert code == 0 and 'FAILED' not in stdout, stdout
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), inner)
 	# the claim's line alone: a folder restore's marker, whose syncs of its folders there by their path are refused, says nothing more of
@@ -3460,6 +3470,10 @@ def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_
 		os.chmod(shut, 0o755)
 	held = os.path.join(branch, 'out', 'deep', 'proj')
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
+	if listed == 'a_symlink_on_the_way':
+		# a link on the way to the target's place on a disk is refused before anything is written (unsafe_folder_on_disks())
+		assert code == 2 and 'another user can change' in err, (code, stdout, err)
+		return
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {mounted[0]}: {error}'], stdout
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert marker_of(os.path.join(into, 'proj')).get('recopy') == 'sync failed'
