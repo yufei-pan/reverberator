@@ -3807,3 +3807,52 @@ def test_the_way_out_of_another_users_mount_above_a_part_names_the_mount_point(j
 	monkeypatch.setattr(rv, 'open_restore_disks', opening)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code != 0 and f'unmount {point} and run the restore again' in err, (code, out, err)
+
+
+def mounted_on_a_folder_of_the_pool(what, job, fake_pool):
+	'''two_disks_of_modes() with a disk, or a second pool, mounted over the folder out of the pool, and a restore into it: (the disks, its arguments, its target).'''
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	if what == 'a_disk':
+		fake_pool.add_mount(os.path.dirname(target))
+	else:
+		fake_pool.add(os.path.dirname(target), ['c'])
+	return a, b, argv, target
+
+
+@pytest.mark.parametrize('what', ['a_disk', 'a_pool'])
+def test_a_pool_under_what_is_mounted_on_one_of_its_folders_is_asked(what, job, tmp_path, capsys, fake_pool):
+	# FAILS: restored. Who can write in the folder holding out on a disk of the outer pool can rename out, and the mount goes with it
+	a, b, argv, target = mounted_on_a_folder_of_the_pool(what, job, fake_pool)
+	os.chmod(b, 0o777)
+	try:
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+	finally:
+		os.chmod(b, 0o755)
+	assert code != 0 and f'another user can change {b};' in err, (code, out, err)
+	assert not os.path.lexists(target)
+
+
+@pytest.mark.parametrize('what', ['a_disk', 'a_pool'])
+def test_the_covered_folder_alone_open_to_others_goes_on(what, job, tmp_path, capsys, fake_pool):
+	# pin beside the refusal above: what the mount covers is not on the way
+	a, b, argv, target = mounted_on_a_folder_of_the_pool(what, job, fake_pool)
+	covered = os.path.join(b, 'out')
+	os.makedirs(covered, exist_ok=True)
+	os.chmod(covered, 0o777)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('root', ['a_disk', 'a_pool'])
+def test_the_walk_up_the_mounts_ends_at_the_root(root, tmp_path, fake_pool):
+	# off any pool it ends with nothing asked; with a pool mounted at / that pool is asked once
+	branch = tmp_path / 'branch'
+	branch.mkdir()
+	if root == 'a_pool':
+		fake_pool.ROOT_LINE = '22 1 0:50 / / rw - fuse.mergerfs pool rw\n'
+		fake_pool.pools['/'] = [str(branch)]
+		fake_pool.write()
+	assert rv.unsafe_folder_on_disks('/', str(tmp_path / 'not_there')) is None
+	assert rv.unsafe_folder_on_disks(str(tmp_path), str(tmp_path / 'not_there')) is None
