@@ -69,12 +69,13 @@ harness's nine 30-s bounds set from the gates' measured waits). The round after 
 parts; what a restore on a pool asks); the test VM's probes of the restore states on 0.56.2 (both states real); the rulings on all of it,
 R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. The spec, revised from
 them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
-(the test harness's bounds), D3, D5 and D8 (each act of a restore asks its pool what it needs, before anything is written), D4 (Q133), D6
+(the test harness's bounds), D3, D5 and D8 (each act of a restore asks its pool what it needs, before anything is written), D4 (fixed
+with them, Q133 withdrawn), D6
 (the scan's hold-back goes) and D9. Running: its second review (a fresh reader, two design checks, second opinions). Waiting for memory on the
 host: the test VM's timing runs behind D2's and D7's numbers, a look at what each filesystem's block count says (D9), and one container run.
 Next: the findings ruled on, the spec fixed and read again, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
 against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
-have fitted (the batch's own estimate already counts what the copy takes). Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+have fitted (the batch's own estimate already counts what the copy takes). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -103,24 +104,7 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- **ON HOLD, not to be answered yet (2026-12-21):** the spec's second review found a small fix inside the restore's own code (a link that sits
-  on one disk asks neither the read-only disks nor the action policies), so "Why not fix" below is not so as written. The design check of
-  that part is under way; if it holds, the link is fixed this round and the question goes.
-- **Q133 (row P1, the round after 0.56.2): keep "restore --in-place of a symlink on a pool asks about its folder" as a known
-  limitation?** What the operator sees: an in-place restore of a symlink on a mergerfs pool asks the pool about the link's folder, not
-  the link, so two rare states are refused (exit 1, nothing moved) where the move would be whole: a member disk read-only that holds
-  the folder but not the link, and a link on one disk under an action policy that acts on one disk (`func.rename=epmfs`, say). The
-  reason printed is true. Three ways out work: the link moved aside by hand (`mv link link.mine`), then the same restore (run: exit 0,
-  nothing asked); a restore of the link into a folder; or the pool put right (the policy set to epall serves every folder on the pool;
-  a remount serves the folders with a part on that disk). Why not fix: asking the link's own place needs a no-follow branch in the pool
-  look that the daemon's wait, its guards and every command's warning share, for two states that need a member disk read-only or a
-  non-default policy; no smaller exact route was found (design check, 2026-12-21). Your pool is on mergerfs's default policies, so
-  only the read-only state could reach you. Revisit when: such a restore is met. The user's words it touches: "Support pools with a
-  limitation" (2026-11-04); it turns a deferred entry into a known limitation. Waits on it: the entry's kind and README line 136's
-  pointer and text; nothing is built either way.
-  - (a) A known limitation, its entry and README naming the three ways out (Recommended).
-  - (b) Fix it this round: the look asks the link's own place on each disk.
-  - (c) Deferred again, to the round after this one.
+- None waits (2026-12-21).
 
 ## Candidates, never agreed
 

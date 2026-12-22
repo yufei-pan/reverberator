@@ -26,6 +26,25 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q133 (P1, the round after 0.56.2), keep "restore --in-place of a symlink on a pool asks about its folder" as a known limitation: WITHDRAWN
+  before anyone answered it, 2026-12-21. The spec's second review found its "why not fix" wrong: a link moved aside needs none of the pool's questions but
+  whether a disk is missing (run in the container: on two disks, under a policy that moves one of them, the first run fails aloud, the second
+  finishes, nothing lost), so both refusals go with the round's fix and nothing is left to accept. The question as it stood, word for word:
+  **Q133 (row P1, the round after 0.56.2): keep "restore --in-place of a symlink on a pool asks about its folder" as a known
+    limitation?** What the operator sees: an in-place restore of a symlink on a mergerfs pool asks the pool about the link's folder, not
+    the link, so two rare states are refused (exit 1, nothing moved) where the move would be whole: a member disk read-only that holds
+    the folder but not the link, and a link on one disk under an action policy that acts on one disk (`func.rename=epmfs`, say). The
+    reason printed is true. Three ways out work: the link moved aside by hand (`mv link link.mine`), then the same restore (run: exit 0,
+    nothing asked); a restore of the link into a folder; or the pool put right (the policy set to epall serves every folder on the pool;
+    a remount serves the folders with a part on that disk). Why not fix: asking the link's own place needs a no-follow branch in the pool
+    look that the daemon's wait, its guards and every command's warning share, for two states that need a member disk read-only or a
+    non-default policy; no smaller exact route was found (design check, 2026-12-21). Your pool is on mergerfs's default policies, so
+    only the read-only state could reach you. Revisit when: such a restore is met. The user's words it touches: "Support pools with a
+    limitation" (2026-11-04); it turns a deferred entry into a known limitation. Waits on it: the entry's kind and README line 136's
+    pointer and text; nothing is built either way.
+    - (a) A known limitation, its entry and README naming the three ways out (Recommended).
+    - (b) Fix it this round: the look asks the link's own place on each disk.
+    - (c) Deferred again, to the round after this one.
 - P24, the f2fs report (a checkpoint inside `symlink(2)` keeps a link with no target) and its patch: SENT by the user themselves on
   2026-12-21, 17:37 PST, by git send-email from their own address, to the two f2fs maintainers and both public lists, the patch as a reply to the report
   with the user's own Signed-off-by; never to be sent again. The texts are those of 2026-12-17, unchanged. Behind it, the user's words of 2026-12-17:
