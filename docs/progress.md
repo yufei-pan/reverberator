@@ -138,6 +138,11 @@ Kept so they are not lost; none is planned until the user picks it.
 - Cases round 22 reasoned about and never ran: a mount below a new folder whose parent moved out, the overflow
   restart's walk meeting a folder made in the batch, the settle's placement window.
 
+- An entry a version already holds past the path limit (README line 59; the approved entry "A path the vault can't hold is left out"): two replays of round 0.55.7's design check, on that
+  round's code, both reached another design than the one built: the first backup after the upgrade leaves such an entry out like any other, by a handle of its version's folder, with no step for a person. They also report two facts about
+  what stands now: an entry removed by hand is lost in every version, as they share it; and a batch killed after its hand-over then stops such a job at every start ("cannot give back the
+  folder times of ...: File name too long"). None of it is checked on today's code yet: the second fact first, once this round is built, as README may say too little of it. No live vault holds such an entry.
+
 ## Closed
 
 The closed rows, the answered and decided questions and the releases, newest first: `docs/progress-closed.md` (moved there word for word on 2026-12-19, the user's words of that day through chief: "cleanup / archive their progress file so they don't explode their context").
