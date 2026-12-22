@@ -3071,3 +3071,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
   question, not a few lines (reasoned, not run).
 - **Revisit when:** the round after 0.56.2 starts.
+
+### Some refusals of the vault's scan name no step
+
+- **Kind:** deferred.
+- **What the operator sees:** five refusals of the scan's listing of a job vault end without saying what to do, and every attempt repeats
+  them:
+  - two version folders of one number (a mergerfs pool reaches it with no act by hand: "A disk already out of a pool's list when the
+    daemon first looks is not seen");
+  - an entry named after a version folder that cannot be read as its change list (a user's `<folder>--notes.txt`, an editor's copy of the list
+    ending in `~`);
+  - a link with a version folder's name;
+  - an entry with a change list's name, for no folder there, that is no regular file;
+  - a version folder with two or more change lists.
+
+  And the step of one refusal leaves out what it costs: with the oldest of several versions' list or folder renamed by hand for another
+  timestamp, the count rule's refusal ("... has no change list, and only one, at the number after the newest version, can be a backup cut
+  off") names the folder alone, not the list, which off a pool the next attempt removes once the folder is moved out as the step says.
+- **Why:** texts alone; two of them (the two folders of one number, the two change lists) need their states run before a step can be written.
+- **Revisit when:** the round after 0.56.3.

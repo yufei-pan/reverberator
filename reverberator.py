@@ -9723,8 +9723,12 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	backup's V0 cut so, before its swap, over an emptied database, which would be removed and made again. Those four never reach this rule
 	while the version's list waits in its private folder, which they always leave: the scan places it first (place_lone_private_list() [Q105]
 	(a)), as it places any whole list of the folder in a private folder of the write's mark, whatever the records name (round 0.56.2's spec
-	section 1, Q113 (a)), so this rule judges only a folder with no such list. Left: a committed lone V0 whose list is lost (or V0 with no list beside a named V1 that is gone), the database emptied and the link
-	removed by hand, which is removed as a first backup's cut. The link vouches as the commit's own record, and a person's removal of it is not one.
+	section 1, Q113 (a)), so this rule judges only a folder with no such list. Left: a committed lone V0 whose list is lost or renamed, or whose folder is renamed for
+	another timestamp (or V0 with no list beside a named V1 that is gone), the database emptied and the link removed by hand, which is removed as a first backup's cut.
+	The link vouches as the commit's own record, and a person's removal of it is not one. Left too, the newest of several versions whose list is lost or renamed, or whose
+	folder is renamed for another timestamp, where the database or current_version names the version before and current_version does not name the folder: it is rolled
+	forward as a cut batch's, so a file changed since reads its new bytes in it with no sign, and, with the folder renamed (and named back by hand), in every older
+	version that reached the file through it too.
 
 	Examples:
 		>>> V2, V3 = 'V2--2021-01-02_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800'
@@ -11239,6 +11243,15 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	listing = read_vault_whole(job_vault, guard)
 	if listing is None:
 		return VaultInfo({},0,0)
+	# said as soon as the vault is listed, so every refusal below comes with the entry named that may be a version's list
+	for name in listing.kept:
+		# kept for one of two reasons (read_job_vault()): a name that does not read as a list of a version gone, or one that does while another
+		# folder carries its number (two folders of one number)
+		first, _, rest = name.partition('--')
+		stamp, _, record = rest.partition('--')
+		reads = is_version_folder_name(f'{first}--{stamp}') and change_list_record(record) is not None
+		because = 'another folder carries its number' if reads else 'its name does not say it is the change list of a version gone'
+		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and {because}', error=True)
 	pooled = guard.covers(job_vault)
 	# before anything acts: the move forward would replace a file there, and fail on a folder after the batch ran. The name is the orphan
 	# rule's record off a pool (on one the rule, and the started-over step below, read the link on each disk [Q106] (a)); read before finish_r_commit()'s swap, which is
@@ -11314,15 +11327,6 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 					manifest.commit()
 				except (OSError, sqlite3.Error) as e:
 					raise VaultScanError(f'cannot forget the version the manifest of {job_vault} records, though the vault holds none: {e}')
-	# said before the commit's finish, whose refusals (T-A, T-B) then come with the entry named that may be the version's list
-	for name in listing.kept:
-		# kept for one of two reasons (read_job_vault()): a name that does not read as a list of a version gone, or one that does while another
-		# folder carries its number (two folders of one number)
-		first, _, rest = name.partition('--')
-		stamp, _, record = rest.partition('--')
-		reads = is_version_folder_name(f'{first}--{stamp}') and change_list_record(record) is not None
-		because = 'another folder carries its number' if reads else 'its name does not say it is the change list of a version gone'
-		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and {because}', error=True)
 	try:
 		if finish_r_commit(job_vault, manifest, listing, pooled):
 			listing = read_vault_whole(job_vault, guard)

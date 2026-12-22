@@ -16,9 +16,9 @@ import reverberator as rv
 from tests.crash_batches import OPTIONS, put_text
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_in_its_lists_write, empty_manifest, folder_not_shown, folder_of,
-	kept_versions_wrong, list_of, new_folder, no_change_list, not_at_its_name, not_vouched, opened_manifest, privates, refused_at_both_doors,
-	refused_once_over_its_open, root_records, two_versions, v4_cut_beside_v3_removed, zero_list)
+from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_first_backup_after_its_commit, cut_in_its_lists_write, empty_manifest,
+	folder_not_shown, folder_of, kept_versions_wrong, list_of, new_folder, no_change_list, no_version_folder_on_a_pool, not_at_its_name, not_vouched,
+	opened_manifest, privates, refused_at_both_doors, refused_once_over_its_open, root_records, two_versions, v4_cut_beside_v3_removed, zero_list)
 from tests.vault_oracle import check_vault, snapshot_tree
 
 pytestmark = pytest.mark.unit
@@ -732,6 +732,31 @@ def test_on_a_pool_a_hidden_version_beside_another_folder_of_its_number_meets_t_
 	capsys.readouterr()
 	refused_at_both_doors(job, folder_not_shown(vault, os.path.basename(v3), True))
 	assert keeping_lines(capsys) == [f'Keeping {listed}: {KEPT_BESIDE}'] * 4
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off a pool', 'on a pool'])
+def test_a_refusal_where_no_version_folder_shows_comes_with_the_kept_entry_named(tmp_path, root_records, fake_pool, capsys, monkeypatch, pooled):
+	# FAILS: refused with no 'Keeping' line, as both texts were raised above the loop that prints it. A first backup cut after its commit point:
+	# the database names V0, whose list waits in a private folder. V0's folder then moved away (on the stand-in pool, as a disk out of the
+	# pool's list), with a copy of the list under a name that reads as none (an editor's '~') at the top: off a pool T-B, on one the "no version
+	# folder" text, each after that entry's line at each attempt
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	if pooled:
+		fake_pool.add(job.vault, ['a', 'b'])
+	cut_first_backup_after_its_commit(job, monkeypatch, 'place_change_list')
+	rv.VAULTS_WITH_VERSIONS.clear()
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	[private] = privates(job)
+	[name] = os.listdir(os.path.join(vault, private))
+	open(os.path.join(vault, name + '~'), 'x').close()
+	v0 = folder_of(job, 0)
+	named = os.path.basename(v0)
+	shutil.move(v0, str(tmp_path / 'moved away'))
+	capsys.readouterr()
+	refused_at_both_doors(job, no_version_folder_on_a_pool(vault, named, privates=[private]) if pooled
+		else folder_not_shown(vault, named, False, private=[private], listless=[]))
+	assert keeping_lines(capsys) == [f'Keeping {name}~: {KEPT_ODD}'] * 4
 
 
 @pytest.mark.parametrize('kind', ['folder', 'link_to_a_file', 'link_to_a_folder', 'dangling_link'])
