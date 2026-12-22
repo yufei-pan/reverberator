@@ -9726,7 +9726,8 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	section 1, Q113 (a)), so this rule judges only a folder with no such list. Left: a committed lone V0 whose list is lost or renamed, or whose folder is renamed for
 	another timestamp (or V0 with no list beside a named V1 that is gone), the database emptied and the link removed by hand, which is removed as a first backup's cut.
 	The link vouches as the commit's own record, and a person's removal of it is not one. Left too, the newest of several versions whose list is lost or renamed, or whose
-	folder is renamed for another timestamp, where the database or current_version names the version before and current_version does not name the folder: it is rolled
+	folder is renamed for another timestamp, where the database names the version before, or is emptied and current_version names it, and current_version does not
+	name the folder: it is rolled
 	forward as a cut batch's, so a file changed since reads its new bytes in it with no sign, and, with the folder renamed (and named back by hand), in every older
 	version that reached the file through it too.
 
