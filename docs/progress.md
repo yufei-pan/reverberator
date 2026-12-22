@@ -63,23 +63,15 @@ decisions on Q115, Q117 to Q121 and Q123 to Q131 (Closed): every task done, the 
 twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.1 run in all six states; its record
 `docs/progress/r0562.md`. What it leaves for the round after: the six deferred entries whose "Revisit when" names the round after
 0.56.2, the record's "For the round after" (the watch test that fails now and then), and the 0.56.2 spec's section 15 item 13 (the
-harness's nine 30-s bounds set from the gates' measured waits). The round after 0.56.2 (0.56.3 proposed): BUILDING, at its spec, on branch
-`r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Done: its first spec,
-`specs/2026-12-21-r0563-design.md` (e31cd85, revised three times since); the spec check by a fresh reader with three second opinions; two design checks (the scan's
-parts; what a restore on a pool asks); the test VM's probes of the restore states on 0.56.2 (both states real); the rulings on all of it,
-R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. The spec, revised from
-them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
-(the test harness's bounds), D3, D5 and D8 (each act of a restore asks its pool what it needs, before anything is written), D4 (fixed
-with them, Q133 withdrawn), D6
-(the scan's hold-back goes) and D9. Its second review is done (a
-fresh reader, two design checks, four second opinions) and ruled on, R32 to R61: the restore's part became smaller (three questions, each
-asked once), D1's check says nothing false, D9 holds where a filesystem counts late. The spec was fixed from them, run on a
-prototype, and read once more by a fresh reader and three second opinions, who found it ready for a plan; their findings made two parts smaller (R62 to R68): a disk out of a pool's
-list is a warning of the restore, not a refusal, and a sparse file's room is looked at only when a version is about to go for its size. Running: the plan. Waiting for
-memory on the host: the test VM's timing runs and a look at each filesystem's block count, which confirm numbers and hold nothing. Next: the plan checked, then the
-build. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
-against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
-have fitted (the batch's own estimate already counts what the copy takes). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+harness's nine 30-s bounds set from the gates' measured waits). The round after 0.56.2 (0.56.3 proposed): BUILDING, on branch
+`r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Its spec,
+`specs/2026-12-21-r0563-design.md`, was checked three times by fresh readers with second opinions, its states run in the test VM and its new shapes on
+prototypes; its plan is `plans/2026-12-21-r0563.md`. The parts: D1, the newest version's folder removed by hand is told and its files copied again (a vault on a pool
+apart: Q135); D2 and D7, the test harness's bounds; D3, D4, D5 and D8, a restore refuses where its files would be hidden under a mount point or a folder would keep the wrong owner, and says what
+a disk out of a pool's list still holds; D6, a stray file beside a cut backup no longer stops the job; D9, a sparse file counts what its copy takes against the size limit (met on the live
+service, 2026-12-21); F1, a watch test. Tasks: 1 (F1) and 2 (D2, D7) building; 3 (D6), 4 (D1), 5 (D9), 6 (D8), 7 (D4), 8 (D5), 9 (D3), 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to 0.56.2)
+and 13 (the final review) not started; a fresh check of Tasks 3 to 9 runs beside. Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. Waiting for memory on
+the host: the test VM's timing runs and a look at each filesystem's block count (they confirm numbers, and hold nothing). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
