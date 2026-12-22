@@ -1271,42 +1271,56 @@ def test_a_disk_that_goes_after_the_first_look_is_refused_before_anything_is_wri
 	assert_restored(form, target)
 
 
-@pytest.mark.parametrize('what', ['the_monitored_path', 'the_destination'])
+@pytest.mark.parametrize('what', ['the_monitored_folder', 'the_destination'])
 def test_a_target_that_leads_elsewhere_under_the_lock_is_refused(what, job, tmp_path, capsys, monkeypatch):
-	# FAILS: restored into the folder the path leads to by then. The monitored path a link, turned while the whole job's confirmation is open; the destination's
-	# folder moved and a link to another left in its place while a version is picked
+	# FAILS: restored into the folder the path leads to by then. The folder moved and a link to another left in its place: the monitored one while the whole job's
+	# confirmation is open, the destination while a version is picked
 	v0_of(job)
-	top = os.path.realpath(tmp_path)
-	first, other = os.path.join(top, 'first'), os.path.join(top, 'other')
+	other = os.path.join(os.path.realpath(tmp_path), 'other')
 	os.makedirs(other)
-	if what == 'the_monitored_path':
+	if what == 'the_monitored_folder':
 		emptied(job.monitor)
-		os.rename(job.monitor, first)
-		link, name = job.monitor, 'confirm_whole_job_in_place'
-		argv = (job.monitor, *IN_PLACE, '--yes')
-		asked, leads = first, other
+		folder, name = os.path.realpath(job.monitor), 'confirm_whole_job_in_place'
+		argv, asked, leads = (job.monitor, *IN_PLACE, '--yes'), folder, other
 	else:
-		os.makedirs(first)
-		link, name = first, 'choose_version'
-		argv = (os.path.join(job.monitor, 'proj'), first, '--version', '0')
-		asked, leads = os.path.join(first, 'proj'), os.path.join(other, 'proj')
-	if what == 'the_monitored_path':
-		os.symlink(first, link)
+		folder, name = os.path.join(os.path.realpath(tmp_path), 'first'), 'choose_version'
+		os.makedirs(folder)
+		argv = (os.path.join(job.monitor, 'proj'), folder, '--version', '0')
+		asked, leads = os.path.join(folder, 'proj'), os.path.join(other, 'proj')
 	real = getattr(rv, name)
 
 	def meanwhile(*args, **kwargs):
 		found = real(*args, **kwargs)
-		if what == 'the_monitored_path':
-			os.unlink(link)
-		else:
-			os.rename(first, first + '.moved')
-		os.symlink(other, link)
+		os.rename(folder, folder + '.moved')
+		os.symlink(other, folder)
 		return found
 	monkeypatch.setattr(rv, name, meanwhile)
 	code, out, err = command(tmp_path, capsys, 'restore', *argv)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), (code, out, err)
 	assert f'asked about {asked}, and {leads} would be written now' in err, err
-	assert os.listdir(other) == [] and os.listdir(first if what == 'the_monitored_path' else first + '.moved') == []
+	assert os.listdir(other) == [] and os.listdir(folder + '.moved') == []
+
+
+def test_a_monitored_path_that_is_a_link_is_restored_where_it_led_when_asked(job, tmp_path, capsys, monkeypatch):
+	# pin: the rule's monitored path is resolved once, as the rules are loaded, so the link turned while the confirmation is open changes nothing
+	v0_of(job)
+	emptied(job.monitor)
+	first, other = (os.path.join(os.path.realpath(tmp_path), name) for name in ('first', 'other'))
+	os.rename(job.monitor, first)
+	os.symlink(first, job.monitor)
+	os.makedirs(other)
+	real = rv.confirm_whole_job_in_place
+
+	def meanwhile(*args, **kwargs):
+		found = real(*args, **kwargs)
+		os.unlink(job.monitor)
+		os.symlink(other, job.monitor)
+		return found
+	monkeypatch.setattr(rv, 'confirm_whole_job_in_place', meanwhile)
+	# typed by the path the rule was loaded as: the link itself is no job's path
+	code, out, err = command(tmp_path, capsys, 'restore', first, *IN_PLACE, '--yes')
+	assert os.listdir(other) == [], (code, out, err)
+	assert code == 0 and os.path.isdir(os.path.join(first, 'proj')), (code, out, err)
 
 
 def test_a_restore_below_an_automount_point_goes_on(job, tmp_path, capsys, fake_pool):
