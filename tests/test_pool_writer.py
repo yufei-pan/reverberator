@@ -3636,7 +3636,9 @@ def test_an_unfinished_restore_on_a_real_pool_beside_a_disk_remounted_read_only_
 		assert [stat.S_IMODE(os.lstat(os.path.join(place, 'proj')).st_mode) for place in held] == [0o700, 0o700]
 		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0', *(['--accept'] if form == 'accepted' else []))
 		make_read_only(pool, pool.branches[1], 'remount')
-		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', takes_no_change_text(os.path.join(held[1], 'proj'), target, errno.EROFS))
+		pooled = os.path.realpath(pool.vault)
+		text = takes_no_change_text(os.path.join(held[1], 'proj'), target, errno.EROFS, pooled, rv.read_pool_branches(pooled)[1])
+		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', text)
 		assert os.listdir(target) == [rv.RESTORE_MARKER_NAME]
 		make_read_only(pool, pool.branches[1], 'remount', False)
 		code, said, err = run_restore(tmp_path, capsys, *argv)
@@ -4472,6 +4474,58 @@ def test_a_restore_stopped_on_a_real_pool_beside_an_ntfs_disk_that_shows_one_mod
 			assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 		finally:
 			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + ntfs))
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_disk_added_to_a_real_pool_while_a_restore_copies_leaves_the_run_again_to_finish(tmp_path, capsys, monkeypatch):
+	# FAILS: refused as holding something, and the way out, what the new disk holds moved away, takes the marker with it, so no run can finish the restore. A new
+	# disk, much larger, added by +> during the copy under default policies, the restore stopped, its marker written anew where pfrd puts a new file, then run
+	# again. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	from tests.test_privileged import loop_filesystem
+	from tests.test_restore_pool import stopped_at_the_first_copy
+	if not shutil.which('mkfs.ext4'):
+		pytest.skip('needs mkfs.ext4')
+	with exdev_pool() as pool, loop_filesystem(pool.root, 'n', ['mkfs.ext4', '-F', '-q'], 'ext4', 2048) as new:
+		new = os.path.realpath(new)
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		a, b = [os.path.realpath(disk) for disk in pool.branches]
+		for disk in (a, b):
+			os.mkdir(os.path.join(disk, 'out'))
+		time.sleep(1.5)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		args = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		stopped_at_the_first_copy(monkeypatch, lambda: os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + new)))
+		try:
+			code, said, err = run_restore(tmp_path, capsys, *args)
+			assert code == rv.EXIT_COMMAND_FAILED, (code, said, err)
+			time.sleep(1.5)
+			part = os.path.join(new, 'out', 'proj')
+			marker = os.path.join(part, rv.RESTORE_MARKER_NAME)
+			if not os.path.lexists(marker):
+				# pfrd draws by free space, nearly all of it the new disk's: where it drew another, the marker is moved as its rename would have left it
+				[held] = [there for there in (os.path.join(disk, 'out', 'proj', rv.RESTORE_MARKER_NAME) for disk in (a, b)) if os.path.lexists(there)]
+				os.makedirs(part, 0o700, exist_ok=True)
+				shutil.move(held, marker)
+				time.sleep(1.5)
+			copies = os.listdir(part) != [rv.RESTORE_MARKER_NAME]
+			code, said, err = run_restore(tmp_path, capsys, *args)
+			if copies:
+				# copies landed there too: refused once, the marker excepted by the text
+				assert code == rv.EXIT_COMMAND_FAILED and f'but for {rv.RESTORE_MARKER_NAME}, and run the restore again' in err, (code, said, err)
+				aside = os.path.join(new, 'aside')
+				os.mkdir(aside)
+				for name in os.listdir(part):
+					if name != rv.RESTORE_MARKER_NAME:
+						os.rename(os.path.join(part, name), os.path.join(aside, name))
+				time.sleep(1.5)
+				code, said, err = run_restore(tmp_path, capsys, *args)
+			assert code == 0, (code, said, err)
+		finally:
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + new))
 
 
 @pytest.mark.privileged
