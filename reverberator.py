@@ -8733,8 +8733,10 @@ def do_backup(backup_entries:dict,
 		if not backup_finished:
 			manifest.rollback()
 			if writer is not None:
-				# the tree stays, and what is told here of the vault is old: with no versions in it, any next call scans
-				backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}: the next attempt finishes it', error=True)
+				# the tree stays, and what is told here of the vault is old: with no versions in it, any next call scans. On a pool nothing
+				# tells a scan that a person removed it (forget_version_whose_files_are_gone() is not asked there), so the line does
+				leave = '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed' if on_pool else ''
+				backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}: the next attempt finishes it{leave}', error=True)
 				return VaultInfo({}, 0, 0), manifest, False
 			backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}; not writing content file', error=True)
 			return vaultInfo, manifest, False

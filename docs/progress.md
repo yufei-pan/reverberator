@@ -67,7 +67,7 @@ harness's nine 30-s bounds set from the gates' measured waits). The round after 
 `r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Its spec,
 `specs/2026-12-21-r0563-design.md`, was checked three times by fresh readers with second opinions, its states run in the test VM and its new shapes on
 prototypes; its plan is `plans/2026-12-21-r0563.md`. The parts: D1, the newest version's folder removed by hand is told and its files copied again (a vault on a pool
-apart: Q135); D2 and D7, the test harness's bounds; D3, D4, D5 and D8, a restore refuses where its files would be hidden under a mount point or a folder would keep the wrong owner, and says what
+apart: a known limitation with a warning, Q135 (a), Closed); D2 and D7, the test harness's bounds; D3, D4, D5 and D8, a restore refuses where its files would be hidden under a mount point or a folder would keep the wrong owner, and says what
 a disk out of a pool's list still holds; D6, a stray file beside a cut backup no longer stops the job; D9, a sparse file counts what its copy takes against the size limit (met on the live
 service, 2026-12-21); F1, a watch test. Tasks: done: 1 (F1, 4ba1672), 2 (D7 acbd329, D2 97456bb, fixes to c757307) and 3 (D6, f4b9fd7,
 f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): built, in review. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
@@ -102,16 +102,7 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- **Q135 (row P1, the round after 0.56.2): keep, for a vault on a mergerfs pool, a cut backup's folder removed by hand as a known limitation?**
-  What the operator sees, only where the vault itself is on a mergerfs pool: a backup is cut part way (the daemon stopped during it), its new version folder, which
-  has no change list yet and looks like a leftover, is removed by hand, and the next version lacks files that did not change since, with no line; they
-  come back when they change, or once the vault's database is removed. This round ends the same state on every other vault, with a warning and the files copied
-  again. Why not on a pool: the fix knows the folder by its inode number, and mergerfs numbers a folder by its name. Your four vaults are each a disk mounted alone, so none can meet it. Revisit when: a vault on a pool meets
-  it. You did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04) and "Accept: leave it out, warn (Recommended)" (2026-11-09), as here nothing
-  warns. Waits on it: the entry in docs/limitations.md only; the build does not.
-  - (a) A known limitation, for vaults on a pool (Recommended).
-  - (b) Fix it there too: the database forgets the version before each backup hands its folder over, and names it again at the end: one more flush to the disk at every
-    backup of a vault on a pool, and a whole read of the newest version after a cut one.
+None is open.
 
 ## Candidates, never agreed
 

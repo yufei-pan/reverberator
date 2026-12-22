@@ -838,6 +838,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   chief's decision, 2026-12-20 (Q124 (b)); undo words: "refuse a lone first backup whose whole list waits after the vault database was
   removed by hand, as a clause of the first-look entry".
 
+### A cut backup's folder removed by hand, on a pool
+
+- **Kind:** known limitation.
+- **What the operator sees:** only where the job vault itself is on a mergerfs pool. A backup is cut part way (the daemon stopped or killed during it);
+  its new version folder has no change list yet and looks like a leftover, but the files of the version before were moved into it. The next start
+  finishes it. If a person removes it by hand first, that version and those before it read short wherever they led into it, and the next versions
+  leave out the files that have not changed since, most with no line (one changed shortly before the cut can get ERROR lines, `Not copying to ...` the last);
+  a file comes back when it changes, and all of them once the vault database is moved out of the job vault, an empty file made in its place, and the
+  daemon started again (run on a stand-in pool). The line of a backup that a stop cut says not to remove
+  the folder (`Backup incomplete for <folder>: the next attempt finishes it; do not remove that folder by hand: ...`); after a kill or a power loss no
+  line names it before the next start, which finishes it. Off a pool the scan tells the loss and the next backup copies the files again (round 0.56.3,
+  spec D1).
+- **Why:** the scan knows the folder by its inode number, and mergerfs numbers a folder by its name (docs/deps.md), so on a pool the number says nothing
+  about the folder. The other way, the database forgetting the version before each backup moves its files and naming it again at the end, costs one
+  more flush to the disk at every backup of a vault on a pool, for good, and a whole read of the newest version after a cut one, against a state that only a removal by hand makes.
+- **Revisit when:** a vault on a pool meets it.
+- **Approved:** chief's decision, 2026-12-22 (Q135 (a)), with the warning in the daemon's line and the README; undo words: "fix the cut backup on pools too".
+
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
 - **Kind:** known limitation.

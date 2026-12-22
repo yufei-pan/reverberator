@@ -26,6 +26,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q135 (P1, the round after 0.56.2), a cut backup's folder removed by hand from a vault on a mergerfs pool: chief's decision, 2026-12-22: (a), a known limitation, with a warning added: one README line beside what it says about pools, and the same in the line the daemon already writes about a cut backup, as "leave it out, warn" (the user's pick, 2026-11-09) asks for a word and the files would be missing in silence. Undo words: "fix the cut backup on pools too". Entry: docs/limitations.md, "A cut backup's folder removed by hand, on a pool". The question, word for word:
+  Asked: keep, for a vault on a mergerfs pool, a cut backup's folder removed by hand as a known limitation?
+  What the operator sees, only where the vault itself is on a mergerfs pool: a backup is cut part way (the daemon stopped during it), its new version folder, which
+  has no change list yet and looks like a leftover, is removed by hand, and the next version lacks files that did not change since, with no line; they
+  come back when they change, or once the vault's database is removed. This round ends the same state on every other vault, with a warning and the files copied
+  again. Why not on a pool: the fix knows the folder by its inode number, and mergerfs numbers a folder by its name. Your four vaults are each a disk mounted alone, so none can meet it. Revisit when: a vault on a pool meets
+  it. You did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04) and "Accept: leave it out, warn (Recommended)" (2026-11-09), as here nothing
+  warns. Waits on it: the entry in docs/limitations.md only; the build does not.
+  - (a) A known limitation, for vaults on a pool (Recommended).
+  - (b) Fix it there too: the database forgets the version before each backup hands its folder over, and names it again at the end: one more flush to the disk at every
+    backup of a vault on a pool, and a whole read of the newest version after a cut one.
 - Q134 (P1, the round after 0.56.2), widen the approved known limitation "Kernels before 6.8 and the pool check" by a clause on a folder restored in place: WITHDRAWN before
   anyone answered it, 2026-12-21. The restore now warns of a disk out of the pool's list in every form and refuses none, and the approved entry says already that before 6.8 a
   restore does not warn of one. The question as it stood, word for word:

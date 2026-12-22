@@ -7326,6 +7326,27 @@ def test_after_a_look_that_failed_no_later_scan_asks_and_the_act_the_warning_nam
 	view_truth.WRONG.clear()
 
 
+def test_on_a_pool_a_cut_backups_folder_removed_by_hand_is_mended_by_the_act_the_readme_names(r_job, root_records, fake_pool, capsys):
+	# a pin of the known limitation (docs/limitations.md, "A cut backup's folder removed by hand, on a pool") and of the act that ends it: V3, cut in
+	# its replay, removed from a vault on the stand-in pool: no WARNING tells the loss (b/y.txt, just made, can get an ERROR line, as its attributes
+	# are compared again), and V3 as made next lacks b/, b/y.txt and c.txt, which did not change. Then the vault database moved out and an empty file
+	# made in its place: V4 is exact. The ground truth's lines, on what led into the folder removed or on the size V3's list counts, are taken out
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	_, gone = cut_off(r_job, 'in_the_replay')
+	shutil.rmtree(gone)
+	put_text(r_job.monitor, 'new.txt', 'new')
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
+	run_backup(r_job)
+	assert not [line for line in told(capsys.readouterr().out) if ' are gone from ' in line]
+	assert sorted(kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)})) == [(3, 'b'), (3, 'b/y.txt'), (3, 'c.txt')]
+	database = os.path.join(r_job.job_vault, MANIFEST)
+	os.rename(database, os.path.join(r_job.root, 'database moved out'))
+	open(database, 'x').close()
+	assert the_next_backup_is_exact(r_job, capsys, 4) == []
+	view_truth.WRONG.clear()
+
+
 def test_a_restart_after_the_warning_loses_nothing(r_job, root_records, capsys):
 	# FAILS: no line. (Review Focus 5) The daemon ends between the scan's WARNING and the next version: the scan of the next start says nothing a
 	# second time, as the database names no version, and that start's backup reads V2 back: the next version is exact
