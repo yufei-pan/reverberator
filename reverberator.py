@@ -23814,16 +23814,19 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	Say on stderr, one line each, what a disk that the mergerfs pool holding target does not show now can bring back at target, beside what is restored or in
 	place of it (round 0.56.3, spec D3). Off a pool nothing is said, and only the mount table is read. It refuses nothing and never raises: nothing goes
 	wrong at the restore, the harm comes only if the disk comes back, and a disk taken out for good is when a restore is needed. Said by restore_command()
-	for every form, under the restore lock, once its refusals have passed and before anything is moved. target's place on each disk is looked at by one lstat:
+	for every form, under the restore lock, once its refusals have passed and before anything is moved. target's place on each disk is looked at by one lstat,
+	at the pool's own root by a listing of the disk's folder too:
 	- a disk this mount listed in this boot and lists no more, by the daemon's record of the pools' disks (PoolBranches.look(), read-only; the file is in
-	  state_dir, as vault_pool_warning() reads it; none before kernel 6.8): a line where something is there. At the pool's own root that place is the disk's
-	  folder, always there, so there it is a line unless the folder holds nothing (holds_nothing()). A disk unmounted since, whose bare mount point holds
-	  nothing there, says nothing.
+	  state_dir, as vault_pool_warning() reads it; none before kernel 6.8): a line where something is there, in a folder of that disk: what a link on the
+	  way leads to off the disk (another disk's folder, say) is no copy this disk holds. At the pool's own root that place is the disk's own folder, always
+	  there, so there it is a line unless the folder holds nothing (holds_nothing()), and the line says what the disk holds, as the folder, a mount point or a
+	  branch's own, is not what to move. A disk unmounted since, whose bare mount point holds nothing there, says nothing.
 	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
 	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it.
 	- any other branch the pool lists: nothing where the look answers, whether something is there or not, as the pool shows it.
-	A look that fails (mergerfs passes over a copy whose lstat fails, as on a shut-down XFS still mounted), or a record that cannot be read or decoded, is a
-	line too, that it cannot be told, with why. A pool whose list cannot be read says nothing here: the restore's own claim lists it, and fails.
+	A look that fails (mergerfs passes over a copy whose lstat fails, as on a shut-down XFS still mounted, and over a disk whose root cannot be listed), or
+	a record that cannot be read or decoded, is a line too, that it cannot be told, with why. A pool whose list cannot be read says nothing here: the
+	restore's own claim lists it, and fails.
 	'''
 	table = current_mount_table()
 	pool = target_pool(target, table)
@@ -23851,12 +23854,16 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			continue
 		place = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool)))
 		try:
-			held = kind_at(place) is not None and disk not in listed and not (place == disk and holds_nothing(disk))
+			# a listed disk's root is listed too: mergerfs passes over one that cannot be, and the pool's root then reads as if that disk held nothing
+			held = kind_at(place) is not None and not (place == disk and holds_nothing(disk)) and disk not in listed
+			# what a link on the way leads to off the disk, another disk's live folder say, is no copy this disk holds
+			held = held and (place == disk or is_subpath(os.path.dirname(place), disk))
 		except OSError as e:
 			say(f'{untold}: {place}: {e.strerror or e}')
 			continue
 		if held:
-			say(f'{place} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
+			what = f'what {disk} holds' if place == disk else place
+			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
 				'there by hand before that')
 
 def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:

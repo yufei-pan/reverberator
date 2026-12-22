@@ -3559,8 +3559,15 @@ def test_a_folder_restored_onto_a_real_pool_whose_chmod_policy_picks_one_disk_is
 				assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, int(st.st_mtime)) == expected, (place, rel)
 
 
+try:
+	UNIQUE_IDS = rv.statx_mount('/') is not None
+except OSError:
+	UNIQUE_IDS = False
+
+
 @pytest.mark.privileged
 @needs_mergerfs
+@pytest.mark.skipif(not UNIQUE_IDS, reason='needs unique mount ids (a kernel of 6.8 on): before them the daemon writes no pool-disks.json, so no command sees a disk out of the list')
 def test_a_restore_on_a_real_pool_says_what_a_disk_out_of_its_list_holds(tmp_path, capsys):
 	# FAILS: exit 0 with no line, on 0.56.2 as before this change. Round 0.56.3, spec D3: a pool of two f2fs disks, b holding an old copy of the folder that is
 	# restored and taken out of the list through the control file, still mounted; the daemon's record, in its form, says this mount of the pool listed both. The

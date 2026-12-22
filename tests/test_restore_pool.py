@@ -1830,7 +1830,7 @@ def test_a_version_that_cannot_restore_the_entry_says_so_and_asks_no_pool(job, t
 # exit code. Which copy a real pool shows once the disk is listed again is the VM's (tests/test_pool_writer.py)
 
 def left_line(place):
-	'''The line of a disk out of the pool's list that holds something at place, the target's place on it.'''
+	'''The line of a disk out of the pool's list that holds something at place, the target's place on it; at the pool's own root, what <disk> holds.'''
 	return (f'Warning: {place} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it '
 		'away there by hand before that\n')
 
@@ -1879,7 +1879,27 @@ def looks_fail(monkeypatch, disk):
 	return met
 
 
-# the form of FORMS each case is, and what the disk out of the list holds beside what two_disks() put there ('link': a symlink at proj/link)
+def warning_statx_fails(monkeypatch, disk):
+	'''
+	While warn_left_copies() looks, a statx (there_now()'s) of disk, or of anything on it, fails with EIO too, as such a filesystem answers neither look. Not for
+	the whole run: the restore's own sync asks every listed disk by statx once its copies are in place, and fails on one that does not answer.
+	'''
+	warn, real = rv.warn_left_copies, rv.LIBC_STATX
+	def statx(dirfd, path, flags, mask, buffer):
+		if path and (os.fsdecode(path) + '/').startswith(disk + '/'):
+			ctypes.set_errno(errno.EIO)
+			return -1
+		return real(dirfd, path, flags, mask, buffer)
+	def warning(*args):
+		with monkeypatch.context() as patched:
+			if real is not None:
+				patched.setattr(rv, 'LIBC_STATX', statx)
+			warn(*args)
+	monkeypatch.setattr(rv, 'warn_left_copies', warning)
+
+
+# the form of FORMS each case is, and what the disk out of the list holds ('link': a symlink at proj/link), beside what two_disks() put there but for
+# the_whole_job, whose disks form_on() empties first
 LEFT = {
 	'a_folder_moved_aside': ('a_folder', {}),
 	'a_folder_wholly_on_that_disk': ('a_folder', {}),
@@ -1895,7 +1915,8 @@ LEFT = {
 def test_a_restore_says_what_a_disk_out_of_the_list_holds_at_its_place(case, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS, each case: exit 0 with no line. Disk b taken out of the pool's list while mounted, as the daemon's record tells, with a copy of the target: the
 	# restore goes on, exit 0, and says once where that copy is, which it leaves as it was. [a_folder_moved_aside] The listed disk's part alone is moved;
-	# [a_folder_wholly_on_that_disk, a_new_entry_...] the pool shows nothing at the target; [the_whole_job] the target's place on b is b itself
+	# [a_folder_wholly_on_that_disk, a_new_entry_...] the pool shows nothing at the target; [the_whole_job] the target's place on b is b itself, a mount point
+	# or a branch's own folder, which is not to be moved: the line says what b holds
 	form, more = LEFT[case]
 	pool, a, b = two_disks(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
@@ -1912,7 +1933,7 @@ def test_a_restore_says_what_a_disk_out_of_the_list_holds_at_its_place(case, job
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
 	assert code == 0, (code, out, err)
 	if case == 'the_whole_job':
-		assert err.startswith('Restoring the whole job into ') and err.endswith('\n' + left_line(place)) and err.count('Warning') == 1, err
+		assert err.startswith('Restoring the whole job into ') and err.endswith('\n' + left_line(f'what {b} holds')) and err.count('Warning') == 1, err
 	else:
 		assert err == left_line(place)
 	assert_restored(form, target)
@@ -2000,7 +2021,7 @@ def test_the_record_is_read_from_the_state_folder_the_command_is_given(job, tmp_
 def test_a_root_folder_taken_out_with_a_copy_of_the_target_goes_on_with_the_line(job, tmp_path, capsys, fake_pool):
 	# FAILS: exit 0 with no line, once the folder is out. A folder of the root filesystem that the pool lists on purpose holds a copy of the target: question 1
 	# refuses the restore as for a bare mount point; taken out by the command as printed, the same restore exits 0 and says what the folder holds, which it
-	# leaves as it was; then the folder is listed again
+	# leaves as it was
 	v0_of(job)
 	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
 	pool = ShownPool(fake_pool, job.monitor, [disk, str(tmp_path / 'srv' / 'media')], fstype=None)
@@ -2016,8 +2037,7 @@ def test_a_root_folder_taken_out_with_a_copy_of_the_target_goes_on_with_the_line
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, err) == (0, left_line(f'{b}/out/proj')), (code, out, err)
 	assert_restored('a_destination', target)
-	fake_pool.come_back(job.monitor, b)
-	assert fake_pool.pools[pool.pool] == [a, b] and stamps(b) == held
+	assert stamps(b) == held
 
 
 @pytest.mark.parametrize('case', ['question_2_refuses', 'question_3_refuses', 'the_version_cannot_restore_it'])
@@ -2099,6 +2119,7 @@ def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fak
 		os.symlink('/nowhere-old', os.path.join(b, 'proj', 'link'))
 	fake_pool.fail_disk(b)
 	met = looks_fail(monkeypatch, b)
+	warning_statx_fails(monkeypatch, b)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
 	place = os.path.join(b, FORMS[form][1]) if FORMS[form][1] else b
 	line = untold_line(pool.pool, target, f'{place}: {os.strerror(errno.EIO)}')
@@ -2106,6 +2127,62 @@ def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fak
 	assert err == line or (form == 'the_whole_job' and err.startswith('Restoring the whole job into ') and err.endswith('\n' + line) and err.count('Warning') == 1), err
 	assert_restored(form, target)
 	assert place in met
+
+
+def test_a_listed_disk_whose_root_answers_and_cannot_be_listed_is_said(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: exit 0 with no line. The whole job into the pool's own root, a listed disk b's root answering its lstat, as ext4 and btrfs answer it from memory, and
+	# failing its listing with EIO, its blocks to be read from a device that is gone: mergerfs's listing passes over it, so the root reads empty and the restore
+	# goes on. Whether b holds a copy cannot be told, which one line says; exit 0
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	real, failed = os.listdir, []
+	def listdir(*args, **kwargs):
+		if args and not isinstance(args[0], int) and os.fsdecode(args[0]) == b:
+			failed.append(b)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), b)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(os, 'listdir', listdir)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	line = untold_line(pool.pool, target, f'{b}: {os.strerror(errno.EIO)}')
+	assert code == 0, (code, out, err)
+	assert err.startswith('Restoring the whole job into ') and err.endswith('\n' + line) and err.count('Warning') == 1, err
+	assert_restored('the_whole_job', target)
+	assert failed == [b]
+
+
+@pytest.mark.parametrize('leads', ['to_another_disk', 'within_the_disk'])
+def test_a_link_on_the_way_is_a_copy_only_where_it_leads_on_the_same_disk(leads, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# [to_another_disk] FAILS: a line naming b's proj/a.txt, which is a's, the file being restored: proj on b, out of the list, is a link to a's proj, so the person
+	# who does as the line says moves the live file away. b holds nothing of its own there: no line. [within_the_disk] pin: the link leads to a folder of b's own,
+	# whose old file a look at b's proj/a.txt finds, as lstat(2) follows a link on the way: the line
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_file')
+	shutil.rmtree(os.path.join(b, 'proj'))
+	if leads == 'to_another_disk':
+		os.symlink(os.path.join(a, 'proj'), os.path.join(b, 'proj'))
+	else:
+		write_tree(b, {'old-proj/a.txt': 'a-old'})
+		os.symlink('old-proj', os.path.join(b, 'proj'))
+	taken_out(tmp_path, fake_pool, pool, b)
+	place = os.path.join(b, 'proj', 'a.txt')
+	assert os.path.isfile(place)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	assert (code, err) == (0, '' if leads == 'to_another_disk' else left_line(place)), (code, out, err)
+	assert_restored('a_file', target)
+
+
+def test_a_disks_name_is_printed_with_its_control_characters_escaped(job, tmp_path, capsys, fake_pool):
+	# pin, with the line: a disk's name is anyone's to choose and the restore runs as root, so an escape in it reaches the terminal as text
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b\x1b[31m'])
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.hold(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	taken_out(tmp_path, fake_pool, pool, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert '\x1b' in b and (code, err) == (0, left_line(f'{b}/out/proj'.replace('\x1b', '\\x1b'))), (code, out, err)
+	assert_restored('a_destination', target)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='root searches any folder')
