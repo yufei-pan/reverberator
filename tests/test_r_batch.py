@@ -10,16 +10,18 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque, OrderedDict
+from types import SimpleNamespace
 import pytest
 
 import reverberator as rv
 from tests import crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import failing_copy_command, in_child
-from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup
+from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
 
@@ -1454,6 +1456,140 @@ def test_a_worker_failure_that_names_bytes_that_are_no_utf8_is_given_back_and_no
 		if os.getpid() != parent:
 			os._exit(3)
 	assert 'AssertionError: bad\\udcff.txt' in failure, failure
+
+
+def runs_on(pid):
+	'''Whether the process pid still runs: not gone, and not ended with its reaping still to come.'''
+	try:
+		with open(f'/proc/{pid}/stat') as f:
+			return f.read().rpartition(')')[2].split()[0] != 'Z'
+	except (FileNotFoundError, ProcessLookupError):
+		return False
+
+
+def test_a_silent_worker_is_ended_at_the_bound_and_the_others_are_waited_for(pool_cut, tmp_path, monkeypatch):
+	# FAILS: the parent waits for each worker to exit, however long it gives no sign of life: the call returns at 8 s, job 0 taken for one that
+	# ended well. Job 0 starts a process, as a worker starts its mergerfs, and gives no sign: ended at the bound with that process, and named. Job
+	# 1 runs for three times the bound and adds a row to its file meanwhile: waited for. Job 2 ends at once
+	monkeypatch.setattr(pool_cut, 'CASE_SECONDS', 1)
+	started = tmp_path / 'started'
+	rows = [str(tmp_path / f'rows{number}') for number in range(3)]
+	def silent():
+		child = subprocess.Popen(['sleep', '60'])
+		started.write_text(f'{os.getpid()} {child.pid}')
+		time.sleep(8)
+	def steady():
+		for _ in range(6):
+			time.sleep(0.5)
+			with open(rows[1], 'a') as f:
+				f.write('a row\n')
+	begun = time.monotonic()
+	failures = pool_cut.in_workers([silent, steady, lambda: None], rows=rows)
+	took = time.monotonic() - begun
+	worker, child = map(int, started.read_text().split())
+	try:
+		assert took < 5 and failures[1:] == [None, None] and f'worker {worker} gave no sign of life for 1 s' in failures[0], (took, failures)
+		# the worker is reaped, and its process ends by the kill, reaped by init in its own time
+		with pytest.raises(ChildProcessError):
+			os.waitpid(worker, os.WNOHANG)
+		wait_until(lambda: not runs_on(child), message='the process the worker started runs on')
+	finally:
+		with contextlib.suppress(ProcessLookupError):
+			os.kill(child, signal.SIGKILL)
+
+
+def test_a_worker_its_kill_does_not_end_is_named_and_not_waited_for(pool_cut, monkeypatch):
+	# FAILS: the parent waits for the worker with a blocking waitpid(), which fails the test here and stalls for good on a worker the kernel holds
+	# past its kill, in a FUSE request whose filesystem does not end. Stood in for as in test_a_child_that_outlives_its_kill_is_named_and_not_waited_for:
+	# the worker's pidfd is the read end of a pipe nothing writes to, and the worker, really killed, is reaped here
+	real_waitpid = os.waitpid
+	monkeypatch.setattr(os, 'waitpid', lambda *args: pytest.fail('in_workers() waited for the worker with waitpid(), which stalls for good on one its kill does not end'))
+	never_ready, held_open = os.pipe()
+	opened = []
+	monkeypatch.setattr(os, 'pidfd_open', lambda pid: opened.append(pid) or never_ready)
+	monkeypatch.setattr(pool_cut, 'CASE_SECONDS', 1)
+	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 1)
+	try:
+		[failure] = pool_cut.in_workers([lambda: time.sleep(60)])
+	finally:
+		os.close(held_open)
+	[worker] = opened
+	assert failure.startswith(f'worker {worker} gave no sign of life for 1 s') and failure.endswith(': killed, and still there 1 s later'), failure
+	assert real_waitpid(worker, 0) == (worker, signal.SIGKILL)
+
+
+def test_a_call_that_raises_leaves_no_worker(pool_cut, tmp_path, monkeypatch):
+	# FAILS: the parent's call leaves both workers behind, and the first sleeps on. A Ctrl-C reaches the workers too, and they undo their own mounts
+	# and images: the second, which cleans up for half a second from the interrupt on, is let do so, and the first is ended HANG_SECONDS after it
+	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 1)
+	started, interrupted, cleaned = tmp_path / 'started', tmp_path / 'interrupted', tmp_path / 'cleaned'
+	def sleeps_on():
+		started.write_text(str(os.getpid()))
+		time.sleep(60)
+	def cleans_up():
+		wait_until(interrupted.exists, interval=0.01)
+		time.sleep(0.5)
+		cleaned.write_text('cleaned')
+	def interrupt(*_):
+		interrupted.touch()
+		raise KeyboardInterrupt
+	handler = signal.signal(signal.SIGALRM, interrupt)
+	signal.alarm(2)
+	try:
+		with pytest.raises(KeyboardInterrupt):
+			pool_cut.in_workers([sleeps_on, cleans_up])
+	finally:
+		signal.alarm(0)
+		signal.signal(signal.SIGALRM, handler)
+	worker = int(started.read_text())
+	try:
+		with pytest.raises(ChildProcessError):
+			os.waitpid(worker, os.WNOHANG)
+		assert cleaned.read_text() == 'cleaned'
+	finally:
+		with contextlib.suppress(ProcessLookupError):
+			os.kill(worker, signal.SIGKILL)
+
+
+def test_a_signal_to_the_runners_group_ends_its_workers(pool_cut, tmp_path):
+	# pin: what `timeout` and a Ctrl-C do. A runner in a session of its own, its group sent SIGTERM: the worker is in that group, and goes with the
+	# runner. Fails where a worker gets a group of its own
+	started = tmp_path / 'started'
+	def job():
+		started.write_text(str(os.getpid()))
+		time.sleep(60)
+	runner = os.fork()
+	if runner == 0:
+		try:
+			os.setsid()
+			# the folder of the call, which the signal leaves behind, goes with the test's
+			tempfile.tempdir = str(tmp_path)
+			pool_cut.in_workers([job])
+		finally:
+			os._exit(1)
+	processes = [runner]
+	try:
+		wait_until(lambda: started.exists() and started.read_text(), message='the runner started no worker')
+		processes.append(int(started.read_text()))
+		os.killpg(runner, signal.SIGTERM)
+		assert os.waitpid(runner, 0) == (runner, signal.SIGTERM)
+		wait_until(lambda: not runs_on(processes[1]), message='the worker runs on')
+	finally:
+		for process in processes:
+			with contextlib.suppress(ProcessLookupError):
+				os.kill(process, signal.SIGKILL)
+
+
+def test_a_failed_worker_is_told_with_the_case_it_was_at(pool_cut, tmp_path, monkeypatch):
+	# FAILS: the parent tells the worker's own text alone, which names no case. One worker, two cases ended (a row each) and the third at its end
+	monkeypatch.setattr(pool_cut, 'worker_count', lambda bytes_each: 1)
+	def runner(shape, work, kill, cuts, cut_fault, retry_fault):
+		if kill == 2:
+			os._exit(7)
+		return []
+	with pytest.raises(AssertionError) as failed:
+		pool_cut.run_all(SimpleNamespace(name='shape', base=str(tmp_path)), [(0,), (1,), (2,)], 0, runner=runner)
+	assert 'worker 0, at (2,)' in str(failed.value) and 'worker ended with status 0x700' in str(failed.value), failed.value
 
 
 def test_a_mergerfs_that_outlives_its_lazy_unmount_is_killed_and_reported(tmp_path, monkeypatch, pool_cut):

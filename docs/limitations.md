@@ -3016,20 +3016,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder moved out, with the vault database kept: that refusal's database step exists for this reason alone.
 - **Revisit when:** the round after 0.56.2 starts, or such a removal is met.
 
-### The pool-cut sweep waits for its workers with no time limit
-
-- **Kind:** deferred.
-- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks its workers, one worker per core, as far as
-  the scratch folder allows, fewer under memory pressure (`worker_count()`, which `run_all()` calls), and reaps each with `os.waitpid(pid, 0)`, which has no bound: a
-  worker stalled in a FUSE call of its own (a mount that never answers it) holds the sweep, and the gates' run with it, until a person
-  stops it, where the sweep's other waits end within 30 s and name what they waited for (a crash child stuck in the kernel among them,
-  which `in_child()` bounds).
-- **Why:** a bound needs a number with a reason, and nothing has measured how long a healthy worker runs. From round 0.56.2 each
-  worker's seconds from its fork to its reap are recorded beside the other bounded waits (`note_wait_seconds(seconds, 'in_workers', None)`, printed
-  as "unbounded waits of <module> by in_workers" at the run's end), so the gates' VM run gives the number to bound it from.
-- **Revisit when:** the round after 0.56.2 starts (its bound sized from the gates' recorded times, about twice the slowest), or a sweep
-  hangs.
-
 ### restore --in-place does not ask the daemon's record of a pool's disks
 
 - **Kind:** deferred.

@@ -17,12 +17,14 @@ import contextlib
 import errno
 import functools
 import gc
+import glob
 import itertools
 import json
 import os
 import pickle
 import random
 import re
+import select
 import shutil
 import signal
 import sqlite3
@@ -34,6 +36,7 @@ import threading
 import time
 import traceback
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,7 +44,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import HANG_SECONDS, note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
-from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kernel_wait_of, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
@@ -1263,7 +1266,38 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 
 # --- side by side ---
 
-def in_workers(jobs: list) -> list:
+# the seconds a worker may give no sign of life before in_workers() takes it for stalled. Five hang stops: a case whose crash child hangs can spend
+# that many (the child's answer, its exit, its group's end, two on its mergerfs's stop), and has to fail by them first, as they name the child.
+# And 20 s for the case itself, twice the slowest so far (9.163 s, in the test VM's sweep)
+CASE_SECONDS = 5 * HANG_SECONDS + 20
+
+
+def has_ended(exited: int, seconds: float) -> bool:
+	'''Whether the process of the pidfd exited has ended, waited for seconds at most.'''
+	waiting = select.poll()
+	waiting.register(exited, select.POLLIN)
+	return bool(waiting.poll(max(seconds, 0) * 1000))
+
+
+def end_worker(pid: int, exited: int) -> bool:
+	'''
+	The worker pid and its children killed, its mergerfs among them, whose end frees a FUSE call the worker hangs in. Whether the worker ended within
+	HANG_SECONDS (exited is its pidfd), and was then reaped: one the kernel holds past its kill is left, as a waitpid() for it would stall for good.
+	'''
+	children = []
+	for listed in glob.glob(f'/proc/{pid}/task/*/children'):
+		with contextlib.suppress(OSError), open(listed) as f:
+			children += map(int, f.read().split())
+	for process in [pid, *children]:
+		with contextlib.suppress(ProcessLookupError):
+			os.kill(process, signal.SIGKILL)
+	gone = has_ended(exited, HANG_SECONDS)
+	if gone:
+		os.waitpid(pid, 0)
+	return gone
+
+
+def in_workers(jobs: list, rows=()) -> list:
 	'''
 	Each of jobs in a forked process with mounts of its own, side by side; what each failed with, None for one that ended well.
 	A worker that fails writes its failure text to a file of its own, in a folder this call makes and removes, and exits with status 1; the call
@@ -1272,47 +1306,75 @@ def in_workers(jobs: list) -> list:
 	its end stalls the call, silently, and a read that stops at the worker's exit has to guess where the worker's last write is. A file has no
 	such end to wait for: the worker itself exits, unless it is stalled in a FUSE call of its own (below), and what a stuck crash child it forked
 	holds is no longer anything the call reads.
-	The wait for the worker's own exit has no bound: a worker stalled in a FUSE call of its own would stall it for good, silently (not the
-	spec's case, a crash child; a bound needs a worker's run time, which nothing has measured, and is deferred to the round after 0.56.2). Each
-	worker's seconds from its fork to its reap are recorded (note_wait_seconds(), 'in_workers'), which that round bounds it from: the workers are
-	reaped in order, so a worker that ended before one forked earlier counts to that one's reap, an upper bound of its own run.
+	A worker stalled in a FUSE call of its own is bounded by its silence, not by its whole run, which grows with the cases it is given: rows[n] is
+	the file job n adds a line to after each case. One whose file has not grown for CASE_SECONDS, from its fork on (all a job with no rows
+	has), is ended with its children, and its failure names the kernel function it waited in; the others are still waited for. Each worker's
+	longest silence is recorded (note_wait_seconds(), 'CASE_SECONDS'), up to a second over, as the files are looked at once a second.
+	The workers stay in this process's group, so what ends the call from outside (a Ctrl-C, `timeout`) reaches them too.
 	'''
 	sys.stdout.flush()
 	sys.stderr.flush()
 	with tempfile.TemporaryDirectory(prefix='pool-cut-workers-') as folder:
-		children = []
-		for number, job in enumerate(jobs):
-			path = os.path.join(folder, str(number))
-			forked = time.monotonic()
-			pid = os.fork()
-			if pid == 0:
-				# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session. Status 1 unless the
-				# job returned: a failure whose text could not be written (a full disk) still reads as a failure
-				status = 1
-				try:
+		waiting = select.poll()
+		# each worker still waited for, by its pidfd. heard: when it last gave a sign of life, its fork or the look that found its file grown
+		workers = {}
+		failures = [None] * len(jobs)
+		try:
+			for number, job in enumerate(jobs):
+				path = os.path.join(folder, str(number))
+				pid = os.fork()
+				if pid == 0:
+					# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session. Status 1 unless the
+					# job returned: a failure whose text could not be written (a full disk) still reads as a failure
+					status = 1
 					try:
-						private_mounts()
-						# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
-						rv.do_backup = REAL_DO_BACKUP
-						job()
-						status = 0
-					except BaseException:
-						# backslashreplace: a text naming a path of bytes that are no UTF-8 (BAD_NAME) holds a lone surrogate, which a strict encode() raises on
-						with open(path, 'wb') as f:
-							f.write(traceback.format_exc().encode(errors='backslashreplace'))
-				finally:
-					os._exit(status)
-			children.append((pid, path, forked))
-		failures = []
-		for pid, path, forked in children:
-			_, status = os.waitpid(pid, 0)
-			note_wait_seconds(time.monotonic() - forked, 'in_workers', None)
-			try:
-				with open(path, 'rb') as f:
-					failure = f.read().decode(errors='replace')
-			except FileNotFoundError:
-				failure = ''
-			failures.append(failure or (f'worker ended with status {status:#x}' if status else None))
+						try:
+							private_mounts()
+							# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
+							rv.do_backup = REAL_DO_BACKUP
+							job()
+							status = 0
+						except BaseException:
+							# backslashreplace: a text naming a path of bytes that are no UTF-8 (BAD_NAME) holds a lone surrogate, which a strict encode() raises on
+							with open(path, 'wb') as f:
+								f.write(traceback.format_exc().encode(errors='backslashreplace'))
+					finally:
+						os._exit(status)
+				exited = os.pidfd_open(pid)
+				workers[exited] = SimpleNamespace(number=number, pid=pid, path=path, size=0, heard=time.monotonic(), longest=0)
+				waiting.register(exited, select.POLLIN)
+			while workers:
+				ended = {exited for exited, _ in waiting.poll(1000)}
+				for exited, worker in list(workers.items()):
+					now = time.monotonic()
+					worker.longest = max(worker.longest, now - worker.heard)
+					size = os.path.getsize(rows[worker.number]) if rows and os.path.exists(rows[worker.number]) else 0
+					if size != worker.size:
+						worker.size, worker.heard = size, now
+					if exited in ended:
+						_, status = os.waitpid(worker.pid, 0)
+						failure = f'worker ended with status {status:#x}' if status else None
+					elif now - worker.heard >= CASE_SECONDS:
+						failure = f'worker {worker.pid} gave no sign of life for {CASE_SECONDS} s, in the kernel at {kernel_wait_of(worker.pid)}: killed'
+						if not end_worker(worker.pid, exited):
+							failure += f', and still there {HANG_SECONDS} s later'
+					else:
+						continue
+					del workers[exited]
+					waiting.unregister(exited)
+					os.close(exited)
+					note_wait_seconds(worker.longest, 'CASE_SECONDS', CASE_SECONDS)
+					with contextlib.suppress(FileNotFoundError), open(worker.path, 'rb') as f:
+						failure = f.read().decode(errors='replace') or failure
+					failures[worker.number] = failure
+		finally:
+			# workers are left only where the call raises (a Ctrl-C, a fork that failed). They take down their own mounts and loop devices, so they
+			# have HANG_SECONDS in all to end by themselves
+			until = time.monotonic() + HANG_SECONDS
+			for exited, worker in workers.items():
+				has_ended(exited, until - time.monotonic())
+				end_worker(worker.pid, exited)
+				os.close(exited)
 		return failures
 
 
@@ -1371,8 +1433,15 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 						'placed': os.path.exists(placed)}) + '\n')
 					f.flush()
 		return job
-	failures = in_workers([worker(number) for number in range(count)])
-	assert not any(failures), [failure for failure in failures if failure][:2]
+	told = []
+	for number, failure in enumerate(in_workers([worker(number) for number in range(count)], rows=[f'{results}.{number}' for number in range(count)])):
+		if failure:
+			# a case's row is written once it ends, so the case the worker was at is the one after its rows
+			done = 0
+			with contextlib.suppress(FileNotFoundError), open(f'{results}.{number}') as f:
+				done = len(f.readlines())
+			told.append(f'worker {number}, at {[*runs[number::count][done:], "its end"][0]}: {failure}')
+	assert not told, told[:2]
 	wrong = []
 	rigs = []
 	with open(results, 'a') as whole:

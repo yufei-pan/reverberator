@@ -26,10 +26,11 @@ HANG_SECONDS = 30
 # the environment variable naming the file of the session's crash children's seconds, one line each, with the kind of caller that ran the child
 # ('kill_run', 'retry' or 'direct', in_child()'s `kind`) and its test module (tests/crash_child.py's in_child(), each from its fork to the end of its
 # pipe, which its answer comes before), which a gate's reader holds against HANG_SECONDS. A file, as every process of the session writes to it:
-# the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
-# slowest of each module and kind at the session's end and removes the file. By module and kind, as a direct caller's line (history-recheck's
-# Lockstep, whose child pauses at every vault change and has no bound; pool-writer's) would otherwise hide its module's kill_run and retry
-# lines. The file also holds the harness's waits under their bounds, and in_workers' unbounded wait, a kind of their own (note_wait_seconds())
+# the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's workers. The session's first process names it
+# (pytest_configure()), the workers inherit the name, and that first process prints the slowest of each module and kind at the session's end and
+# removes the file. By module and kind, as a direct caller's line (history-recheck's Lockstep, whose child pauses at every vault change and has
+# no bound; pool-writer's) would otherwise hide its module's kill_run and retry lines. The file also holds the harness's waits under their
+# bounds, a kind of their own (note_wait_seconds())
 CHILD_SECONDS = 'REVERB_CHILD_SECONDS'
 # the file, in the process that named it
 OWN_CHILD_SECONDS = None
@@ -45,19 +46,19 @@ def note_child_seconds(seconds:float, kind:str) -> None:
 			f.write(f'{seconds:.3f} {kind} {module}\n')
 
 
-def note_wait_seconds(seconds:float, bound:str, limit:'float | None') -> None:
+def note_wait_seconds(seconds:float, bound:str, limit:float) -> None:
 	'''
-	One wait's seconds, the label of the bound it waits under, the seconds that bound held for this wait (limit, None for a wait with no bound)
-	and its test module, a line of a second kind in the session's file (CHILD_SECONDS), `<seconds> wait:<bound>@<limit> <module>` (with no
-	`@<limit>` where it has none); nothing where no session named one. The limit is the one in force, which a test may set otherwise
-	(tests/test_r_batch.py sets KILLED_GONE_SECONDS and STOP_SECONDS to 1 s), so the slowest of each label is read beside the limit it ran under.
-	The harness's hang stops (HANG_SECONDS), each noted after its wait and before any assert or raise of its outcome, so one that reached its
-	bound is recorded too, with its label: the bound's constant where it has one (KILLED_GONE_SECONDS, STOP_SECONDS), else
-	<module>:<the function or test holding the wait>, with a short suffix where one function holds two (a line number would name other code
-	in every version); and in_workers()'s wait for its workers, which has no bound ('in_workers', no limit). A session prints the slowest of
-	each label and limit at its end (pytest_terminal_summary()).
+	One wait's seconds, the label of the bound it waits under, the seconds that bound held for this wait (limit) and its test module, a line of
+	a second kind in the session's file (CHILD_SECONDS), `<seconds> wait:<bound>@<limit> <module>`; nothing where no session named one. The
+	limit is the one in force, which a test may set otherwise (tests/test_r_batch.py sets KILLED_GONE_SECONDS, STOP_SECONDS and CASE_SECONDS to
+	1 s), so the slowest of each label is read beside the limit it ran under.
+	The harness's hang stops (HANG_SECONDS), and the longest silence of each worker of the pool-cut sweep (in_workers()), each noted after its wait
+	and before any assert or raise of its outcome, so one that reached its bound is recorded too, with its label: the bound's constant where it
+	has one (KILLED_GONE_SECONDS, STOP_SECONDS, CASE_SECONDS), else <module>:<the function or test holding the wait>, with a short suffix where
+	one function holds two (a line number would name other code in every version). A session prints the slowest of each label and limit at its
+	end (pytest_terminal_summary()).
 	'''
-	note_child_seconds(seconds, f'wait:{bound}' if limit is None else f'wait:{bound}@{limit:g}')
+	note_child_seconds(seconds, f'wait:{bound}@{limit:g}')
 
 # the layers of the full-test-suite spec (docs/superpowers/specs/2026-08-12-full-test-suite-design.md), by what a test does:
 # unit in-process (it may spawn a helper such as cp, or a child that only runs library code; it may need root only for a
@@ -294,7 +295,7 @@ def pytest_configure(config):
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
 	# the slowest crash child of each test module and kind of the session, one line each (CHILD_SECONDS), and the slowest wait of each module,
-	# bound and limit (note_wait_seconds()), which a gate's reader holds against HANG_SECONDS. No line where none ran
+	# bound and limit (note_wait_seconds()), each read against its limit. No line where none ran
 	if OWN_CHILD_SECONDS is None:
 		return
 	runs = {}
@@ -308,11 +309,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 			terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to the end of its pipe (in_child())')
 			continue
 		bound, _, limit = wait.partition('@')
-		if not limit:
-			terminalreporter.write_line(f'unbounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s')
-		else:
-			# each label is read beside the limit it ran under, which a test may set otherwise
-			terminalreporter.write_line(f'bounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s (a bound of {limit} s)')
+		terminalreporter.write_line(f'bounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s (a bound of {limit} s)')
 
 
 def pytest_unconfigure(config):
