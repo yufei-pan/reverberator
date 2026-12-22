@@ -71,7 +71,9 @@ R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside
 the rulings (D1 by the database recording the tree folder's inode; D7, the harness bounds; D8, one pool look before any write for every
 restore onto a pool), and a second session in the test VM (which filesystems keep a folder's inode; a restore with a listed disk not
 mounted; the harness's waits on a contended host, for the full pool-cut sweep's 2 failures of 56 there). Next: the revised spec's re-read and
-D8's design check, then the plan. Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+D8's design check, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
+against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
+have fitted (the batch's own estimate already counts what the copy takes). Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -81,13 +83,6 @@ lightness, one round (Recommended)", offered with "the no-copy move into a new f
 backups (the replay time of the first linked move against the same job's latest like copy before it, spec section 9), which waits for
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
-
-**P7. The live measurement after design R.** Source: `plans/2026-11-05-round20.md`, Rollout; the round 19 spec's real writes after
-release. Behind it: the goal (light), the spec's targets, and the user's words 2026-11-04, "ok, let me know the write numbers when
-it's done", with their pick 2026-11-06, "Accept them (Recommended)". State: measuring. Readings A, B, D and E taken (2026-11-14 to
-2026-12-16); Q17's answer (background GC off on the four vault disks, the user's, 2026-11-17) carried out by the user on 2026-12-15.
-Next: the closing reading, after the busiest job's next large batch: that disk's writes in the hours after it and over the day after
-(no tail expected); the row closes with it. The readings and their reasoning, word for word: `docs/progress/p7.md`.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes

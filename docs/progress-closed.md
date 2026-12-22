@@ -26,6 +26,11 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- P7, the live measurement after design R: done, 2026-12-21, by its closing reading. After a batch of 129,970 entries the busiest job's
+  vault disk wrote for the batch alone (60.1 GiB, done by 13:30 for a batch at 13:19) and nothing in the hours after it; between batches the
+  four vault disks write nothing, and the background garbage collection, off since 2026-12-15 on the user's Q17 answer, has not moved a block since
+  reading E. Behind it: the user's words 2026-11-04, "ok, let me know the write numbers when it's done". The readings:
+  `docs/progress/p7.md`.
 - Q132, roll out 0.56.2 (P1; branch `r0562`, built and gated): (a). The user's answer, Mon 2026-12-21 about 13:58 PST (through chief,
   a dialog pick), "Roll out now (Recommended)", the option's text as they saw it: "reverberator merges the round into main, backs up
   the rule file, restarts the live service by its runbook and checks its health; then it pushes after the leak check, on chief's OK."
