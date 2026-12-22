@@ -1268,8 +1268,9 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 
 # the seconds a worker may give no sign of life before in_workers() takes it for stalled. Five hang stops: a case whose crash child hangs can spend
 # that many (the child's answer, its exit, its group's end, two on its mergerfs's stop), and has to fail by them first, as they name the child.
-# And 20 s for the case itself, twice the slowest so far (9.163 s, in the test VM's sweep)
-CASE_SECONDS = 5 * HANG_SECONDS + 20
+# And 40 s for the case itself, twice the slowest so far (18.198 s of 20,770, in the test VM's sweep on 2026-12-22 beside other work on the host,
+# 49% of the VM's CPU time stolen)
+CASE_SECONDS = 5 * HANG_SECONDS + 40
 
 
 def has_ended(exited: int, seconds: float) -> bool:
