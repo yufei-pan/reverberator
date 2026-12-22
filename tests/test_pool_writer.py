@@ -3547,7 +3547,7 @@ def folders_wrong(tops, rels):
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_folder_restored_onto_a_real_pool_whose_action_policies_pick_one_disk_is_handed_over_on_each_disk(tmp_path, capsys):
+def test_a_folder_restored_onto_a_real_pool_whose_action_policies_pick_one_disk_is_handed_over_on_each_disk(tmp_path, capsys, monkeypatch):
 	# FAILS: 0.56.2 exits 0, one disk's part of the folder left at the restore's own mode 0700, which the pool shows where that disk is the first listed (run
 	# for the spec in the test VM, 2026-12-21, category.action=epmfs). Round 0.56.3, spec D5: a pool of two f2fs disks with category.action=epmfs, and func.mkdir=all,
 	# so each folder is made on both disks whatever the create policy draws. A folder restored to a destination on it exits 0 with no word, and the pool, read
@@ -3563,6 +3563,12 @@ def test_a_folder_restored_onto_a_real_pool_whose_action_policies_pick_one_disk_
 		real = os.path.realpath(pool.vault)
 		assert [rv.read_pool_option(real, f'func.{name}') for name in ('setxattr', 'chmod', 'utimens', 'chown')] == ['epmfs'] * 4
 		out = os.path.join(real, 'out')
+		# the pool is looked at right before the first part's call, so the kernel holds the restore's own mode when the parts are handed over, and read again at once
+		hand_over, before = rv.hand_over_folders, []
+		def handing(*args, **kwargs):
+			before.extend(stat.S_IMODE(os.lstat(os.path.join(out, rel)).st_mode) for rel in ('proj', 'proj/sub'))
+			return hand_over(*args, **kwargs)
+		monkeypatch.setattr(rv, 'hand_over_folders', handing)
 		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
 		wrong = folders_wrong([out, *held], {'proj': 'proj', 'proj/sub': 'proj/sub'})
 		assert (code, err, wrong) == (0, '', []), (code, said, err, wrong)
@@ -3669,6 +3675,92 @@ def test_a_whole_job_restored_onto_a_real_pool_beside_a_read_only_disk_listed_fi
 		assert folders_wrong([b], {'': ''} if form == 'accepted' else {rel: rel for rel in FOLDERS_GIVEN}) == []
 		assert tree(target) == tree(b) == ({} if form == 'accepted' else {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'})
 		assert os.listdir(a) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_part_made_on_a_disk_of_a_real_pool_while_a_folder_is_copied_is_handed_over(tmp_path, capsys, monkeypatch):
+	# the pool's default create policy (pfrd) draws the disk of each file: a part of the restored folder that appears on the other disk during the copy, as a
+	# create there would clone it, is handed over with the rest. Not run in the container
+	from tests.test_restore import restore as run_restore
+	with exdev_pool() as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		held = [os.path.join(os.path.realpath(disk), 'out') for disk in pool.branches]
+		for place in held:
+			os.mkdir(place)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		finish = rv.finish_restore_copies
+		def finishing(*args):
+			for place in held:
+				if not os.path.isdir(os.path.join(place, 'proj')):
+					os.mkdir(os.path.join(place, 'proj'), 0o700)
+			return finish(*args)
+		monkeypatch.setattr(rv, 'finish_restore_copies', finishing)
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		wrong = folders_wrong([out, *held], {'proj': 'proj'})
+		assert (code, err, wrong) == (0, '', []), (code, said, err, wrong)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('whose', ['a_part', 'a_folder_above'])
+def test_a_restore_on_a_real_pool_refuses_what_another_user_could_change_on_the_second_disk(whose, tmp_path, capsys):
+	# FAILS: 0.56.2 restores. The pool shows the first disk's folder, root's: on the second, the target's part of an unfinished restore, or the folder above the
+	# target, is another user's (uid 65534): refused before anything is copied. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		held = [os.path.join(os.path.realpath(disk), 'out') for disk in pool.branches]
+		for place in held:
+			os.mkdir(place)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		target = os.path.join(out, 'proj')
+		if whose == 'a_part':
+			os.mkdir(target, 0o700)
+			[v0] = rv.list_versions(job.job_vault)
+			rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
+			named = os.path.join(held[1], 'proj')
+			text = f'{named}, what {target} is on a disk of its pool, belongs to uid 65534: not restoring into it.'
+		else:
+			named = held[1]
+			text = f'another user can change {named}'
+		os.chown(named, 65534, 65534)
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		assert code != 0 and text in err, (code, said, err)
+		assert not os.path.exists(target) or os.listdir(target) == [rv.RESTORE_MARKER_NAME]
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('first', ['writable', 'read_only'])
+def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(first, tmp_path, capsys):
+	# both disks' monitored roots 0777, a chmod through the pool picking one disk (func.chmod=epmfs). Both disks writable: each part is made private itself and the
+	# restore goes on. The first listed read-only: the pool shows its open mode, refused with nothing copied. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore, tree
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.chmod=epmfs') as pool:
+		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+		a, b = [os.path.join(os.path.realpath(disk), 'mon') for disk in pool.branches]
+		for place in (a, b):
+			os.mkdir(place)
+		folders_backed_up(job)
+		for place in (a, b):
+			shutil.rmtree(place)
+			os.mkdir(place)
+			os.chmod(place, 0o777)
+		if first == 'read_only':
+			make_read_only(pool, pool.branches[0], 'remount')
+		# past the time the kernel keeps what the pool showed (cache.entry and cache.attr, 1 s)
+		time.sleep(1.5)
+		target = os.path.realpath(job.monitor)
+		code, said, err = run_restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+		if first == 'read_only':
+			assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to it' in err, (code, said, err)
+			assert os.listdir(a) == os.listdir(b) == []
+		else:
+			assert code == 0, (code, said, err)
+			assert tree(target) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
 
 
 try:
