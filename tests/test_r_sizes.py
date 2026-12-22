@@ -1257,6 +1257,7 @@ def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
 	assert rooms_of(r_job) == {'never.img': None}
 	assert one.info.vault_info_dict[2].size == SPARSE_LENGTH + 2
 	assert_sizes(one)
+	assert rows_match_vault(r_job.job_vault) == []
 	assert [line for line in lines if line.startswith('Cannot store ')] == [
 		f'Cannot store what the large files of {newest} take (database or disk is full): the next backup at the limit looks at them again']
 	full[0] = False
@@ -1268,11 +1269,11 @@ def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
 
 
 @pytest.mark.parametrize('where', ['a_row_of_the_replay', 'the_commit'])
-def test_a_batch_that_meets_the_full_disk_later_is_finished_without_the_rooms(r_job, run, monkeypatch, where):
-	# FAILS: [a_row_of_the_replay] 'database or disk is full' at the roll-forward's store, at every attempt; [the_commit] a pin. A batch whose
-	# store went through and that met the disk full later, the disk staying full for the rooms: at a row its replay writes, which the next
-	# attempt rolls forward, writing none, its list naming the length; or at its commit, whose list the next start's scan places (measured:
-	# nothing is rolled forward). Either way the next attempt commits, and with room again the batch after it looks and stores
+def test_a_batch_that_meets_the_full_disk_later_is_finished_by_the_next_attempt(r_job, run, monkeypatch, where):
+	# FAILS: [a_row_of_the_replay] no room stands after the failed attempt, as the store was in the transaction of the batch. A batch whose store
+	# went through and that met the disk full later, the disk staying full for the rooms: at a row its replay writes, which the next attempt
+	# rolls forward, its list naming what the copy takes, as the store was over before the batch began; or at its commit, whose list the next
+	# start's scan places over a database it lists anew, with no room (measured: nothing is rolled forward). Either way the next attempt commits
 	lines = logged_lines(monkeypatch)
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_sparse(r_job, 'never.img')
@@ -1282,7 +1283,11 @@ def test_a_batch_that_meets_the_full_disk_later_is_finished_without_the_rooms(r_
 	one.close()
 	one.options['backup_size_limit'] = UNDER_ITS_LENGTH
 	full = [False]
+	real_commit = rv.VaultManifest.commit
 	def meet_it(manifest, *args, **kwargs):
+		if where == 'the_commit' and not args:
+			# the store's own, before the batch's
+			return real_commit(manifest)
 		full[0] = True
 		manifest.rollback()
 		raise sqlite3.OperationalError('database or disk is full')
@@ -1295,21 +1300,24 @@ def test_a_batch_that_meets_the_full_disk_later_is_finished_without_the_rooms(r_
 		with pytest.raises(sqlite3.OperationalError):
 			change_c(one, 'c2')
 	assert full[0] and not sum(disk.refused for disk in disks)
+	room = {'never.img': room_of(r_job, 'never.img')}
+	assert rooms_of(r_job) == room
 	one.close()
 	one.info = None
 	one.backup()
 	assert sorted(folders_of(r_job)) == [0, 1, 2]
-	assert rooms_of(r_job) == {'never.img': None}
 	rolled = [line for line in lines if line.startswith('Rolling forward ')]
 	placed = [line for line in lines if line.startswith('Placing the change list of ')]
 	if where == 'the_commit':
 		assert not rolled and len(placed) == 1
+		assert rooms_of(r_job) == {'never.img': None}
 		# the placement names V2 by what its copies take (measure_version()), the rows rebuilt with no room: the suite's plugin, which counts a
 		# room only where a row holds one, says so
 		ground_truth.WRONG[:] = [line for line in ground_truth.WRONG if 'its list should be' not in line]
 	else:
 		assert len(rolled) == 1 and not placed
-		assert one.info.vault_info_dict[2].size == SPARSE_LENGTH + 2
+		assert rooms_of(r_job) == room
+		assert one.info.vault_info_dict[2].size == room['never.img'] + 2
 		assert_sizes(one)
 	full[0] = False
 	# the look comes at the next batch at its limit: after a placement that is the second one, as V2 is named under the limit

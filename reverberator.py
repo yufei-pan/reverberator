@@ -8735,16 +8735,19 @@ def do_backup(backup_entries:dict,
 				# the manifest describes the newest version: a batch with entries comes after its attempt's first batch (the whole tree's comparison,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
 				# handed over, that name holds links), a roll-forward or a first version (drop_untracked_deletes())
-				manifest.begin()
-				try:
-					# the transaction's first write, every prune done: where it fails (no room for it on the disk, say) nothing else is lost, and
-					# the batch goes on without the rooms. A roll-forward stores none: its transaction holds its rows, which a failed write can end
-					manifest.store_rooms(rooms)
-				except sqlite3.Error as e:
-					manifest.rollback()
+				if rooms:
+					# in a transaction of its own, every prune done and over before the batch's: a store that fails (no room for it on the disk,
+					# say) loses nothing else, and one that goes through leaves no journal beside the batch's writes. A roll-forward stores none:
+					# its transaction is open and holds its rows
 					manifest.begin()
-					backuperTeeLogToTl(job_name,f'Cannot store what the large files of {os.path.basename(latest_version_info.path)} take ({e}): '
-						'the next backup at the limit looks at them again')
+					try:
+						manifest.store_rooms(rooms)
+						manifest.commit()
+					except sqlite3.Error as e:
+						manifest.rollback()
+						backuperTeeLogToTl(job_name,f'Cannot store what the large files of {os.path.basename(latest_version_info.path)} take ({e}): '
+							'the next backup at the limit looks at them again')
+				manifest.begin()
 				try:
 					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names)
 				except FileExistsError:
@@ -15583,8 +15586,8 @@ class VaultManifest:
 
 	def store_rooms(self, rooms:list) -> None:
 		'''
-		Store the pairs of look_at_rooms() in the caller's transaction, at no commit of their own. A write a full disk refuses ends the whole
-		transaction, so do_backup() makes this a batch's first, every prune done, and none at a roll-forward, whose transaction holds its rows.
+		Store the pairs of look_at_rooms() in the caller's transaction. A write a full disk refuses ends the whole of it, so do_backup() gives them
+		one of their own, every prune done, before the batch's begins, and stores none at a roll-forward, whose transaction holds its rows.
 		'''
 		self.conn.executemany('UPDATE entries SET room = ? WHERE path = ?', rooms)
 
