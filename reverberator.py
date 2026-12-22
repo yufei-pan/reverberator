@@ -21612,6 +21612,8 @@ class RestoreReport:
 		# whether a restore made the target (this run, or the run whose marker this picked up), which a recopy that keeps failing
 		# may be started afresh from by removing it
 		self.made = False
+		# the branches of a mergerfs pool this restore began on (claim_parts()), as its marker names them; None: no marker's, or one before 0.56.3 names none
+		self.disks = None
 		self.marker = None
 		self.restored = 0
 		self.kept = 0
@@ -22180,13 +22182,17 @@ def read_restore_marker(target:str):
 		found['recopy'] = record['recopy'] if record['recopy'] in RESTORE_RECOPY_REASONS else 'cut'
 	if record.get('made') is True:
 		found['made'] = True
+	if 'disks' in record:
+		if not isinstance(record['disks'], list) or not all(isinstance(branch, str) for branch in record['disks']):
+			raise unreadable('its list of disks is not a list of paths')
+		found['disks'] = record['disks']
 	return found
 
 # why a marker says a run again copies everything again: a sync of the target's disks failed, or the run that made the
 # copies was killed or cut before any sync of them succeeded (restore_entry())
 RESTORE_RECOPY_REASONS = ('sync failed', 'cut')
 
-def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unset:list = (), unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None) -> str:
+def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unset:list = (), unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
 	'''
 	Mark target, the folder a restore of rel of job_name from version writes into, as its own unfinished output, and
 	return the marker's path. It is written under a partial name, readable by this user alone, and renamed into place,
@@ -22220,6 +22226,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 		record['recopy'] = recopy
 	if made:
 		record['made'] = True
+	if disks is not None:
+		record['disks'] = disks
 	data = json.dumps(record).encode('ascii')
 	fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
 	try:
@@ -22530,7 +22538,7 @@ def close_restore_disks(disks, fd:int) -> None:
 		if isinstance(handle, int) and handle != fd:
 			os.close(handle)
 
-def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:bool = False) -> list:
+def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:RestoreReport, first:bool = False) -> list:
 	'''
 	Make target, the folder a restore fills, private (0700) for the run holding it open as lock (claim_restore_target()), and give its place on each disk
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
@@ -22556,6 +22564,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	restoring = 'This run restored nothing: restore into another folder, or'
 	parts, opened, changed = [], [], []
 	mounts = other_users_mounts()
+	# the disks this restore began on. a marker of 0.56.2 names none: each counts, as it did there
+	began = [branch for branch, _ in disks.held] if marked and report.disks is None else list(report.disks or ())
 	def mounted_by(place:str):
 		return next((uid for point, uid in mounts.items() if place == point or lies_below(place, point)), None)
 	def holds(part:str) -> bool:
@@ -22573,13 +22583,14 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 		if uid is not None:
 			raise CommandError(f"Not restoring into {target}: it is under a mount of uid {uid}'s. This run restored nothing: restore into another folder", EXIT_COMMAND_FAILED)
 		# asked of every part before one is changed
-		for _, held in reversed(disks.held):
+		for branch, held in reversed(disks.held):
 			# spelled <branch>/. at the pool's own root, which would follow a link at the branch
 			part, wrong = os.path.normpath(held), None
 			# before the part is touched: that user answers the open as they please
 			uid = mounted_by(part)
 			if uid is not None:
-				raise CommandError(f"{part}, what {target} is on a disk of its pool, is under a mount of uid {uid}'s: not restoring into it. {restoring} unmount it and run the "
+				point = next(point for point in mounts if part == point or lies_below(part, point))
+				raise CommandError(f"{part}, what {target} is on a disk of its pool, is under a mount of uid {uid}'s: not restoring into it. {restoring} unmount {point} and run the "
 					'restore again', EXIT_COMMAND_FAILED)
 			try:
 				fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -22592,17 +22603,28 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 					wrong = 'is a symlink, not a folder' if os.path.islink(part) else 'is not a folder'
 				elif e.errno != errno.ENOENT:
 					takes_no_change(part, e)
+				elif branch not in began and isinstance(disks.found.get(held), tuple):
+					# the disk is there, and nothing at the place: what is there later, the pool put there for this restore
+					began.append(branch)
 			else:
-				opened.append((fd, part, os.fstat(fd)))
+				opened.append((fd, part, os.fstat(fd), branch))
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
 			if wrong is not None:
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} put that place right on that disk (its owner, or what stands '
-					'there) and run the restore again', EXIT_COMMAND_FAILED)
+				if wrong.startswith('belongs'):
+					way = f'move what it holds away there and give the folder to uid {os.geteuid()} (chown)'
+				elif wrong == 'cannot be looked at':
+					way = 'let root look at it there'
+				elif part == os.path.normpath(branch):
+					# the pool's own root: the place is that disk's mount point, which is not moved
+					way = "put a folder in its place in the pool's list"
+				else:
+					way = 'move it away there'
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
 			parts.append(part)
 		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
-		changed = [(fd, st.st_mode) for fd, _, st in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
-		for fd, part, st in opened:
+		changed = [(fd, st.st_mode) for fd, _, st, _ in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
+		for fd, part, _, _ in opened:
 			try:
 				os.fchmod(fd, 0o700)
 			except OSError as e:
@@ -22612,25 +22634,30 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 			os.fchmod(lock, 0o700)
 		except OSError as e:
 			raise CommandError(f'{target} takes no change now ({e.strerror or e}). This run restored nothing; once it can be written again, run the restore again', EXIT_COMMAND_FAILED)
-		for fd, place in ((lock, target), *((fd, part) for fd, part, _ in opened if not read_only_handles([fd]))):
+		for fd, place in ((lock, target), *((fd, part) for fd, part, *_ in opened if not read_only_handles([fd]))):
 			if os.fstat(fd).st_mode & others:
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
 					'option), and run the restore again', EXIT_COMMAND_FAILED)
-		for fd, part, st in opened:
-			# a run's claim leaves no part open, so what such a part holds was put there with no run going. asked after the change, as a disk
-			# that shows one mode whatever is asked of it (NTFS) was opened by nobody
-			if marked and st.st_mode & 0o077 and not os.fstat(fd).st_mode & 0o077 and holds(part):
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, was open to other users and holds something: not restoring into it. {restoring} move what it holds '
-					f'away there, or, where you opened it yourself, run chmod 700 {shlex.quote(part)}, and run the restore again', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
-			for _, part, _ in opened:
-				# a disk that fails its listing goes on
-				with contextlib.suppress(OSError):
-					if not holds_nothing(part):
-						raise CommandError(f'{part}, what {target} is on a disk of its pool, is not empty: restore the whole job into a folder instead')
+		for _, part, _, branch in opened:
+			# a disk this restore did not begin on holds nothing of it
+			if branch in began:
+				continue
+			try:
+				empty = holds_nothing(part)
+			except OSError:
+				if marked:
+					raise
+				# a disk that fails its listing goes on, and stays one this restore did not begin on
+				continue
+			if not empty:
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{", and that disk was not in the pool, or failed, when this restore began" if marked else ""}: '
+					f'not restoring over it. {restoring} move what it holds away there and run the restore again', EXIT_COMMAND_FAILED)
+			began.append(branch)
+		report.disks = began
 	except BaseException as e:
 		for fd, mode in changed:
 			with contextlib.suppress(OSError):
@@ -22639,7 +22666,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 			raise CommandError(f'{target} cannot be looked at on every disk of its pool ({e.strerror or e}). This run restored nothing; once it can be, run the restore again', EXIT_COMMAND_FAILED)
 		raise
 	finally:
-		for fd, _, _ in opened:
+		for fd, *_ in opened:
 			os.close(fd)
 	return parts
 
@@ -23155,7 +23182,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
 		denied = []
 		try:
-			marker = write_restore_marker(target, os.path.basename(job_vault), rel, version, unset, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied)
+			marker = write_restore_marker(target, os.path.basename(job_vault), rel, version, unset, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
 		finally:
 			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, whose error
 			# fails this step as their own fsync's would, or said, unless the claim said it
@@ -23260,13 +23287,14 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 					written = list(earlier)
 					recopy = marker_recopy(marker)
 					report.made = marker.get('made', False)
+					report.disks = marker.get('disks')
 				lock = claim_restore_target(target, look_again if marked else None)
 			except OSError as e:
 				report.fail(rel, str(e), error=e)
 				return
 			disks = open_restore_disks(target, lock, report, rel)
 			try:
-				parts = claim_parts(target, lock, disks, marked, resume and not marked)
+				parts = claim_parts(target, lock, disks, marked, report, resume and not marked)
 			except CommandError as e:
 				if not resume:
 					# made by this run, and empty
@@ -23523,11 +23551,12 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		refuse_accept_unsynced(target, marker)
 		unset.extend(marker.get('unset', ()))
 		report.made = marker.get('made', False)
+		report.disks = marker.get('disks')
 	lock = claim_restore_target(target, look_again)
 	disks = None
 	try:
 		disks = open_restore_disks(target, lock, report, rel)
-		parts = claim_parts(target, lock, disks, True)
+		parts = claim_parts(target, lock, disks, True, report)
 		for entry_rel in unset:
 			report.warn(entry_rel, 'kept without all of its metadata: an earlier run could not set it')
 		refused = set()
@@ -23604,7 +23633,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 			# what it holds may not be on disk: a run again copies everything again, and a later --accept is refused
 			denied = []
 			try:
-				write_restore_marker(target, os.path.basename(job_vault), rel, version, unset, recopy='sync failed', made=report.made, denied=denied)
+				write_restore_marker(target, os.path.basename(job_vault), rel, version, unset, recopy='sync failed', made=report.made, denied=denied, disks=report.disks)
 				report.record = (False, 'sync failed')
 			except OSError as e:
 				report.fail(rel, f'the failed sync could not be recorded in its marker ({e}): move {target} out of the way and restore again', rerun=False)
@@ -23694,10 +23723,14 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	except OSError:
 		return None
 	# (pool, the folder's place in it; None for the pool mounted at the target)
-	asked = []
-	pool = mergerfs_mount(table, folder)
-	if pool is not None:
-		asked.append((pool, os.path.relpath(folder, pool)))
+	asked, place = [], folder
+	# every pool on the way up from the folder: a disk, or another pool, can be mounted on a folder of one, and its mount goes with that folder
+	while (held := mount_holding(table, place)) is not None:
+		if mergerfs_mount(table, place) == held[0]:
+			asked.append((held[0], os.path.relpath(place, held[0])))
+		if held[0] == '/':
+			break
+		place = os.path.dirname(held[0])
 	if not os.path.islink(target) and mergerfs_mount(table, target) == os.path.realpath(target):
 		asked.append((os.path.realpath(target), None))
 	for pool, inside in asked:
