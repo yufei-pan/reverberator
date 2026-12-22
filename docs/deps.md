@@ -19,10 +19,15 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `user.mergerfs.rename-exdev` are no longer read). `category.action` gives the policy of each action function (chmod, chown, link,
   removexattr, rename, rmdir, setxattr, truncate, unlink, utimens) once, comma-joined: `epall` by default, `epall,epmfs` after
   `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name. From round 0.56.3 a
-  restore reads `user.mergerfs.func.<name>` of its own calls, `rename` for a folder it moves aside and, for a folder it hands over, of the four calls that
-  give it its attributes, mode, times and owner, `setxattr`, `chmod`, `utimens` and `chown` (`HAND_OVER_ACTIONS`, `pool_action_policies_problem()`):
-  2.42.0 gives each its one policy (chmod, chown and utimens read in the test VM, 2026-12-21; rename and setxattr are the VM tests' to read,
-  tests/test_pool_writer.py); where one answers ENODATA, `category.action` is judged in its place;
+  restore reads `user.mergerfs.func.rename` for a folder it moves aside, the one call its move makes (`pool_action_policies_problem()`): 2.42.0
+  gives it its one policy (the VM tests' to read, tests/test_pool_writer.py); where it answers ENODATA, `category.action` is judged in its place;
+- not asked of the pool but made on its disks themselves, from round 0.56.3: a restored folder's extended attributes, mode, times and owner, on each part of
+  it (`claim_parts()`, `hand_over_folders()`), as the pool's own calls go to the parts its action policies pick and answer done. They are the calls
+  `epall`, the default, makes, at the same paths: `<disk>/<the path in the pool>`, a link above the last name followed (2.42.0's source,
+  `fuse_chmod.cpp` and its like, `policy_epall.cpp`), but made on a handle that does not follow the last name; on a disk of mode RO too, which `epall`
+  passes over. The pool's own calls come last, so nothing has to be forgotten: its answer to a change is a new look at the first disk's part
+  (`fuse_lib_setattr()`; the source, not run). It makes a missing folder on a disk with the mode the pool shows (`fs_clonepath.cpp`), and the setgid
+  bit of the folder it is made in;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
   the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and

@@ -1237,7 +1237,7 @@ def test_a_read_only_disk_under_a_marked_folder_is_remounted_at_its_mount_point(
 	assert state.problem == reason and state.read_only == (branches[0],)
 	os.mkdir(path)
 	with pytest.raises(rv.CommandError) as refused:
-		rv.refuse_pool_split(path, True)
+		rv.refuse_pool_split(path)
 	assert refused.value.message + '\n' == refusal(path, pool, reason)
 	# the stand-ins were reached: the branch's statvfs, or the branch list's modes
 	assert branches[0] in fake_pool.statvfs_reads if how == 'mount' else fake_pool.mode_reads

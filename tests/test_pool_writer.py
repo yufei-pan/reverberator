@@ -3382,7 +3382,7 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# and sets epall after that refusal). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
 	# ("taken meanwhile"); on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b),
 	# those runs with category.action's list in the refusal, where round 0.56.3 names rename's policy
-	from tests.test_restore_pool import action_policies_refusal
+	from tests.test_restore_pool import rename_policy_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
 		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
@@ -3390,7 +3390,7 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 		assert policy == 'epmfs', policy
 		def fix():
 			subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
-		refused_then_restored_whole(job, target, there, tmp_path, capsys, action_policies_refusal(target, os.path.realpath(pool.vault), policy), fix)
+		refused_then_restored_whole(job, target, there, tmp_path, capsys, rename_policy_refusal(target, os.path.realpath(pool.vault), policy), fix)
 
 
 @pytest.mark.privileged
@@ -3518,47 +3518,157 @@ def test_a_restore_onto_a_real_pool_with_a_disk_not_mounted_is_refused_and_each_
 		assert way == 'mounted' or (held[0] == found and os.listdir(b) == [])
 
 
+# V0's folders in the tests below: a mode, an owner, a group and a time of its own for each
+FOLDERS_GIVEN = {'': (0o751, 1238, 1239, 1_650_000_000), 'proj': (0o750, 1236, 1237, 1_700_000_000), 'proj/sub': (0o710, 1234, 1235, 1_600_000_000)}
+
+
+def folders_backed_up(job):
+	"""V0 of proj/a.txt and proj/sub/b.txt, the monitored folder and each folder in it as FOLDERS_GIVEN says, with an attribute that names it; the job's rule written."""
+	seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/sub/b.txt': 'b-v0'})
+	for rel, (mode, uid, gid, mtime) in sorted(FOLDERS_GIVEN.items(), reverse=True):
+		place = os.path.join(job.monitor, rel)
+		os.setxattr(place, 'user.of', b'of ' + rel.encode())
+		os.chown(place, uid, gid)
+		os.chmod(place, mode)
+		os.utime(place, (mtime, mtime))
+	run_backup(job)
+	write_rule(job)
+
+
+def folders_wrong(tops, rels):
+	"""Each folder rels[rel] below one of tops that has not what FOLDERS_GIVEN gives rel: [(the folder, what it has)], every one read before any is judged."""
+	def has(place):
+		st = os.lstat(place)
+		return (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, int(st.st_mtime)), os.getxattr(place, 'user.of')
+	found = [(os.path.normpath(os.path.join(top, below)), rel) for top in tops for rel, below in rels.items()]
+	read = [(place, rel, has(place)) for place, rel in found]
+	return [(place, held) for place, rel, held in read if held != (FOLDERS_GIVEN[rel], b'of ' + rel.encode())]
+
+
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_folder_restored_onto_a_real_pool_whose_chmod_policy_picks_one_disk_is_refused_until_it_is_epall(tmp_path, capsys):
+def test_a_folder_restored_onto_a_real_pool_whose_action_policies_pick_one_disk_is_handed_over_on_each_disk(tmp_path, capsys):
 	# FAILS: 0.56.2 exits 0, one disk's part of the folder left at the restore's own mode 0700, which the pool shows where that disk is the first listed (run
-	# for the spec in the test VM, 2026-12-21, category.action=epmfs). Round 0.56.3, spec D5: a pool of two f2fs disks with func.chmod=epmfs, and func.mkdir=all,
-	# so each folder is made on both disks whatever the create policy draws. A folder restored to a destination on it is refused with the policies of the
-	# hand-over's four functions, as mergerfs names them, nothing made on either disk; then the command the text prints, run as printed, by sh, and the same
-	# restore exits 0, with the mode, owner and time of V0's folders on each disk that holds them, both here. Not run in the container
+	# for the spec in the test VM, 2026-12-21, category.action=epmfs). Round 0.56.3, spec D5: a pool of two f2fs disks with category.action=epmfs, and func.mkdir=all,
+	# so each folder is made on both disks whatever the create policy draws. A folder restored to a destination on it exits 0 with no word, and the pool, read
+	# at once (its answer to the restore's last calls is a fresh look at a disk's part, by its source), and each disk have the mode, owner, time and attribute
+	# of V0's folders. Not run in the container
 	from tests.test_restore import restore as run_restore, tree
-	from tests.test_restore_pool import hand_over_text, policies_reason
-	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all,func.chmod=epmfs') as pool:
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all,category.action=epmfs') as pool:
 		job = create_job(str(tmp_path))
-		seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/sub/b.txt': 'b-v0'})
-		given = {'proj/sub': (0o710, 1234, 1235, 1_600_000_000), 'proj': (0o750, 1236, 1237, 1_700_000_000)}
-		for rel, (mode, uid, gid, mtime) in given.items():
-			place = os.path.join(job.monitor, rel)
-			os.chown(place, uid, gid)
-			os.chmod(place, mode)
-			os.utime(place, (mtime, mtime))
-		run_backup(job)
-		write_rule(job)
+		folders_backed_up(job)
 		held = [os.path.join(disk, 'out') for disk in pool.branches]
 		for place in held:
 			os.mkdir(place)
 		real = os.path.realpath(pool.vault)
-		assert [rv.read_pool_option(real, f'func.{name}') for name in ('setxattr', 'chmod', 'utimens', 'chown')] == ['epall', 'epmfs', 'epall', 'epall']
+		assert [rv.read_pool_option(real, f'func.{name}') for name in ('setxattr', 'chmod', 'utimens', 'chown')] == ['epmfs'] * 4
 		out = os.path.join(real, 'out')
-		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
-		text = hand_over_text(os.path.join(out, 'proj'), real, policies_reason(real, 'epall,epmfs'))
-		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', text)
-		assert [os.listdir(place) for place in held] == [[], []]
-		[command] = re.findall(r'\((setfattr .*?), and ', text)
-		subprocess.run(['sh', '-c', command], check=True)
-		assert rv.read_pool_option(real, 'func.chmod') == 'epall'
-		code, said, err = run_restore(tmp_path, capsys, *argv)
-		assert (code, err) == (0, ''), (code, said, err)
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		wrong = folders_wrong([out, *held], {'proj': 'proj', 'proj/sub': 'proj/sub'})
+		assert (code, err, wrong) == (0, '', []), (code, said, err, wrong)
 		assert tree(out) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
-		for place in [*held, out]:
-			for rel, expected in given.items():
-				st = os.lstat(os.path.join(place, rel))
-				assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, int(st.st_mtime)) == expected, (place, rel)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('given', [1, 2, 3], ids=['one_part', 'both_parts', 'the_pool_too'])
+def test_accept_after_a_restore_cut_among_a_folders_disks_of_a_real_pool_hands_every_part_over(given, tmp_path, capsys):
+	# FAILS: on 0.56.2 a folder has one hand-over, through the pool. Round 0.56.3, spec D5: the restore is killed once proj/sub was handed over on so many of its disks
+	# (then through the pool): --accept passes over a folder the pool shows with its owner, so the first listed disk's part, which the pool shows, is handed over last
+	# of the disks', and the accept leaves no disk's part behind. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	class Killed(BaseException):
+		pass
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all,category.action=epmfs') as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		held = [os.path.join(disk, 'out') for disk in pool.branches]
+		for place in held:
+			os.mkdir(place)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		left, restore_folder_meta = [given], rv.restore_folder_meta
+		def killed(*args, **kwargs):
+			reason = restore_folder_meta(*args, **kwargs)
+			left[0] -= 1
+			if left[0] == 0:
+				raise Killed
+			return reason
+		with pytest.MonkeyPatch.context() as cut:
+			cut.setattr(rv, 'restore_folder_meta', killed)
+			with pytest.raises(Killed):
+				run_restore(tmp_path, capsys, *argv)
+		assert [os.lstat(os.path.join(place, 'proj', 'sub')).st_uid for place in held] == [0 if given == 1 else 1234, 1234]
+		# past the time the kernel keeps what the pool showed (cache.attr, 1 s)
+		time.sleep(1.5)
+		code, said, err = run_restore(tmp_path, capsys, *argv, '--accept')
+		wrong = folders_wrong([out, *held], {'proj': 'proj', 'proj/sub': 'proj/sub'})
+		assert (code, err, wrong) == (0, '', []), (code, said, err, wrong)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('form', ['picked_up', 'accepted'])
+def test_an_unfinished_restore_on_a_real_pool_beside_a_disk_remounted_read_only_is_refused_until_it_is_writable(form, tmp_path, capsys):
+	# FAILS: 0.56.2 exits 0, the read-only disk's part left at 0700 and root. Round 0.56.3, spec D5: an unfinished restore's folder on both f2fs disks of a pool (func.mkdir=all),
+	# disk b remounted read-only: refused with b's own error, nothing copied, the marker kept; b writable again, the same restore exits 0 and the pool and each disk
+	# have the mode, owner, time and attribute of V0's folders. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore, tree
+	from tests.test_restore_pool import takes_no_change_text
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		held = [os.path.join(os.path.realpath(disk), 'out') for disk in pool.branches]
+		for place in held:
+			os.mkdir(place)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		target = os.path.join(out, 'proj')
+		os.mkdir(target, 0o700)
+		[v0] = rv.list_versions(job.job_vault)
+		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
+		assert [stat.S_IMODE(os.lstat(os.path.join(place, 'proj')).st_mode) for place in held] == [0o700, 0o700]
+		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0', *(['--accept'] if form == 'accepted' else []))
+		make_read_only(pool, pool.branches[1], 'remount')
+		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', takes_no_change_text(os.path.join(held[1], 'proj'), target, errno.EROFS))
+		assert os.listdir(target) == [rv.RESTORE_MARKER_NAME]
+		make_read_only(pool, pool.branches[1], 'remount', False)
+		code, said, err = run_restore(tmp_path, capsys, *argv)
+		wrong = folders_wrong([out, *held], {'proj': 'proj'} if form == 'accepted' else {'proj': 'proj', 'proj/sub': 'proj/sub'})
+		assert (code, err, wrong) == (0, '', []), (code, said, err, wrong)
+		assert tree(target) == ({} if form == 'accepted' else {'a.txt': 'a-v0', 'sub/': None, 'sub/b.txt': 'b-v0'})
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('form', ['first_run', 'picked_up', 'accepted'])
+def test_a_whole_job_restored_onto_a_real_pool_beside_a_read_only_disk_listed_first_goes_on_with_one_warning(form, tmp_path, capsys):
+	# FAILS: 0.56.2 exits 0 with no word. Round 0.56.3, spec D5: disk a, the first listed, is read-only and holds the empty monitored folder alone, 0755 and root's: the whole
+	# job restored in place, an unfinished one picked up, and one accepted, exit 0 with the one warning that names a's folder, which the pool shows; what is
+	# restored is on disk b, its folders as V0 has them. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore, tree
+	with exdev_pool() as pool:
+		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+		a, b = [os.path.join(os.path.realpath(disk), 'mon') for disk in pool.branches]
+		for place in (a, b):
+			os.mkdir(place)
+		folders_backed_up(job)
+		for place in (a, b):
+			shutil.rmtree(place)
+			os.mkdir(place, 0o755 if place == a or form == 'first_run' else 0o700)
+		make_read_only(pool, pool.branches[0], 'remount')
+		# past the time the kernel keeps what the pool showed (cache.entry and cache.attr, 1 s)
+		time.sleep(1.5)
+		target = os.path.realpath(job.monitor)
+		if form != 'first_run':
+			[v0] = rv.list_versions(job.job_vault)
+			rv.write_restore_marker(target, job.job_name, '', v0)
+		code, said, err = run_restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes', *(['--accept'] if form == 'accepted' else []))
+		assert code == 0, (code, said, err)
+		assert [line for line in err.splitlines() if not line.startswith('Restoring the whole job into ')] == [
+			f"WARNING .: restored without all of its metadata: [Errno {errno.EROFS}] {os.strerror(errno.EROFS)}: '{a}'"], err
+		assert folders_wrong([b], {'': ''} if form == 'accepted' else {rel: rel for rel in FOLDERS_GIVEN}) == []
+		assert tree(target) == tree(b) == ({} if form == 'accepted' else {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'})
+		assert os.listdir(a) == []
 
 
 # ---- round 0.56.2, spec section 9 (Q118 (a)): V-A4 to V-A8 of design check A as tests, on a real mergerfs pool over a folder of each of two

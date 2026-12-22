@@ -79,9 +79,9 @@ def record(monkeypatch, fail=None):
 		if error is not None:
 			raise error
 
-	def handing(folders, report, check_stop=None):
+	def handing(*args):
 		events.append('hand over')
-		hand_over_folders(folders, report, check_stop)
+		hand_over_folders(*args)
 		events.append('handed over')
 	monkeypatch.setattr(rv, 'syncfs_fd', syncfs)
 	monkeypatch.setattr(rv, 'hand_over_folders', handing)
