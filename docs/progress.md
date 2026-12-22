@@ -71,9 +71,11 @@ R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside
 them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
 (the test harness's bounds), D3, D5 and D8 (each act of a restore asks its pool what it needs, before anything is written), D4 (fixed
 with them, Q133 withdrawn), D6
-(the scan's hold-back goes) and D9. Running: its second review (a fresh reader, two design checks, second opinions). Waiting for memory on the
-host: the test VM's timing runs behind D2's and D7's numbers, a look at what each filesystem's block count says (D9), and one container run.
-Next: the findings ruled on, the spec fixed and read again, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
+(the scan's hold-back goes) and D9. Its second review is done (a
+fresh reader, two design checks, four second opinions) and ruled on, R32 to R61: the restore's part became smaller (three questions, each
+asked once), D1's check says nothing false, D9 holds where a filesystem counts late. Running: the spec's fix pass from those rulings. Waiting for memory on the host: the
+test VM's timing runs, which now confirm D2's and D7's numbers and no longer hold them, and a look at each filesystem's block count. Next: the
+fixed spec read again, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
 against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
 have fitted (the batch's own estimate already counts what the copy takes). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
@@ -104,7 +106,17 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- None waits (2026-12-21).
+- **Q134 (row P1, the round after 0.56.2): widen the approved known limitation "Kernels before 6.8 and the pool check" by one clause?** What the
+  operator sees, only on a Linux kernel before 6.8: a disk of a mergerfs pool is taken out of the pool's list while still mounted, then a
+  folder is restored in place. The restore moves the listed disks' parts of the old folder aside and says done; the other disk's part stays
+  where it is, and once that disk is listed again its old files show in the restored folder. The restored files are right, and nothing is
+  lost. This round fixes the same state on 6.8 and later. Why not there: the fix reads the daemon's record of a pool's disks, which it
+  writes only where the kernel gives unique mount ids; the approved entry already says why a record kept without them would do harm (a
+  restart is that kernel's way to let a disk go). This host runs 7.0, so it is not reached here. Revisit when: reverberator runs on an older
+  kernel (the entry's own). The user did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04). Waits on it:
+  the entry's clause only; the build does not.
+  - (a) Widen the entry by that clause (Recommended).
+  - (b) On such a kernel, refuse every in-place restore of a folder onto a pool, as the state cannot be seen.
 
 ## Candidates, never agreed
 
