@@ -72,7 +72,7 @@ a disk out of a pool's list still holds; D6, a stray file beside a cut backup no
 service, 2026-12-21); F1, a watch test. Tasks: done: 1 (F1, 4ba1672), 2 (D7 acbd329, D2 97456bb, fixes to c757307) and 3 (D6, f4b9fd7,
 f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): its fixes 8dc0b80 and ad69464, the second round in re-review. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
 with 7 (D4, cd07ce4, 8c9c73c), its fixes 4fa3671, and 8 (D5, 5adfbe0, on `r0563b`), its fixes 34af180: re-reviewed; on a design check (2026-12-22) the restore now gives a folder its mode and owner on each disk itself, in place of 8's refusal: 8d (d964bc5, on `r0563b`), built, in review and in a security review. 9 (D3, 8fdb711, c270dd3, on `r0563d`) done but for its VM test. Not started: one docs pass over the restore's README lines after 9; the join of the three branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
-0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. The test VM's timing run and
+0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). For the round after 0.56.3: the deferred entries of `docs/limitations.md` whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the first backup leave out (found by another session, run on today's code on 2026-12-22). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. The test VM's timing run and
 its look at each filesystem's block count are done (2026-12-22). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
@@ -148,11 +148,6 @@ Kept so they are not lost; none is planned until the user picks it.
   image, a tree of 12,000 files, 0.56's code: 638 KiB against 289 KiB a batch, with fewer checkpoints); not investigated.
 - Cases round 22 reasoned about and never ran: a mount below a new folder whose parent moved out, the overflow
   restart's walk meeting a folder made in the batch, the settle's placement window.
-
-- An entry a version already holds past the path limit (README line 59; the approved entry "A path the vault can't hold is left out"): two replays of round 0.55.7's design check, on that
-  round's code, both reached another design than the one built: the first backup after the upgrade leaves such an entry out like any other, by a handle of its version's folder, with no step for a person. They also report two facts about
-  what stands now: an entry removed by hand is lost in every version, as they share it; and a batch killed after its hand-over then stops such a job at every start ("cannot give back the
-  folder times of ...: File name too long"). None of it is checked on today's code yet: the second fact first, once this round is built, as README may say too little of it. No live vault holds such an entry.
 
 ## Closed
 

@@ -1114,6 +1114,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a removal of
   that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision, 2026-12-01.
 
+### A backup killed part way stops a job whose vault holds an entry past the path limit
+
+- **Kind:** deferred.
+- **What the operator sees:** the vault's newest version holds an entry past the path limit (README line 59: left by a release before 0.55.7 that crossed a digit with it, or by a vault moved or
+  spelled longer). Plain backups go on. But a backup that ends between making its version's folder and its commit, killed, stopped, or out of space there, stops the job at every later start, though nothing changed near the
+  entry: before the two folders change places, `Job failed: cannot give back the folder times of <version>: [Errno 36] File name too long: '<path>'`; after it, `FAILED: OSError: [Errno 36] File name too long:
+  '<path>'` after a traceback; once the change list has its name, `Job failed: cannot place the change list of <version>: [Errno 36] File name too long: '<path>'` (run in the container on XFS and tmpfs, 2026-12-22, a kill before each change the batch
+  makes; the older release's vault made by a stand-in). It lasts until the vault's path is short enough to hold the entry again: the act of README line 59 ended it from each of the three (run). The entry removed by hand let the job go
+  on too, and is then gone from every version that shares its copy.
+- **Why:** four walks of the version ask for the entry by its path. Passing over it in each (15 lines, tried: every kill then goes on) leaves the entry there, and a change near it still fails as README line 59 says. The better way is to have the
+  first backup leave such an entry out of the new version like any other that the vault cannot hold, reached by a handle of its folder, so nothing is left for a later step to meet and no person has to act: a design of its own. The state is rare: a monitored path of some 4,000 bytes.
+- **Revisit when:** the round after 0.56.3 starts.
+
 ### A name the vault's filesystem can't hold is left out
 
 - **Kind:** known limitation.
