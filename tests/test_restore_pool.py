@@ -1792,8 +1792,8 @@ def test_the_command_that_removes_an_unreadable_record_is_quoted(tmp_path, monke
 # ---- round 0.56.3, spec D5: a restored folder gets its attributes, mode, times and owner on each disk of its pool that holds a part of it, by calls on that
 # part itself (claim_parts(), hand_over_folders()), and through the pool last, whatever the pool's action policies. Under a policy that acts on one disk the
 # pool's own calls gave one part them and answered done, and the pool could show the folder with the restore's own mode 0700, root as its owner and the
-# restore's time, exit 0 and no word (run in the test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs). An unfinished restore with part of its folder
-# on a disk that takes no change now is refused before anything is copied, as what is there could be neither replaced nor handed over
+# restore's time, exit 0 and no word (run in the test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs). An unfinished restore whose part of its folder
+# on a disk that takes no change now holds something is refused before anything is copied, as what is there could be neither replaced nor handed over
 
 def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS):
 	'''
