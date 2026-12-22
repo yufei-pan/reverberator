@@ -23550,7 +23550,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	process's could change: owned by someone else, or writable by its group or others without the sticky bit, so that
 	whoever writes there could rename what lies below it and put a symlink in its place. None when there is none; a
 	folder that cannot be looked at counts as one.
-	With disk, path is a place on that branch of a mergerfs pool, or the folder above the branch, and is asked down to the
+	With disk, path is a place on that branch of a mergerfs pool, or the folder above a branch that is missing, and is asked down to the
 	nearest folder that is there. No link below disk is followed: one there counts as unsafe, as mergerfs would go through
 	it. One that cannot be looked at ends the walk there. A sticky folder is safe only where the next name of path is there on that disk, as a name that is there on one disk
 	of a pool can be free on another; the last one, in which the target or a folder is still to be made, never is.
@@ -23584,6 +23584,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 			# on a disk: the nearest folder that is there, or one this user cannot look into, was asked already (the folder above was), and a disk
 			# that fails its look is the claim's to meet
 			return folder if disk is None else None
+		# a link by its type, not by the mode its filesystem reports for it: a wrong answer here is a write outside the tree
 		if depth > resolved and stat.S_ISLNK(st.st_mode):
 			return folder
 		if st.st_uid not in (0, os.geteuid()):
@@ -23596,7 +23597,8 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
 	unsafe_folder_on_path() of the place of the target's folder on each disk of the mergerfs pool holding target (the folder above the disk, for a target at the
-	pool's root): None off a pool, and where the pool's list cannot be read, which the claim meets.
+	pool's root: asked by the rule off a pool, the disk being there, as nothing is still to be made above it): None off a pool, and where the pool's list cannot be
+	read, which the claim meets.
 	'''
 	at = folder if os.path.islink(target) else target
 	try:
@@ -23604,8 +23606,10 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	except OSError:
 		return None
 	for _, held, branch in disks if pool is not None else ():
-		place = os.path.normpath(held)
-		unsafe = unsafe_folder_on_path(place if at == folder else os.path.dirname(place), os.path.normpath(branch))
+		place, root = os.path.normpath(held), os.path.normpath(branch)
+		asked = place if at == folder else os.path.dirname(place)
+		# above a disk that is there its own name is taken, so a sticky folder there is safe, as off a pool
+		unsafe = unsafe_folder_on_path(asked, None if asked == os.path.dirname(root) and os.path.lexists(root) else root)
 		if unsafe is not None:
 			return unsafe
 	return None

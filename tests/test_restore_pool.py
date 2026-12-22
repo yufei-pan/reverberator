@@ -2851,3 +2851,38 @@ def test_a_part_on_a_disk_of_mode_ro_alone_gives_no_warning(job, tmp_path, capsy
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, err) == (0, ''), (code, out, err)
+
+
+@pytest.mark.parametrize('mode', [0o1777, 0o777])
+def test_a_restore_at_a_pools_root_asks_the_folder_above_its_disks_as_off_a_pool(mode, job, tmp_path, capsys, fake_pool):
+	# FAILS at [1777]: refused, though each disk's own name is there and nobody else can take it
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	above = os.path.dirname(a)
+	os.chmod(above, mode)
+	try:
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+	finally:
+		os.chmod(above, 0o755)
+	if mode == 0o777:
+		assert code != 0 and f'another user can change {above};' in err, (code, out, err)
+		assert os.listdir(target) == []
+	else:
+		assert code == 0, (code, out, err)
+		assert_restored('the_whole_job', target)
+
+
+def test_a_link_on_a_disk_is_unsafe_whatever_mode_is_reported_for_it(tmp_path, monkeypatch):
+	# a link whose filesystem reports 0755 for it (on Linux's own ones 0777, which the rule for a write bit would name as well)
+	top = os.path.realpath(tmp_path)
+	link = os.path.join(top, 'link')
+	os.symlink(top, link)
+	lstat = os.lstat
+	def looking(path, *args, **kwargs):
+		st = lstat(path, *args, **kwargs)
+		if not stat.S_ISLNK(st.st_mode):
+			return st
+		fields, named = st.__reduce__()[1]
+		return os.stat_result((stat.S_IFLNK | 0o755, *fields[1:]), named)
+	monkeypatch.setattr(os, 'lstat', looking)
+	assert rv.unsafe_folder_on_path(link, top) == link
