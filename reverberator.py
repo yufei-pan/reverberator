@@ -22571,7 +22571,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	try:
 		uid = mounted_by(target)
 		if uid is not None:
-			raise CommandError(f"Not restoring into {target}: it is under a mount of uid {uid}'s. {restoring} unmount it and run the restore again", EXIT_COMMAND_FAILED)
+			raise CommandError(f"Not restoring into {target}: it is under a mount of uid {uid}'s. This run restored nothing: restore into another folder", EXIT_COMMAND_FAILED)
 		# asked of every part before one is changed
 		for _, held in reversed(disks.held):
 			# spelled <branch>/. at the pool's own root, which would follow a link at the branch
@@ -23765,9 +23765,15 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 	unsafe = unsafe_folder_on_path(folder) or unsafe_folder_on_disks(folder, target)
 	if unsafe is not None:
 		# the copies are written by path: one who can rename a folder on the way could send them anywhere
+		reason = unsafe_folder_reason(unsafe)
+		ways = ('restore into a folder only you (or root) can write to instead', 'pick a destination only you (or root) can write to')
+		# a link is named only on a pool's disk (off one the path is resolved): who can write there is not what is wrong
+		if os.path.islink(unsafe):
+			reason += '; where the pool lists a disk by that name, list the disk by its real path, or mount the pool again, else move the link away'
+			ways = ('or restore into a folder off the pool instead', 'or pick a destination off the pool')
 		if dest is None:
-			raise CommandError(f'Not restoring in place: {unsafe_folder_reason(unsafe)}; restore into a folder only you (or root) can write to instead')
-		raise CommandError(f'Not restoring into {named}: {unsafe_folder_reason(unsafe)}; pick a destination only you (or root) can write to')
+			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
+		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')
 	for rule in rules:
 		if is_subpath(target, rule.vault_path):
 			raise CommandError(f'{target} is inside the vault {rule.vault_path}: restore somewhere else')
@@ -23778,7 +23784,8 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 
 def holds_nothing(folder:str) -> bool:
 	'''
-	Whether folder is empty but for maybe an empty lost+found, as the root of a disk just made is. Raises OSError.
+	Whether folder is empty but for maybe an empty lost+found of root's or this user's, as the root of a disk just made is. Another user's counts as
+	something: who has it open changes names in it, however private the folder holding it is made. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -23791,7 +23798,10 @@ def holds_nothing(folder:str) -> bool:
 	'''
 	names = os.listdir(folder)
 	found = os.path.join(folder, 'lost+found')
-	return not names or (names == ['lost+found'] and stat.S_ISDIR(os.lstat(found).st_mode) and not os.listdir(found))
+	if names != ['lost+found']:
+		return not names
+	st = os.lstat(found)
+	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not os.listdir(found)
 
 def require_empty_root(root:str):
 	'''
@@ -23929,7 +23939,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	A CommandError (EXIT_COMMAND_FAILED) where what a restore writes at target would land, or on a mergerfs pool could land, under a mount point
 	whose disk is not mounted, hidden once it is (round 0.56.3, spec D8). On default policies, with a listed disk of the pool not mounted, 0.56.2
 	said it was done, its files in the bare mount point: with the disk back a whole job showed 1 of its 12 files (test VM, mergerfs 2.42.0).
-	Asked for every form, on a pool or off, by restore_target() before a version is picked and after, and by restore_command() under the restore
+	Asked for every form, on a pool or off, before a version is picked and again under the restore lock: by restore_target() both times, and by restore_command() under the
 	lock, as a disk can go while the operator is asked something or a backup is waited for; each time before what is at the target is judged, as
 	a pool with a disk out shows less than it holds. Changes nothing. Judged by the mount table and FSTAB_PATH, not by what the folders hold:
 	- the place looked at (target, or at): an fstab point at or above it with nothing mounted there (bare_fstab_point()): a plain disk, or the
@@ -24218,9 +24228,9 @@ def restore_command(args) -> int:
 	where the job vault's wait would hold for its path: a disk of the pool that counts as not mounted, failed, or is read-only and holds part of it,
 	an unreadable fstab, branch list, modes or branch, or a policy of rename that is neither all nor epall or cannot be told), refused before a version is
 	picked, and again under the restore lock before anything is moved (refuse_pool_split(), round 0.56.2, spec section 5, and round 0.56.3), or an
-	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool, or the way to it, is one another
-	user can change, is under another user's mount, is another user's or no folder, or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
-	before a version is picked and again under the restore lock; claim_parts(), round 0.56.3; in any form),
+	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool is one another
+	user can change, is under another user's mount, is another user's or no folder (claim_parts(), round 0.56.3; in any form), or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
+	before a version is picked and again under the restore lock), or the target resolved again under that lock is not the one asked about (a link on the way has changed),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
@@ -24232,7 +24242,8 @@ def restore_command(args) -> int:
 	folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
 	SQLite's path limit, where no commit is cut) cannot be read, or (round 0.56.2, spec section 12) the job's status record keeps the
 	daemon's last refusal of the vault [Q129] (cut_backup_warning(), warned once, under the restore lock, before the
-	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
+	restore's report, and held as a pool's problem is); EXIT_USAGE when restore_target() finds the way to the target one another user could change (a folder on it open to them, another
+	user's, under their mount or no folder; on a pool on each disk too; in any form), and when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
 	is kept and does not hold the path ("V0 does not hold that path; ..."), or a time --at gives that no kept version holding the path is

@@ -1898,7 +1898,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   in that time and gone again before the sync is never judged: a file the pool put on that disk is out of the pool's view
   and not synced by the restore, which says done.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
-  search, or at the restore's folder there and refusing that user (a FUSE mount another user made without allow_other),
+  search, or at the restore's folder there and refusing that user (a FUSE mount root made without allow_other; one
+  another user made is refused at the start),
   is told by the mount table alone, which the restore reads at its start and at its sync: one there at the start gets
   the start's warning alone, and the restore says done, exit 0 ("A restore that cannot open its folder's place on a
   pool's disk says done with a warning"); one mounted after the start and still there at the sync fails it; one mounted
@@ -1969,16 +1970,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore (of a folder or a file) into a folder on a mergerfs pool opens, at its start, a
   handle of the restore's folder's place on each of the pool's disks (its nearest existing folder there), to sync what it
   writes through. Where the user running it cannot open that place, and no other of those handles is of its filesystem
-  (the top folder of the disk holding that place shut to that user, mode 000 say; a FUSE mount at the place or on the way to it that refuses them,
-  as one without allow_other refuses every user but the one who mounted it, root included; or, for a user other than
+  (the top folder of the disk holding that place shut to that user, mode 000 say; for a user other than root, a FUSE mount at the place or on the way
+  to it that root made without allow_other, one another user made being refused at the start; or, for a user other than
   root, a disk mounted below a folder on that disk that they cannot search, which the mount table names), the restore
   says so at its start, once for each place it cannot open, and goes on:
   `WARNING <path>: could not sync <place or mount point>: <error>; what was restored there is not known to be on disk`.
   The pool (mergerfs runs as root) can put the restore's copies on that disk, which the restore cannot sync, and it says
   done, exit 0 when nothing else failed. The kernel writes those copies out later on its own (when depends on the
   filesystem and its settings, and is not checked here): a power cut before then can lose them, or on f2fs leave a copy
-  at its full size, all zeros, after a restore that said done. Run by a user who can open that place (root, but for such
-  a FUSE mount), the restore syncs it. So it has been since 0.55.2, which made restores sync what they write. Read from
+  at its full size, all zeros, after a restore that said done. Run by a user who can open that place (root), the
+  restore syncs it. So it has been since 0.55.2, which made restores sync what they write. Read from
   the code (the warning for a disk mounted below such a folder was seen in the test VM).
 - **Why:** the restore cannot open a handle of that disk for its user, and a sync through one opened later, by anyone,
   would not report a write error another sync met first. Failing such a restore instead (exit 1, saying to run it as a
