@@ -23624,6 +23624,27 @@ def target_pool(target:str, table:list) -> 'str | None':
 	'''
 	return mergerfs_mount(table, os.path.dirname(target) if os.path.islink(target) else target)
 
+def taken_out_way_out(target:str, pool:str, out:list) -> str:
+	r'''
+	The way out a refusal of a restore to target gives for out, branches of the mergerfs pool mounted at pool with no disk mounted, as its list
+	names them: taken out of the list by the command given, and what that leaves behind (round 0.56.3, spec D8). Said only where another branch
+	with a folder is left, which the caller asks, as an emptied pool takes no restore. Each name is escaped for each program that reads it.
+
+	Examples:
+		>>> print(taken_out_way_out('/mnt/pool/x', '/mnt/pool', ['/mnt/disk2']))
+		or take it out of the pool's list until the pool is mounted again (setfattr -n user.mergerfs.branches -v -/mnt/disk2 /mnt/pool/.mergerfs) and run the restore again, but what the disk still holds of /mnt/pool/x shows again once it is back, beside what is restored or in place of it
+		>>> print(taken_out_way_out('/mnt/pool/x', '/mnt/pool', [r'/mnt/c\d', '/mnt/disk [1]']))
+		or take them out of the pool's list until the pool is mounted again (setfattr -n user.mergerfs.branches -v '-/mnt/c\\\\d:/mnt/disk [[]1]' /mnt/pool/.mergerfs) and run the restore again, but what the disks still hold of /mnt/pool/x shows again once they are back, beside what is restored or in place of it
+	'''
+	many = len(out) > 1
+	# read by the shell (shlex.quote()), then by setfattr, which stores two backslashes as one, then by mergerfs, which takes out every branch a name
+	# matches as an fnmatch(3) pattern, where a backslash escapes too
+	names = ':'.join(glob.escape(name.replace('\\', '\\\\')) for name in out).replace('\\', '\\\\')
+	command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + names)} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
+	return (f"or take {'them' if many else 'it'} out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what "
+		f'{"the disks still hold" if many else "the disk still holds"} of {target} shows again once {"they are" if many else "it is"} back, beside what is '
+		'restored or in place of it')
+
 def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	'''
 	A CommandError (EXIT_COMMAND_FAILED) where what a restore writes at target would land, or on a mergerfs pool could land, under a mount point
@@ -23681,11 +23702,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 		if out:
 			many = len(out) > 1
 			disk, them = ('the disks', 'them') if many else ('the disk', 'it')
-			# mergerfs takes out every branch a name matches as a pattern, where a backslash escapes
-			names = ':'.join(glob.escape(name.replace('\\', '\\\\')) for name in out)
-			command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + names)} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
-			take_out = (f"or take {them} out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what {disk} still "
-				f'{"hold" if many else "holds"} of {target} shows again once {"they are" if many else "it is"} back, beside what is restored or in place of it; ')
+			take_out = f'{taken_out_way_out(target, pool, out)}; '
 			raise CommandError(f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(out)}, where no disk is mounted '
 				f'({"plain folders" if many else "a plain folder"} of the filesystem above {them}), so what is restored could land there, hidden once '
 				f"{disk} {'are' if many else 'is'} mounted. This run changed nothing: mount {disk}; {take_out if len(out) < len(there) else ''}or restore "

@@ -31,8 +31,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   wait ended; pool-P1 had set `func.rename` at runtime, which took at once);
 - printed for the operator to run, never run by us, from round 0.56.3: the branch list's `-` edit of `user.mergerfs.branches`,
   `-<name>:<name>`, the way out in a restore's refusal (`refuse_hidden_restore()`; the tests take a branch out with it too). It takes out every branch whose path a name matches
-  as an `fnmatch(3)` pattern with no flags (2.42.0's source, `src/branches.cpp` `erase_fnmatch()`; not run on a pool): so each name is
-  escaped, `[`, `*`, `?` and the backslash, and a name that matches none takes nothing out with no error;
+  as an `fnmatch(3)` pattern with no flags (2.42.0's source, `src/branches.cpp` `erase_fnmatch()`; not run on a pool), and `setfattr` decodes
+  the value before that (two backslashes are stored as one: setfattr(1); run, attr 2.5.2): so each name is escaped for both, `[`, `*` and `?`
+  once and a backslash as four, and a name that matches none takes nothing out with no error (`taken_out_way_out()`);
 - relied on, not read, from round 0.56.3: `moveonenospc`, on by default (`pfrd`): a write that fails with ENOSPC or EDQUOT moves its file
   to a branch the option's policy picks and goes on, its parent folders made there (its docs, config/moveonenospc, and 2.42.0's source,
   `src/fs_movefile_and_open.cpp`; not run). So the restore refuses a branch with no disk mounted whatever the create policy is;

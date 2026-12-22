@@ -588,7 +588,7 @@ def hidden_text(target, point):
 def branches_text(target, pool, branches, named=None, no_command=False):
 	'''
 	The line a restore to target is refused with where the mergerfs pool mounted at pool lists branches (as listed), none on a mounted disk. named:
-	the names its command takes out, where they are not the names as listed (mergerfs matches them as patterns); no_command: the pool lists no
+	the names as its command gives them, where they are not the names as listed (escaped for setfattr and for mergerfs); no_command: the pool lists no
 	other branch with a folder, so the line has none.
 	'''
 	command = f"setfattr -n user.mergerfs.branches -v {shlex.quote('-' + ':'.join(named or branches))} {shlex.quote(pool + '/.mergerfs')}"
@@ -667,16 +667,18 @@ class ShownPool:
 		self.show()
 
 	def run_command_of(self, refusal):
-		'''
-		The setfattr a refusal prints in parentheses, run as a shell reads it: mergerfs 2.42.0 takes out of the list every branch whose name, as
-		listed, one of the patterns given matches (src/branches.cpp, erase_fnmatch(): fnmatch(3) with no flags), a pattern that matches none saying
-		nothing, and shows them no more.
+		r'''
+		The setfattr a refusal prints in parentheses, run as each program it goes through reads it: the shell; setfattr, which stores a \\ of the value
+		as \, a \" as ", and a \ with one to three octal digits as that byte (setfattr(1); run, attr 2.5.2); and mergerfs 2.42.0, which takes out of the
+		list every branch whose name, as listed, one of the patterns given matches (src/branches.cpp, erase_fnmatch(): fnmatch(3) with no flags), a pattern
+		that matches none saying nothing, and shows them no more.
 		'''
 		[command] = re.findall(r'\((setfattr [^)]*)\)', refusal)
 		program, *options, control = shlex.split(command)
 		assert (program, options[:-1], control) == ('setfattr', ['-n', 'user.mergerfs.branches', '-v'], os.path.join(self.pool, rv.MERGERFS_CONTROL_FILE))
 		assert options[-1].startswith('-/'), options
-		patterns = [os.fsencode(pattern) for pattern in options[-1][1:].split(':')]
+		stored = re.sub(rb'\\(\\|"|[0-7]{1,3})', lambda found: bytes([int(found[1], 8)]) if found[1].isdigit() else found[1], os.fsencode(options[-1]))
+		patterns = stored[1:].split(b':')
 		listed = self.fake.pools[self.pool]
 		listed[:] = [name for name in listed if all(LIBC.fnmatch(pattern, os.fsencode(name), 0) for pattern in patterns)]
 		self.show()
@@ -1016,12 +1018,13 @@ def test_a_pool_with_no_branch_left_is_not_told_to_empty_its_list(pool_of, job, 
 
 def test_the_printed_command_takes_out_each_branch_it_names_and_no_other(job, tmp_path, capsys, fake_pool):
 	# FAILS on 427c362: mergerfs matches each name the command gives as a pattern, and they were given as listed: "disk [1]" took out the healthy "disk 1"
-	# and left the disk that is out, "e*?" took out the healthy "exy" too, and "c\d" took out nothing. Each name escaped, the command takes out the three
-	# that are out, and the same restore exits 0
+	# and left the disk that is out, and "e*?" took out the healthy "exy" too. FAILS on 3cc989a: setfattr stores two backslashes of its value as one, so
+	# mergerfs read "c\\d" as the pattern c\d, which matches "cd": that healthy disk went and "c\d" stayed. Each name escaped for both, the command takes
+	# out the three that are out, and the same restore exits 0
 	v0_of(job)
-	pool = ShownPool(fake_pool, job.monitor, ['disk 1', 'exy', 'disk [1]', 'c\\d', 'e*?'])
-	healthy, other, bracket, backslash, star = pool.disks
-	pool.hold(healthy, {'out/': None})
+	pool = ShownPool(fake_pool, job.monitor, ['disk 1', 'exy', 'cd', 'disk [1]', 'c\\d', 'e*?'])
+	*healthy, bracket, backslash, star = pool.disks
+	pool.hold(healthy[0], {'out/': None})
 	for disk in (bracket, backslash, star):
 		pool.unmount(disk)
 	target = os.path.join(pool.pool, 'out', 'proj')
@@ -1029,29 +1032,42 @@ def test_the_printed_command_takes_out_each_branch_it_names_and_no_other(job, tm
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), (code, out, err)
 	pool.run_command_of(err)
-	assert fake_pool.pools[pool.pool] == [healthy, other]
-	named = [bracket.replace('[', '[[]'), backslash.replace('\\', '\\\\'), star.replace('*', '[*]').replace('?', '[?]')]
+	assert fake_pool.pools[pool.pool] == healthy
+	named = [bracket.replace('[', '[[]'), backslash.replace('\\', '\\' * 4), star.replace('*', '[*]').replace('?', '[?]')]
 	assert err == branches_text(target, pool.pool, [bracket, backslash, star], named=named)
 	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
 	assert_restored('a_destination', target)
 
 
-def test_a_disk_not_mounted_of_a_pool_that_is_itself_a_branch_is_refused(job, tmp_path, capsys, fake_pool):
-	# FAILS on 427c362: exit 0, the inner pool's disks never asked. The pool lists another pool and a disk; a disk of the inner pool is not mounted: refused,
-	# naming the inner pool and its disk; the command takes it out of the inner pool's list, and the same restore exits 0
+@pytest.mark.parametrize('case', ['its_root', 'a_folder_of_it', 'a_point_at_the_targets_place'])
+def test_a_disk_not_mounted_of_a_pool_that_is_itself_a_branch_is_refused(case, job, tmp_path, capsys, fake_pool):
+	# FAILS on 427c362: exit 0, the inner pool's disks never asked. The pool lists another pool's root, or a folder of that pool, and a disk; a disk of the
+	# inner pool is not mounted: refused, naming the inner pool and its disk; the command takes it out of the inner pool's list, and the same restore exits 0.
+	# [a_point_at_the_targets_place] every disk is mounted, but not the one fstab names at the target's place on the inner pool's disk: that place is what is
+	# asked, not the branch; mounted, the same restore exits 0
 	v0_of(job)
 	inner = ShownPool(fake_pool, str(tmp_path / 'inner'), ['ia', 'ib'])
 	ia, ib = inner.disks
+	inner.hold(ia, {'media/': None})
 	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'oc'))
-	pool = ShownPool(fake_pool, job.monitor, [inner.pool, disk], fstype=None)
+	pool = ShownPool(fake_pool, job.monitor, [inner.pool if case == 'its_root' else os.path.join(inner.pool, 'media'), disk], fstype=None)
 	pool.hold(disk, {'out/': None})
-	inner.unmount(ib)
 	target = os.path.join(pool.pool, 'out', 'proj')
 	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
-	text = branches_text(target, inner.pool, [ib])
+	if case == 'a_point_at_the_targets_place':
+		point = os.path.join(ib, 'media', 'out')
+		os.makedirs(point)
+		write_fstab(point)
+		text = hidden_text(target, point)
+	else:
+		inner.unmount(ib)
+		text = branches_text(target, inner.pool, [ib])
 	refused(job, tmp_path, capsys, text, (pool.pool, inner.pool, ia, ib, disk), *argv)
-	inner.run_command_of(text)
-	assert fake_pool.pools[inner.pool] == [ia]
+	if case == 'a_point_at_the_targets_place':
+		fake_pool.add_mount(point)
+	else:
+		inner.run_command_of(text)
+		assert fake_pool.pools[inner.pool] == [ia]
 	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
 	assert_restored('a_destination', target)
 
