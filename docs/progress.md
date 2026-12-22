@@ -70,8 +70,8 @@ prototypes; its plan is `plans/2026-12-21-r0563.md`. The parts: D1, the newest v
 apart: a known limitation with a warning, Q135 (a), Closed); D2 and D7, the test harness's bounds; D3, D4, D5 and D8, a restore refuses where its files would be hidden under a mount point or a folder would keep the wrong owner, and says what
 a disk out of a pool's list still holds; D6, a stray file beside a cut backup no longer stops the job; D9, a sparse file counts what its copy takes against the size limit (met on the live
 service, 2026-12-21); F1, a watch test. Tasks: done: 1 (F1, 4ba1672), 2 (D7 acbd329, D2 97456bb, fixes to c757307) and 3 (D6, f4b9fd7,
-f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): built, in review. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
-with 7 (D4, cd07ce4, 8c9c73c), built and in review. 8 (D5): building on `r0563b`. Not started: 9 (D3), on `r0563b` after 8; the join of both branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
+f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): reviewed, its fixes under way. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
+with 7 (D4, cd07ce4, 8c9c73c), reviewed, its fixes next. 8 (D5, 1fff6b6): built on `r0563b`, at its test runs. Not started: 9 (D3), on `r0563b` after 8; the join of both branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
 0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. Waiting for memory on
 the host: the test VM's timing runs and a look at each filesystem's block count (they confirm numbers, and hold nothing). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
@@ -102,7 +102,18 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-None is open.
+- **Q136 (row P1, round 0.56.3): keep, as a known limitation, that a vault disk with no free space at all when 0.56.3 first starts stops that vault's jobs until a few KB are freed?**
+  What the operator sees: a job's attempts fail with `database or disk is full: cannot open the vault database ...` until some KB are free on the vault's disk; then all goes on by itself, and it can happen once, at the upgrade. 0.56.2 in that
+  state prunes for its limits first and goes on, where a limit asks for a prune. Why not fix it: 0.56.3 writes two small things into the vault's database before its first prune (a column for what a sparse file takes, and the number of the folder that holds the newest files), and doing without them needs a second form of every statement that names
+  them, about 12 lines, for one moment in a vault's life. You did not ask for it. Revisit when: a job meets it. Waits on it: the entry in docs/limitations.md only.
+  - (a) A known limitation; the README's upgrade words say to have some free space on the vault's disk (Recommended).
+  - (b) Fix it: both writes may fail, and the older counting stands until they succeed.
+- **Q137 (row P1, round 0.56.3): keep, as a known limitation, that versions made by 0.56.2 or older keep their old sizes until they are pruned?**
+  What the operator sees: from 0.56.3 a large sparse file counts the space its copy takes; a version an older release made, and which alone holds such a file (one replaced or deleted since), still counts the file's length, so on a job near its size limit
+  some of the oldest versions can still go early after the upgrade, as they do today; new versions are counted right, and it ends once the old ones are pruned. Why not fix it: each older version would have to be walked once to be counted again. It touches the goal of the part (versions that fit are kept), which you did not ask for in words: it was met on
+  your own service on 2026-12-21, where you picked "Raise it to 35% now (Recommended)". Revisit when: a job loses versions to it. Waits on it: the entry in docs/limitations.md only.
+  - (a) A known limitation, with the README's sentence (Recommended).
+  - (b) Count every older version again once, at the first batch that would prune for size.
 
 ## Candidates, never agreed
 
