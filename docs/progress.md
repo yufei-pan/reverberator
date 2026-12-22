@@ -103,6 +103,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
+- **ON HOLD, not to be answered yet (2026-12-21):** the spec's second review found a small fix inside the restore's own code (a link that sits
+  on one disk asks neither the read-only disks nor the action policies), so "Why not fix" below is not so as written. The design check of
+  that part is under way; if it holds, the link is fixed this round and the question goes.
 - **Q133 (row P1, the round after 0.56.2): keep "restore --in-place of a symlink on a pool asks about its folder" as a known
   limitation?** What the operator sees: an in-place restore of a symlink on a mergerfs pool asks the pool about the link's folder, not
   the link, so two rare states are refused (exit 1, nothing moved) where the move would be whole: a member disk read-only that holds
