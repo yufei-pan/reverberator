@@ -3734,12 +3734,13 @@ def test_the_marker_names_its_disks_as_written_and_refuses_another_form(job):
 
 def test_no_call_is_made_below_a_part_on_a_disk_read_only_at_the_claim(job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: the folder a link on b leads to is given the version's mode. A read-only listing of a disk that is writable elsewhere takes a link after the claim
+	monkeypatch.setitem(V0_TREE, 'proj/sub/deep/c.txt', 'c-v0')
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	part = os.path.join(b, 'out', 'proj')
 	elsewhere = tmp_path / 'elsewhere'
-	elsewhere.mkdir(0o711)
-	os.chmod(elsewhere, 0o711)
+	(elsewhere / 'deep').mkdir(parents=True)
+	os.chmod(elsewhere / 'deep', 0o711)
 	real_read_only, real_hand_over = rv.read_only_handles, rv.hand_over_folders
 	monkeypatch.setattr(rv, 'read_only_handles', lambda fds: real_read_only(fds) | {fd for fd in fds if os.path.realpath(f'/proc/self/fd/{fd}') == part})
 	def hand_over(*args):
@@ -3748,7 +3749,6 @@ def test_no_call_is_made_below_a_part_on_a_disk_read_only_at_the_claim(job, tmp_
 		return real_hand_over(*args)
 	monkeypatch.setattr(rv, 'hand_over_folders', hand_over)
 	os.mkdir(part, 0o700)
-	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	restoring(job, tmp_path, capsys, *argv)
 	assert os.path.islink(os.path.join(part, 'sub'))
-	assert stat.S_IMODE(os.stat(elsewhere).st_mode) == 0o711
+	assert stat.S_IMODE(os.stat(elsewhere / 'deep').st_mode) == 0o711
