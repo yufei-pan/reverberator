@@ -26,6 +26,13 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q141 (P1, the round after 0.56.2), another user's own mount that misleads a restore run as root where `user_allow_other` is set: WITHDRAWN before an answer by the main session, 2026-12-22: the restore now refuses a place under a FUSE mount another user serves, on a pool and off (option (b), ab67286), as a security review found the
+  same mount misleading it without that setting too.
+  Asked: keep it as a known limitation?
+  What the operator sees: nothing. With that setting (off by default) a user can mount a filesystem of their own over a folder they can write in, and it can answer root's questions about owner and mode with anything, so a restore can take that folder for a safe one and write into it. The same holds on a pool and off one, and in 0.56.2.
+  Why not fix it: the restore can only ask the folder, and it is the mount that answers. You did not ask for it. Revisit when: someone runs with that setting and users they do not trust. Waits on it: the entry in docs/limitations.md only.
+  - (a) A known limitation (Recommended).
+  - (b) Refuse a restore below any mount another user made, by the mount table.
 - Q135 (P1, the round after 0.56.2), a cut backup's folder removed by hand from a vault on a mergerfs pool: chief's decision, 2026-12-22: (a), a known limitation, with a warning added: one README line beside what it says about pools, and the same in the line the daemon already writes about a cut backup, as "leave it out, warn" (the user's pick, 2026-11-09) asks for a word and the files would be missing in silence. Undo words: "fix the cut backup on pools too". Entry: docs/limitations.md, "A cut backup's folder removed by hand, on a pool". The question, word for word:
   Asked: keep, for a vault on a mergerfs pool, a cut backup's folder removed by hand as a known limitation?
   What the operator sees, only where the vault itself is on a mergerfs pool: a backup is cut part way (the daemon stopped during it), its new version folder, which
