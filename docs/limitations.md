@@ -3079,7 +3079,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   them:
   - two version folders of one number (a mergerfs pool reaches it with no act by hand: "A disk already out of a pool's list when the
     daemon first looks is not seen");
-  - an entry named after a version folder that cannot be read as its change list (a user's `<folder>--notes.txt`, an editor's copy of the list
+  - an entry named after a folder whose name starts as a version's does, that cannot be read as its change list (a user's `<folder>--notes.txt`, an editor's copy of the list
     ending in `~`);
   - a link with a version folder's name;
   - an entry with a change list's name, for no folder there, that is no regular file;
