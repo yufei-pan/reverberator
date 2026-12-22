@@ -3858,7 +3858,9 @@ def test_a_whole_job_is_refused_where_a_users_fuse_mount_covers_a_disk_of_a_real
 		for disk in (a, b):
 			os.chown(disk, 0, 65534)
 			os.chmod(disk, 0o2775)
-		os.chmod(pool.root, 0o755)
+		open_the_way_to_the_disks(pool)
+		# past the time the kernel keeps what the pool showed, as emptied_job_on() does
+		time.sleep(1.5)
 		source = users_folder(os.path.join(pool.root, 'theirs'))
 		mounted = as_user('mergerfs', source, b, '-o', 'fsname=reverb_user_mount')
 		if mounted.returncode:
@@ -3873,32 +3875,53 @@ def test_a_whole_job_is_refused_where_a_users_fuse_mount_covers_a_disk_of_a_real
 
 
 # a FUSE daemon that answers its root as a folder until the file named stands, then as a regular file: the kernel marks the inode bad, and answers every later
-# look there EIO, before it asks whose process looks
+# look there EIO, before it asks whose process looks. It speaks the protocol on /dev/fuse itself, mounted by fusermount3, so it needs no FUSE library
 BAD_ROOT = '''
-import os, stat, sys
-try:
-	import mfusepy as fuse
-except ImportError:
-	import fuse
-class Bad(fuse.Operations):
-	def getattr(self, path, fh=None):
+import errno, os, socket, stat, struct, subprocess, sys
+mine, theirs = socket.socketpair()
+subprocess.run(['fusermount3', '-o', 'rw,nosuid,nodev', '--', sys.argv[1]], pass_fds=(theirs.fileno(),), env={**os.environ, '_FUSE_COMMFD': str(theirs.fileno())}, check=True)
+# fusermount3 sends the /dev/fuse handle of the mount back over the socket
+fd = socket.recv_fds(mine, 1, 1)[1][0]
+while True:
+	# one request a read; the kernel wants room for at least 8 KiB
+	request = os.read(fd, 1 << 20)
+	_, opcode, unique = struct.unpack_from('<IIQ', request)
+	error, reply = 0, b''
+	if opcode == 26:  # INIT: protocol 7.31, no option on, writes of one page
+		reply = struct.pack('<IIIIHHIIHHI28x', 7, 31, 0, 0, 0, 0, 4096, 1, 0, 0, 0)
+	elif opcode == 3:  # GETATTR, of the root, valid for no time
 		kind = stat.S_IFREG if os.path.exists(sys.argv[2]) else stat.S_IFDIR
-		return {'st_mode': kind | 0o777, 'st_nlink': 2, 'st_uid': 65534, 'st_gid': 65534}
-fuse.FUSE(Bad(), sys.argv[1], foreground=True, nothreads=True, attr_timeout=0, entry_timeout=0)
+		reply = struct.pack('<QII6Q10I', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, kind | 0o777, 2, 65534, 65534, 0, 4096, 0)
+	elif opcode in (2, 42):  # FORGET and BATCH_FORGET take no reply
+		continue
+	else:
+		error = -errno.ENOSYS
+	os.write(fd, struct.pack('<IiQ', 16 + len(reply), error, unique) + reply)
 '''
+
+
+def open_the_way_to_the_disks(pool):
+	'''The folders above each disk of pool searchable by others: LoopImage makes its own by mkdtemp (0700), which keeps uid 65534 off the disk.'''
+	os.chmod(pool.root, 0o755)
+	for branch in pool.branches:
+		for folder in (os.path.dirname(branch), os.path.dirname(os.path.dirname(branch))):
+			os.chmod(folder, 0o755)
 
 
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_users_fuse_mount_that_answers_root_eio_is_refused_on_a_real_pool(tmp_path, capsys):
-	# FAILS: restored, an EIO being passed over as a dead disk's, with that disk left open. Needs mfusepy or fusepy where uid 65534 imports it: skips without
+	# FAILS: restored, an EIO being passed over as a dead disk's, with that disk left open. Skips where uid 65534 cannot run this interpreter or fusermount3
 	from tests.test_restore import restore as run_restore
 	with exdev_pool() as pool:
 		job = emptied_job_on(pool, tmp_path)
-		b = os.path.realpath(pool.branches[1])
+		a, b = map(os.path.realpath, pool.branches)
+		# the pool's root shows the first disk's, which emptied_job_on() leaves the backed up folder's owner's: the whole job wants it this user's
+		os.chown(a, 0, 0)
 		os.chown(b, 0, 65534)
 		os.chmod(b, 0o2775)
-		os.chmod(pool.root, 0o755)
+		open_the_way_to_the_disks(pool)
+		time.sleep(1.5)
 		turned = os.path.join(pool.root, 'turned')
 		daemon = subprocess.Popen([sys.executable, '-c', BAD_ROOT, b, turned], user=65534, group=65534, extra_groups=[], stderr=subprocess.PIPE, text=True)
 		try:
@@ -3955,6 +3978,10 @@ def test_a_whole_job_is_refused_where_a_disk_of_a_real_pool_takes_no_mode(tmp_pa
 		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + ntfs))
 		try:
 			job = emptied_job_on(pool, tmp_path, ntfs)
+			# the disks' roots are the backed up folder's owner's: the whole job wants the root the pool shows this user's
+			for disk in pool.branches:
+				os.chown(disk, 0, 0)
+			time.sleep(1.5)
 			code, said, err = run_restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
 			assert code == rv.EXIT_COMMAND_FAILED and f'other users can write to {ntfs},' in err and 'another umask' in err, (code, said, err)
 			assert [name for name in os.listdir(pool.branches[0]) if name != 'lost+found'] == []
@@ -3977,6 +4004,11 @@ def test_accept_on_a_real_pool_names_a_part_not_handed_over_and_prints_no_comman
 		args = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
 		code, said, err = run_restore(tmp_path, capsys, *args)
 		assert code == 0, (code, said, err)
+		# the restore handed proj over to its backed up owner, which the claim of a run again refuses: each part as the run's own first, private
+		for disk in (a, b):
+			os.chown(os.path.join(disk, 'proj'), 0, 0)
+			os.chmod(os.path.join(disk, 'proj'), 0o700)
+		time.sleep(1.5)
 		[v0] = rv.list_versions(job.job_vault)
 		rv.write_restore_marker(os.path.join(out, 'proj'), job.job_name, 'proj', v0, made=True, new=True)
 		# as a disk that took no change in the first hand-over leaves it: root's, under a folder the pool shows handed over
@@ -4003,7 +4035,8 @@ def test_a_refusal_picked_up_on_a_real_pool_never_opens_a_part_more_than_it_was(
 		os.mkdir(target, 0o700)
 		[v0] = rv.list_versions(job.job_vault)
 		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
-		for place, mode in ((open_part, 0o777), (private, 0o700)):
+		# 0755, not 0777: the pool shows the first disk's mode, and a folder others can write to is refused before the claim
+		for place, mode in ((open_part, 0o755), (private, 0o700)):
 			with open(os.path.join(place, 'held'), 'w', encoding='utf-8'):
 				pass
 			os.chmod(place, mode)
@@ -4016,7 +4049,7 @@ def test_a_refusal_picked_up_on_a_real_pool_never_opens_a_part_more_than_it_was(
 		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and f'{open_part}, what {target} is on a disk of its pool, was open to other users and holds something' in err, (code, said, err)
 		assert seen and not [mode for mode in seen if mode & 0o077], seen
-		assert [stat.S_IMODE(os.lstat(place).st_mode) for place in (open_part, private)] == [0o777, 0o700]
+		assert [stat.S_IMODE(os.lstat(place).st_mode) for place in (open_part, private)] == [0o755, 0o700]
 
 
 try:

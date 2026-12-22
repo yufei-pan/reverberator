@@ -2227,7 +2227,8 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 		for place in places:
 			os.makedirs(place, exist_ok=True)
 			# an unfinished restore's parts are private already: an open one that holds something is refused
-			os.chmod(place, 0o700 if form == 'picked_up' else 0o755)
+			# b's part of an unfinished restore, empty, is open: only the claim's chmod of it closes it
+			os.chmod(place, 0o700 if form == 'picked_up' and place == places[0] else 0o755)
 	copying, copy = [], rv.cp_af_copy_path
 	def copied(*args, **kwargs):
 		if form == 'a_part_made_while_it_is_copied':
@@ -2846,6 +2847,9 @@ def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, cap
 	assert code == rv.EXIT_COMMAND_FAILED or code == 2, (code, out, err)
 	named = os.path.join(os.path.realpath(os.path.dirname(named)), os.path.basename(named))
 	assert (f'{named} is a symlink, not a folder;' if how == 'a_link_on_the_way' else f'another user can change {named};') in err, (code, out, err)
+	# a link on a disk is no matter of who can write: the way out is the listed name, the link itself, or a folder off the pool
+	if how == 'a_link_on_the_way':
+		assert 'list the disk by its real path, or mount the pool again' in err and 'off the pool' in err and 'only you (or root)' not in err, err
 	assert not os.path.lexists(target)
 
 
@@ -3183,6 +3187,8 @@ def test_a_refused_whole_job_leaves_every_mode_as_it_was(how, job, tmp_path, cap
 	assert code != 0 and text in err, (code, out, err)
 	# the disks' parts alone are given their modes back: a real pool shows what they have, and this stand-in's pool folder is one of its own
 	assert modes(a, f'{b}.away' if how == 'a_file_there' else b) == before[1:]
+	# so it keeps what the claim gave it, where the refusal came after that: the undo makes no chmod through the pool
+	assert modes(pool.pool) == ([before[0]] if how == 'a_file_there' else [0o700])
 	assert os.listdir(target) == []
 
 
@@ -3416,6 +3422,9 @@ def test_off_a_pool_a_place_under_another_users_mount_is_refused(where, job, tmp
 	served_by(fake_pool, point, 1234)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code != 0 and "is under a mount of uid 1234's" in err, (code, out, err)
+	# unmounted, the target itself would be the bare mount point, filled and hidden again at the next mount: another folder is the one way named
+	if where.startswith('at_the_target'):
+		assert err.endswith('restore into another folder\n') and 'unmount' not in err, err
 
 
 def test_an_error_on_a_disk_without_another_users_mount_goes_on(tmp_path, monkeypatch):
@@ -3469,6 +3478,70 @@ def test_the_way_to_the_target_is_asked_again_under_the_restore_lock(form, job, 
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 2 and f'another user can change {opened}' in err, (code, out, err)
 	assert stamps(a) == before
+
+
+def test_a_refusal_never_opens_a_private_part_that_holds_something(tmp_path, monkeypatch):
+	# FAILS where the undo's first call goes through the pool: the first listed part is open and empty, so the pool shows the folder open, the second is
+	# private and holds copies, and the third takes no change. Under a chmod policy that acts on all, that call opens the second
+	target, *parts = (os.path.join(tmp_path, name, 'proj') for name in ('pool', 'one', 'two', 'three'))
+	for folder, mode in zip((target, *parts), (0o777, 0o777, 0o700, 0o700)):
+		os.makedirs(folder)
+		os.chmod(folder, mode)
+	for part in parts[1:]:
+		write_tree(part, {'held': 'x'})
+	before, seen, chmod = modes(*parts), [], os.chmod
+	def fchmod(fd, mode):
+		path = os.path.realpath(f'/proc/self/fd/{fd}')
+		if path == os.path.realpath(parts[2]):
+			raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+		for place in ([target, *parts[:2]] if path == os.path.realpath(target) else [path]):
+			chmod(place, mode)
+		seen.append(modes(*parts))
+	monkeypatch.setattr(os, 'fchmod', fchmod)
+	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		with pytest.raises(rv.CommandError):
+			rv.claim_parts(target, lock, SimpleNamespace(held=[(os.path.dirname(part), part) for part in parts], pool=os.path.dirname(target)), True)
+	finally:
+		os.close(lock)
+	assert modes(*parts) == before
+	assert not [now for between in seen for now, then in zip(between, before) if now & 0o077 & ~then], seen
+
+
+def test_a_refusal_after_the_claims_change_off_a_pool_gives_the_folder_its_mode_back(tmp_path):
+	# FAILS where nothing is noted to give back off a pool: the whole job's root, not empty once claimed, stays 0700
+	target = str(tmp_path / 'root')
+	os.makedirs(os.path.join(target, 'planted'))
+	os.chmod(target, 0o775)
+	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		with pytest.raises(rv.CommandError, match='is not empty'):
+			rv.claim_parts(target, lock, SimpleNamespace(held=[], pool=None), False, first=True)
+	finally:
+		os.close(lock)
+	assert modes(target) == [0o775]
+
+
+@pytest.mark.parametrize('owner', [1234, 0], ids=['anothers', 'roots'])
+def test_a_lost_and_found_counts_as_nothing_only_as_roots_or_this_users(owner, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS at anothers: restored. Who has it open changes names in it while the restore writes through the pool, however private the root is made
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	found = os.path.join(os.path.realpath(b), 'lost+found')
+	os.mkdir(found)
+	lstat = os.lstat
+	def looking(path, *args, **kwargs):
+		st = lstat(path, *args, **kwargs)
+		if os.fsdecode(path) != found:
+			return st
+		fields, rest = st.__reduce__()[1]
+		return os.stat_result((*fields[:4], owner, owner, *fields[6:]), rest)
+	monkeypatch.setattr(os, 'lstat', looking)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	if owner:
+		assert code != 0 and f'{os.path.realpath(b)}, what {target} is on a disk of its pool, is not empty' in err, (code, out, err)
+	else:
+		assert code == 0, (code, out, err)
 
 
 def test_a_refusal_part_way_through_the_claim_leaves_each_of_three_disks_its_mode(job, tmp_path, capsys, fake_pool, monkeypatch):
@@ -3580,8 +3653,8 @@ def test_a_part_root_is_refused_a_look_at_is_refused_and_a_users_is_left_to_the_
 			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
 		return opening(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', refused_a_look)
-	if user == 'root':
-		monkeypatch.setattr(os, 'geteuid', lambda: 0)
+	# stood in for both, as the tests run as root too
+	monkeypatch.setattr(os, 'geteuid', lambda: 0 if user == 'root' else 65534)
 	disks = SimpleNamespace(held=[(os.path.dirname(part), part)], pool=os.path.dirname(target))
 	try:
 		if user == 'root':
