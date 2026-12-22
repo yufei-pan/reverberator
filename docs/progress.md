@@ -71,9 +71,9 @@ apart: a known limitation with a warning, Q135 (a), Closed); D2 and D7, the test
 a disk out of a pool's list still holds; D6, a stray file beside a cut backup no longer stops the job; D9, a sparse file counts what its copy takes against the size limit (met on the live
 service, 2026-12-21); F1, a watch test. Tasks: done: 1 (F1, 4ba1672), 2 (D7 acbd329, D2 97456bb, fixes to c757307) and 3 (D6, f4b9fd7,
 f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): its fixes 8dc0b80 in re-review. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
-with 7 (D4, cd07ce4, 8c9c73c), its fixes 4fa3671, and 8 (D5, 5adfbe0, on `r0563b`), its fixes 34af180: in re-review together. 9 (D3, 8fdb711, on `r0563d`): built, in review. Not started: one docs pass over the restore's README lines after 9; the join of the three branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
-0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. Waiting for memory on
-the host: the test VM's timing runs and a look at each filesystem's block count (they confirm numbers, and hold nothing). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+with 7 (D4, cd07ce4, 8c9c73c), its fixes 4fa3671, and 8 (D5, 5adfbe0, on `r0563b`), its fixes 34af180: re-reviewed; two more changes wait for a design check of how a restored folder's mode and owner reach every disk. 9 (D3, 8fdb711, on `r0563d`): reviewed, its fixes under way. Not started: one docs pass over the restore's README lines after 9; the join of the three branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
+0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. The test VM's timing run and
+its look at each filesystem's block count are done (2026-12-22). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -114,6 +114,13 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   your own service on 2026-12-21, where you picked "Raise it to 35% now (Recommended)". Revisit when: a job loses versions to it. Waits on it: the entry in docs/limitations.md only.
   - (a) A known limitation, with the README's sentence (Recommended).
   - (b) Count every older version again once, at the first batch that would prune for size.
+
+- **Q138 (row P1, round 0.56.3): keep, as a known limitation, that a restore onto a pool waits for a disk that hangs, though it was taken out of the pool's list?**
+  What the operator sees: a disk of a mergerfs pool stops answering (it hangs, it does not fail), is taken out of the pool's list while still mounted, and a restore onto that pool then stands still, with nothing printed, until the disk answers or is unmounted (`umount -l <disk>`). The new line that tells what such a disk still
+  holds looks at it once. A disk that fails with an error is no such case: it gets its line and the restore goes on. Why not fix it: a look that hangs in the kernel cannot be ended by the program that made it; the other way is a line for every disk out of the list whether it holds a copy or not. Revisit when: someone meets it.
+  You did not ask for it. Waits on it: a clause in the approved entry "A disk that hangs while a renamed folder gets its watches" and half a sentence in the README.
+  - (a) A known limitation (Recommended).
+  - (b) No look: a restore onto a pool names every disk out of its list, each time, as one that may hold a copy.
 
 ## Candidates, never agreed
 
