@@ -65,7 +65,7 @@ twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.
 0.56.2, the record's "For the round after" (the watch test that fails now and then), and the 0.56.2 spec's section 15 item 13 (the
 harness's nine 30-s bounds set from the gates' measured waits). The round after 0.56.2 (0.56.3 proposed): BUILDING, at its spec, on branch
 `r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Done: its first spec,
-`specs/2026-12-21-r0563-design.md` (e31cd85, now 577b647); the spec check by a fresh reader with three second opinions; two design checks (the scan's
+`specs/2026-12-21-r0563-design.md` (e31cd85, revised three times since); the spec check by a fresh reader with three second opinions; two design checks (the scan's
 parts; what a restore on a pool asks); the test VM's probes of the restore states on 0.56.2 (both states real); the rulings on all of it,
 R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. The spec, revised from
 them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
@@ -73,10 +73,11 @@ them (d6038be), holds nine parts and the watch test: D1 (the database records th
 with them, Q133 withdrawn), D6
 (the scan's hold-back goes) and D9. Its second review is done (a
 fresh reader, two design checks, four second opinions) and ruled on, R32 to R61: the restore's part became smaller (three questions, each
-asked once), D1's check says nothing false, D9 holds where a filesystem counts late. The spec is fixed from them (577b647)
-and each new shape run on a prototype (the whole suite on it: the base's failures and the eleven tests the spec changes, nothing else). Running: a
-last re-read of the spec, and the plan beside it. Waiting for memory on the host: the test VM's timing runs, which now confirm D2's and D7's numbers and
-no longer hold them, and a look at each filesystem's block count. Next: the plan with the re-read's findings in it, then the build. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
+asked once), D1's check says nothing false, D9 holds where a filesystem counts late. The spec was fixed from them, run on a
+prototype, and read once more by a fresh reader and three second opinions, who found it ready for a plan; their findings made two parts smaller (R62 to R68): a disk out of a pool's
+list is a warning of the restore, not a refusal, and a sparse file's room is looked at only when a version is about to go for its size. Running: the plan. Waiting for
+memory on the host: the test VM's timing runs and a look at each filesystem's block count, which confirm numbers and hold nothing. Next: the plan checked, then the
+build. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
 against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
 have fitted (the batch's own estimate already counts what the copy takes). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
@@ -107,18 +108,16 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- **Q134 (row P1, the round after 0.56.2): widen the approved known limitation "Kernels before 6.8 and the pool check" by one clause?** What the
-  operator sees, only on a Linux kernel before 6.8: a disk of a mergerfs pool is taken out of the pool's list while still mounted, then a
-  folder is restored in place. The restore moves the listed disks' parts of the old folder aside and says done; the other disk's part stays
-  where it is, and once that disk is listed again its old files show in the restored folder: those the version does not hold, and, where that
-  disk comes back ahead of the restored one in the pool's list, an old copy in place of a restored file of the same name. Nothing says so.
-  Nothing is lost: both copies are on their disks. This round fixes the same state on 6.8 and later. Why not there: the fix reads the daemon's record of a pool's disks, which it
-  writes only where the kernel gives unique mount ids; the approved entry already says why a record kept without them would do harm (a
-  restart is that kernel's way to let a disk go). This host runs 7.0, so it is not reached here. Revisit when: reverberator runs on an older
-  kernel (the entry's own). The user did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04). Waits on it:
-  the entry's clause only; the build does not.
-  - (a) Widen the entry by that clause (Recommended).
-  - (b) On such a kernel, refuse every in-place restore of a folder onto a pool, as the state cannot be seen.
+- **Q135 (row P1, the round after 0.56.2): keep, for a vault on a mergerfs pool, a cut backup's folder removed by hand as a known limitation?**
+  What the operator sees, only where the vault itself is on a mergerfs pool: a backup is cut part way (the daemon stopped during it), its new version folder, which
+  has no change list yet and looks like a leftover, is removed by hand, and the next version lacks files that did not change since, with no line; they
+  come back when they change, or once the vault's database is removed. This round ends the same state on every other vault, with a warning and the files copied
+  again. Why not on a pool: the fix knows the folder by its inode number, and mergerfs numbers a folder by its name. Your four vaults are each a disk mounted alone, so none can meet it. Revisit when: a vault on a pool meets
+  it. You did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04) and "Accept: leave it out, warn (Recommended)" (2026-11-09), as here nothing
+  warns. Waits on it: the entry in docs/limitations.md only; the build does not.
+  - (a) A known limitation, for vaults on a pool (Recommended).
+  - (b) Fix it there too: the database forgets the version before each backup hands its folder over, and names it again at the end: one more flush to the disk at every
+    backup of a vault on a pool, and a whole read of the newest version after a cut one.
 
 ## Candidates, never agreed
 

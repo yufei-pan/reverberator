@@ -26,6 +26,21 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q134 (P1, the round after 0.56.2), widen the approved known limitation "Kernels before 6.8 and the pool check" by a clause on a folder restored in place: WITHDRAWN before
+  anyone answered it, 2026-12-21. The restore now warns of a disk out of the pool's list in every form and refuses none, and the approved entry says already that before 6.8 a
+  restore does not warn of one. The question as it stood, word for word:
+  **Q134 (row P1, the round after 0.56.2): widen the approved known limitation "Kernels before 6.8 and the pool check" by one clause?** What the
+    operator sees, only on a Linux kernel before 6.8: a disk of a mergerfs pool is taken out of the pool's list while still mounted, then a
+    folder is restored in place. The restore moves the listed disks' parts of the old folder aside and says done; the other disk's part stays
+    where it is, and once that disk is listed again its old files show in the restored folder: those the version does not hold, and, where that
+    disk comes back ahead of the restored one in the pool's list, an old copy in place of a restored file of the same name. Nothing says so.
+    Nothing is lost: both copies are on their disks. This round fixes the same state on 6.8 and later. Why not there: the fix reads the daemon's record of a pool's disks, which it
+    writes only where the kernel gives unique mount ids; the approved entry already says why a record kept without them would do harm (a
+    restart is that kernel's way to let a disk go). This host runs 7.0, so it is not reached here. Revisit when: reverberator runs on an older
+    kernel (the entry's own). The user did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04). Waits on it:
+    the entry's clause only; the build does not.
+    - (a) Widen the entry by that clause (Recommended).
+    - (b) On such a kernel, refuse every in-place restore of a folder onto a pool, as the state cannot be seen.
 - Q133 (P1, the round after 0.56.2), keep "restore --in-place of a symlink on a pool asks about its folder" as a known limitation: WITHDRAWN
   before anyone answered it, 2026-12-21. The spec's second review found its "why not fix" wrong: a link moved aside needs none of the pool's questions but
   whether a disk is missing (run in the container: on two disks, under a policy that moves one of them, the first run fails aloud, the second
