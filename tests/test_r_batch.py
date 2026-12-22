@@ -1522,28 +1522,29 @@ def test_a_worker_its_kill_does_not_end_is_named_and_not_waited_for(pool_cut, mo
 def test_a_call_that_raises_leaves_no_worker(pool_cut, tmp_path, monkeypatch):
 	# FAILS: the parent's call leaves both workers behind, and the first sleeps on. A Ctrl-C reaches the workers too, and they undo their own mounts
 	# and images: the second, which cleans up for half a second from the interrupt on, is let do so, and the first is ended HANG_SECONDS after it,
-	# not waited for to its own end. The second worker has the parent interrupted once the first runs, so at no set time
+	# not waited for to its own end. The alarm leaves both forks and the first worker's start several seconds on a busy host, and no worker sends it
+	# sooner: one that reaches the parent still in its fork is dropped by Python, raised in an after-fork callback (59 of 200 copies under load)
 	monkeypatch.setattr(pool_cut, 'HANG_SECONDS', 8)
 	started, interrupted, cleaned = tmp_path / 'started', tmp_path / 'interrupted', tmp_path / 'cleaned'
 	def sleeps_on():
 		started.write_text(str(os.getpid()))
 		time.sleep(60)
 	def cleans_up():
-		wait_until(lambda: started.exists() and started.read_text(), message='the first worker did not start')
-		os.kill(os.getppid(), signal.SIGALRM)
-		wait_until(interrupted.exists, interval=0.01)
+		wait_until(interrupted.exists, timeout=60, interval=0.01)
 		time.sleep(0.5)
 		cleaned.write_text('cleaned')
 	def interrupt(*_):
 		interrupted.touch()
 		raise KeyboardInterrupt
 	handler = signal.signal(signal.SIGALRM, interrupt)
+	signal.alarm(8)
 	try:
 		begun = time.monotonic()
 		with pytest.raises(KeyboardInterrupt):
 			pool_cut.in_workers([sleeps_on, cleans_up])
 		took = time.monotonic() - begun
 	finally:
+		signal.alarm(0)
 		signal.signal(signal.SIGALRM, handler)
 	worker = int(started.read_text())
 	try:
