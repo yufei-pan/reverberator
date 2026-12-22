@@ -17,6 +17,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import OPTIONS, UNREADABLE, apply_batch1, apply_batch2, apply_batch3, batch3_of, build_base, expected_of, put_text, raw_events, seed_base
+from tests import version_view_ground_truth as ground_truth
 from tests.conftest import REAL_ROOM_SETTLED_SECONDS
 from tests.crash_child import failing_copy_command
 from tests.harness import as_0_56_2_left_it, copy_now, create_job
@@ -885,7 +886,7 @@ def test_a_job_at_its_limit_looks_at_its_large_copies_before_a_version_goes(r_jo
 	# FAILS: pruned to two versions at the second batch, the newest list naming 64 MiB. A sparse file (64 MiB long, 1 MiB of data) in V0, a
 	# limit of 40 MiB and Keep N 3, then five batches of a small file: V0's own list names the length, as no look is made at a copy; from the
 	# batch after it the row counts what the copy takes, and every version Keep N keeps is kept. The batch that looked says in one line what
-	# it changed of the vault's size, and no batch after it, as none changes it
+	# it changed of the vault's size (a look that changes nothing says none: test_the_look_is_made_only_at_the_limit_and_once_a_copy)
 	lines = logged_lines(monkeypatch)
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_sparse(r_job, 'never.img')
@@ -1067,7 +1068,8 @@ def test_the_look_is_made_only_at_the_limit_and_once_a_copy(r_job, run, monkeypa
 	# FAILS: no column room, and no look at the limit. Each lstat the daemon makes of a copy of 1 MiB or more by its place in the version that was the
 	# newest when the batch began, where the look comes before the hand-over (past it that place holds links): none in a batch under its
 	# limit; at the limit, one of each copy with no room, so the batch after it looks only at the copy made since, and the next, at a limit
-	# lowered below what the three rooms take, at none
+	# lowered below what the three rooms take, at none, and says nothing of the large files, as that look changes no number
+	lines = logged_lines(monkeypatch)
 	for rel in ('one.img', 'two.img'):
 		put_sparse(r_job, rel)
 	put_text(r_job.monitor, 'c.txt', 'c0')
@@ -1105,9 +1107,12 @@ def test_the_look_is_made_only_at_the_limit_and_once_a_copy(r_job, run, monkeypa
 	assert rooms_of(r_job) == room
 	put_text(r_job.monitor, 'c.txt', 'c3')
 	one.options['backup_size_limit'] = str(ONE_MIB)
+	lines.clear()
 	assert looks_of(events[:1]) == []
 	# at its limit: all the older versions but the one before went
 	assert sorted(folders_of(r_job)) == [2, 3]
+	assert any('exceeds backup size limit' in line for line in lines)
+	assert not [line for line in lines if line.startswith('Counted what the large files of ')]
 
 
 class OneSector:
@@ -1151,8 +1156,8 @@ def test_a_copy_whose_blocks_are_counted_late_counts_its_length_until_the_next_b
 def test_a_roll_forward_over_a_list_named_by_lengths_prunes_no_version_that_fits(r_job, run, monkeypatch, cut):
 	# FAILS: six of the seven versions go. Seven versions of 0.56.2's with two sparse files, the newest list naming 128 MiB, then a batch cut
 	# at the end of its replay, its copies in the tree, and a limit of 100 MiB, of which the vault takes about 2: the roll-forward keeps every
-	# version. One that looked and is cut itself before its commit point leaves the rows as it found them, as the rooms it stored are of a
-	# comparison that stands only with its version; the next one keeps every version too
+	# version. One that looked and is cut itself before its commit point leaves the rows as it found them; the next one keeps every version
+	# too, stores no room, names by lengths, and the batch after it looks again and stores them
 	for rel in ('one.img', 'two.img'):
 		put_sparse(r_job, rel)
 	put_text(r_job.monitor, 'c.txt', 'c0')
@@ -1187,22 +1192,22 @@ def test_a_roll_forward_over_a_list_named_by_lengths_prunes_no_version_that_fits
 	assert sorted(folders_of(r_job)) == list(range(8))
 	assert_sizes(one)
 	assert rows_match_vault(r_job.job_vault) == []
-	rooms = {rel: room_of(r_job, rel) for rel in ('one.img', 'two.img')}
-	if cut == 'the_sparse_file_itself':
-		# the roll-forward looked at the old copy, which its tree held again, and then copied the file anew, whose row holds no room yet
-		rooms['one.img'] = None
-	assert rooms_of(r_job) == rooms
+	assert rooms_of(r_job) == {'one.img': None, 'two.img': None}
+	change_c(one, 'c8')
+	assert sorted(folders_of(r_job)) == list(range(9))
+	assert_sizes(one)
+	assert rows_match_vault(r_job.job_vault) == []
+	assert rooms_of(r_job) == {rel: room_of(r_job, rel) for rel in ('one.img', 'two.img')}
 
 
 class FullDisk:
 	'''
-	A vault database's connection on a disk with no room for the write of the rooms while the oldest version of job is there: SQLite ends the
-	whole transaction at such a write, as it does on a full disk, and says so. Everything else goes through.
+	A vault database's connection on a disk with no room for the write of the rooms while full() says so: SQLite ends the whole transaction at
+	such a write, as it does on a full disk, and says so. Everything else goes through.
 	'''
-	def __init__(self, conn, job):
+	def __init__(self, conn, full):
 		self.conn = conn
-		folders = folders_of(job)
-		self.oldest = os.path.join(job.job_vault, folders[min(folders)])
+		self.full = full
 		self.refused = 0
 
 	def __getattr__(self, name):
@@ -1210,7 +1215,7 @@ class FullDisk:
 
 	def executemany(self, sql, rows):
 		rows = list(rows)
-		if rows and sql.startswith('UPDATE entries SET room') and os.path.isdir(self.oldest):
+		if rows and sql.startswith('UPDATE entries SET room') and self.full():
 			self.refused += 1
 			if self.conn.in_transaction:
 				self.conn.execute('ROLLBACK')
@@ -1218,12 +1223,111 @@ class FullDisk:
 		return self.conn.executemany(sql, rows)
 
 
+def on_full_disks(monkeypatch, full) -> list:
+	'''Every vault database opened from here on, on a FullDisk of full; returns the list they are added to.'''
+	disks = []
+	real_open = rv.VaultManifest.__init__
+	def opened(manifest, *args):
+		real_open(manifest, *args)
+		manifest.conn = FullDisk(manifest.conn, full)
+		disks.append(manifest.conn)
+	monkeypatch.setattr(rv.VaultManifest, '__init__', opened)
+	return disks
+
+
+def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
+	# FAILS: 'database or disk is full' at the store, and so at every attempt while the disk stays full. V0 and V1 with a sparse file, over
+	# a limit of 40 MiB by its length alone, so nothing goes that would make room: the store is rolled back and said in one line, the batch
+	# commits at its first attempt, its list naming the length, and no version goes. With room again the next batch stores the rooms
+	lines = logged_lines(monkeypatch)
+	put_text(r_job.monitor, 'c.txt', 'c0')
+	put_sparse(r_job, 'never.img')
+	one = run(keep_n_versions=0)
+	one.backup()
+	change_c(one, 'c1')
+	one.close()
+	one.options['backup_size_limit'] = UNDER_ITS_LENGTH
+	newest = folders_of(r_job)[1]
+	full = [True]
+	with monkeypatch.context() as filled:
+		disks = on_full_disks(filled, lambda: full[0])
+		change_c(one, 'c2')
+	assert sum(disk.refused for disk in disks) == 1
+	assert sorted(folders_of(r_job)) == [0, 1, 2]
+	assert rooms_of(r_job) == {'never.img': None}
+	assert one.info.vault_info_dict[2].size == SPARSE_LENGTH + 2
+	assert_sizes(one)
+	assert [line for line in lines if line.startswith('Cannot store ')] == [
+		f'Cannot store what the large files of {newest} take (database or disk is full): the next backup at the limit looks at them again']
+	full[0] = False
+	change_c(one, 'c3')
+	assert sorted(folders_of(r_job)) == [0, 1, 2, 3]
+	assert rooms_of(r_job) == {'never.img': room_of(r_job, 'never.img')}
+	assert_sizes(one)
+	assert rows_match_vault(r_job.job_vault) == []
+
+
+@pytest.mark.parametrize('where', ['a_row_of_the_replay', 'the_commit'])
+def test_a_batch_that_meets_the_full_disk_later_is_finished_without_the_rooms(r_job, run, monkeypatch, where):
+	# FAILS: [a_row_of_the_replay] 'database or disk is full' at the roll-forward's store, at every attempt; [the_commit] a pin. A batch whose
+	# store went through and that met the disk full later, the disk staying full for the rooms: at a row its replay writes, which the next
+	# attempt rolls forward, writing none, its list naming the length; or at its commit, whose list the next start's scan places (measured:
+	# nothing is rolled forward). Either way the next attempt commits, and with room again the batch after it looks and stores
+	lines = logged_lines(monkeypatch)
+	put_text(r_job.monitor, 'c.txt', 'c0')
+	put_sparse(r_job, 'never.img')
+	one = run(keep_n_versions=0)
+	one.backup()
+	change_c(one, 'c1')
+	one.close()
+	one.options['backup_size_limit'] = UNDER_ITS_LENGTH
+	full = [False]
+	def meet_it(manifest, *args, **kwargs):
+		full[0] = True
+		manifest.rollback()
+		raise sqlite3.OperationalError('database or disk is full')
+	disks = on_full_disks(monkeypatch, lambda: full[0])
+	with monkeypatch.context() as filling:
+		if where == 'the_commit':
+			filling.setattr(rv.VaultManifest, 'commit', meet_it)
+		else:
+			filling.setattr(rv, 'record_dirty_entries', meet_it)
+		with pytest.raises(sqlite3.OperationalError):
+			change_c(one, 'c2')
+	assert full[0] and not sum(disk.refused for disk in disks)
+	one.close()
+	one.info = None
+	one.backup()
+	assert sorted(folders_of(r_job)) == [0, 1, 2]
+	assert rooms_of(r_job) == {'never.img': None}
+	rolled = [line for line in lines if line.startswith('Rolling forward ')]
+	placed = [line for line in lines if line.startswith('Placing the change list of ')]
+	if where == 'the_commit':
+		assert not rolled and len(placed) == 1
+		# the placement names V2 by what its copies take (measure_version()), the rows rebuilt with no room: the suite's plugin, which counts a
+		# room only where a row holds one, says so
+		ground_truth.WRONG[:] = [line for line in ground_truth.WRONG if 'its list should be' not in line]
+	else:
+		assert len(rolled) == 1 and not placed
+		assert one.info.vault_info_dict[2].size == SPARSE_LENGTH + 2
+		assert_sizes(one)
+	full[0] = False
+	# the look comes at the next batch at its limit: after a placement that is the second one, as V2 is named under the limit
+	change_c(one, 'c3')
+	change_c(one, 'c4')
+	assert sorted(folders_of(r_job)) == [0, 1, 2, 3, 4]
+	assert rooms_of(r_job) == {'never.img': room_of(r_job, 'never.img')}
+	assert one.info.vault_info_dict[4].size == room_of(r_job, 'never.img') + 2
+	assert_sizes(one)
+
+
 @pytest.mark.parametrize('batch', ['a_batch', 'a_roll_forward'])
 def test_a_full_disk_is_freed_by_the_prune_before_the_rooms_are_stored(r_job, run, monkeypatch, batch):
-	# FAILS: [a_roll_forward] 'database or disk is full' at the look's write, before any version goes, and so at every attempt; [a_batch] two
-	# versions go, by the lengths, as that write is undone. V0, V1 and V2 each hold 4 MiB of f, and V2 a sparse file too: 13 MiB by what the
-	# copies take, 76 by the lengths, over a limit of 10, on a disk with no room for the rooms until a version has gone. V0 goes, the rooms are
-	# stored after it, and the batch commits at its first attempt
+	# FAILS: on 2983807, [a_roll_forward] 'database or disk is full' at the look's write, before any version goes, and so at every attempt;
+	# [a_batch] two versions go, by the lengths, as that write is undone. V0, V1 and V2 each hold 4 MiB of f, and V2 a sparse file too: 13 MiB
+	# by what the copies take, 76 by the lengths, over a limit of 10, on a disk with no room for the rooms until a version has gone. V0 goes
+	# and the batch commits at its first attempt: a batch stores the rooms after it; a roll-forward stores none, its list naming the length,
+	# and the next batch looks and stores them
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_random(r_job, 'f', 4 * ONE_MIB)
 	put_sparse(r_job, 'never.img')
@@ -1241,23 +1345,23 @@ def test_a_full_disk_is_freed_by_the_prune_before_the_rooms_are_stored(r_job, ru
 				one.events(events)
 		one.info = None
 	one.close()
-	disks = []
-	real_open = rv.VaultManifest.__init__
-	def on_a_full_disk(manifest, *args):
-		real_open(manifest, *args)
-		manifest.conn = FullDisk(manifest.conn, r_job)
-		disks.append(manifest.conn)
 	one.options['backup_size_limit'] = str(10 * ONE_MIB)
+	oldest = os.path.join(r_job.job_vault, folders_of(r_job)[0])
 	with monkeypatch.context() as filled:
-		filled.setattr(rv.VaultManifest, '__init__', on_a_full_disk)
+		disks = on_full_disks(filled, lambda: os.path.isdir(oldest))
 		if batch == 'a_roll_forward':
 			one.backup()
 		else:
 			one.events(events)
 	assert disks and not sum(disk.refused for disk in disks)
 	assert sorted(folders_of(r_job)) == [1, 2, 3]
-	assert rooms_of(r_job) == {rel: room_of(r_job, rel) for rel in ('f', 'never.img')}
 	assert_sizes(one)
+	if batch == 'a_roll_forward':
+		assert rooms_of(r_job) == {'f': None, 'never.img': None}
+		change_c(one, 'c4')
+		assert sorted(folders_of(r_job)) == [1, 2, 3, 4]
+		assert_sizes(one)
+	assert rooms_of(r_job) == {rel: room_of(r_job, rel) for rel in ('f', 'never.img')}
 
 
 def test_a_roll_forward_sums_the_newest_version_as_it_was(r_job, run, monkeypatch):

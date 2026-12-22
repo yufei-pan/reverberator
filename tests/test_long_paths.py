@@ -2379,7 +2379,16 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 	# before keeps the file, read by its path, but where the hand unlinked it; the version view oracle reads every version by path again, but
 	# after the hand's removal; and a full comparison then finds nothing. at_the_limit (round 0.56.3): the retry of after_a_failed_attempt runs
 	# with the job over its size limit, so the newest version is summed before the replay, where the row past the limit cannot be looked at: the
-	# numbers stay, the oldest version goes by them, and the entry is still named by the replay's line
+	# number the version was named by stands for the sum, the oldest version goes by it, and the entry is still named by the replay's line.
+	# That state is met where the vault's link texts stop short of its paths, as on XFS (long_links_fit()); where they fit, the scan refuses
+	# first and nothing is summed, so there a symlink() that refuses as XFS does stands in
+	if state == 'after_a_failed_attempt_at_the_limit':
+		real_symlink = os.symlink
+		def short_links(text, path, *args, **kwargs):
+			if len(os.fsencode(text)) >= 1024:
+				raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+			return real_symlink(text, path, *args, **kwargs)
+		monkeypatch.setattr(os, 'symlink', short_links)
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -2421,8 +2430,8 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 		assert 'File name too long' in str(retry.value)
 		assert ('ready for its roll-forward' in str(retry.value)) if at_the_scan else str(retry.value).startswith('recording ')
 		if at_the_limit:
-			# where the scan refuses, nothing is pruned. the remedy is the state's above
-			assert committed_versions(longer) == (versions if at_the_scan else versions[1:])
+			# the oldest version went. the remedy is the state's above
+			assert not at_the_scan and committed_versions(longer) == versions[1:]
 			return
 		assert committed_versions(longer) == versions
 	# the remedy: the vault's path as short as before. the oracle reads every version by path again; after a hand's removal it stays aside, as
