@@ -22118,7 +22118,8 @@ def read_restore_marker(target:str):
 	known to be on disk, whatever value the marker holds, and "recopy" when everything has to be copied again:
 	'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1 has neither, and reads as before), and "made"
 	(True) when a restore made the target folder, which a marker of 0.55.1 never says (so it is never told to be
-	removed, recopy_way_out()); None when target is not a folder (a symlink to one is not) or holds no marker, its lstat
+	removed, recopy_way_out()), and "disks", a list of texts, the branches of the mergerfs pool the restore began on (claim_parts()), which a marker of
+	0.56.2 or before, or of a restore off a pool, does not name; None when target is not a folder (a symlink to one is not) or holds no marker, its lstat
 	or then its open finding none. Picking a marker up lets a restore write into the folder, so only one this user wrote
 	counts: a marker in a folder another user owns or can write to, one that is not a regular file of this user's, or
 	one that cannot be read is a CommandError saying what was found.
@@ -22208,7 +22209,9 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	copy finds the marker. Each is fsync_target_folder(): on a pool, the folder on each branch the pool lists now, with no look
 	at the pool (a restore's target is no job vault); a branch the user cannot open is passed over for denied, which a
 	restore's caller syncs through its handles, failing as on this one's own fsync error, or says (sync_denied_folders()). The
-	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given.
+	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given. disks, the branches of the mergerfs pool the
+	restore began on (claim_parts()), is written where there is such a list (not None), an empty one too, as a marker without it counts every disk as begun on;
+	off a pool it is what the marker picked up had, so none on a first run.
 	'''
 	marker = os.path.join(target, RESTORE_MARKER_NAME)
 	temp = partial_copy_path(marker)
@@ -22555,9 +22558,13 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	Changed, each part on itself, as the pool's policy can take one disk's part alone, and the pool's folder last, as its answer is what the kernel keeps. A
 	part that takes no change now (its disk read-only, or failing) is refused where marked and it holds something: what an earlier run put there could be neither
 	replaced nor handed over. Any other is given all the same, and the hand-over's warning names it.
-	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk that is not read-only; where a marker of this
-	restore stands (marked), a part that had any group or other bit, has none now and holds something, as no run's claim leaves one open; and with first,
-	a first run of a whole job in place, one that holds something by now. A part that cannot be listed counts as holding something where marked, and goes on with first.
+	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk that is not read-only; with first, a first run of a
+	whole job in place, a target that holds something by now; and a part that holds something on a disk this restore did not begin on. The disks it began on are
+	report.disks, as its marker names them (a first run has none, and a marker of 0.56.2 names none, so each disk counts): a disk the look finds there with
+	nothing at the place, or with a part holding nothing, joins them, and off a pool report.disks stays what it was. Who made what a part holds is not read back
+	from its mode or owner: no look tells a part a run made from one that came back with other files. A part that cannot be listed fails the run where marked,
+	and in a first run goes on, its disk not one begun on. A disk added to the pool while the restore copies joins no list, so a run again refuses what it
+	holds. report.read_only_parts gets the parts on a disk that is read-only now, below which the hand-over makes no call.
 	The last listed disk comes first. The pool shows a folder as the first listed disk that holds it has it (mergerfs's search policy ff, its default), so
 	that part is handed over last of the disks': after a kill among a folder's calls the pool shows it with the owner it is to have only once every part
 	has it, and --accept passes over a folder that has it (accept_restore()).
@@ -23470,7 +23477,9 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 	the parts its action policies pick, at the same paths, so under one that acts on one disk the others would keep the restore's own mode 0700 and owner,
 	with no error (run in the test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs); last, they make the pool look at the folder afresh (its answer
 	to a change is a new look, by its source). A disk that holds no part is passed over; one that takes no change gives the folder's one warning, the first
-	error of its calls, which names the part. The folders go backwards, so every folder
+	error of its calls, which names the part. No call is made below a part on a disk that was read-only at the claim (report.read_only_parts): the restore has
+	nothing there, and where the pool lists a read-only mount of a disk that is writable elsewhere, a link put in that part since would lead the call away, so
+	such a disk gives the warning of the restore's own folder alone. The folders go backwards, so every folder
 	comes after the folders inside it and the target last. Its marker goes just before the target's own metadata: a run
 	stopped among the folders before still leaves a restore to pick up, and removing it later would change the
 	target's times. check_stop, when given, is called before each folder (so before the marker goes), with whether it is
@@ -23721,10 +23730,11 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
-	unsafe_folder_on_path() of the place of the target's folder on each disk of the mergerfs pool holding that folder, and, where a pool is mounted at the
-	target itself (never a link), of the folder above each of that pool's disks, whose places are the claim's to ask. Both where one pool is mounted on a folder
-	of another. Neither pool is found by a name another user could turn meanwhile. None off a pool, and where the mount table cannot be read, as the commands'
-	pool warning says; a CommandError where a pool's list cannot be read.
+	unsafe_folder_on_path() of the place of the target's folder on each disk of every mergerfs pool on the way up from that folder, and, where a pool is mounted
+	at the target itself (never a link), of the folder above each of that pool's disks, whose places are the claim's to ask. On the way up: the pool holding the
+	folder, and where a disk or another pool is mounted on a folder of a pool, that pool too, at the folder holding the mount point, as the mount goes with a
+	folder renamed there; what the mount covers is not asked. No pool is found by a name another user could turn meanwhile. None off a pool, and where the
+	mount table cannot be read, as the commands' pool warning says; a CommandError where a pool's list cannot be read.
 	'''
 	try:
 		table = read_mount_table()
@@ -23777,7 +23787,7 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 	symlinks resolved, the folder every check is made on (for the whole job in place, the monitored path itself is
 	resolved). A CommandError where what is restored would land under a mount point whose disk is not mounted (refuse_hidden_restore(), round
 	0.56.3), asked first of what is asked of target, when that folder is not one, when another user could change a folder on the way to it
-	(unsafe_folder_on_path(), on a pool on each disk too; another user's mount counts), when in place a symlink on the way leads somewhere else now, when the target lies inside
+	(unsafe_folder_on_path(), on a pool on each disk too, every pool on the way up; another user's mount counts), when in place a symlink on the way leads somewhere else now, when the target lies inside
 	any job's vault, or in place holds one. typed is the destination as it was typed, which a message shows beside the
 	folder it resolved to when they differ. What is at the target is check_target()'s to look at.
 	'''
@@ -24270,7 +24280,8 @@ def restore_command(args) -> int:
 	an unreadable fstab, branch list, modes or branch, or a policy of rename that is neither all nor epall or cannot be told), refused before a version is
 	picked, and again under the restore lock before anything is moved (refuse_pool_split(), round 0.56.2, spec section 5, and round 0.56.3), or an
 	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool is one another
-	user can change, is under another user's mount, is another user's or no folder (claim_parts(), round 0.56.3; in any form), or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
+	user can change, is under another user's mount, is another user's or no folder (claim_parts(), round 0.56.3; in any form), or holds something on a disk the
+	restore did not begin on, as its marker names them (for the whole job's first run in place, on any disk), or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
 	before a version is picked and again under the restore lock), or the target resolved again under that lock is not the one asked about (a link on the way has changed),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
