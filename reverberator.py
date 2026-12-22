@@ -23531,12 +23531,19 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 					folders.append((walked.path, dest, entry_rel))
 					continue
 				refused.add(entry_rel)
-				held = [st]
+				held, owner = [(dest, st)], (walked.st.st_uid, walked.st.st_gid)
 				for part in parts:
 					with contextlib.suppress(OSError):
-						held.append(os.lstat(os.path.join(part, below)))
-				if all(stat.S_ISDIR(seen.st_mode) and (seen.st_uid, seen.st_gid) == (walked.st.st_uid, walked.st.st_gid) for seen in held):
+						held.append((os.path.join(part, below), os.lstat(os.path.join(part, below))))
+				# the first that is not as a hand-over leaves it
+				place, seen = next(((place, seen) for place, seen in held if not stat.S_ISDIR(seen.st_mode) or (seen.st_uid, seen.st_gid) != owner), (None, None))
+				if place is None:
 					# handed over already, deepest first, so all under it was too, and on a pool on every disk that is there
+					continue
+				if place != dest and stat.S_ISDIR(seen.st_mode):
+					# the pool shows it handed over, and one disk's part was not
+					report.warn(entry_rel, f'{place}, its part on a disk of the pool, belongs to {seen.st_uid}:{seen.st_gid}, not to {owner[0]}:{owner[1]} as the pool shows it: '
+						f'left as it is. By hand: chown {owner[0]}:{owner[1]} {shlex.quote(place)} && chmod {stat.S_IMODE(walked.st.st_mode):o} {shlex.quote(place)}')
 					continue
 				report.warn(entry_rel, f'{reason or "not one this restore made"}: left as it is')
 		except RestoreStopped:
@@ -23890,7 +23897,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	  moveonenospc, on by default, moves a write that fills its disk to any branch.
 	Refused wider than the harm: a folder of the root filesystem listed on purpose, which nothing tells from a bare mount point, and a disk of
 	mode RO or NC, on which no new file lands. The way out holds in each: the disk mounted, or taken out of the pool's list (taken_out_way_out()).
-	What cannot be read goes on: the mount table (no mount can be told) and the pool's branch list (the restore's own claim lists it, and fails),
+	What cannot be read goes on: the mount table (no mount can be told) and the pool's branch list (unsafe_folder_on_disks() reads it next, and refuses),
 	silently; FSTAB_PATH with one line on stderr where say is given, by the look under the lock alone, so it comes once a restore, and the pool
 	is asked all the same. Reads the mount table and fstab, and on a pool its branch list, one statx a branch and the place on it resolved.
 	'''

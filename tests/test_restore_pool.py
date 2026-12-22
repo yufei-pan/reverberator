@@ -2989,7 +2989,9 @@ def test_accept_warns_of_a_folder_handed_over_in_the_pools_view_alone(job, tmp_p
 		restoring(job, tmp_path, capsys, *argv)
 	del owners[os.path.join(b, 'out', 'proj', 'sub')]
 	code, out, err = restoring(job, tmp_path, capsys, *argv, '--accept')
-	assert code == 0 and err.count('WARNING') == 1 and 'proj/sub: ' in err and 'belongs to uid 1234: left as it is' in err, (code, out, err)
+	part = os.path.join(b, 'out', 'proj', 'sub')
+	assert code == 0 and err.count('WARNING') == 1 and f'proj/sub: {part}, its part on a disk of the pool, belongs to {os.geteuid()}:' in err, (code, out, err)
+	assert 'not to 1234:' in err and 'By hand: chown 1234:' in err and f' {part} && chmod 710 {part}' in err, (code, out, err)
 
 
 def test_a_part_of_another_users_is_not_restored_into(job, tmp_path, capsys, fake_pool, monkeypatch):
