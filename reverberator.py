@@ -10056,37 +10056,37 @@ def remove_orphan(job_vault_path:str, path:str) -> 'str | None':
 	backuperTeeLogToTl(job_vault_path, f'Failed to remove the orphan {path}' + (f': {cause}' if cause else ''), error=True)
 	return cause or 'it is still there'
 
-def forget_version_whose_files_are_gone(job_vault:str, manifest:'VaultManifest', newest_path:str, orphans:list) -> None:
+def forget_version_whose_files_are_gone(job_vault:str, manifest:'VaultManifest', newest_path:str) -> None:
 	'''
-	Off a mergerfs pool, whether the folder that holds the files of the newest version listed (newest_path) is still in job_vault, and what its
-	loss asks (round 0.56.3, spec D1). A batch cut after its hand-over leaves them in the folder with no change list, one of orphans, which
-	looks like a leftover, and the version as links into it. Once a person has removed that folder by hand (the count rule's own step can lead
-	there), nothing else in the vault says so: the vault database still describes the version, and the next comparison would trust rows whose
-	files are gone, leaving live files out of the next version with no line.
+	Off a mergerfs pool, with no cut batch's tree to roll forward (such a tree holds the files), whether the files of the newest version listed
+	(newest_path) are still there, and what their loss asks (round 0.56.3, spec D1). A batch cut after its hand-over leaves them in the folder
+	with no change list, and the version as links into it. Once a person has removed or emptied that folder by hand (the count rule's own step can
+	lead there), nothing else in the vault says so: the vault database still describes the version, and the next comparison would trust rows
+	whose files are gone, leaving live files out of the next version with no line.
 
-	So the folder is looked for by the number the last commit recorded (VaultManifest.tree_folder()): newest_path has it, or an orphan. Where
-	neither does, that is no proof, as a copied vault, a copy put in a folder's place and a mount that numbers anew change the numbers, so the
-	version itself is asked, by one walk of it that opens no file (first_forward_link()):
-	- it leads into a folder that is not there: one WARNING, and the database names no version from then on (forget_version()), so the next
-	  comparison reads it from the vault, as over a lost database, and the next version is whole;
-	- it leads into an orphan, the cut batch's tree under a number of its own: nothing;
-	- it holds no forward link, so it is whole: the number is written anew, with no line.
-	A look that fails is said in one WARNING and stops nothing, as no removal rests on it; the number stays, so a scan before the next backup asks
-	again. Nothing is asked of a database that names another version, or records no number (an older release's, until the first commit
-	that names a version). Raises VaultScanError where the version to forget cannot be; the number written anew is let go then, as nothing
-	rests on it and the next scan looks again.
+	So newest_path should still be the folder the last commit named, by its number (VaultManifest.tree_folder()). Where it is not, or none is
+	recorded, as by an older release, that is no proof, as a copied vault, a copy put in a folder's place and a mount that numbers anew change
+	the numbers, so the version itself is asked, by one walk of it that opens no file (first_forward_link()):
+	- it holds a forward link: its files went to a folder that is gone or empty. One WARNING, and the database names no version from then on
+	  (forget_version()), so the next comparison reads it from the vault, as over a lost database, and the next version is whole;
+	- it holds none, so it is whole: the number is written anew, with no line.
+	Nothing is asked of a database that names another version. A look that fails is said in one WARNING and stops nothing, as no removal rests on
+	it; the same attempt's comparison then writes the number anew, so no later scan asks again, and the WARNING names the act that mends a loss.
+	Raises VaultScanError where the version cannot be forgotten. A number that cannot be written is let go, as nothing rests on it and the next
+	scan looks again.
 	'''
-	number = manifest.tree_folder()
-	if number is None or not manifest.describes(newest_path):
+	if not manifest.describes(newest_path):
 		return
 	name = os.path.basename(newest_path)
 	try:
-		if any(str(os.lstat(path).st_ino) == number for path in (newest_path, *orphans)):
+		if manifest.tree_folder() == str(os.lstat(newest_path).st_ino):
 			return
 		leads = first_forward_link(newest_path)
 	except OSError as e:
-		backuperTeeLogToTl(job_vault, f'{e.filename or newest_path} cannot be listed ({e.strerror or e}), so whether the folder that held the files of {name} was '
-			'removed by hand cannot be told; if it was, the next backup can leave files out', warning=True)
+		path = e.filename or newest_path
+		backuperTeeLogToTl(job_vault, f'{path} cannot be read ({e.strerror or e}), so whether the folder that held the files of {name} was removed or emptied by hand '
+			f'cannot be told; if it was, backups can leave files out until, with {path} readable again, {os.path.join(job_vault, MANIFEST_FILE_NAME)} is moved out of '
+			'the job vault, keeping it, an empty file is made in its place and reverberator restarted', warning=True)
 		return
 	if leads is None:
 		try:
@@ -10094,8 +10094,8 @@ def forget_version_whose_files_are_gone(job_vault:str, manifest:'VaultManifest',
 			manifest.commit(newest_path)
 		except sqlite3.Error:
 			manifest.rollback()
-	elif leads not in (os.path.basename(path) for path in orphans):
-		backuperTeeLogToTl(job_vault, f'{leads} is gone from {job_vault}: a backup cut part way had handed the files of {name} over to it. {name} and the versions '
+	else:
+		backuperTeeLogToTl(job_vault, f'The files of {name} that a backup cut part way had handed over to {leads} are gone from {job_vault}: {name} and the versions '
 			f'before it read short wherever they led into it; {name} is read from the vault again, and the next backup copies what is missing', warning=True)
 		try:
 			manifest.begin()
@@ -11282,10 +11282,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	the listing read again; where that version is the only one listed, nothing is asked. A finish not made (put off, the only version
 	listed, or a rename that failed, prune_tree_version()'s line) is carried, VaultInfo.cut_prune, for the batches to make (do_backup()),
 	and empty_staging() passes over its staged name while the version stands (kept).
-	Off a pool, right before the private folders' removal, the folder that holds the newest version's files is looked for, by the number the
-	vault database recorded of it (forget_version_whose_files_are_gone(), round 0.56.3, spec D1): where a person removed it after a cut, whether
-	a private folder still holds a list of it or not, one WARNING says so and the database names no version from then on, so the next
-	comparison reads that version from the vault and the next backup copies what went.
+	Off a pool, with no tree to roll forward, right before the private folders' removal, the newest version's folder is held against the number the
+	vault database recorded of the folder with its files (forget_version_whose_files_are_gone(), round 0.56.3, spec D1): where a person removed or
+	emptied that folder after a cut, whether a private folder still holds a list of it or not, one WARNING says so and the database names no version
+	from then on, so the next comparison reads that version from the vault and the next backup copies what went.
 	A cut between two renames is finished first (repair_pool_vault()).
 	Raises VaultScanError, or PoolNotReady with a disk of the vault's pool missing, as get_vault_info() does, or JobFailure when a flush fails
 	(or when a cut prune's finish fails, as a batch's prune does: VersionLookError among them).
@@ -11511,9 +11511,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			finally:
 				forget_pool_cache(job_vault)
 			guard.require()
-	if newest is not None and not pooled:
-		# after every refusal of the scan, which changes nothing, and after orphan_is_cut() read the version recorded
-		forget_version_whose_files_are_gone(job_vault, manifest, listing.versions[newest].path, listing.orphans)
+	if newest is not None and not pooled and tree is None:
+		# after every refusal of the scan, which changes nothing, and after orphan_is_cut() read the version recorded; a cut batch's tree holds the files
+		forget_version_whose_files_are_gone(job_vault, manifest, listing.versions[newest].path)
 	remove_unfinished_change_lists(job_vault, listing)
 	if tree is not None:
 		# the revert's: a disk that left the pool's list during the removal would hide its part of the tree from the roll-forward's repair, so
@@ -11674,7 +11674,7 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
 	that is a first backup's cut: it goes after those and before the stale lists, and one that fails, or a disk that leaves right after it,
 	raises after it), and, off a pool, the stale change lists and the version the database names, forgotten where the folder that held
-	its files is gone (forget_version_whose_files_are_gone()), and, where no version and no folder with no list shows (a vault started over),
+	its files is gone or emptied (forget_version_whose_files_are_gone()), and, where no version and no folder with no list shows (a vault started over),
 	current_version, which off a pool goes first, and then the version the database names (forgotten), a raise between the two having removed
 	the link alone; on a mergerfs pool, where the database names no version, it goes on each listed disk, once every refusal of the scan has
 	passed and right before the unfinished change-list folders (a removal that fails on one disk has removed it on the others); the oldest
@@ -15093,7 +15093,7 @@ class VaultManifest:
 			try:
 				self._set_meta('tree', str(os.lstat(version_path).st_ino))
 			except OSError:
-				# no number is better than a wrong one: with none the scan asks nothing
+				# no number is better than a wrong one: with none the scan asks the version itself
 				self.conn.execute("DELETE FROM meta WHERE key = 'tree'")
 		if self.conn.in_transaction:
 			self.conn.execute('COMMIT')
@@ -15257,10 +15257,10 @@ class VaultManifest:
 	def tree_folder(self) -> 'str | None':
 		'''
 		The inode number, as text, of the folder commit() last named, which holds the files of the version these rows describe (the meta key
-		tree, from round 0.56.3); None where none is recorded, as in a database an older release wrote. Off a mergerfs pool one folder holds the
-		newest version's files for the life of a vault: a hand-over gives it the new version's name (an exchange of two names, or a rename) and
-		never makes it again. So after a cut the number is that of the folder with no change list, and once a person removed that folder it is
-		no folder's, which read_job_vault_r() asks. On a pool it is written and never read, as mergerfs numbers a folder by its name.
+		tree, from round 0.56.3); None where none is recorded, as in a database an older release wrote. Off a mergerfs pool a hand-over gives that
+		folder the new version's name (an exchange of two names, or a rename) and never makes it again, so after a cut the newest listed version's
+		folder is another, and the scan asks that version (forget_version_whose_files_are_gone()). On a pool the number is written and never read,
+		as mergerfs numbers a folder by its name.
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'tree'").fetchone()
 		return None if row is None else row[0]
