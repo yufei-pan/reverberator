@@ -3376,23 +3376,9 @@ def beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=False):
 	return into, branches, shut, deep
 
 
-def listed_through_a_symlink(tmp_path, fake_pool, branch):
-	'''
-	The pool lists branch through a symlink to it, in its place, last: the symlink's path. Real mergerfs lists its branches by their
-	real paths (fix round 10's VM run, mergerfs 2.42.0): this fake list builds the effect of a symlink on the way inside a branch
-	(beyond_a_shut_folder()'s linked), a place whose text is not its real path, on the branch's own path.
-	'''
-	link = str(tmp_path / 'links' / os.path.basename(branch))
-	os.makedirs(os.path.dirname(link), exist_ok=True)
-	os.symlink(branch, link)
-	fake_pool.leave(str(tmp_path / 'pool'), branch)
-	fake_pool.come_back(str(tmp_path / 'pool'), link)
-	return link
-
-
 @pytest.mark.unit
 @needs_unreadable
-@pytest.mark.parametrize('listed', ['as_is', 'through_a_symlink', 'a_symlink_on_the_way'])
+@pytest.mark.parametrize('listed', ['as_is', 'a_symlink_on_the_way'])
 @pytest.mark.parametrize('kind', ['folder', 'file'])
 def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_of(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, kind, listed):
 	# fails on bdebb34 (folder: the marker's two warnings, not the claim's; file: no warning at all; exit 0 both): branch two's out is
@@ -3403,14 +3389,11 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 	# refused a look (EACCES), makes the place one the user cannot open, warned of naming the mount, its record None (each look and the
 	# sync leave it to that warning), no handle named by it, exit 0. Fails on 4bbdb22 too: [as_is-folder] by its lines, as the marker's
 	# own sync of the restore's folder there said it again (from fix round 10 a folder of a place the claim warned of is said once, by
-	# the claim: F2); [through_a_symlink] by its lines (none at all), as the fake pool lists branch two through a symlink and the mount
-	# point the table names (a real path) was compared with the nearest folder spelled through it, so it never lay below it (from fix
-	# round 10 the folder's real path is compared: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real
-	# pool, by reading, not run, out on branch two a symlink (mergerfs lists real paths: the fake list above stands for it): a pin, it
-	# passes on c6b86a0
+	# the claim: F2). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real pool, by reading, not run, out on branch
+	# two a symlink: refused before anything is written
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=listed == 'a_symlink_on_the_way')
-	branch = listed_through_a_symlink(tmp_path, fake_pool, branches['two']) if listed == 'through_a_symlink' else branches['two']
+	branch = branches['two']
 	inner = fake_pool.add_mount(deep)
 	claimed = claimed_disks(monkeypatch)
 	rel = 'proj' if kind == 'folder' else 'proj/a.txt'
@@ -3438,7 +3421,7 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 
 @pytest.mark.unit
 @needs_unreadable
-@pytest.mark.parametrize('listed', ['as_is', 'through_a_symlink', 'a_symlink_on_the_way'])
+@pytest.mark.parametrize('listed', ['as_is', 'a_symlink_on_the_way'])
 def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, listed):
 	# fails on bdebb34 (says done, exit 0): the same shape with nothing mounted at out/deep at the claim, which opens branch two (out is
 	# on its filesystem: the healthy shape) and records out's identity; as the first copy starts a disk is mounted at out/deep (a mount
@@ -3446,13 +3429,12 @@ def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_
 	# recorded, and the sync's stat of the place answers EACCES, which bdebb34 passed over as on a filesystem a handle is of. From Task
 	# 15's fix round 9 (R43) the sync passes it over only while the mount table it reads anyway names no mount below the nearest folder
 	# the user can look at: here the cannot-tell line, exit 1, and the marker says the run again copies everything again. Fails on
-	# 4bbdb22 too: [as_is] by its line, which named the branch (from fix round 10 the mount that kept the line: R47);
-	# [through_a_symlink] says done, exit 0, the fake pool listing the branch through a symlink (from fix round 10 the folder's real
-	# path is compared with the mount point: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real pool,
-	# by reading, not run, out on branch two a symlink: a pin, it passes on c6b86a0
+	# 4bbdb22 too: [as_is] by its line, which named the branch (from fix round 10 the mount that kept the line: R47).
+	# [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real pool, by reading, not run, out on branch two a symlink:
+	# refused now before anything is written
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=listed == 'a_symlink_on_the_way')
-	branch = listed_through_a_symlink(tmp_path, fake_pool, branches['two']) if listed == 'through_a_symlink' else branches['two']
+	branch = branches['two']
 	mounted = []
 
 	def mounting():

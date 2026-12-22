@@ -1572,15 +1572,14 @@ def test_a_folder_in_place_on_a_pool_of_folders_with_a_disk_out_names_the_way_ou
 	# of a folder, whose part on that disk stays behind. The refusal gives the command of the restore's first question; taken out by it, the same restore
 	# exits 0, and what the disk holds shows again once it is back and listed; mounted again, it exits 0 with all of what was there in one folder aside.
 	# [an_unmarked_folder_...] The wait counts a mounted disk's folder with no marker as not mounted, as it may be the mount point a disk left: the same line,
-	# and it ends both ways too, marked in place of mounted. [two_disks] The third is listed by a symlink, so the reason names the folder it leads to, as the
-	# wait does, and the command the name the pool lists
+	# and it ends both ways too, marked in place of mounted. [two_disks] The third disk's folder has a name of glob characters, which the command escapes
 	unmarked = out == 'an_unmarked_folder_of_a_mounted_disk'
 	if out == 'two_disks':
-		pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 3, link='c\\d [1]')
+		pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media', 'media', 'c\\d [1]'])
 	else:
 		pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, [None if unmarked else 'media', 'media'], marked=not unmarked)
 	gone, listed = branches[1:], list(fake_pool.pools[pool.pool])
-	assert (listed == branches) == (out != 'two_disks')
+	assert listed == branches
 	if not unmarked:
 		for disk in disks[1:]:
 			pool.unmount(disk)
@@ -2593,11 +2592,11 @@ def test_a_restore_says_that_a_listed_branch_whose_folder_is_gone_can_bring_a_co
 
 
 def test_two_listed_branches_whose_folders_are_gone_are_said_one_line_each(job, tmp_path, capsys, fake_pool):
-	# FAILS: exit 0 with no line. Two of three disks out, their folders with them, the third listed by a symlink: one line for each, by the name the pool lists it under
-	pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 3, link='by-label')
+	# FAILS: exit 0 with no line. Two of three disks out, their folders with them: one line for each, by the name the pool lists it under
+	pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 3)
 	pool.hold(branches[0], {'out/': None})
 	listed = list(fake_pool.pools[pool.pool])
-	assert listed[2] == str(tmp_path / 'by-label') != branches[2]
+	assert listed == branches
 	for disk in disks[1:]:
 		pool.unmount(disk)
 	argv, target = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0'), os.path.join(pool.pool, 'out', 'proj')
@@ -2858,7 +2857,8 @@ def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of
 		# b on a filesystem of its own, the one that turns: a look at the first disk alone does not see it
 		moved = os.path.join(other_filesystem, 'b')
 		shutil.move(b, moved)
-		os.symlink(moved, b)
+		listed = fake_pool.pools[pool.pool]
+		listed[listed.index(b)] = b = moved
 		fake_pool.add_mount(moved)
 	turning = os.stat(a if disks_of == 'one' else b).st_dev
 	turned, fstatvfs = [], os.fstatvfs
@@ -3081,38 +3081,15 @@ def test_a_folder_root_is_refused_a_look_at_is_unsafe(user, tmp_path, monkeypatc
 	assert rv.unsafe_folder_on_path(out, os.path.join(top, 'disk')) == (out if user == 'root' else None)
 
 
-def test_a_link_at_a_disks_listed_name_is_asked_with_the_folder_that_holds_it(tmp_path, monkeypatch):
-	# FAILS at the open folder and at another user's link: None, as the listed name was resolved first
+@pytest.mark.parametrize('where', ['at_the_name', 'above_it'])
+def test_a_link_at_a_disks_listed_name_or_above_it_is_unsafe_like_any_other(where, tmp_path):
+	# FAILS: None, as this user's link was gone through, and a hop behind it was never asked
 	top = os.path.realpath(tmp_path)
-	os.makedirs(os.path.join(top, 'real', 'out'))
-	os.mkdir(os.path.join(top, 'names'))
-	link = os.path.join(top, 'names', 'disk')
-	os.symlink(os.path.join(top, 'real'), link)
-	out = os.path.join(link, 'out')
-	assert rv.unsafe_folder_on_path(out, link) is None
-	os.chmod(os.path.join(top, 'real', 'out'), 0o777)
-	assert rv.unsafe_folder_on_path(out, link) == os.path.join(top, 'real', 'out')
-	os.chmod(os.path.join(top, 'real', 'out'), 0o755)
-	os.chmod(os.path.join(top, 'names'), 0o777)
-	assert rv.unsafe_folder_on_path(out, link) == os.path.join(top, 'names')
-	os.chmod(os.path.join(top, 'names'), 0o755)
-	lstat = os.lstat
-	def looking(path, *args, **kwargs):
-		st = lstat(path, *args, **kwargs)
-		if os.fsdecode(path) != link:
-			return st
-		fields, named = st.__reduce__()[1]
-		return os.stat_result((*fields[:4], 1234, 1234, *fields[6:]), named)
-	with monkeypatch.context() as patched:
-		patched.setattr(os, 'lstat', looking)
-		assert rv.unsafe_folder_on_path(out, link) == link
-	# where it leads is gone: nothing is there to change
-	shutil.rmtree(os.path.join(top, 'real'))
-	assert rv.unsafe_folder_on_path(out, link) is None
-	# a loop of links
-	os.unlink(link)
-	os.symlink(link, link)
-	assert rv.unsafe_folder_on_path(out, link) == link
+	os.makedirs(os.path.join(top, 'real', 'disk', 'out'))
+	link = os.path.join(top, 'names')
+	os.symlink(os.path.join(top, 'real', 'disk') if where == 'at_the_name' else os.path.join(top, 'real'), link)
+	disk = link if where == 'at_the_name' else os.path.join(link, 'disk')
+	assert rv.unsafe_folder_on_path(os.path.join(disk, 'out'), disk) == link
 
 
 def test_a_file_at_a_folders_name_on_a_disk_is_refused_before_anything_is_made(job, tmp_path, capsys, fake_pool, monkeypatch):

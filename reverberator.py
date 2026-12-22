@@ -23635,8 +23635,8 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	whoever writes there could rename what lies below it and put a symlink in its place. None when there is none; a
 	folder that cannot be looked at counts as one, and so does a FUSE mount another user serves (other_users_mounts()), whatever it answers.
 	With disk, path is a place on that branch of a mergerfs pool, or the folder above the branch, and is asked down to the nearest folder that is
-	there, by its names as they are. Anything but a real folder on the way is unsafe, as mergerfs would go through a link there; the one link gone through is
-	root's or this user's at the branch's listed name or above it, and where it leads is asked the same way. A sticky folder is safe only above the branch's own
+	there, by its names as they are. Anything but a real folder on the way is unsafe, a link too, as mergerfs would go through it: it lists real paths but for a disk
+	that was not there when the pool was mounted. A sticky folder is safe only above the branch's own
 	folder (one that is missing: above the nearest folder that is there), as a name that is there on one disk of a pool can be free on another. One that cannot be
 	looked at ends the walk there, but for root refused a look (EACCES), which another user's mount alone does: unsafe.
 	>>> top = tempfile.mkdtemp()
@@ -23673,13 +23673,6 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 		except OSError as e:
 			# on a disk: nothing below it is there, or this user cannot look; root is refused a look by another user's mount alone
 			return folder if disk is None or (e.errno == errno.EACCES and os.geteuid() == 0) else None
-		if disk is not None and stat.S_ISLNK(st.st_mode) and st.st_uid in (0, os.geteuid()) and (folder == disk or lies_below(disk, folder)):
-			# a disk listed by a link, as mergerfs keeps the name of one that was not there when the pool was mounted: nobody else can turn it, as the folders above it were asked
-			real = os.path.realpath(disk)
-			if real == disk or os.path.realpath(real) != real:
-				# a loop of links
-				return folder
-			return unsafe_folder_on_path(os.path.normpath(os.path.join(real, os.path.relpath(path, disk))), real)
 		if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid()):
 			return folder
 		if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not (st.st_mode & stat.S_ISVTX and (folder == taken or lies_below(taken, folder))):
