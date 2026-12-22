@@ -23606,10 +23606,11 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	>>> os.chmod(os.path.join(top, 'open'), 0o1777)
 	>>> unsafe_folder_on_path(os.path.join(top, 'open', 'mine')) is None
 	True
-	>>> unsafe_folder_on_path(os.path.join(top, 'open', 'mine'), top) is None
+	>>> unsafe_folder_on_path(os.path.join(top, 'open', 'mine'), top) == os.path.join(os.path.realpath(top), 'open')
 	True
 	>>> unsafe_folder_on_path(os.path.join(top, 'open'), top) == os.path.join(os.path.realpath(top), 'open')
 	True
+	>>> os.chmod(os.path.join(top, 'open'), 0o755)
 	>>> os.symlink('mine', os.path.join(top, 'open', 'link'))
 	>>> unsafe_folder_on_path(os.path.join(top, 'open', 'link'), top) == os.path.join(os.path.realpath(top), 'open', 'link')
 	True
