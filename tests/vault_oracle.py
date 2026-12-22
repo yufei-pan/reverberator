@@ -13,9 +13,9 @@ A version is read through the daemon link of design R, by its exact text and not
 one of 0.54's backward form among them: round 0.56 reads design R alone, and refuses a vault 0.54 linked back (the daemon's layout check,
 with no staging folder: with staging there, a command reads it as R).
 
-rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, as those are in
-its formats; nothing else here calls one, and the one other thing taken from the daemon is rv.XATTR_NAMESPACES, which xattrs_of()
-and root_record_view() read through namespaced() (above).
+rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, and files_counted_by_length()
+their names, as those are in its formats; nothing else here calls one, and the one other thing taken from the daemon is
+rv.XATTR_NAMESPACES, which xattrs_of() and root_record_view() read through namespaced() (above).
 '''
 import base64
 import errno
@@ -738,12 +738,48 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	return problems
 
 
-def sizes_by_newest_holder(job_vault: str, names: list = None) -> dict:
+# a file of this many bytes or more counts what its copy takes, a shorter one its length (the daemon's ROOM_FROM, written here on its own)
+LARGE_FILE = 1 << 20
+
+
+def files_counted_by_length(job_vault: str) -> tuple:
 	'''
-	{version number: (size, inodes)} as spec section 6 defines them: every inode counted once, in the newest version that
-	holds it. A file counts its size and one inode, a real folder 4 KiB and one inode, a link no bytes and one inode.
+	(folder name, rels) of the version the vault database names and its files of LARGE_FILE or more whose row there has no room yet, so its
+	list was named by their lengths; (None, an empty set) with no database, or one that names no version. A table with no such column
+	has room for no row. The rows' names are read with the daemon's own rule, as in rows_match_vault().
+	'''
+	path = os.path.join(job_vault, '.reverberator_manifest.sqlite')
+	if not os.path.exists(path):
+		return None, set()
+	conn = sqlite_connect(f'file:{path}?immutable=1', uri=True)
+	try:
+		tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+		version = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone() if {'meta', 'entries'} <= tables else None
+		if version is None:
+			return None, set()
+		unlooked = ' AND room IS NULL' if any(column[1] == 'room' for column in conn.execute('PRAGMA table_info(entries)')) else ''
+		rows = conn.execute(f"SELECT path FROM entries WHERE kind = 'f' AND size >= ?{unlooked}", (LARGE_FILE,)).fetchall()
+	finally:
+		conn.close()
+	import reverberator as rv
+	return version[0], {rv.stored_name(stored) for (stored,) in rows}
+
+
+def sizes_by_newest_holder(job_vault: str, names: list = None, lengths: bool = False) -> dict:
+	'''
+	{version number: (size, inodes)} as spec section 6 and round 0.56.3's D9 define them: every inode counted once, in the newest version
+	that holds it. A file counts its length and one inode, a real folder 4 KiB and one inode, a link no bytes and one inode. A file of
+	LARGE_FILE or more counts what it takes on the disk where that is less than its length, but for one in the version the vault database
+	names whose row has no room yet (files_counted_by_length(), read once such a file is met). With lengths, each file by its length, as
+	0.56.2 named its lists.
 	A version's root folder is no row of it and is not counted. Of the version folders named in names; by default, every one in job_vault.
 	'''
+	by_length = None
+	def by_its_room(folder_name, path):
+		nonlocal by_length
+		if by_length is None:
+			by_length = files_counted_by_length(job_vault)
+		return folder_name != by_length[0] or os.path.relpath(path, os.path.join(job_vault, folder_name)) not in by_length[1]
 	folders = {version_number(name): name for name in (os.listdir(job_vault) if names is None else names) if version_number(name) is not None}
 	seen = set()
 	sizes = {}
@@ -762,7 +798,10 @@ def sizes_by_newest_holder(job_vault: str, names: list = None) -> dict:
 						inodes += 1
 					elif (st.st_dev, st.st_ino) not in seen:
 						seen.add((st.st_dev, st.st_ino))
-						size += st.st_size
+						counted = st.st_size
+						if counted >= LARGE_FILE and not lengths and by_its_room(folders[number], entry.path):
+							counted = min(st.st_blocks * 512, counted)
+						size += counted
 						inodes += 1
 		sizes[number] = (size, inodes)
 	return sizes
@@ -795,8 +834,9 @@ def rows_match_vault(job_vault: str) -> list:
 	tail hash; a link's text. A folder's mtime is left out, as its row's is the monitored one by the next comparison, and so is the
 	mode of a folder, file or 'o' row (kind in ('d', 'f', 'o')) holding the mark of a metadata copy that failed (-1, the daemon's
 	META_RETRY_MODE), which no entry has: its kind, owner and group are checked, and a file's size, mtime and tail hash. A row of 0.54's
-	referenced backups (kind 'r') is left out. [] when every such row matches, or when there is
-	no manifest.
+	referenced backups (kind 'r') is left out. A line too for a row that counts a room (round 0.56.3) which is not what its copy takes, or
+	that no row should hold: of a file shorter than LARGE_FILE, of an entry that is no file, of a row with no record; a table with no such
+	column has none. [] when every such row matches, or when there is no manifest.
 
 	The rows' names and their tail hash are in the daemon's own formats, so those two are read with its own functions
 	(stored_name(), hash_file()): what is checked is which entry each record describes, not how a hash is made.
@@ -808,15 +848,17 @@ def rows_match_vault(job_vault: str) -> list:
 	conn = sqlite_connect(f'file:{path}?immutable=1', uri=True)
 	try:
 		version = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
-		rows = conn.execute('SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link FROM entries '
+		room_column = 'room' if any(column[1] == 'room' for column in conn.execute('PRAGMA table_info(entries)')) else 'NULL'
+		rows = conn.execute(f'SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link, {room_column} FROM entries '
 			"WHERE kind IS NOT NULL AND kind != 'r' AND unchecked = 0").fetchall()
+		no_record = conn.execute(f'SELECT path FROM entries WHERE kind IS NULL AND {room_column} IS NOT NULL').fetchall()
 	finally:
 		conn.close()
 	if version is None:
 		return []
 	top = os.path.join(job_vault, version[0])
-	lines = []
-	for stored, kind, size, mtime_ns, mode, uid, gid, file_hash, link in rows:
+	lines = [f'{rv.stored_name(stored)!r}: its row holds no record and counts a room' for (stored,) in no_record]
+	for stored, kind, size, mtime_ns, mode, uid, gid, file_hash, link, room in rows:
 		rel = rv.stored_name(stored)
 		entry = os.path.join(top, rel.rstrip('/'))
 		try:
@@ -840,4 +882,8 @@ def rows_match_vault(job_vault: str) -> list:
 			held += (link_text(entry),)
 		if wanted != held:
 			lines.append(f'{rel!r}: its row records {wanted}, the version holds {held}')
+		if room is not None:
+			takes = min(st.st_blocks * 512, st.st_size) if found == 'f' and st.st_size >= LARGE_FILE else None
+			if room != takes:
+				lines.append(f'{rel!r}: its row counts a room of {room} bytes, and the entry there should count {takes}')
 	return lines

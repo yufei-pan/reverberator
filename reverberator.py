@@ -8686,6 +8686,16 @@ def do_backup(backup_entries:dict,
 				backuperTeeLogToTl(job_name,cut_prune_line(vault_info_dict[next(iter(vault_info_dict))].path))
 				remove_oldest()
 			if backup_limit_size:
+				if vault_size + estimated_backup_size > backup_limit_size:
+					# round 0.56.3 (spec D9): once a batch, before a version goes for its size, the newest version's large files are looked at
+					# and it is summed again, where its tree is now: a copy made since the last look counts its length until then, and a list
+					# named by 0.56.2 every file's. The new sum takes the old one's place in every number that holds it, as the commit takes
+					# the entry's size off vault_size again
+					manifest.look_at_rooms(tree_now)
+					counted = tree_totals(manifest,tree_now)[0]
+					vault_size += counted - latest_version_info.size
+					latest_version_info = latest_version_info._replace(size=counted)
+					vault_info_dict[latest_version_info.version_number] = latest_version_info
 				while vault_size + estimated_backup_size > backup_limit_size:
 					backuperTeeLogToTl(job_name,f'Vault size {vault_size} + estimated backup size {estimated_backup_size} exceeds backup size limit {backup_limit_size}')
 					# we need to remove the oldest version
@@ -10199,8 +10209,9 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	current_version, the previous list's rename, the new list's placement. Whether anything changed, so the listing is old: the caller
 	reads it again, and its own rules (the gap line among them) judge what then shows. Where the database names a version above the newest
 	listed one, whatever its number (round 0.56.1, spec section 1.1): with its folder showing, its list is the regular file at the name its
-	rows give (change_list_path() of tree_totals(), the name the commit gave it), placed by those steps from the private folder holding it
-	(unplaced_change_list()), and where none does, VaultScanError with T-A (list_not_at_its_name()), the daemon making no list [Q89 (a)];
+	rows give (change_list_path() of tree_totals(), the name the commit gave it), or else at the one its files' lengths give, as 0.56.2 and
+	older releases named it (round 0.56.3, spec D9), placed at that name by those steps from the private folder holding it
+	(unplaced_change_list()), and where none does, VaultScanError with T-A for the first name (list_not_at_its_name()), the daemon making no list [Q89 (a)];
 	with its folder not showing, VaultScanError with T-B (named_folder_not_shown()). Each refusal names the version's private lists for a
 	person to keep (private_change_lists()) and the other folders with no list that the next scan's count rule would refuse once its step
 	is done (refused_orphans(), by the count rule as move_strays() gives it: one such folder where it is not the number after the newest
@@ -10234,6 +10245,13 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	# attempt's, which the private folders' removal takes once the scan reads
 	list_path = change_list_path(folder, *tree_totals(manifest, folder))
 	private = unplaced_change_list(listing.unfinished, os.path.basename(list_path))
+	if private is None:
+		# a commit cut on 0.56.2 or an older release, which names the list by lengths, while the rows it left alone keep the rooms this one
+		# stored
+		by_lengths = change_list_path(folder, *tree_totals(manifest, folder, lengths=True))
+		private = unplaced_change_list(listing.unfinished, os.path.basename(by_lengths))
+		if private is not None:
+			list_path = by_lengths
 	if private is None:
 		# the step lists the named version, so the next scan's count rule counts the other folders with no list against the number after it
 		strays = refused_orphans([path for path in listing.orphans if path != folder], number + 1)
@@ -10926,7 +10944,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 def measure_previous(previous:str, tree:str) -> tuple:
 	'''
 	(bytes, inodes) of what the previous version alone holds (spec section 6), from the two folders, for a roll-forward whose
-	counters (BatchSizes) know nothing of the cut batch: each file not shared with the tree counts its size and an inode,
+	counters (BatchSizes) know nothing of the cut batch: each file not shared with the tree counts what vault_room() gives and an inode,
 	each real folder 4 KiB and an inode, each link an inode. The version's root is no row of it. Raises OSError.
 
 	Examples:
@@ -11046,7 +11064,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 def measure_version(version:str, seen:set) -> tuple:
 	'''
 	(bytes, inodes) of what the version folder at version holds beyond the inodes of seen, which it adds its own to (spec section 6):
-	each file not seen its size and an inode, each real folder 4 KiB and an inode, each link an inode. Its root is no row
+	each file not seen what vault_room() gives and an inode, each real folder 4 KiB and an inode, each link an inode. Its root is no row
 	of it. Raises OSError.
 	'''
 	size = inodes = 0
@@ -11065,7 +11083,7 @@ def measure_version(version:str, seen:set) -> tuple:
 					if st.st_ino not in seen:
 						# a file held twice here counts once
 						seen.add(st.st_ino)
-						size += st.st_size
+						size += vault_room(st)
 						inodes += 1
 	return size, inodes
 
@@ -14970,6 +14988,37 @@ def parse_matched(value:str) -> tuple:
 # what a version's size counts a folder as, whatever it holds (spec section 6)
 FOLDER_BYTES = 4096
 
+# from this length on a file counts what its copy takes in the vault, a shorter one its length (round 0.56.3, spec D9). at 1 MiB, a look at each
+# such copy is at most one for each MiB the version counts (200 GiB hold at most 204,800 of them), and a file below it, which nothing looks at, is
+# counted too high by less than 1 MiB
+ROOM_FROM = 1 << 20
+
+def vault_room(st:os.stat_result) -> int:
+	'''
+	What a version's size counts for a file of lstat st, a copy at rest: from ROOM_FROM on the smaller of its blocks and its length, as a copy
+	keeps the holes of its file (cp --sparse=always), and below that its length. A copy just written can show too few blocks for some seconds
+	(ZFS counts them once its transaction group syncs), so its row counts its length until a later batch looks (VaultManifest.look_at_rooms()).
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     rooms = []
+		...     for length in (ROOM_FROM - 1, ROOM_FROM):
+		...         path = os.path.join(folder, str(length))
+		...         open(path, 'w').close()
+		...         os.truncate(path, length)
+		...         rooms.append(vault_room(os.lstat(path)))
+		>>> # one hole each: the shorter counts its length, the other the blocks it takes, none
+		>>> rooms
+		[1048575, 0]
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     path = os.path.join(folder, 'data')
+		...     with open(path, 'wb') as f: _ = f.write(b'x' * (ROOM_FROM + 1))
+		...     # with no hole the blocks are the length at least, and the length counts
+		...     vault_room(os.lstat(path))
+		1048577
+	'''
+	return st.st_size if st.st_size < ROOM_FROM else min(st.st_blocks * 512, st.st_size)
+
 class VaultManifest:
 	'''
 	The entries of a job's latest committed version and what the vault holds for each, kept in sqlite in the job vault.
@@ -14984,8 +15033,15 @@ class VaultManifest:
 	marked unchecked is read back by the next delta generation that walks it, and recorded checked.
 	Paths and link targets are stored through storable_name() and read back through stored_name(), so a name that is
 	not UTF-8 is tracked like any other; rows sort by stored path, in which a folder still comes right before the paths
-	under it. A database made before round 0.56 also holds 0.54's copy_version column, which nothing reads or writes: every
-	statement on entries names its columns, so both shapes are read and written alike, by 0.55.9 too.
+	under it.
+	room, from round 0.56.3, is what the copy of a file of ROOM_FROM or more takes in the vault (vault_room()), NULL until a batch near
+	its job's size limit, or one that removes a folder whole, has looked (look_at_rooms()): totals() and size_under() count it in place of
+	the length. It describes the copy as the record does, but is no part of it (ManifestRecord): it goes with the row (add()), with its
+	record (UNVERIFIED), and where attributes are synced onto the copy (mark_vouched()), and it moves with the row, whose copy keeps its
+	inode.
+	A database made before round 0.56 also holds 0.54's copy_version column, which nothing reads or writes, and one 0.56.2 or an older
+	release wrote no room, which the next open adds: every statement on entries names its columns, so each shape is read and written
+	alike, by those releases too.
 
 	Examples:
 		>>> import tempfile
@@ -15007,11 +15063,13 @@ class VaultManifest:
 	# them, is started over: no 0.55 release leaves one beside a staging folder, so a vault with one is refused before its open when a
 	# version holds a chain link (layout_refusal()), and read as design R otherwise, its rows listed again from the vault
 	SCHEMA = '3'
-	# the entries columns, schema '1''s: 0.54's schema '2' added copy_version after them, which schema '3' databases made before round
-	# 0.56 still hold, unread
+	# the entries columns, schema '1''s and room, which round 0.56.3 added last (_open() adds it to a table without it: the schema's number
+	# stays, as a new one would start every database over, and again on the way back to an older release, which reads past it). 0.54's
+	# schema '2' added copy_version after schema '1''s, which schema '3' databases made before round 0.56 still hold, unread
 	SCHEMA_1_COLUMNS = ('path TEXT PRIMARY KEY, kind TEXT, size INTEGER, mtime_ns INTEGER, mode INTEGER, uid INTEGER, gid INTEGER, '
-		'hash TEXT, link TEXT, unchecked INTEGER, dirty INTEGER NOT NULL DEFAULT 0')
-	UNVERIFIED = 'kind = NULL, size = NULL, mtime_ns = NULL, mode = NULL, uid = NULL, gid = NULL, hash = NULL, link = NULL, unchecked = NULL, dirty = 0'
+		'hash TEXT, link TEXT, unchecked INTEGER, dirty INTEGER NOT NULL DEFAULT 0, room INTEGER')
+	UNVERIFIED = ('kind = NULL, size = NULL, mtime_ns = NULL, mode = NULL, uid = NULL, gid = NULL, hash = NULL, link = NULL, unchecked = NULL, '
+		'room = NULL, dirty = 0')
 
 	def __init__(self, job_vault:str):
 		self.path = os.path.join(job_vault, MANIFEST_FILE_NAME)
@@ -15066,6 +15124,9 @@ class VaultManifest:
 				self.conn.execute('DELETE FROM meta')
 				self.conn.execute("INSERT INTO meta VALUES ('schema', ?)", (self.SCHEMA,))
 			self.conn.execute(f'CREATE TABLE IF NOT EXISTS entries({self.SCHEMA_1_COLUMNS}) WITHOUT ROWID')
+			if not any(column[1] == 'room' for column in self.conn.execute('PRAGMA table_info(entries)')):
+				# in place, no row's page written: 0.24 ms at 300,000 rows (measured on a prototype)
+				self.conn.execute('ALTER TABLE entries ADD COLUMN room INTEGER')
 			self.conn.execute('CREATE INDEX IF NOT EXISTS dirty_entries ON entries(path) WHERE dirty')
 			self.conn.execute('CREATE TEMP TABLE IF NOT EXISTS seen(path TEXT PRIMARY KEY) WITHOUT ROWID')
 		except BaseException:
@@ -15318,10 +15379,12 @@ class VaultManifest:
 		(take_dirty_records()) and reads only the new metadata. A dirty row that has a record is one the replay vouched
 		for: a later add() for rel wipes the record by itself, and a move_file() or move_tree() of it leaves the row
 		unverified, to be read back at its new path. An untracked rel is left alone.
+		Its room goes: an extended attribute too large for the inode takes blocks of its own, so the copy can take more than the last
+		look found (68 KiB more for one of 60,000 bytes on XFS), and the next look asks it again.
 		Only a file row the replay vouched for is passed: record_vouches() said so, or a moved file whose contents are the
 		monitored file's took its attributes (a folder's row never is).
 		'''
-		self.conn.execute('UPDATE entries SET dirty = 1 WHERE path = ?', (storable_name(rel),))
+		self.conn.execute('UPDATE entries SET dirty = 1, room = NULL WHERE path = ?', (storable_name(rel),))
 
 	def discard(self, rel:str):
 		self.conn.execute('DELETE FROM entries WHERE path = ?', (storable_name(rel),))
@@ -15442,17 +15505,67 @@ class VaultManifest:
 		total, folders = self.conn.execute("SELECT count(*), total(substr(path, -1) = '/') FROM entries").fetchone()
 		return total - int(folders), int(folders)
 
-	# a row's own size is that of a file, none for a link and for a row with no record yet
-	ROW_BYTES = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END), 0)"
+	# a row's own size is that of a file, none for a link and for a row with no record yet: its room once it is looked at, else its length
+	ROW_LENGTHS = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END), 0)"
+	ROW_BYTES = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(room, size) END), 0)"
 
-	def totals(self) -> tuple:
-		'''(bytes, inodes) of the rows: each file's size and 4 KiB per folder, each row an inode.'''
-		return self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries').fetchone()
+	def totals(self, lengths:bool = False) -> tuple:
+		'''
+		(bytes, inodes) of the rows: each file's length, or once it is looked at the room its copy takes (look_at_rooms()), and 4 KiB per
+		folder, each row an inode. With lengths each file by its length, as 0.56.2 and older releases count it.
+		'''
+		return self.conn.execute(f'SELECT {self.ROW_LENGTHS if lengths else self.ROW_BYTES}, count(*) FROM entries').fetchone()
 
 	def size_under(self, folder:str) -> tuple:
 		'''(bytes, inodes) as totals() counts them of the rows strictly under folder: its own row is left out.'''
 		folder = storable_name(folder.rstrip('/') + '/')
 		return self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
+
+	def look_at_rooms(self, tree:str, folder:str = '') -> None:
+		'''
+		Store the room (vault_room()) of each file row of ROOM_FROM or more that has none, by one lstat of its copy in tree, the folder that
+		holds the version's files now; with folder, of the rows strictly under it. A copy that is no regular file of its row's length and
+		mtime, or whose lstat fails, leaves its row as it is, counted by its length.
+
+		Asked when a sum of the rows is about to decide something: before a version goes for its size (do_backup()), and before the sum of a
+		folder taken whole into the version before names that version for good (TreeWriter.folder_usage()). Never at a copy, whose blocks a
+		filesystem can count late: one stored too low would be too low for good.
+
+		The rooms are written at once, in a savepoint: with no transaction open that is one of its own, committed here, and in the caller's
+		it commits nothing, as a roll-forward's rows stand only with its version. A write that fails is undone and said in one line, and the
+		sums stay by the lengths, as 0.56.2's are: a full disk fails it, and the prune that frees the disk must go on. An error that ended
+		the caller's own transaction is raised.
+		'''
+		where, bounds = "kind = 'f' AND size >= ? AND room IS NULL", [ROOM_FROM]
+		if folder:
+			folder = storable_name(folder.rstrip('/') + '/')
+			where += ' AND path > ? AND path < ?'
+			bounds += [folder, folder_range_end(folder)]
+		rooms = []
+		for path, size, mtime_ns in self.conn.execute(f'SELECT path, size, mtime_ns FROM entries WHERE {where}', bounds):
+			try:
+				st = os.lstat(os.path.join(tree, stored_name(path)))
+			except OSError:
+				continue
+			if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (size, mtime_ns):
+				rooms.append((vault_room(st), path))
+		if not rooms:
+			return
+		nested = self.in_transaction
+		try:
+			self.conn.execute('SAVEPOINT rooms')
+			self.conn.executemany('UPDATE entries SET room = ? WHERE path = ?', rooms)
+			self.conn.execute('RELEASE rooms')
+		except sqlite3.Error as e:
+			if not nested:
+				self.rollback()
+			elif self.in_transaction:
+				self.conn.execute('ROLLBACK TO rooms')
+				self.conn.execute('RELEASE rooms')
+			else:
+				# SQLite rolls the whole transaction back on some errors, a full disk's among them: the caller's work is gone with it
+				raise
+			backuperTeeLogToTl(path=self.path,error=True,message=f'Cannot write the vault database ({e}): large files count their length for now')
 
 	def longest_under(self, folder:str) -> int:
 		'''
@@ -17914,8 +18027,8 @@ def first_forward_link(version:str) -> 'str | None':
 
 def tree_usage(path:str) -> tuple:
 	'''
-	(bytes, inodes) of what the folder at path holds, as a version's size counts them (spec section 6): a file's size, 4 KiB
-	for a folder, no bytes for a link, one inode each; path itself is left out.
+	(bytes, inodes) of what the folder at path holds, as a version's size counts them (spec section 6): what vault_room() gives
+	for a file, 4 KiB for a folder, no bytes for a link, one inode each; path itself is left out.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -17935,23 +18048,24 @@ def tree_usage(path:str) -> tuple:
 					size += FOLDER_BYTES
 					pending.append(entry.path)
 				elif not entry.is_symlink():
-					size += entry.stat(follow_symlinks=False).st_size
+					size += vault_room(entry.stat(follow_symlinks=False))
 	return size, inodes
 
-def tree_totals(manifest:'VaultManifest', tree:str) -> tuple:
+def tree_totals(manifest:'VaultManifest', tree:str, lengths:bool = False) -> tuple:
 	'''
-	(bytes, inodes) the newest version holds, from its rows: a sum, with no look at each file. A row with no record, as a
-	manifest listed again from the tree has until the next comparison, is looked at, as the version would count no
-	bytes for it and the size limit would leave its file out.
+	(bytes, inodes) the newest version holds, from its rows (VaultManifest.totals()): a sum, with no look at each file. A row with no
+	record, as a manifest listed again from the tree has until the next comparison, is looked at (vault_room()), as the version would count
+	no bytes for it and the size limit would leave its file out. With lengths each file by its length, those with no record too: the
+	number 0.56.2 names a version's change list for.
 	'''
-	size, inodes = manifest.totals()
+	size, inodes = manifest.totals(lengths)
 	for rel in manifest.unrecorded_files():
 		try:
 			st = os.lstat(os.path.join(tree, rel))
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		if not stat.S_ISLNK(st.st_mode):
-			size += st.st_size
+			size += st.st_size if lengths else vault_room(st)
 	return size, inodes
 
 class BatchSizes:
@@ -17967,7 +18081,8 @@ class BatchSizes:
 	anywhere in the tree needs to know. Going by a path would be wrong: mv x y, then a new x, replaces nothing the previous version
 	holds. Nothing but the record's own link, the tree letting its name go (a copy put in its place, a removal of it or of a folder
 	above it) and the no-copy move's link (TreeWriter.link_kept(), which tells linked()) changes that count during a batch, as the
-	prune runs before the hand-over and a version's entry is recorded once.
+	prune runs before the hand-over and a version's entry is recorded once. The bytes it is told of a file are what vault_room() gives,
+	from the lstat its caller has: each is of a copy an earlier batch made.
 
 	A user's link kept by a hard link counts its inode in each version holding it, as measure_previous() and the oracle do.
 	'''
@@ -17984,12 +18099,12 @@ class BatchSizes:
 		self.inodes += inodes
 
 	def pending(self, rel:str, size:int, links:int) -> None:
-		'''The file at rel in the previous version, of size bytes, is a hard link of the tree's, leaving it links links in all.'''
+		'''The file at rel in the previous version, which counts size bytes, is a hard link of the tree's, leaving it links links in all.'''
 		self.shared[rel] = (size, links)
 
 	def linked(self, rel:str, size:int, links:int) -> None:
 		'''
-		The file at rel in the previous version, of size bytes, has a name in the tree again (TreeWriter.link_kept()), leaving it links links
+		The file at rel in the previous version, which counts size bytes, has a name in the tree again (TreeWriter.link_kept()), leaving it links links
 		in all: it counts nowhere while the tree holds that name, and in the previous version again if the tree lets it go in the batch. One
 		not pending (a record renamed it in, exchanged its folder in whole, or copied it where hard links are refused) is taken back from the
 		counts; one pending (a record by a hard link) was never added to them. Told apart by shared itself, not by the writer's two_renames,
@@ -18033,7 +18148,9 @@ class BatchSizes:
 			if self.names_now(rel, two_renames) < links:
 				size += bytes_
 				inodes += 1
-		return size, inodes
+		# a large file a removed folder took in and linked() takes back is looked at twice: where a filesystem counted its blocks late at the
+		# first look, more goes off than came, and a change list named for less than nothing is one no scan reads
+		return max(size, 0), inodes
 
 class TreeWriter:
 	'''
@@ -18370,9 +18487,9 @@ class TreeWriter:
 			self.sizes.record_dropped(0, 1)
 		elif linked:
 			# the count the link left: an lstat is exact off a pool, and the link is one more than it saw
-			self.sizes.pending(rel, st.st_size, links_now(dest) if self.two_renames else st.st_nlink + 1)
+			self.sizes.pending(rel, vault_room(st), links_now(dest) if self.two_renames else st.st_nlink + 1)
 		else:
-			self.sizes.record_dropped(st.st_size, 1)
+			self.sizes.record_dropped(vault_room(st), 1)
 
 	def make_staged_folder(self, dest:str, rel:str) -> None:
 		'''
@@ -18472,10 +18589,12 @@ class TreeWriter:
 	def folder_usage(self, rel:str) -> tuple:
 		'''
 		(bytes, inodes) of what the tree's folder at rel holds, which is version n's as the previous version forwards it. From
-		its rows, one query, when they say. A folder with no row, as a move that fell back leaves its source, or a row with no
+		its rows, one query, when they say, its large files with no room looked at first (look_at_rooms(), under the size limit too), as this
+		number names the previous version for good. A folder with no row, as a move that fell back leaves its source, or a row with no
 		record, is walked.
 		'''
 		if self.manifest is not None and self.manifest.lookup(as_folder_entry(rel)) is not None and not self.manifest.has_unrecorded_under(rel):
+			self.manifest.look_at_rooms(self.tree, rel)
 			return self.manifest.size_under(rel)
 		return tree_usage(self.path(rel))
 
@@ -18513,7 +18632,7 @@ class TreeWriter:
 							self.sizes.record_dropped(0, -1)
 						else:
 							# its inode takes the forward link's place in the count
-							self.sizes.record_dropped(0 if kind == 'l' else os.lstat(tree_path).st_size, 0)
+							self.sizes.record_dropped(0 if kind == 'l' else vault_room(os.lstat(tree_path)), 0)
 							os.rename(tree_path, self.kept_path(here))
 						self.give_back_times(parent)
 					elif keep:
@@ -18643,7 +18762,7 @@ class TreeWriter:
 			except OSError as e:
 				raise JobFailure(f'removing {temp}, a name of {self.kept_path(kept_rel)}, from the version failed: {e}') from e
 			return False
-		self.sizes.linked(kept_rel, st.st_size, links)
+		self.sizes.linked(kept_rel, vault_room(st), links)
 		pending.append(PendingCopy(None, source, temp, dest))
 		return True
 

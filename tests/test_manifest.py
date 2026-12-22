@@ -822,6 +822,165 @@ def test_size_under_finds_a_name_that_is_not_utf8(job):
 	manifest.close()
 
 
+# --- round 0.56.3 (spec D9): the room of a large file's copy ---
+
+MIB = 1 << 20
+# the entries table as 0.56.2 makes it
+ENTRIES_0_56_2 = ('path TEXT PRIMARY KEY, kind TEXT, size INTEGER, mtime_ns INTEGER, mode INTEGER, uid INTEGER, gid INTEGER, hash TEXT, '
+	'link TEXT, unchecked INTEGER, dirty INTEGER NOT NULL DEFAULT 0')
+
+
+def rooms(manifest):
+	'''{stored path: room} of every row, None where it has none.'''
+	return dict(manifest.conn.execute('SELECT path, room FROM entries'))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('copy_version', [True, False], ids=['with copy_version', 'without copy_version'])
+def test_a_database_without_the_room_column_gets_it_at_its_next_open(job, copy_version):
+	# FAILS: no column room. A database 0.56.2 wrote, with 0.54's copy_version column too where an older release made it: the open adds the
+	# column last, NULL in every row, and changes nothing else, the schema's number among it; the open after that finds it
+	os.makedirs(job.job_vault)
+	shape = ENTRIES_0_56_2 + (', copy_version INTEGER' if copy_version else '')
+	names = [column.split()[0] for column in shape.split(', ')]
+	held = [('a.img', 'f', 64 * MIB, 5, 0o100644, 0, 0, 'h', None, 0, 0), ('d/', 'd', None, 6, 0o40755, 0, 0, None, None, 0, 0),
+		('d/new', None, None, None, None, None, None, None, None, None, 1)]
+	conn = database(job)
+	conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
+	conn.executemany('INSERT INTO meta VALUES (?, ?)', [('schema', '3'), ('version', 'V3--2021-01-01_00-00-00_-0800')])
+	conn.execute(f'CREATE TABLE entries({shape}) WITHOUT ROWID')
+	conn.executemany(f"INSERT INTO entries({', '.join(names[:11])}) VALUES ({', '.join('?' * 11)})", held)
+	conn.close()
+	rows, meta = contents(job)
+	for _ in range(2):
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			assert manifest.recorded_version() == 'V3--2021-01-01_00-00-00_-0800'
+			assert manifest.totals() == (64 * MIB + FOLDER_BYTES, 3)
+		finally:
+			manifest.close()
+		assert columns(job) == names + ['room']
+		assert contents(job) == ([row + (None,) for row in rows], meta)
+
+
+@pytest.mark.unit
+def test_totals_and_size_under_count_a_rows_room(job):
+	# FAILS: no column room. A row's room in place of its length in both sums, and its length alone with lengths, as 0.56.2 names a list. A move
+	# carries the room with the row, whose copy keeps its inode; a row this backup wrote loses it with its record when a move leaves the row
+	# unverified, and so does one written anew
+	manifest = manifest_of_rows(job, {'top.img': file_row(4 * MIB), 'd/': FOLDER_ROW, 'd/a.img': file_row(64 * MIB), 'd/b.img': file_row(2 * MIB), 'd/c': file_row(7)})
+	manifest.conn.execute("UPDATE entries SET room = CASE path WHEN 'd/a.img' THEN 4096 WHEN 'top.img' THEN 0 END")
+	assert manifest.totals() == (0 + FOLDER_BYTES + 4096 + 2 * MIB + 7, 5)
+	assert manifest.totals(lengths=True) == (4 * MIB + FOLDER_BYTES + 64 * MIB + 2 * MIB + 7, 5)
+	assert manifest.size_under('d/') == (4096 + 2 * MIB + 7, 3)
+	manifest.begin()
+	manifest.move_tree('d/', 'e/')
+	assert rooms(manifest) == {'top.img': 0, 'e/': None, 'e/a.img': 4096, 'e/b.img': None, 'e/c': None}
+	manifest.conn.execute("UPDATE entries SET dirty = 1 WHERE path = 'e/a.img'")
+	manifest.move_tree('e/', 'g/')
+	assert manifest.lookup('g/a.img').kind is None and rooms(manifest)['g/a.img'] is None
+	manifest.move_file('top.img', 'moved.img')
+	assert rooms(manifest)['moved.img'] == 0
+	manifest.add('moved.img', dirty=True)
+	assert rooms(manifest)['moved.img'] is None
+	manifest.rollback()
+	manifest.close()
+
+
+class RefusingRooms:
+	'''A manifest's connection whose write of the rooms fails with SQLite's words for a full disk; with ended, the transaction it is in ended first, as SQLite ends it on some errors.'''
+	def __init__(self, conn, ended):
+		self.conn = conn
+		self.ended = ended
+
+	def __getattr__(self, name):
+		return getattr(self.conn, name)
+
+	def executemany(self, sql, rows):
+		if not sql.startswith('UPDATE entries SET room'):
+			return self.conn.executemany(sql, rows)
+		# the first row is written, then the disk is full
+		self.conn.execute(sql, list(rows)[0])
+		if self.ended:
+			self.conn.execute('ROLLBACK')
+		raise sqlite3.OperationalError('database or disk is full')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('ended', [False, True], ids=['the savepoint stands', 'the transaction ended'])
+@pytest.mark.parametrize('nested', [False, True], ids=['its own transaction', "the caller's"])
+def test_rooms_that_cannot_be_written_leave_the_rows_and_the_callers_transaction(job, monkeypatch, nested, ended):
+	# FAILS: no look_at_rooms(). The write of two rooms fails after the first: no room stays, one line says so, and a transaction the caller
+	# has open goes on with what it wrote before; one the error ended is the caller's to hear of, raised with no line, as its work is gone
+	lines = []
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: lines.append((path, message)))
+	tree = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
+	os.makedirs(tree)
+	records = {}
+	for name in ('a.img', 'b.img'):
+		with open(os.path.join(tree, name), 'wb') as f:
+			f.truncate(64 * MIB)
+		records[name] = file_row(64 * MIB)._replace(mtime_ns=os.lstat(os.path.join(tree, name)).st_mtime_ns)
+	manifest = manifest_of_rows(job, records)
+	real = manifest.conn
+	if nested:
+		manifest.begin()
+		manifest.add('written before')
+	manifest.conn = RefusingRooms(real, ended)
+	line = (manifest.path, 'Cannot write the vault database (database or disk is full): large files count their length for now')
+	if nested and ended:
+		with pytest.raises(sqlite3.OperationalError):
+			manifest.look_at_rooms(tree)
+		assert lines == [] and not real.in_transaction and manifest.files == ['a.img', 'b.img']
+	else:
+		manifest.look_at_rooms(tree)
+		assert lines == [line] and real.in_transaction == nested
+		assert manifest.files == ['a.img', 'b.img'] + ['written before'] * nested
+	assert set(rooms(manifest).values()) == {None}
+	manifest.conn = real
+	manifest.look_at_rooms(tree)
+	assert rooms(manifest) == {'a.img': 0, 'b.img': 0, **({'written before': None} if nested and not ended else {})}
+	# with no transaction open the look commits its own; in the caller's it commits nothing
+	assert real.in_transaction == (nested and not ended)
+	manifest.rollback()
+	assert set(rooms(manifest).values()) == ({None} if nested and not ended else {0})
+	manifest.close()
+
+
+@pytest.mark.unit
+def test_a_look_at_rooms_takes_only_the_copy_its_row_describes(job):
+	# FAILS: no look_at_rooms(). Of the rows under the folder asked for: a copy of its row's length and mtime gets its room; a copy of another
+	# mtime or length, a link or nothing in its place, a file shorter than 1 MiB and a row with a room already keep what they have
+	tree = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
+	os.makedirs(os.path.join(tree, 'd\udcff'))
+	records, names = {'d\udcff/': FOLDER_ROW}, ('right', 'moved_mtime', 'cut', 'link', 'gone', 'short', 'looked')
+	for name in ('d\udcff/' + name for name in names):
+		path = os.path.join(tree, name)
+		with open(path, 'wb') as f:
+			f.truncate(MIB - 1 if name.endswith('short') else 2 * MIB)
+		st = os.lstat(path)
+		records[name] = file_row(st.st_size)._replace(mtime_ns=st.st_mtime_ns)
+	with open(os.path.join(tree, 'above'), 'wb') as f:
+		f.truncate(2 * MIB)
+	records['above'] = file_row(2 * MIB)._replace(mtime_ns=os.lstat(os.path.join(tree, 'above')).st_mtime_ns)
+	folder = os.path.join(tree, 'd\udcff')
+	os.utime(os.path.join(folder, 'moved_mtime'), ns=(1, 1))
+	st = os.lstat(os.path.join(folder, 'cut'))
+	os.truncate(os.path.join(folder, 'cut'), 3 * MIB)
+	os.utime(os.path.join(folder, 'cut'), ns=(st.st_atime_ns, st.st_mtime_ns))
+	os.remove(os.path.join(folder, 'gone'))
+	os.remove(os.path.join(folder, 'link'))
+	os.symlink('right', os.path.join(folder, 'link'))
+	manifest = manifest_of_rows(job, records)
+	manifest.conn.execute('UPDATE entries SET room = 5 WHERE path = ?', (rv.storable_name('d\udcff/looked'),))
+	manifest.look_at_rooms(tree, 'd\udcff')
+	held = {rv.stored_name(path).rpartition('/')[2]: room for path, room in rooms(manifest).items() if not path.endswith('/')}
+	assert held == {**dict.fromkeys(names), 'right': 0, 'looked': 5, 'above': None}
+	manifest.look_at_rooms(tree)
+	assert rooms(manifest)['above'] == 0
+	manifest.close()
+
+
 @pytest.mark.unit
 def test_synchronous_stays_full(job):
 	# the manifest's commit is the commit point of a version

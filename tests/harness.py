@@ -3,6 +3,7 @@ import errno
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,7 +13,7 @@ from datetime import datetime
 
 import TSVZ
 import reverberator as rv
-from tests.vault_oracle import VERSION_LIST, landing, read_view, version_number
+from tests.vault_oracle import VERSION_LIST, landing, read_view, sizes_by_newest_holder, version_number
 
 JobPaths = namedtuple('JobPaths', ['root', 'monitor', 'vault', 'job_name', 'job_vault', 'rule_path'])
 
@@ -233,6 +234,28 @@ def mark_unchecked_by_hand(job: JobPaths, rels=None) -> None:
 		manifest.conn.commit()
 	finally:
 		manifest.close()
+
+
+def as_0_56_2_left_it(job: JobPaths) -> None:
+	'''
+	The vault as 0.56.2 leaves it after a commit, no batch at work and its database closed: no column room in the database, which that
+	release does not make, no key tree, which it does not write, and the newest version's list at the name its files' lengths give.
+	'''
+	conn = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None)
+	try:
+		if any(column[1] == 'room' for column in conn.execute('PRAGMA table_info(entries)')):
+			conn.execute('ALTER TABLE entries DROP COLUMN room')
+		conn.execute("DELETE FROM meta WHERE key = 'tree'")
+	finally:
+		conn.close()
+	newest = committed_versions(job)[-1]
+	os.rename(change_list_of(newest), list_named_by_lengths(job, newest))
+
+
+def list_named_by_lengths(job: JobPaths, version_dir: str) -> str:
+	'''The path 0.56.2 gives the change list of the version in version_dir, each file counted by its length.'''
+	number = version_number(os.path.basename(version_dir))
+	return rv.change_list_path(version_dir, *sizes_by_newest_holder(job.job_vault, lengths=True)[number])
 
 
 def rule_row(job: JobPaths, min_snapshot: str = '1', max_snapshot: str = '86400',
