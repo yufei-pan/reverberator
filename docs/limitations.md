@@ -2040,7 +2040,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
   mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
-  folder) makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
+  folder; not one that a user other than root or the daemon's serves, as any user can give a mount of their own that type)
+  makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
   waited for between batches too; an inner pool's wait is made at each batch's start), and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
   it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The

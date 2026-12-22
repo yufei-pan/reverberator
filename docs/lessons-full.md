@@ -729,3 +729,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: a disk that was out while a restore ran, and came back before the run again, had its files replaced by the version's, the operator's own newer ones included, and a link on it was written through. The look at the modes refused sound restores (a disk that shows one mode whatever is asked, as NTFS mounted `umask=022`, beside another disk) and passed a returned part of mode 0700.
 - Original design was wrong because: it guessed who had made a part from its mode and owner. A part a run of the restore made and one that came back with other files look the same on disk.
 - Lesson: who made a thing is written down by who made it, when it is made; it is not read back from the thing's mode or owner, which others can set and some filesystems do not keep.
+
+## 2026-12-22 reverberator 0.56.3: the mount table's type of a mount is text a user writes
+- Changed: a mergerfs pool that a user other than root and the daemon's serves (the mount table names that user for a FUSE mount) is no inner pool of a job: the job does not wait for it, and its watcher does not ask it for its disks (`pools_among()`, the one rule for both). README's pools paragraph says so.
+- Why we had to change: the type `fuse.mergerfs` was taken for our own pool. A user may give any FUSE mount that subtype (`fusermount3 -o subtype=mergerfs`), and a mergerfs a user runs has it anyway, so one such mount on a folder of theirs inside a monitored folder made every batch of the job wait for a pool root is refused a look at.
+- Original design was wrong because: it asked a field a user chooses what the mount was, where the same table names who serves it.
+- Lesson: a field of a system table that a user can choose names what a mount claims to be, not what it is; ask who serves it before acting on the claim.

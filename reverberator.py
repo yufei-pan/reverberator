@@ -6257,7 +6257,7 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 	path the pool shows it at, whatever is mounted under the disk. points, when given, is filled with {the path a mount is
 	followed at: its real mount point} for each mount followed (pool_inner_mounts()'s value, or the mount point itself strictly
 	under the path), where what is mounted there is asked (watched_inner_pools()). With pools_only, only the mounts whose table type is a
-	mergerfs pool are followed (pools_among()'s rule): each mount is judged by the skip list, then by its type, both string work, before
+	mergerfs pool are followed (its type test, which pools_among() makes too): each mount is judged by the skip list, then by its type, both string work, before
 	any lstat, so a mount that is no pool (or is left out) is never looked at, as a hung one would hold the caller (batch_inner_pools()).
 
 	Examples:
@@ -6302,23 +6302,30 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 			points[followed] = mount_point
 	return mounts
 
-def pools_among(mounts:dict) -> list:
+def pools_among(mounts:dict, points:dict) -> list:
 	'''
 	The paths of mounts (as watched_inner_mounts() gives them: {the path an inner mount is followed at: its fingerprint}) whose mount is a
-	mergerfs pool, in mounts' order: the one rule for which followed inner mounts are pools, the watcher's (watched_inner_pools()) and each
-	batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point (mount_fingerprint()): no mount is asked.
+	mergerfs pool to wait for and to ask, in mounts' order: the one rule for which followed inner mounts are pools, the watcher's
+	(watched_inner_pools()) and each batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point
+	(mount_fingerprint()): no mount is asked. That type is text a user writes (fusermount3 takes subtype= from anyone, and a mergerfs a user
+	runs has it anyway), so a mount that another user serves at its mount point (points, {the followed path: the mount point};
+	other_users_mounts()) is no pool here: root is refused its list, and one that answers could answer anything. That table of other users'
+	mounts is read only where a mount of the type is followed.
 
 	Examples:
-		>>> pools_among({'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
-		...     '/m/gone': None})
+		>>> mounts = {'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
+		...     '/m/gone': None}
+		>>> pools_among(mounts, {'/m/inner': '/tmp/reverb_doctest/m/inner'})
 		['/m/inner']
 	'''
-	return [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)]
+	pools = [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)]
+	served = other_users_mounts() if pools else {}
+	return [followed for followed in pools if points[followed] not in served]
 
 def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 	'''
 	What an inner pool's wait (wait_for_path() with inner) says of path, the pool's real mount point, when it ends after it alerted: "is ready again"
-	where mount_table has a mergerfs pool mounted at path (the topmost mount there decides, as pools_among() judges it); else what is at path, as the
+	where mount_table has a mergerfs pool mounted at path (the type of the topmost mount there decides); else what is at path, as the
 	batch goes on without waiting for it: nothing ("is gone"), a file, a link or anything else that is no folder ("is not a folder"), or a folder with
 	no pool mounted (a bare mount point left by an unmounted pool, or another disk's mount), each ", and is not waited for".
 
@@ -6342,8 +6349,8 @@ def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 
 def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -> dict:
 	'''
-	The list of each inner mount a watcher follows that is a mergerfs pool, by the type its fingerprint holds (mounts, as
-	watched_inner_mounts() gives them; pools_among(): no other mount is asked): {the path it is followed at: watched_pool() of its real mount point
+	The list of each inner mount a watcher follows that is a mergerfs pool to ask (mounts, as
+	watched_inner_mounts() gives them; pools_among(): no other mount is asked, nor one another user serves): {the path it is followed at: watched_pool() of its real mount point
 	(points, as watched_inner_mounts() fills it)}. The real mount point, not the path it is followed at: under the disk of a pool holding
 	the monitored path, that path is the outer pool's, whose list it would give. last holds the lists the table before gave, by the same
 	paths: a list that cannot be read keeps its last, a pool first read with none has no disks (watched_pool()). One getxattr a pool.
@@ -6360,7 +6367,7 @@ def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -
 		>>> [(followed, state.pool, state.ids) for followed, state in lists.items()]
 		[('/srv/pool/m/inner', '/tmp/reverb_doctest/d1/m/inner', ())]
 	'''
-	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed in pools_among(mounts)}
+	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed in pools_among(mounts, points)}
 
 def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' = None) -> list:
 	'''
@@ -6374,7 +6381,8 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 	monitored folder's own pool, or one a mount above the path sits on), none of which can be inside it: one type compare per mount, first
 	(the path is resolved for it, os.path.realpath(), once any mergerfs mount is in the table). Past that only a mount of the type fuse.mergerfs
 	that the skip list leaves in is looked at (lstat): the skip list and the type are judged by string work first (watched_inner_mounts()'s
-	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not.
+	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not. A mount of the type that another user serves is
+	then left out (pools_among()): its lstat is made, as the watcher and the batch's walk make it of every inner mount.
 
 	Examples:
 		>>> ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
@@ -6392,7 +6400,7 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 		return []
 	points = {}
 	followed = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=watched_pool(real, mount_table, None), points=points, pools_only=True)
-	return sorted(points[shown] for shown in pools_among(followed))
+	return sorted(points[shown] for shown in pools_among(followed, points))
 
 def skips_folder_or_parent(skip, rel:str) -> bool:
 	'''
