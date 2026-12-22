@@ -153,7 +153,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   like ff", and for `epall`, "For mkdir, mknod, and symlink it will apply to all found. create works like epff (but more expensive because
   it doesn't stop after finding a valid branch)". So a folder, a symlink, a FIFO or a device node is on every disk holding its folder
   under either, and a regular file, which `create` makes, on one. Of these `refuse_pool_split()` asks the pool about a folder alone: a move
-  that takes one disk's copy of a link, a FIFO or a node alone is never silent, as the copy left shows and the restore does not write over it
+  that takes one disk's copy of a link, a FIFO or a node alone is told where the pool shows the copy left, as the restore does not write over
+  it (a copy on a disk the pool cannot see, gone with its folder or failing its `lstat`, is not seen by this restore, as by any other)
   (round 0.56.3, spec D4; it reads no create policy, as the move aside stays in the target's own folder: round 0.56.2, spec section 5; the
   policies read there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event

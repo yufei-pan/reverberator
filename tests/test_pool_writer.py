@@ -3422,11 +3422,12 @@ def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, ca
 @pytest.mark.parametrize('kind', ['link', 'node'])
 @pytest.mark.parametrize('beside', ['a_one_disk_rename', 'a_read_only_disk'])
 def test_in_place_of_a_link_or_a_node_on_two_disks_of_a_real_pool_loses_nothing(kind, beside, tmp_path, capsys):
-	# FAILS: 0.56.2 refuses the restore by the folder the entry is in. Round 0.56.3, spec D4: a link, or a character device node, on both disks of the pool, as
-	# a create policy of all or epall puts it, under a rename policy that picks one disk (func.rename=epmfs), or beside a disk remounted read-only. The first
-	# restore --in-place of V0 moves one disk's copy aside, finds the other's at the name, and says so, exit 1; the same restore again moves that one aside too
-	# and exits 0, each disk's old copy under a name aside and V0's in place. [a_read_only_disk] The run after the first ends at the read-only disk's own error,
-	# exit 1, until it is writable again. By mergerfs's docs and the stand-in's run (tests/test_restore_pool.py): not run in the container
+	# FAILS: 0.56.2 refuses the restore, a link's by the folder it is in, a node's by its own path. Round 0.56.3, spec D4: a link, or a character device node,
+	# on both disks of the pool, as a create policy of all or epall puts it, under a rename policy that picks one disk (func.rename=epmfs), or beside a disk
+	# remounted read-only. The first restore --in-place of V0 moves one disk's copy aside, finds the other's at the name, and says so and to run the restore
+	# again, exit 1; the same restore again moves that one aside too and exits 0, each disk's old copy under a name aside and V0's in place.
+	# [a_read_only_disk] The run after the first ends at the read-only disk's own error, exit 1, until it is writable again. By mergerfs's docs and the
+	# stand-in's run (tests/test_restore_pool.py): not run in the container
 	from tests.test_restore import restore as run_restore
 	def put(path, now):
 		if kind == 'link':
@@ -3455,7 +3456,7 @@ def test_in_place_of_a_link_or_a_node_on_two_disks_of_a_real_pool_loses_nothing(
 		def asides():
 			return [sorted(name for name in os.listdir(place) if name.startswith('entry.before-restore-')) for place in places]
 		code, out, err = run_restore(tmp_path, capsys, *argv)
-		assert code == rv.EXIT_COMMAND_FAILED and f'{target} appeared while restoring; left untouched' in err, (code, out, err)
+		assert code == rv.EXIT_COMMAND_FAILED and f'{target} appeared while restoring; left untouched; run the restore again to move that aside too' in err, (code, out, err)
 		split = asides()
 		# one disk's copy went aside, the other's is at the name still
 		assert sorted(len(names) for names in split) == [0, 1] and (beside == 'a_one_disk_rename' or split[1] == []), split

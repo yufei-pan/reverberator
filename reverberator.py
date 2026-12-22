@@ -21566,6 +21566,8 @@ class RestoreReport:
 		self.version = None
 		self.rel = ''
 		self.target = None
+		# what a restore in place moved aside before it copied (restore_entry()), for the line of a target that shows again (finish_restore_copies())
+		self.aside = None
 		# whether a restore made the target (this run, or the run whose marker this picked up), which a recopy that keeps failing
 		# may be started afresh from by removing it
 		self.made = False
@@ -21873,7 +21875,8 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
 	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
 	in, does not replace what appeared there meanwhile where it is put in place by a hard link (place_new_entry(), which finds the name taken;
-	where the filesystem has none its fallback is a rename after a look, which leaves a window); what is inside a folder target, where no other
+	where the filesystem has none its fallback is a rename after a look, which leaves a window; where a restore in place moved something aside
+	(report.aside), the line for a name found taken says to run the restore again, which moves that aside too); what is inside a folder target, where no other
 	user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run
 	resumed, claim_restore_target()'s fchmod), takes its destination's place (replace_entry()).
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
@@ -21924,6 +21927,9 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 						replace_entry(copy.temp_path, copy.dest_path)
 				except FileExistsError:
 					succeeded, error = False, f'{copy.dest_path} appeared while restoring; left untouched'
+					if report.aside is not None:
+						# moved aside, and the name shows again: another disk of a pool held a copy too, or another program made one
+						error += '; run the restore again to move that aside too'
 				except OSError as e:
 					succeeded, error, raised = False, str(e), e
 			if succeeded:
@@ -22952,7 +22958,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	unlinked, so none is expected of it either, and a restore says nothing of it): a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
 	'''
-	report.version, report.rel, report.target = version, rel, target
+	report.version, report.rel, report.target, report.aside = version, rel, target, aside
 	RESTORE_STOP.clear()
 	handlers = {}
 	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(max(1, threads)), quiet=True)
@@ -23594,10 +23600,11 @@ def move_target_aside(target:str):
 	whatever kept it there (another program making it meanwhile, a disk turned read-only in the moment between the look and the move, a disk
 	that refused the rename by its own error, or another disk's copy of a symlink, a FIFO or a device node, which a create policy of all or epall
 	puts on every disk holding its folder): a folder's mkdir says it was taken meanwhile, right after what was there was moved aside to the
-	aside, and to run the restore again, which asks the pool again and moves what shows aside under a name that does not show; anything else
-	has no mkdir, and its copy is put in place by place_new_entry(), a hard link, which finds the name taken, so that entry fails with
-	"appeared while restoring; left untouched" (read from restore_entry() and finish_restore_copies()), and a run again moves the next copy aside,
-	or ends at a read-only disk's own error until that disk is writable. Where the filesystem has no hard links
+	aside, and to run the restore again; anything else has no mkdir, and its copy is put in place by place_new_entry(), a hard link, which finds the
+	name taken, so that entry fails with "appeared while restoring; left untouched; run the restore again to move that aside too" (read from
+	restore_entry() and finish_restore_copies()). The run again moves what shows aside under a name that does not show: a folder once its pool is
+	asked again (refuse_pool_split()), a link, a FIFO or a node, the next copy, unasked; where a read-only disk holds it, it ends at that disk's own
+	error until the disk is writable. Where the filesystem has no hard links
 	that function's fallback is a rename after a look, which leaves a window for another program making the name in it (as it did before).
 	Inside the folder this restore made, by its own mkdir with mode 0700, no other user can put a name, and its copies replace what is at
 	their names (replace_entry()).
@@ -23625,8 +23632,9 @@ def target_pool(target:str, table:list) -> 'str | None':
 
 def taken_out_way_out(target:str, pool:str, out:list) -> str:
 	r'''
-	The way out a refusal of a restore to target gives for out, branches of the mergerfs pool mounted at pool with no disk mounted, as its list
-	names them: taken out of the list by the command given, what that needs, and what it leaves behind (round 0.56.3, spec D8). What it needs, another
+	The way out a refusal of a restore to target gives for out, branches of the mergerfs pool mounted at pool with no disk mounted, or whose disk has
+	failed or cannot be read, as its list names them: taken out of the list by the command given, what that needs, and what it leaves behind (round
+	0.56.3, spec D8). What it needs, another
 	disk that takes new files, is said and not looked for: the operator knows the pool, where a count of the branches left was wrong of an emptied
 	pool and of one with RO or NC branches alone. Each name is escaped for each program that reads it.
 
@@ -23722,8 +23730,9 @@ def refuse_pool_split(target:str, moved:bool, handed:bool = False) -> None:
 	Could the move leave a part behind? Asked of a folder that is moved, and of nothing else: a folder has parts on several disks, and mergerfs passes
 	over a read-only disk, and under a policy that acts on one disk over every other, in a rename and answers done once any disk renamed its part
 	(docs/deps.md; run in the test VM, 2026-12-17 and 2026-12-20, mergerfs 2.42.0). A regular file sits whole on one disk. A symlink, a FIFO or a device
-	node can have a copy on each (a create policy of all or epall), but its split is never silent: the copy left shows, the restore does not write over
-	it and says so, and the same restore again moves that one aside too (move_target_aside()).
+	node can have a copy on each (a create policy of all or epall), but its split is told where the pool shows the copy left: the restore does not write
+	over it and says so, and each run of the same restore again moves one more copy aside (move_target_aside()). A copy on a disk the pool cannot see (its
+	folder gone with its disk, or a disk that answers no lstat, as a shut-down XFS) is not seen by this restore, as by any other.
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk, a bind or a tmpfs, or a disk of the
 	pool's own list nested there; at a pool's root, whose places are its disks' own roots, none is asked), which cannot be moved aside (rename(2):
 	EBUSY; reasoned, not run through mergerfs). No pool put right moves it, so it comes first; its way out is a restore into a folder.
@@ -23733,9 +23742,9 @@ def refuse_pool_split(target:str, moved:bool, handed:bool = False) -> None:
 	restore's own chmod, chown and times of the folder it makes face too, so a folder whole on one disk is refused under them as well. The mount
 	points fstab names are not asked again: refuse_hidden_restore() has judged them, at target and at its place on each disk, and goes on where a
 	disk mounted by hand below one holds the place.
-	Where disks not mounted are the whole reason (refuse_hidden_restore() goes on where a folder went with its disk, as nothing can land there,
-	and over an unmarked folder of another mounted disk), the refusal gives that function's way out too, taken_out_way_out(), as a disk that has
-	died is not mounted again; not beside another cause, which that would not end.
+	Where the pool cannot use a disk (not mounted, failed or unreadable) and none is read-only, the refusal gives refuse_hidden_restore()'s way out
+	too, taken_out_way_out(), as a disk that has died is not put right; beside another problem of its disks too (the action policies are read only once
+	the disks have none, and the next run gives their own way out).
 	Of the wait's questions it does not ask the create policy (the aside is in target's own folder, which every disk holding a part of target
 	holds too), nor the daemon's record of the disks a pool's mount listed: a disk taken out of the list while mounted is not seen, so its part
 	merges back when it is listed again (reasoned; deferred, docs/limitations.md, "restore --in-place does not ask the daemon's record of a
@@ -23786,9 +23795,9 @@ def refuse_pool_split(target:str, moved:bool, handed:bool = False) -> None:
 	if reason is None:
 		return
 	way_out = ''
-	# the disks pool_state() gives no mount id: the reason is that they are not mounted, and nothing else, where it is its own words for that alone
+	# the disks pool_state() gives no mount id: not mounted, failed or unreadable, which taking them out ends; a read-only disk's refusal it would not
 	out = [branch for branch, mount_id in state.ids if mount_id is None]
-	if reason == f'disk{"s" if len(out) > 1 else ""} {", ".join(out)} of pool {pool} {"are" if len(out) > 1 else "is"} not mounted':
+	if out and reason is state.problem and not state.read_only:
 		with contextlib.suppress(OSError):
 			way_out = f'; {taken_out_way_out(target, pool, [name for name in read_pool_branches(pool) if os.path.realpath(name) in out])}'
 	raise CommandError(f"{split}. The problem, as the job vault's wait words it: {reason}. Nothing was moved; once that is put right, run the restore "
