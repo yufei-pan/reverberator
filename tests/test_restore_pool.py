@@ -3359,6 +3359,27 @@ def test_a_disk_under_another_users_mount_is_refused(form, job, tmp_path, capsys
 	assert stamps(a, b) == before
 
 
+def test_nothing_at_or_below_another_users_mount_on_a_disk_is_asked(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: asked, at the place of the target's folder for the link's words and of the target for a second pool. That user answers each ask as they
+	# please, or never, and the restore then stands still with nothing said in place of refusing: the mount is named by the mount table alone
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	point = os.path.realpath(os.path.join(b, 'out'))
+	served_by(fake_pool, point, 1234)
+	asked = []
+	def spy(name, real):
+		def looking(path, *args, **kwargs):
+			if not isinstance(path, int) and (os.fsdecode(path) == point or os.fsdecode(path).startswith(point + '/')):
+				asked.append((name, os.fsdecode(path)))
+			return real(path, *args, **kwargs)
+		return looking
+	for name in ('lstat', 'stat', 'open', 'listdir', 'scandir', 'statvfs', 'getxattr', 'readlink'):
+		monkeypatch.setattr(os, name, spy(name, getattr(os, name)))
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and f"{point} is under a mount of uid 1234's" in err, (code, out, err)
+	assert asked == [], asked
+
+
 @pytest.mark.parametrize('source', ['u@h', 'x\ry'], ids=['plain', 'cr_in_fsname'])
 @pytest.mark.parametrize('form', ['picked_up', 'accept'])
 def test_a_part_that_is_another_users_mount_is_refused_at_the_claim(form, source, job, tmp_path, capsys, fake_pool):
@@ -3456,6 +3477,34 @@ def test_a_pool_on_a_folder_of_a_pool_has_both_pools_disks_asked(open_above, tmp
 	above = os.path.dirname(stores[open_above])
 	os.chmod(above, 0o777)
 	assert rv.unsafe_folder_on_disks(outer, inner) == above
+
+
+def test_the_pool_holding_a_folder_is_found_in_the_mount_table_not_by_its_name(job, tmp_path, fake_pool):
+	# FAILS: None. The folder's name is turned to a link off the pool after the walk of the way, as one who may write there can: the pool holding it
+	# is still asked, as the mount table names it
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	folder = os.path.dirname(target)
+	os.chmod(b, 0o777)
+	assert rv.unsafe_folder_on_disks(folder, target) == b
+	os.rename(folder, folder + '.away')
+	os.symlink(tmp_path, folder)
+	assert rv.unsafe_folder_on_disks(folder, target) == b
+
+
+@pytest.mark.parametrize('error', ['no_control_file', 'another'])
+def test_a_pools_list_that_cannot_be_read_names_the_way_out_of_a_bind_mount_of_its_folder(error, job, tmp_path, capsys, fake_pool):
+	# FAILS at no_control_file: the text says only to run again once the disks can be listed, which no bind mount of a pool's folder ever can (its
+	# control file is at the pool's root alone); another error keeps that text
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	fake_pool.unreadable(pool.pool, errno.ENOENT if error == 'no_control_file' else errno.EIO)
+	before = stamps(a, b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	bind = "where that is a bind mount of a pool's folder, which lists no disks, restore to the folder's own path in the pool"
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith(f'Not restoring to {target}: the disks of mergerfs pool {pool.pool} cannot be listed ('), (code, out, err)
+	assert (bind in err) == (error == 'no_control_file') and ('once they can be, run the restore again' in err) == (error == 'another'), err
+	assert err.endswith(', or restore into a folder off the pool\n') and stamps(a, b) == before
 
 
 @pytest.mark.parametrize('form', ['a_destination', 'a_folder', 'accept'])
