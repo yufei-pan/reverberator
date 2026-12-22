@@ -2995,27 +2995,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the mount at its root" (deferred by chief's decision of 2026-12-15, Q103 (a)), fixed in round 0.56.2 by Q118 (a) (chief's decision,
   2026-12-17); its other residue is a clause of "Vault disks mounted outside fstab" (Q120 (a)).
 
-### Off a pool, the newest version folder removed by hand makes the next version leave out what the version before reached through it
-
-- **Kind:** deferred.
-- **What the operator sees:** off a pool, the folder of the newest version removed by hand while that version's whole change list
-  waits in a private folder of the write's mark (a backup cut once its list had its name, which the scan would place were its folder
-  there): the scan removes the list as an unfinished attempt's, as no disk there can hide a folder, and the vault database keeps
-  describing the version before, whose forward links lead into the folder gone. The next backup compares with that version, takes the
-  database's rows for those entries, and leaves them out of the new version: `Error comparing <path>: ... treating as modify` and `Not
-  copying to <version>/<path>: a folder above it in the version is not a real folder; not tracking it` for a folder and the file in it,
-  and no line at all for a file in the monitored folder's top (`c.txt` in the probe), which the new version then lacks. Run in the container
-  on the tests' stand-in vault (Task 1b's builder's probe, not kept in the repo): V3 cut once its list had its name, its folder moved
-  away, the scan's removal of the list, then a backup. With the vault database moved out of the job vault, keeping it, and an empty file
-  made at its path, before that backup, the next version came out exact (the versions before read short wherever they led into the
-  folder gone). The state needs a person to remove the newest version's folder by hand; the same happens on 0.56.1.
-- **Why:** 0.56.1 does the same, and Task 1b's review called it real but not that task's. The fix needs a design: a look at the
-  version before's forward links before its comparison (an entry that leads into a folder that is not there is read back from the
-  vault), or a full comparison from the tree where the scan has removed a list whose folder is gone. Fixed at its source, it would also
-  reduce the way out of the pool refusal "whose folder does not show" (the first-look entry, Q117 (ii)'s clause) to one act, the private
-  folder moved out, with the vault database kept: that refusal's database step exists for this reason alone.
-- **Revisit when:** the round after 0.56.2 starts, or such a removal is met.
-
 ### restore --in-place does not ask the daemon's record of a pool's disks
 
 - **Kind:** deferred.
