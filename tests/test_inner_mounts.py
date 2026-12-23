@@ -2623,9 +2623,13 @@ def test_a_mount_another_user_names_mergerfs_holds_no_batch(job, fake_pool, caps
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
 	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
+	def waited_for():
+		# the waits for the user's mount alone: the batch also shows a passing one for the vault's disk before its flag is set
+		with control._lock:
+			return [what for _, path, what, _ in control._waits if path == mine]
 	try:
-		wait_until(lambda: committed_versions(job) or control._waits, timeout=10, message='neither a version nor a wait')
-		assert committed_versions(job), [what for _, _, what, _ in control._waits]
+		wait_until(lambda: committed_versions(job) or waited_for(), timeout=10, message='neither a version nor a wait for the mount')
+		assert committed_versions(job), waited_for()
 		assert control.committed.wait(10)
 	finally:
 		control.fail('test done')
