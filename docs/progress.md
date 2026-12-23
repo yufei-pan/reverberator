@@ -73,8 +73,11 @@ backups (the replay time of the first linked move against the same job's latest 
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
 
-**P26. The restore in today's form: what its reviews left, fixed where a small fix is there, else asked as a known limitation.** Source: the findings of round 0.56.3's reviews that were left to row P25's new form, which is not built (Closed, 2026-12-22). Behind it: the user's answers of that day, "Fill it in place, as today" and "Close it itself, as today" (Q147, Q148). State: NOT STARTED. First: a
-restore puts each new file in place by a hard link, which replaces nothing, in place of a rename, so that a pool's disk that is mounted back while it copies keeps its files of the same names (the deferred entry on it; read from mergerfs's source, to be tried in the container and on a real pool). Then each finding that is left, one by one: a small fix, or its own entry of docs/limitations.md asked in the questions below.
+**P26. The restore in today's form: what its reviews left, fixed where a small fix is there, else asked as a known limitation.** Source: the findings of round 0.56.3's reviews that were left to row P25's new form, which is not built (Closed, 2026-12-22). Behind it: the user's answers of that day, "Fill it in place, as today" and "Close it itself, as today" (Q147, Q148). State: SORTED on 2026-12-23 (27 findings: 12 fixed by three small changes, 2 asked as Q153 and Q154, 12 no issue, 1 a design of its own: the deferred entry on a path given through a link); a prototype is written, not run yet. The changes, for the round after 0.56.3:
+- A: each file is put in place by a hard link, which replaces nothing, in place of a rename: a pool's disk that is mounted back while a restore copies keeps its files, and a folder of the operator's at a file's name is never removed.
+- B: the look at the pool's disks comes before a batch is put in place, not after it, and stops the restore where a disk has come back or joined: what a run again needs, as it does replace.
+- C: a disk that /etc/fstab names inside the restored folder and that is not mounted is refused where the version holds files there; a whole job about to be refused for space is judged by what its newest version really takes; three printed ways out put right.
+Next: the prototype's runs, then a real pool, then the build with its tests.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes
@@ -95,7 +98,19 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them (all Closed). No question is open; row P26 will bring some, and none of them holds 0.56.3.
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them (all Closed). Neither question below holds 0.56.3.
+
+- **Q153 (row P26, the round after 0.56.3): may a default ACL on the folder restored into go on passing to what is restored there, as a known limitation?**
+  What the operator sees: the folder a restore goes into has a default ACL (`setfacl -d`): the files and folders made below it take its entries on and keep them beside the version's own owner and mode, so a user the ACL names has rights the version did not give. The README says so already, with the way out: take it off before the restore (`setfacl -k <folder>`). Why not fix it: it is what a default ACL is for, and
+  taking it off would undo one that an administrator set on purpose; on a pool it would also take a look at each restored entry. It was planned as a fix (a deferred entry of docs/limitations.md). You did not ask for it. It touches "one of the core for reverberator is reuse existing linux features and easy browse / restore" (2026-11-04): this is Linux's own rule for such a folder. Revisit when: someone finds a user with
+  rights that a restore gave through one. Waits on it: the entry's kind.
+  - (a) A known limitation (Recommended).
+  - (b) Take the ACL off what is restored: about 10 lines, and on a pool a look at each entry.
+- **Q154 (row P26, the round after 0.56.3): where a filesystem does not tell upper case from lower, may a restore that was stopped and run again leave one file of a pair such as `Makefile` and `makefile`, as a known limitation?**
+  What the operator sees: such a folder restored onto exFAT, FAT or a Windows share, which can hold only one of the two. From the next round on a restore names the second one, leaves the first alone and ends with exit 1; one that was stopped and is run again puts the second over the first with no word. Up to 0.56.3 every such restore does that, exit 0. The vault holds both all the while. (Read from the code, not run on such a filesystem.) Why
+  not fix it: a run again replaces what the run before left, and telling that from the other name takes a listing of the folder for each entry it replaces. You did not ask for it, and none of your words speaks of it. Revisit when: someone meets it. Waits on it: the entry in docs/limitations.md only.
+  - (a) A known limitation (Recommended).
+  - (b) List the folder in a run again: about 5 lines, slow in a folder of many files.
 
 
 ## Candidates, never agreed
