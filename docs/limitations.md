@@ -278,6 +278,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   bytes, counts its length, so on a job near its size limit versions that would fit can be pruned, down to two, at each backup,
   with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so) plus
   4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
+  On a vault on ZFS (or ntfs3 mounted with `delalloc`), which counts a new copy's blocks only some seconds after it was written, a file of 1 MiB or more that one backup copies and the next
+  replaces or deletes within about 5 seconds counts near nothing in the older version's size, for good, so a job with a size limit can keep more than the limit allows until Keep N Versions
+  prunes it (reasoned from ZFS's documentation, not run; 0.56.2 counts its length).
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
@@ -286,17 +289,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   passes the limit until the next prune. Charging a file the no-copy move links would prune versions for good for a copy
   never made, the harm that move removes; an estimate too low only exceeds the limit until the next prune. Counting a file
   of 1 MiB or more whose copy cannot be looked at as nothing would be worse for the common one, which has no holes and whose
-  length is right: the vault would stay over its limit by all of them for as long as the folder stays shut.
+  length is right: the vault would stay over its limit by all of them for as long as the folder stays shut. Counting a copy only seconds old by its length would delete versions that fit
+  where the file is sparse, which is what counting its room mends.
 - **Revisit when:** a job sits at its limit and its batches touch thousands of folders, or a vault's disk fills ahead of
   its limit. Also when such files are copied after all often: a vault that refuses hard links, or a pool that answers
-  EXDEV (one set to keep paths during a backup). Also when a job loses versions to a large file whose copy cannot be looked at.
+  EXDEV (one set to keep paths during a backup). Also when a job loses versions to a large file whose copy cannot be looked at, and when a vault on ZFS passes its limit.
 - **Approved:** 2026-10-26, "Known limitation (Recommended)"; 2026-11-05, "Extend the entry (Recommended)"; 2026-11-06,
   "Change the text (Recommended)", for the measured overshoot of the folders; 2026-11-06, "Correct the text
   (Recommended)", for the links' bytes; 2026-11-13, "Widen the entry (Recommended)", for the moved files the replay
   copies and the moves that fall back to a copy. Widened to a file the estimate expects the no-copy move to link:
   chief's decision, 2026-11-24 (Q25 (a)), in force since the user's pick of Q24 (a) on 2026-11-26, "Build it
   (Recommended)". Widened to a large file whose copy cannot be looked at: chief's decision, 2026-12-22 (Q139 (a)); undo
-  words: "fix Q139 of round 0.56.3 instead".
+  words: "fix Q139 of round 0.56.3 instead". The clause on a copy seconds old on ZFS: chief's decision, 2026-12-22 (Q149 (a)); undo words: "count a copy younger than 60 seconds by its
+  length".
 
 ### A vault down to its only version can pass its size limit
 
@@ -3139,7 +3144,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   restore run as root writes there can go to another place. Restore into a folder off such a pool where other users have rights on its disks. 0.56.2 asks no disk at all.
 - **Why:** it takes a pool built on a pool, and another user with rights on an inner disk; asking at every depth adds a part to each step of the restore.
 - **Revisit when:** someone runs such a pool.
-- **Approved:** chief's decision, 2026-12-22 (Q140 (a)); undo words: "fix Q140 of round 0.56.3 instead".
+- **Approved:** chief's decision, 2026-12-22 (Q140 (a)); undo words: "fix Q140 of round 0.56.3 instead". The clause on a disk mounted on a folder of another pool: chief's decision,
+  2026-12-22 (Q150 (a)); undo words: "close Q150's two states in 0.56.3".
 
 ### A restore knows the disks of a pool by their names alone, and one that 0.56.2 began names none
 
@@ -3155,7 +3161,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
   (from memory, not run), and swapping two disks under one name in the middle of a restore is an act of the operator's own.
 - **Revisit when:** it is reported; the round after 0.56.3, planned to restore into a folder of its own and rename it into place, ends it.
-- **Approved:** chief's decision, 2026-12-22 (Q142 (a) and Q143 (a)); undo words: "fix Q142 of round 0.56.3 instead", "fix Q143 of round 0.56.3 instead".
+- **Approved:** chief's decision, 2026-12-22 (Q142 (a) and Q143 (a)); undo words: "fix Q142 of round 0.56.3 instead", "fix Q143 of round 0.56.3 instead". The clause on a disk that was out
+  as the restore began: chief's decision, 2026-12-22 (Q150 (a)); undo words: "close Q150's two states in 0.56.3".
 
 ### A second pool over the same disks can go by a restored folder's old mode for up to a second
 
@@ -3210,4 +3217,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   source: a rename takes the name off every other disk; not run on a real pool). 0.56.2 does the same, with no warning. Leave the disk out until the restore is over, as the warning says.
 - **Why:** no question asked before the copy can see it, and refusing to restore with a disk out would refuse a restore when it is needed. A restore into a folder of its own, renamed into place once it is whole, fills no name that a
   disk can hold, and so ends it.
+- **Revisit when:** the round after 0.56.3.
+
+### A backup killed between two renames, its new folder then removed by hand, can leave files out
+
+- **Kind:** deferred.
+- **What the operator sees:** off a mergerfs pool, on a filesystem that cannot exchange two names in one step (ntfs3): a backup is killed between the two renames that move a folder's files,
+  and the new folder it left is then removed by hand. Where the newest version holds no other link into that folder, the version is taken for whole, and the files that have not changed are
+  left out of the next versions with no line. 0.56.2 does the same (reasoned from the code, not run). Never remove a cut backup's folder: the next start finishes it.
+- **Why:** the scan knows the loss by a link into the removed folder that the newest version still holds, and the one link is in staging between the two renames, under a random name; knowing
+  it there takes a rule of its own (first_forward_link() knows a link by its text and its place).
 - **Revisit when:** the round after 0.56.3.
