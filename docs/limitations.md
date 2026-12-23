@@ -2674,7 +2674,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   those two moments: the first needs one more excuse in the check that a folder is empty; for the second the marker would have
   to go later, which changes the folder's times and leaves a marker in a folder that is its owner's again.
 - **Revisit when:** such a file is found after a kill, or something kills file restores; for the folder restore's two moments,
-  the round after 0.56.3, planned to restore into a folder of its own and rename it into place, which ends them; or someone meets one.
+  someone meets one.
 - **Approved:** chief's decision, 2026-12-07 (Q47 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
   The folder restore's two moments: chief's decision, 2026-12-22 (Q144 (a)); undo words: "fix Q144 of round 0.56.3 instead".
@@ -3160,7 +3160,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Before you run such a restore again, look that the pool's disks are the ones it began on; or restore into a new folder.
 - **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
   (from memory, not run), and swapping two disks under one name in the middle of a restore is an act of the operator's own.
-- **Revisit when:** it is reported; the round after 0.56.3, planned to restore into a folder of its own and rename it into place, ends it.
+- **Revisit when:** it is reported.
 - **Approved:** chief's decision, 2026-12-22 (Q142 (a) and Q143 (a)); undo words: "fix Q142 of round 0.56.3 instead", "fix Q143 of round 0.56.3 instead". The clause on a disk that was out
   as the restore began: chief's decision, 2026-12-22 (Q150 (a)); undo words: "close Q150's two states in 0.56.3".
 
@@ -3171,7 +3171,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   saw last for its cache time (1 second by default), so a user who could write in that folder before the restore began can, for that second and through that second pool, still change what is in it.
   Reasoned from mergerfs's source, not run; 0.56.2 has it too.
 - **Why:** it takes two pools over the same disks, a folder others could write in, and a race of one second; closing it means finding every other pool and asking each.
-- **Revisit when:** someone meets it, or runs such pools with folders others can write in; the round after 0.56.3, planned to restore into a folder of its own and rename it into place, ends it.
+- **Revisit when:** someone meets it, or runs such pools with folders others can write in.
 - **Approved:** chief's decision, 2026-12-22 (Q146 (a)); undo words: "fix Q146 of round 0.56.3 instead".
 
 ### A whole job's restore in place can be refused for space it does not need
@@ -3215,8 +3215,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore goes on onto a pool of folders (`/mnt/disk1/media:/mnt/disk2/media`) with one of its disks out, and says so: `Warning: <folder>, which mergerfs pool <pool> lists, is not there: ...`. If that disk is
   mounted back while the restore copies, each file put in place in the pool deletes the file of the same name on that disk: files there of the same names as restored ones, newer ones too, are gone (read from mergerfs's
   source: a rename takes the name off every other disk; not run on a real pool). 0.56.2 does the same, with no warning. Leave the disk out until the restore is over, as the warning says.
-- **Why:** no question asked before the copy can see it, and refusing to restore with a disk out would refuse a restore when it is needed. A restore into a folder of its own, renamed into place once it is whole, fills no name that a
-  disk can hold, and so ends it.
+- **Why:** no question asked before the copy can see it, and refusing to restore with a disk out would refuse a restore when it is needed. A file put in place by a hard link, which replaces nothing, in place of a rename should end it for a first run
+  (reasoned); it is to be tried on a real pool first.
 - **Revisit when:** the round after 0.56.3.
 
 ### A backup killed between two renames, its new folder then removed by hand, can leave files out

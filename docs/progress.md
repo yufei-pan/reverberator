@@ -62,7 +62,7 @@ on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with 
 - Task 12, the release gates and the return to 0.56.2, on the last code commit.
 - The release question to the user, the look at the live service right before the restart (Q136, Q137), the scrub and the push.
 
-For the round after 0.56.3: row P25 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3: row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -73,10 +73,8 @@ backups (the replay time of the first linked move against the same job's latest 
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
 
-**P25. A restore works in a folder of its own and puts what is whole in place at the end.** Source: the fourth design check of round 0.56.3 (2026-12-22, `t8d-design4-report.md` beside the build's record, its prototype in `t8d-design4/`); its spec is written (2026-12-22, branch `r0564`, `specs/2026-12-22-r0564-restore-design.md`), was checked by three fresh readers (the shape holds, no simpler one found), revised the same day (e89e3ea), read once more by three (worth building, for what the operator sees, not for the code's size), revised a second time (4dd059e: a run again after the last step has begun always ends the restore) and that change read once more (no order of steps loses or overwrites a file; words are being put right); runs on a real pool are owed before its build (its section 13). Behind it: "simpler and
-smarter is better" (2026-11-03) and "one of the core for reverberator is reuse existing linux features and easy browse / restore" (2026-11-04). State: PROPOSED as the first part of the round after 0.56.3; its build waits for Q147, Q148 and Q151 (Q152 comes with it). Why: about three in five of the findings of eight reviews need one property of today's restore, that
-it fills a folder that can already stand on a disk; in a new folder with a name of its own none of them has a state left, and the code gets shorter (13,239 to 13,169 code lines on the latest prototype, 70 fewer; the first draft's 214 fewer lacked what its readers found missing). What it ends: a disk of a pool that is mounted back while a restore copies has its files of the same names deleted (until then a warning says to leave it out), and what
-Q142 to Q144 and Q146 leave.
+**P26. The restore in today's form: what its reviews left, fixed where a small fix is there, else asked as a known limitation.** Source: the findings of round 0.56.3's reviews that were left to row P25's new form, which is not built (Closed, 2026-12-22). Behind it: the user's answers of that day, "Fill it in place, as today" and "Close it itself, as today" (Q147, Q148). State: NOT STARTED. First: a
+restore puts each new file in place by a hard link, which replaces nothing, in place of a rename, so that a pool's disk that is mounted back while it copies keeps its files of the same names (the deferred entry on it; read from mergerfs's source, to be tried in the container and on a real pool). Then each finding that is left, one by one: a small fix, or its own entry of docs/limitations.md asked in the questions below.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes
@@ -97,30 +95,8 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22 (Closed). None of the questions below holds 0.56.3.
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them (all Closed). No question is open; row P26 will bring some, and none of them holds 0.56.3.
 
-- **Q147 (row P25, the round after 0.56.3): should a restored folder appear at its place only once all of it is there?**
-  What the operator sees: today a folder's restore fills the folder at its place from the first file on, and one that stops leaves it there half filled. With (a) the restore works in a hidden folder beside that place and renames it there at the end; until then nothing at the place changes, and with `--in-place` the old folder stays usable until the new one is whole. Run the same restore
-  again to go on, or with `--accept` to put in place what there is; to give up, remove the hidden folder. What it costs: where one file of a folder cannot be copied (or the vault may be incomplete), nothing stands at the place yet: the restore says so; the same restore again tries that file once more, and as long as it fails only `--accept` puts in place what there is, where today the rest is there already; a person cannot look at what is restored under its own name before the end; a single file takes eight or nine flushes to the disk more; in place nothing stands at its name for 1 to 30 ms on a fast disk, against 5 to 39 today (five runs); paths are up to 63 bytes longer meanwhile (Q152); a restore that an older release left unfinished starts again. What it touches: "easy browse / restore"
-  (2026-11-04). Why: nothing that stands at the place, on any disk of a pool, is then ever taken over, written over or deleted. Waits on it: P25's build.
-  - (a) Yes: only once it is whole, a file the same way: the old one stays in place until the new one is whole (Recommended).
-  - (b) No: fill the folder at its place, as today, with today's checks and the limits they leave.
-- **Q148 (row P25, the round after 0.56.3): should a whole job's restore in place be refused where other users can write in the monitored folder, with the one command that closes it printed?**
-  What the operator sees: today the restore closes such a folder itself (mode 0700) while it copies and gives it the version's mode at the end. With (a) it says who can write there and prints `chmod go-w <folder>`; run again after that, it goes on, and the folder has the version's mode at the end. It refuses what works today: a shared folder (mode 2775, say) made ready for a restore. Why: ten findings of the
-  reviews come only from the restore closing such a folder itself, on each disk, while a user may have it open; every other folder a restore writes into is refused in that state already. Your rule it touches: "never refuse what is actually safe": here it is not safe while they can write. Waits on it: P25's build.
-  - (a) Refuse, with the command printed (Recommended).
-  - (b) Close it itself, as today.
-- **Q151 (row P25, the round after 0.56.3): should a backup leave out the hidden folder a restore works in?**
-  What the operator sees: while a restore runs in a folder that a job monitors, or lies there unfinished, no version of that job holds the hidden folder `.<32 hex digits>.reverberator-restoring`; what is restored is backed up once, when it is in place. Without it each file is copied into the vault as it comes, and a stopped restore stays in the versions made meanwhile, as the half-filled
-  target does today. What it costs: a rule of the daemon's own (a name it passes over), 57 ns an entry of the daily comparison. It touches "as light and as fast as possible" (2026-11-03). You did not ask for it. Waits on it: section 6 of the spec (`specs/2026-12-22-r0564-restore-design.md`, branch `r0564`) alone.
-  With (a) what a stopped restore has made is in no backup until it is finished; it is all in the vault already, and every later restore into the same folder names what was left. And anyone who can write in a monitored folder can give a folder of theirs such a name: it is then left out of the backup.
-  - (a) Leave it out (Recommended).
-  - (b) Back it up like any folder.
-- **Q152 (row P25, the round after 0.56.3): may a restore leave out an entry whose path comes within 63 bytes of the system's limit, as a known limitation?**
-  What the operator sees: `FAILED <path>: File name too long`, exit 1, the rest in place; the way out is a target with a shorter path. It takes an entry whose path is about 4,000 bytes long and a target whose own path is longer than the version folder's in the vault. Why not fix it: such an entry would need a second way of copying (by a path relative to its folder) and a second form of each look at it. It touches "easy
-  browse / restore" (2026-11-04); for an entry the vault cannot hold you picked "Accept: leave it out, warn (Recommended)" (2026-11-09). You did not ask for it; it comes with Q147 (a) alone. Revisit when: someone meets it. Waits on it: its entry in docs/limitations.md only.
-  - (a) A known limitation (Recommended).
-  - (b) Copy such an entry by a relative path.
 
 ## Candidates, never agreed
 
