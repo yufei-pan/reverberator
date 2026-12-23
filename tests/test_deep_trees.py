@@ -3,6 +3,7 @@ Trees deeper than Python's limit of 1,000 frames (spec section 2, P10): the walk
 level, so the deepest folders are watched, backed up, listed and restored, and a walk stopped early leaves no listing open.
 '''
 import os
+import re
 import resource
 import subprocess
 import sys
@@ -54,7 +55,9 @@ def test_a_tree_1200_levels_deep_is_backed_up_listed_and_restored(job, tmp_path,
 	out = tmp_path / 'out'
 	out.mkdir()
 	ran = command('restore', job.monitor, str(out), '--version', '1')
-	assert (ran.returncode, ran.stderr) == (0, ''), ran.stdout
+	# one that takes over 60 s writes its progress line, a line a minute (RestoreReport.progress())
+	said = [line for line in ran.stderr.splitlines() if not re.fullmatch(r'restored \d+ entries, .+', line)]
+	assert (ran.returncode, said) == (0, []), ran.stdout
 	assert open(os.path.join(out, os.path.basename(job.monitor), rel)).read() == 'two'
 
 
