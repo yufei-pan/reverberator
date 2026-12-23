@@ -83,7 +83,7 @@ backups (the replay time of the first linked move against the same job's latest 
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
 
-**P25. A restore works in a folder of its own and puts what is whole in place at the end.** Source: the fourth design check of round 0.56.3 (2026-12-22, `t8d-design4-report.md` beside the build's record, its prototype in `t8d-design4/`); no spec yet. Behind it: "simpler and
+**P25. A restore works in a folder of its own and puts what is whole in place at the end.** Source: the fourth design check of round 0.56.3 (2026-12-22, `t8d-design4-report.md` beside the build's record, its prototype in `t8d-design4/`); its spec being written since 2026-12-22 on branch `r0564` (`specs/2026-12-22-r0564-restore-design.md`). Behind it: "simpler and
 smarter is better" (2026-11-03) and "one of the core for reverberator is reuse existing linux features and easy browse / restore" (2026-11-04). State: PROPOSED as the first part of the round after 0.56.3; its build waits for Q147 and Q148, its spec does not. Why: about three in five of the findings of eight reviews need one property of today's restore, that
 it fills a folder that can already stand on a disk; in a new folder with a name of its own none of them has a state left, and the code gets shorter (13,063 to 13,002 code lines on the prototype). What it ends: a disk of a pool that is mounted back while a restore copies has its files of the same names deleted (until then a warning says to leave it out), and what
 Q142 to Q144 and Q146 leave.
