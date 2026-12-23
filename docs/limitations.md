@@ -291,8 +291,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   attributes were synced since counts its length again until the next such look; one that no batch had looked at before and
   whose copy cannot be looked at, in a folder that a daemon not run as root cannot search or at a path past the limit of 4,095
   bytes, counts its length, so on a job near its size limit versions that would fit can be pruned, down to two, at each backup,
-  with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so) plus
-  4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
+  with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so; a file
+  past the limit that one kill, or a lost vault database, left without its record counts nothing, "A backup killed part way can stop a job whose vault
+  holds an entry past the path limit") plus 4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
@@ -313,7 +314,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   chief's decision, 2026-11-24 (Q25 (a)), in force since the user's pick of Q24 (a) on 2026-11-26, "Build it
   (Recommended)". Widened to a large file whose copy cannot be looked at: chief's decision, 2026-12-22 (Q139 (a)); undo
   words: "fix Q139 of round 0.56.3 instead". A clause on a copy
-  seconds old on ZFS (chief's decision, 2026-12-22, Q149 (a)) was taken out on 2026-12-23: ZFS counts a copy's blocks right after the sync that every backup makes before its commit (run in the test VM), so there is no such state.
+  seconds old on ZFS (chief's decision, 2026-12-22, Q149 (a)) was taken out on 2026-12-23: ZFS counts a copy's blocks right after the sync that every backup makes before its commit (run in the test VM), so there is no such state. The clause on a file that counts nothing after that kill or a lost vault database: chief's decision, 2026-12-23 (Q165 (a)); undo words: "a file with a too long path must count for the size limit".
 
 ### A vault down to its only version can pass its size limit
 
@@ -1079,7 +1080,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the
     job's backups until the vault's path is short enough to hold it again`; its delete leaves it in the newest version, with
     its line ending `this version keeps it`, and makes no version of its own; and a change reaching
-    its folder, the roll-forward of a batch cut after its hand-over, or a backup that looks for growth and leaves out an
+    its folder, the roll-forward of a batch that had changed something near it and was cut after
+    its hand-over, or a backup that looks for growth and leaves out an
     entry sharing a folder with it (`recording ... failed: [Errno 36] File name too long`, after the line naming the entry
     already past), can fail every backup of the job, a change elsewhere among them once one attempt has failed, until the
     vault's path is short enough to hold the entry again: whether a given
@@ -1088,9 +1090,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
     to move there), give its Vault Path through a shorter link; a change of the Vault Path, a move or a link, takes a
     restart of reverberator. A path shorter by the bytes the longest such entry passes the limit by, and one more, is
-    enough, two bytes for an entry an older release left. The line the job fails with carries the path to count, in bytes,
-    not characters: take off at least that count minus 4,095, and one more. The look's line, `cannot look at <path> in the
-    version: File name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives it as n, the bytes of the path
+    enough, two bytes for an entry an older release left. `history` and `restore`
+    look no further than the limit, and say so where the path is past it in the newest version (`Warning: the path of <path>
+    in V<n> is past the limit of 4,095 bytes, where no look reaches: ...`): a version that holds the entry there reads as one
+    without it, so `history` can show it deleted, or never backed up, and `restore` takes what a version with a shorter path
+    holds (run in the container, 2026-12-23). Not on a mergerfs pool where only the path on its disks is past the limit:
+    there no line says it (reasoned). The
+    line the job fails with carries the path to count, in bytes, not characters: take off at least that count minus 4,095,
+    and one more. The look's line, `cannot look at <path> in the version: File name too long; its path is <n> bytes, past
+    the limit of 4,095, ...`, gives it as n, the bytes of the path
     it met. The others quote the path at their end: `recording <entry> in <the previous version's folder> failed: [Errno
     36] File name too long: '<path>'` (the first line on XFS, where the vault's links stop short of the path, and each
     retry there after a failed attempt; the entry it starts with is what the change reached, not the path to count),
@@ -1150,18 +1158,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a removal of
   that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision, 2026-12-01.
 
-### A backup killed part way stops a job whose vault holds an entry past the path limit
+### A backup killed part way can stop a job whose vault holds an entry past the path limit
 
-- **Kind:** deferred.
-- **What the operator sees:** the vault's newest version holds an entry past the path limit (README line 59: left by a release before 0.55.7 that crossed a digit with it, or by a vault moved or
-  spelled longer). Plain backups go on. But a backup that ends between making its version's folder and its commit, killed, stopped, or out of space there, stops the job at every later start, though nothing changed near the
-  entry: before the two folders change places, `Job failed: cannot give back the folder times of <version>: [Errno 36] File name too long: '<path>'`; after it, `FAILED: OSError: [Errno 36] File name too long:
-  '<path>'` after a traceback; once the change list has its name, `Job failed: cannot place the change list of <version>: [Errno 36] File name too long: '<path>'` (run in the container on XFS and tmpfs, 2026-12-22, a kill before each change the batch
-  makes; the older release's vault made by a stand-in). It lasts until the vault's path is short enough to hold the entry again: the act of README line 59 ended it from each of the three (run). The entry removed by hand let the job go
-  on too, and is then gone from every version that shares its copy.
-- **Why:** four walks of the version ask for the entry by its path. Passing over it in each (15 lines, tried: every kill then goes on) leaves the entry there, and a change near it still fails as README line 59 says. The better way is to have the
-  first backup leave such an entry out of the new version like any other that the vault cannot hold, reached by a handle of its folder, so nothing is left for a later step to meet and no person has to act: a design of its own. The state is rare: a monitored path of some 4,000 bytes.
-- **Revisit when:** the round after 0.56.3 starts.
+- **Kind:** known limitation.
+- **What the operator sees:** the vault's newest version holds an entry past the path limit (README line 59: left by a release before 0.55.7 that crossed a digit with it, or by a vault moved or spelled longer). A
+  backup that is killed, stopped or out of space part way goes on at the next start when it had changed nothing near that entry (run off a pool, on XFS and tmpfs, a kill before each of the batch's 24 steps). One
+  kill among them, between the naming of the new change list and the commit, leaves the entry without its record, as the next start lists the version anew: from then on each start says `Cannot read <path> from the
+  vault, treating as create` and `NOT BACKED UP: <path>: ...; left out of this version` of it, though the version holds it, the versions' sizes and the size limit count nothing for it, and, for a file, a return to 0.56.3 fails
+  every backup of the job (`OSError: [Errno 36] File name too long`; run with 0.56.3's sum of the rows alone). Two kills still stop the job, at every later start:
+  - **The backup had changed something beside the entry:** something in its folder or that folder's attributes, or a folder above it renamed or deleted; where the vault's links stop short (XFS: 1,023 bytes), also
+    anything in a folder above it from about that depth on. Such a change can stop the job without a kill too (README line 59; a change of that folder's attributes does on XFS), and a kill can stop one that would have
+    gone through: of a backup that makes a file beside the entry 11 kills in 222 on tmpfs, of one that deletes the whole tree 8 or 9 in 22 on tmpfs and 16 in 22 on XFS, of one that changes the attributes of the
+    folder holding a folder past the limit 11 in 212 on tmpfs (run). The line is `Job failed: recording <entry> in <version> failed: ...`,
+    `Job failed: cannot make the tree <version> ready for its roll-forward: ...` or, after a traceback, `FAILED: OSError: ...`.
+  - **On a mergerfs pool, only a disk's own path is past the limit:** the entry's path fits as the pool spells it, and is too long on the pool's disk, whose path is longer than the pool's mount point. There a kill can
+    stop the job whatever the backup had changed, with `Job failed: cannot give back the folder times of <version>: ...`, `Job failed: cannot place the change list of <version>: ...` or, after a traceback,
+    `FAILED: OSError: ...` (reasoned, not run on a pool).
+
+  The way out is a shorter path for the vault: move the vault to a shorter path, or, off a pool, give its Vault Path through a shorter link; on a pool, mount its disks at shorter paths, or make the vault's path below
+  the pool's mount point shorter. Restart reverberator after each change of the Vault Path, a move or a link. Off a pool the line ends with the path that is too long: take off the bytes it has over 4,095, and one more.
+  In the pool's case above the line names the path as the pool spells it, which is within the limit: add to it the bytes the pool's disk path is longer by before counting (README line 59 says how). Where the entry is a
+  folder the line can end `[Errno 5] cannot read <folder> in <version>` instead: the path is the version's and the folder's together. Nothing is lost: every version reads as before, and the job goes on from where the
+  kill left it (run off a pool from each kill above that stopped the job, by a link and by a move in turn).
+- **Why:** after a kill the start repairs the newest version by path, and Linux refuses a path past 4,095 bytes. It passes over such an entry where the backup had changed nothing near it; where it had, it has to put back what
+  the backup changed there, by path. To leave the entry out of the next version through a handle of its folder would end the first case, for 300 to 540 lines where every version is written, and a monitored path of some
+  4,000 bytes is rare.
+- **Revisit when:** a job is stopped so.
+- **Approved:** chief's decision, 2026-12-23 (Q156 (a)); undo words: "a backup must leave out a file whose vault path is too long". The clause on a file that counts nothing after that kill or a lost vault database: chief's decision, 2026-12-23 (Q165 (a)); undo words: "a file with a too long path must count for the size limit".
 
 ### A name the vault's filesystem can't hold is left out
 
@@ -1704,7 +1727,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   link into it), only a backup that writes V10 (V100, ...) can meet it, the first after the upgrade, say, and the way out
   then takes every disk shorter, or the vault's path below the pool's mount point; on any other pool, any backup that
   looks can. An entry past the limit on every disk of the pool reaches no path, and is named and kept as "A path the vault
-  can't hold is left out" says.
+  can't hold is left out" says. Where such an entry's path still fits as the pool spells it, a backup killed part way can stop the job, whatever it had changed: "A backup
+  killed part way can stop a job whose vault holds an entry past the path limit" has the lines and the way out (reasoned, not run on a pool).
 - **Why:** mergerfs puts a new folder or link on whichever disk its create policy picks, and a backup that writes in an
   entry's folder makes the version before's folder there (built under a short name in staging, then renamed in) with a
   link to the entry, a path the length rule never measured on that disk. Run on 2026-12-05 on a pool of three f2fs disks
@@ -1728,6 +1752,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-12-05, the user's answer (through chief) on Q39: "do the recommended option". The three cases not
   seen: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q43 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.56.4's clause on a backup killed part way: chief's decision, 2026-12-23 (Q156 (a)).
 
 ### A killed restore copies everything again
 

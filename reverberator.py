@@ -8838,7 +8838,7 @@ def do_backup(backup_entries:dict,
 					# version n's again (put_back_recorded()), so its rows are the whole newest version there too. The new sum takes the old
 					# one's place in every number that holds it, as the commit takes the entry's size off vault_size again
 					rooms, spared = manifest.look_at_rooms(tree_now)
-					# a row with no record whose look fails (a path past the limit, a folder this daemon cannot search) counts nothing: no number
+					# a row with no record whose look fails (a folder this daemon cannot search) counts nothing: no number
 					# stands in for the sum, as the one the version was named by can count lengths where the rows hold rooms, and versions that fit
 					# would go. So it can prune too little, by those files, in an attempt that may then make no version: the commit sums the rows
 					# again, without unseen_ok, and raises where one the replay neither replaced nor dropped still cannot be looked at
@@ -9220,7 +9220,8 @@ def first_version_link(job_vault:str, versions:list, *, command:bool = False) ->
 	for one of 0.54's chain form (parse_chain_text()), version the folder's name and rel the link's path in it. Each version is walked
 	whole, depth-first, the names of each folder sorted, whatever order a listing gives, by os.scandir() and os.readlink(), and no link
 	is followed: a version folder's name held by a link, or a file, is not read. A link of neither form (a user's, one naming its own
-	version or a version two away) is passed over. None when no link of either form is met: the versions then hold the same on both
+	version or a version two away) is passed over, and so is an entry past PATH_LIMIT, which no call reaches, a folder with all under
+	it. None when no link of either form is met: the versions then hold the same on both
 	designs. Any look that fails raises VaultScanError (layout_look_failed()), as an unreadable folder must never read a 0.54 vault as R;
 	with command, an entry gone as it is looked at (ENOENT, ENOTDIR: removed while a command reads) is passed over, and at the readlink so is
 	one that is no link any more (EINVAL: a batch turned it real after the listing said link); walk_folder() reads the first as missing and
@@ -9243,9 +9244,9 @@ def first_version_link(job_vault:str, versions:list, *, command:bool = False) ->
 				return None
 			raise layout_look_failed(job_vault, path, e)
 	def listed(path:str) -> list:
-		# a folder's entries, sorted by name, the last first: the walk takes them from the end
+		# a folder's entries a call reaches, sorted by name, the last first: the walk takes them from the end
 		with os.scandir(path) as entries:
-			return sorted(entries, key=lambda entry: entry.name, reverse=True)
+			return sorted((entry for entry in entries if len(os.fsencode(entry.path)) <= PATH_LIMIT), key=lambda entry: entry.name, reverse=True)
 	for version in sorted(versions, key=vault_version_number):
 		number = vault_version_number(version)
 		top = os.path.join(job_vault, version)
@@ -10578,19 +10579,26 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = Tru
 			left = '' if removed == path else f', what is left of {path},'
 			backuperTeeLogToTl(job_vault, f'Cannot remove {removed}{left} for now: {cause}', error=True)
 
-def give_back_folder_times(previous:str, manifest:'VaultManifest') -> list:
+def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:bool = False) -> list:
 	'''
 	Each real folder of previous, the version a cut batch was recording into, gets the mtime its manifest row records, written
 	only where it differs, as version n's rows stand until the batch commits and a cut can fall between a change in a
 	folder and giving its times back. A rename never moves the atime. A folder with no row or a row with no record keeps
 	its time. Returns the recorded paths: what previous's real part holds, its forward links left out, folders ending
 	with /. Raises OSError when a folder cannot be read or given its time. Idempotent.
+	With past_left an entry whose path passes PATH_LIMIT, which no call reaches, is passed over, a folder with all under it: for the removal
+	of a skeleton, after which nothing is linked again from the list, and no call of the cut batch reached such an entry, so neither it nor
+	its time can have changed. Without, it raises, as a roll-forward links again what the list names.
 	'''
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	recorded = []
 	errors = []
-	for path, rel, is_dir in iter_tree_entries(previous, errors=errors):
+	version_bytes = len(os.fsencode(previous))
+	skip = (lambda rel: vault_path_too_long(version_bytes, rel, False)) if past_left else None
+	for path, rel, is_dir in iter_tree_entries(previous, errors=errors, skip=skip):
 		if is_dir:
+			# without its /, which puts the path of a folder at PATH_LIMIT past it
+			path = path.rstrip('/')
 			st = os.lstat(path)
 			record = manifest.lookup(rel)
 			if record is not None and record.mtime_ns is not None and record.mtime_ns != st.st_mtime_ns:
@@ -10953,8 +10961,10 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 	comparison with the old row would say nothing differs. A row's mark ( META_RETRY_MODE ), a folder's, a file's or an 'o' row's
 	[Q69], stays in place of its mode, as the entry's metadata is still to be copied again. Over a standing manifest the scan made each name the batch recorded
 	version n's entry again (prepare_roll_forward()), so a row read here reads version n's entry, and what the roll-forward does not
-	copy again keeps version n's record. The caller holds the transaction, as these rows stand only if the version commits: a repeated
-	roll-forward needs version n's folder times again. One look at each row, on a path that a crash alone takes.
+	copy again keeps version n's record. So does a row whose path in the tree passes PATH_LIMIT, which no look reaches: no call of the
+	batch reached the entry either, and nothing could give a record taken from it back. The caller holds the transaction, as these rows
+	stand only if the version commits: a repeated roll-forward needs version n's folder times again. One look at each row, on a path that
+	a crash alone takes.
 	'''
 	changed = []
 	for rel in list(manifest.iter_folders()) + list(manifest.iter_files()):
@@ -10962,6 +10972,9 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 		if record is None or record.kind is None:
 			continue
 		path = os.path.join(tree, rel.rstrip('/'))
+		# past PATH_LIMIT no call reaches it, the cut batch's among them: version n's record stands
+		if len(os.fsencode(path)) > PATH_LIMIT:
+			continue
 		try:
 			st = os.lstat(path)
 		except OSError:
@@ -11118,7 +11131,8 @@ def measure_previous(previous:str, tree:str) -> tuple:
 	'''
 	(bytes, inodes) of what the previous version alone holds (spec section 6), from the two folders, for a roll-forward whose
 	counters (BatchSizes) know nothing of the cut batch: each file not shared with the tree counts what vault_room() gives and an inode,
-	each real folder 4 KiB and an inode, each link an inode. The version's root is no row of it. Raises OSError.
+	each real folder 4 KiB and an inode, each link an inode. The version's root is no row of it, and an entry past PATH_LIMIT counts nothing
+	(measure_version()). Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -11136,6 +11150,9 @@ def measure_previous(previous:str, tree:str) -> tuple:
 	while pending:
 		with os.scandir(pending.pop()) as entries:
 			for entry in entries:
+				# past PATH_LIMIT no call reaches it
+				if len(os.fsencode(entry.path)) > PATH_LIMIT:
+					continue
 				if entry.is_dir(follow_symlinks=False):
 					pending.append(entry.path)
 				elif not entry.is_symlink() and links_now(entry.path) > 1:
@@ -11238,13 +11255,16 @@ def measure_version(version:str, seen:set) -> tuple:
 	'''
 	(bytes, inodes) of what the version folder at version holds beyond the inodes of seen, which it adds its own to (spec section 6):
 	each file not seen what vault_room() gives and an inode, each real folder 4 KiB and an inode, each link an inode. Its root is no row
-	of it. Raises OSError.
+	of it. An entry past PATH_LIMIT counts nothing, a folder with all under it, as no call reaches it. Raises OSError.
 	'''
 	size = inodes = 0
 	pending = [version]
 	while pending:
 		with os.scandir(pending.pop()) as entries:
 			for entry in entries:
+				# past PATH_LIMIT no call reaches it
+				if len(os.fsencode(entry.path)) > PATH_LIMIT:
+					continue
 				if entry.is_dir(follow_symlinks=False):
 					size += FOLDER_BYTES
 					inodes += 1
@@ -11740,7 +11760,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	if skeleton is not None:
 		if newest is not None:
 			try:
-				give_back_folder_times(listing.versions[newest].path, manifest)
+				# True: no call of the cut batch reached an entry past PATH_LIMIT, so one in that version is passed over
+				give_back_folder_times(listing.versions[newest].path, manifest, True)
 			except OSError as e:
 				raise VaultScanError(f'cannot give back the folder times of {listing.versions[newest].path}: {e}')
 		# the judgement above (no real entry shows) and the walk that gave the folder times back are views taken after the whole read: a disk
@@ -16219,8 +16240,9 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 		return 'create', found
 	try:
 		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit)
+		# past PATH_LIMIT no call reaches the vault's copy, so its attributes are not compared
 		if (event is None and xattrs_since is not None and monitor_stat.st_ctime_ns >= xattrs_since and record.kind not in ('l', 'r')
-				and xattrs_differ(monitor_entry, os.path.join(version_path, rel))):
+				and len(os.fsencode(os.path.join(version_path, rel.rstrip('/')))) <= PATH_LIMIT and xattrs_differ(monitor_entry, os.path.join(version_path, rel))):
 			event = 'attrib'
 		return event, found
 	except Exception as e:
@@ -18217,7 +18239,9 @@ def first_forward_link(version:str) -> 'str | None':
 	The folder name that the first forward link met in the version folder at version names (forward_name() of its text and its place there),
 	each folder's links before the folders in it; None where it holds none. The newest version holds one only after a hand-over gave its files
 	to another folder, but for a user's link of exactly that text. A link with no text, which f2fs can keep after a power cut, is passed over,
-	as is_skeleton() passes it. Raises OSError for a folder that cannot be listed, or a link that cannot be read, met before a forward link.
+	as is_skeleton() passes it, and so is an entry past PATH_LIMIT, which no call reaches, a folder with all under it: the links a hand-over
+	makes are the version's top entries. Raises OSError for a folder that cannot be listed, or a link that cannot be read, met before a
+	forward link.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -18235,6 +18259,9 @@ def first_forward_link(version:str) -> 'str | None':
 		folder, above = pending.pop()
 		with os.scandir(folder) as entries:
 			for entry in entries:
+				# past PATH_LIMIT no call reaches it
+				if len(os.fsencode(entry.path)) > PATH_LIMIT:
+					continue
 				if entry.is_dir(follow_symlinks=False):
 					pending.append((entry.path, f'{above}{entry.name}/'))
 				elif entry.is_symlink():
@@ -18249,7 +18276,8 @@ def first_forward_link(version:str) -> 'str | None':
 def tree_usage(path:str) -> tuple:
 	'''
 	(bytes, inodes) of what the folder at path holds, as a version's size counts them (spec section 6): what vault_room() gives
-	for a file, 4 KiB for a folder, no bytes for a link, one inode each; path itself is left out.
+	for a file, 4 KiB for a folder, no bytes for a link, one inode each; path itself is left out, and so is an entry past PATH_LIMIT,
+	a folder with all under it, which no call reaches.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -18264,6 +18292,9 @@ def tree_usage(path:str) -> tuple:
 	while pending:
 		with os.scandir(pending.pop()) as entries:
 			for entry in entries:
+				# past PATH_LIMIT no call reaches it
+				if len(os.fsencode(entry.path)) > PATH_LIMIT:
+					continue
 				inodes += 1
 				if entry.is_dir(follow_symlinks=False):
 					size += FOLDER_BYTES
@@ -18277,15 +18308,19 @@ def tree_totals(manifest:'VaultManifest', tree:str, lengths:bool = False, unseen
 	(bytes, inodes) the newest version holds, from its rows (VaultManifest.totals()): a sum, with no look at each file. A row with no
 	record, as a manifest listed again from the tree has until the next comparison, is looked at (vault_room()), as the version would count
 	no bytes for it and the size limit would leave its file out. With lengths each file by its length, those with no record too: the
-	number 0.56.2 names a version's change list for. A look that fails (a path past the limit, a folder this daemon cannot search) raises its
-	OSError, as the sum names a change list, but with unseen_ok, for the size limit's sum (do_backup()), its file counts no bytes, as one
-	that is gone does.
+	number 0.56.2 names a version's change list for. One whose path passes PATH_LIMIT, which no look reaches, counts no bytes, as one that is
+	gone does. Another look that fails (a folder this daemon cannot search) raises its OSError, as the sum names a change list, but with
+	unseen_ok, for the size limit's sum (do_backup()), its file counts no bytes either.
 	'''
 	size, inodes = manifest.totals(lengths)
 	uncounted = OSError if unseen_ok else (FileNotFoundError, NotADirectoryError)
 	for rel in manifest.unrecorded_files():
+		path = os.path.join(tree, rel)
+		# past PATH_LIMIT no call reaches it
+		if len(os.fsencode(path)) > PATH_LIMIT:
+			continue
 		try:
-			st = os.lstat(os.path.join(tree, rel))
+			st = os.lstat(path)
 		except uncounted:
 			continue
 		if not stat.S_ISLNK(st.st_mode):
@@ -20429,8 +20464,10 @@ def walk_folder(job_vault:str, folder_name:str, rel:str) -> Walked:
 			return nowhere()
 		except OSError as e:
 			if e.errno == errno.ENAMETOOLONG:
-				# a name or path too long to use: the daemon reaches its copies by path, so none is behind it
-				return nowhere()
+				# a name or path too long to use: the daemon reaches its copies by path, so none it made is behind it; one an older release or a moved vault
+				# left past PATH_LIMIT can be, which the reason says
+				past = f', but its path in the vault is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a shorter path of the vault shows whether it is there'
+				return nowhere(f'{"/".join(parts)} is not in {name}{past if len(os.fsencode(path)) > PATH_LIMIT else ""}')
 			return Walked('unreadable', path, None, followed, str(e))
 		except ValueError as e:
 			return Walked('unreadable', path, None, followed, str(e))
@@ -21327,6 +21364,15 @@ def format_history(rule:ReverbRule, job_vault:str, rows:list, kind:str, show_fil
 	'''The history command's text: history_lines() joined.'''
 	return '\n'.join(history_lines(rule, job_vault, rows, kind, show_files))
 
+def warn_past_limit(versions:list, path:str, rel:str) -> None:
+	'''
+	One line on stderr of a command that reads path (rel, in the vault) from versions, where rel's path in the newest of them passes PATH_LIMIT: no look reaches
+	an entry there, one an older release or a moved vault left, so what the command says or picks is what the versions with a shorter path hold.
+	'''
+	if versions and len(os.fsencode(os.path.join(versions[-1].path, rel))) > PATH_LIMIT:
+		print(shown(f'Warning: the path of {path} in V{versions[-1].number} is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a version that holds it there '
+			'reads as one without it, and a shorter path of the vault shows it'), file=sys.stderr)
+
 def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool = False) -> str:
 	'''
 	Say the path at rel was never backed up, naming the pattern that skips it when the job's skip list reads and has one.
@@ -21794,6 +21840,7 @@ def history_command(args) -> int:
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
+			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is not None:
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
 				# so pruning waits for the output to be read (in a pager, say)
@@ -24927,6 +24974,7 @@ def restore_command(args) -> int:
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
+			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is None:
 				# a cut the daemon's next scan finishes, or a refusal of the vault the daemon recorded [Q129], can be why no version shows the
 				# path: warned of first, under the restore lock as

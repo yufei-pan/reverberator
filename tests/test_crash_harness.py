@@ -1208,10 +1208,10 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 	vault = plain_r_vault
 	def no_times(rv):
 		real_utime = rv.os.utime
-		def give_back(previous, manifest):
+		def give_back(*args):
 			rv.os.utime = lambda *args, **kwargs: None
 			try:
-				return real_give_back(previous, manifest)
+				return real_give_back(*args)
 			finally:
 				rv.os.utime = real_utime
 		real_give_back = rv.give_back_folder_times

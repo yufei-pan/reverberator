@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -26,8 +27,9 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, retry, run_do_backup
 from tests.harness import (a_mode_other_than, change_list_of, committed_versions, event_entry, header_counter, on_folder_open, reads_the_file_before,
-	run_backup, seed_monitor, wait_until, write_rule)
+	run_backup, seed_monitor, tracked_manifest, wait_until, write_rule)
 from tests.test_r_scan import root_records
 from tests.vault_oracle import read_view
 
@@ -2556,6 +2558,299 @@ def test_a_vault_path_made_shorter_right_before_a_digit_needs_one_byte_more(job,
 		write(os.path.join(folder, 's'), 's')
 		versions = backup(after, (rel_of(job, os.path.join(folder, 's')), 'create'))
 		assert len(versions) == 12 and read(os.path.join(versions[-1], rel_of(job, file))) == 'kept'
+
+
+# ---- round 0.56.4, spec E2: a backup killed part way over an entry a version already holds past the limit
+
+
+def everything_in(version):
+	'''
+	{the path of each entry below version: (its mtime, its text, None for a folder)}, as the version reads, its links followed, each reached through
+	its folder's handle, as a path past the limit names nothing.
+	'''
+	found = {}
+	for folder, folders, files, fd in os.fwalk(version, follow_symlinks=True):
+		for name in folders + files:
+			text = None
+			if name in files:
+				with open(os.open(name, os.O_RDONLY, dir_fd=fd), encoding='utf-8') as f:
+					text = f.read()
+			found[os.path.relpath(os.path.join(folder, name), version)] = os.stat(name, dir_fd=fd).st_mtime_ns, text
+	return found
+
+
+@pytest.mark.parametrize('held', ['file_spelled_longer', 'folder_past_a_digit', 'folder_at_the_limit'])
+def test_a_batch_killed_at_any_step_goes_on_beside_an_entry_past_the_limit(job, monkeypatch, held):
+	# FAILS on 80edeac: [file_spelled_longer] [folder_past_a_digit] 16 of the 24 kills stop the job, from the new version's folder to the commit: each later
+	# start asks for the entry by its path ("cannot give back the folder times of <V>", a raw OSError, "cannot place the change list of <V>"). [folder_at_the_limit]
+	# 4 of 24, the first of those lines: a folder of exactly 4,095 bytes, within the limit, asked for with a / after it. The newest version holds
+	# the entry and the batch changes one file elsewhere. Killed before each of its steps, the next start's attempt commits, and every version held
+	# before reads as it did, the entry and each entry's time too. The vault is put back from a copy for each kill
+	# [file_spelled_longer] holds the row's record too: were it not kept past the limit, after 12 of the 24 kills the newest version's size would lack
+	# the entry (but after the kill between the list's name and the commit, which has no record to keep), and after some of them a delete of the top
+	# folder above the entry, made in place of the next batch, would end in "recording <folder> in <V> failed: [Errno 36] File name too long"
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101 if held == 'file_spelled_longer' else 4095)
+	rel = rel_of(job, folder)
+	a = os.path.join(job.monitor, 'a')
+	if held == 'file_spelled_longer':
+		write(os.path.join(folder, 'f' * 100), 'kept ' * 20000)
+		rel = os.path.join(rel, 'f' * 100)
+	with monkeypatch.context() as patch:
+		if held == 'folder_past_a_digit':
+			as_0556(patch)
+		run_backup(job)
+		for number in range(1, 10 if held == 'folder_past_a_digit' else 2):
+			write(a, f'a{number}')
+			backup(job, ('a', 'modify'))
+		if held == 'file_spelled_longer':
+			job = spelled_longer(job, 10)
+		# the version view oracle reads each version by path
+		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+		write(a, 'a, the last one')
+		newest = backup(job, ('a', 'modify'))[-1]
+	if held == 'folder_past_a_digit':
+		drop_rule_count(job)
+	assert len(os.fsencode(os.path.join(newest, rel))) == {'file_spelled_longer': 4105, 'folder_past_a_digit': 4096, 'folder_at_the_limit': 4095}[held]
+	# by relative paths: cp takes no path past the limit either
+	subprocess.run(['cp', '-a', 'vault', 'template'], cwd=job.root, check=True)
+	options = dict(only_sync_attributes=True, keep_n_versions=0)
+	raw = [rv.ChangeEvent(time.monotonic(), False, 'modify', a, None)]
+	def change_elsewhere():
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+	def newest_size():
+		newest = rv.list_versions(job.job_vault)[-1]
+		return newest.size, newest.inodes
+	def lags_behind_its_list():
+		# a whole list waits in its private folder while the vault database names the version before: the next start lists the tree anew
+		lists = rv.private_change_lists([entry.path for entry in os.scandir(job.job_vault) if entry.name.startswith(rv.WHOLE_LIST_FOLDER_PREFIX)], None, whole=True)
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			return any(not os.path.basename(path).startswith(manifest.recorded_version() + '--') for path in lists)
+		finally:
+			manifest.close()
+	before = {version: everything_in(version) for version in committed_versions(job)}
+	assert all(rel in found for found in before.values())
+	write(a, 'changed')
+	uncut = in_child(job, None, change_elsewhere, deadline=CHILD_ANSWER_SECONDS)
+	assert uncut.committed is True and uncut.steps >= 20, uncut
+	whole = newest_size()
+	top = rel.split('/')[0]
+	stopped, short, anew = {}, {}, []
+	for point in range(1, uncut.steps + 1):
+		shutil.rmtree(os.path.join(job.root, 'vault'))
+		subprocess.run(['cp', '-a', 'template', 'vault'], cwd=job.root, check=True)
+		assert in_child(job, point, change_elsewhere, deadline=CHILD_ANSWER_SECONDS).killed
+		lags = lags_behind_its_list()
+		again = retry(job, options=options)
+		if again.error is not None:
+			stopped[point] = again.error.strip().splitlines()[-1].partition('/')[0]
+			continue
+		versions = committed_versions(job)
+		assert version_folders(job) == versions and len(versions) == len(before) + 1, point
+		now = {version: everything_in(version) for version in versions}
+		assert now[versions[-1]]['a'][1] == 'changed' and rel in now[versions[-1]], point
+		assert {version: now[version] for version in before} == before, point
+		if lags:
+			anew.append(point)
+		elif newest_size() != whole:
+			short[point] = newest_size()
+		# the top folder above the entry deleted in the source, and put back with the monitored root's times as they were
+		root_times = os.stat(job.monitor)
+		os.rename(os.path.join(job.monitor, top), os.path.join(job.root, 'aside'))
+		try:
+			backup(job, (top + '/', 'delete'))
+		except rv.JobFailure as failure:
+			stopped[point] = 'delete: ' + str(failure).partition('/')[0]
+		else:
+			assert {version: everything_in(version) for version in now} == now, point
+		os.rename(os.path.join(job.root, 'aside'), os.path.join(job.monitor, top))
+		os.utime(job.monitor, ns=(root_times.st_atime_ns, root_times.st_mtime_ns))
+	assert stopped == {}, f'{len(stopped)} of {uncut.steps} kills stop the job'
+	assert short == {} and len(anew) <= 1, (whole, short, anew)
+
+
+def test_the_walks_count_nothing_of_an_entry_past_the_limit(job):
+	# FAILS on 80edeac: "[Errno 36] File name too long" at the first walk, measure_previous() (each of the three raises it). Two version folders, each with a
+	# file and a folder holding one past the limit, made through their folder's handle: every sum is the one of the same folders without them. The
+	# file's row in the vault database has no record, which is what makes tree_totals() look
+	folder = rel_of(job, deep_folder(job, 4000))
+	previous, tree = versions = [os.path.join(job.job_vault, f'V{number}--2021-01-01_00-00-00_-0800') for number in (0, 1)]
+	for version in versions:
+		os.makedirs(os.path.join(version, folder))
+		write(os.path.join(version, folder, 'own'), 'own')
+	os.link(os.path.join(tree, folder, 'own'), os.path.join(previous, folder, 'shared'))
+	folders = [folder[:at] + '/' for at in range(1, len(folder) + 1) if folder[at:at + 1] in ('', '/')]
+	manifest = tracked_manifest(job.job_vault, tree, files=[os.path.join(folder, 'own')], folders=folders)
+	try:
+		def figures():
+			return rv.measure_previous(previous, tree), rv.measure_version(tree, set()), rv.tree_totals(manifest, tree)
+		without = figures()
+		assert without[0] == without[1] == without[2]
+		past_file, past_folder = 'f' * 100, 'g' * 100
+		for version in versions:
+			fd = os.open(os.path.join(version, folder), os.O_RDONLY | os.O_DIRECTORY)
+			try:
+				os.mkdir(past_folder, dir_fd=fd)
+				for name in (past_file, os.path.join(past_folder, 'x')):
+					with open(os.open(name, os.O_WRONLY | os.O_CREAT, dir_fd=fd), 'w', encoding='utf-8') as f:
+						f.write('past')
+			finally:
+				os.close(fd)
+		manifest.begin()
+		manifest.add(os.path.join(folder, past_file))
+		manifest.commit()
+		# its row is an inode, as every row is
+		assert figures() == (without[0], without[1], (without[2][0], without[2][1] + 1))
+		# passed over only where the caller says so: a roll-forward links again what the list names
+		with pytest.raises(OSError) as failure:
+			rv.give_back_folder_times(tree, manifest)
+		assert failure.value.errno == errno.ENAMETOOLONG
+		assert rv.give_back_folder_times(tree, manifest, True) == [*folders, os.path.join(folder, 'own')]
+	finally:
+		manifest.close()
+
+
+def test_a_scan_says_nothing_of_entries_past_the_limit_in_a_vault_copied_to_a_longer_path(job, monkeypatch, capsys):
+	# FAILS on b704acb: a copy of the vault gives the newest version's folder another number than the database holds, so the scan walks it for a
+	# forward link. The walk lists the folder past the limit by its path: a WARNING that it cannot be read, which says to move the vault database out
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	os.mkdir(os.path.join(folder, 'e' * 100))
+	os.symlink('text', os.path.join(folder, 'l' * 100))
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	run_backup(job)
+	longer = job.vault + 'x' * 10
+	# by relative paths, as cp takes no path past the limit
+	subprocess.run(['cp', '-a', 'vault', os.path.basename(longer)], cwd=job.root, check=True)
+	job = job._replace(vault=longer, job_vault=os.path.join(longer, job.job_name))
+	newest = committed_versions(job)[-1]
+	capsys.readouterr()
+	run_backup(job)
+	assert 'cannot be read' not in capsys.readouterr().out
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		# the walk met no forward link, so the number is written anew
+		assert manifest.tree_folder() == str(os.lstat(newest).st_ino)
+	finally:
+		manifest.close()
+
+
+def past_limit_entry(job, monkeypatch, kind):
+	'''
+	V0 and V1 of a deep folder holding an entry of kind at 4,095 bytes in the vault, V1 a change of a file beside it, then the vault
+	spelled 10 bytes longer: (the job so, the job as it was, the entry's rel). Each version's path of the entry is past the limit.
+	'''
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	entry = os.path.join(folder, kind[0] * 100)
+	if kind == 'file':
+		write(entry, 'kept')
+	else:
+		os.mkdir(entry)
+	beside = os.path.join(folder, 's')
+	write(beside, 's1')
+	run_backup(job)
+	write(beside, 's2')
+	backup(job, (rel_of(job, beside), 'modify'))
+	return spelled_longer(job, 10), job, rel_of(job, entry)
+
+
+def history_command(job, capsys, path):
+	'''The history command of path for job, its rule written: (exit code, stdout's lines, stderr).'''
+	write_rule(job)
+	capsys.readouterr()
+	code = rv.run_command(['history', path, '--rule', job.rule_path, '--state_dir', os.path.join(job.root, 'state')])
+	captured = capsys.readouterr()
+	return code, captured.out.splitlines(), captured.err
+
+
+def past_the_limit(path, number):
+	return rv.shown(f'Warning: the path of {path} in V{number} is past the limit of 4,095 bytes, where no look reaches: a version that holds it there reads as one '
+		'without it, and a shorter path of the vault shows it')
+
+
+@pytest.mark.parametrize('held', ['by_each_version', 'by_none', 'by_older_ones_within_the_limit'])
+def test_history_and_restore_of_a_path_past_the_limit_say_that_no_look_reaches_it(job, monkeypatch, capsys, held):
+	# FAILS on b704acb: no word of it: "was never backed up", of a file that V0 and V1 hold as of one left out for its path; and, where an older release crossed a
+	# digit with a file, history lists it deleted and a restore takes an older copy, though the newest version holds a newer one past the limit
+	if held == 'by_older_ones_within_the_limit':
+		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+		with monkeypatch.context() as patch:
+			as_0556(patch)
+			_, path = nine_versions(job, with_file=True)
+			write(path, 'newer')
+			backup(job, (rel_of(job, path), 'modify'))
+			write(os.path.join(job.monitor, 'a'), 'a10')
+			backup(job, ('a', 'modify'))
+		drop_rule_count(job)
+	else:
+		job, _, rel = past_limit_entry(job, monkeypatch, 'file')
+		path = os.path.join(job.monitor, rel)
+		if held == 'by_none':
+			path = os.path.join(os.path.dirname(path), 'n' * 100)
+			write(path, 'new')
+			backup(job, (rel_of(job, path), 'create'))
+	warning = past_the_limit(path, rv.list_versions(job.job_vault)[-1].number)
+	code, lines, stderr = history_command(job, capsys, path)
+	assert (code, stderr) == (0, warning + '\n'), (code, lines, stderr)
+	assert (lines[1:] == [rv.shown(f'{path} was never backed up')]) == (held != 'by_older_ones_within_the_limit'), lines
+	out = os.path.join(job.root, 'o')
+	os.mkdir(out)
+	code, stdout, stderr = restore_command(job, capsys, path, out, '--at', '2100-01-01')
+	assert stderr.splitlines()[0] == warning, (code, stdout, stderr)
+	assert (code, os.listdir(out)) == ((0, ['f' * 100]) if held == 'by_older_ones_within_the_limit' else (rv.EXIT_USAGE, [])), (code, stdout, stderr)
+
+
+def test_restore_of_a_folder_above_an_entry_past_the_limit_fails_it_until_the_vaults_path_is_shorter(job, monkeypatch, capsys):
+	# FAILS on b704acb: "is not in V1--..." and no more, though V1 lists it. The folder keeps its marker, so the same restore through a shorter link
+	# copies it
+	job, short, rel = past_limit_entry(job, monkeypatch, 'file')
+	top = rel.split('/')[0]
+	out = os.path.join(job.root, 'o')
+	os.mkdir(out)
+	code, stdout, stderr = restore_command(job, capsys, os.path.join(job.monitor, top), out, '--version', '1')
+	newest = os.path.basename(committed_versions(job)[1])
+	assert code == rv.EXIT_COMMAND_FAILED and rv.shown(f'FAILED {rel}: not in V1: {rel} is not in {newest}, but its path in the vault is past the limit of 4,095 bytes, where no look reaches: a shorter path of the vault shows whether it is there') in stdout.splitlines(), (code, stdout, stderr)
+	code, stdout, stderr = restore_command(short, capsys, os.path.join(short.monitor, top), out, '--version', '1')
+	assert (code, stderr) == (0, '') and read(os.path.join(out, rel)) == 'kept', (code, stdout, stderr)
+
+
+@pytest.mark.parametrize('kind', ['folder', 'link'])
+def test_a_lost_database_with_no_staging_folder_scans_past_a_folder_or_link_past_the_limit(job, monkeypatch, capsys, kind):
+	# FAILS on b704acb: with no layout in the database and no staging folder, first_version_link() lists the folder past the limit, or reads
+	# the link there, by its path: every scan fails, "cannot read <path> to tell the layout of <job vault>"
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	if kind == 'folder':
+		os.mkdir(os.path.join(folder, 'g' * 100))
+	else:
+		os.symlink('text', os.path.join(folder, 'l' * 100))
+	run_backup(job)
+	job = spelled_longer(job, 10)
+	os.remove(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
+	shutil.rmtree(os.path.join(job.job_vault, rv.STAGING_NAME), ignore_errors=True)
+	capsys.readouterr()
+	assert len(run_backup(job)) == 1
+	assert 'to tell the layout' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+def test_a_full_comparison_compares_no_attributes_of_an_entry_past_the_limit(job, monkeypatch, capsys, kind):
+	# FAILS on b704acb: a change of the entry's ctime alone (a chmod to the same mode) has the comparison read its attributes in the vault by
+	# its path: "Error comparing <path>: [Errno 36] ..." and then "NOT BACKED UP: <path>: ...; left out of this version", though the version
+	# holds it
+	job, _, rel = past_limit_entry(job, monkeypatch, kind)
+	run_backup(job)
+	versions = committed_versions(job)
+	path = os.path.join(job.monitor, rel)
+	os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode))
+	capsys.readouterr()
+	assert run_backup(job) == versions
+	out = capsys.readouterr().out
+	assert 'Error comparing' not in out and 'left out of this version' not in out, out
 
 
 # ---- round 0.55.9, spec section 5: a name longer than the vault's filesystem takes is left out (Task 1: the reported limit's rule)
