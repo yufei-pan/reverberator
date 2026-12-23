@@ -26,6 +26,12 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q164 (row P1, round 0.56.4), the names of deleted files in the vault database: chief's decision, 2026-12-23: (a), the clause in the approved entry and the README's sentence. Undo words: "wipe the names of deleted files from the vault database at once". The question, word for word:
+  **Q164 (row P1, round 0.56.4's part E3). May the names of deleted files stay readable in the vault database after their versions are pruned?** A clause of a known limitation you approved on 2026-10-23, "World-readable vault database and change lists": any local user who can reach the vault can read the names and sizes of all that is backed up.
+  Today, on Debian, SQLite writes zeros over what a delete frees, so a name is gone once its row is. That wiping is one of the two reasons why a full vault disk needs the database's own size free (84 MiB at 800,000 entries) before its job goes on. From 0.56.4 it wipes only where that writes nothing more, so names stay until SQLite uses their place again (run: 83 of 200 files deleted here and there in a job of 40,000; of 5,000 deleted from neighbouring folders about 3,800). You did not ask for it in words. Looked at again when a vault is shared with users who must not see other jobs' names, as the entry says.
+  It holds nothing: the part is built so, and is changed back by one line.
+  - (a) Yes (Recommended): the clause in that entry and one sentence in the README.
+  - (b) Go on wiping all: a full disk then needs the database's size free, as today.
 - Q163 (row P26, round 0.56.4), a pool's disk that comes back in the moment a restore run again puts a batch in place: chief's decision, 2026-12-23: (a), a known limitation, a clause of the entry on a disk that joins a pool during a restore. Undo words: "look at each file before a restore run again replaces it". The question, word for word:
   **Q163 (row P26). A pool's disk that comes back in the moment a restore run again puts a batch in place loses its files of that batch's names. A known limitation?** You see the restore fail and name that disk; its own files of those names, 1,000 at most, are replaced by the version's. A first run replaces nothing. A restore onto your pool can meet it, so your two jobs with a folder there. A look for each file narrows the moment and does not close it. Looked at again if it is met.
   - (a) Yes (Recommended), a clause of the entry on a disk that joins a pool during a restore: mount none back until it is done.
