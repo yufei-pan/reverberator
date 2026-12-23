@@ -271,25 +271,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   out the links the hand-over and unfolds make, so a batch can pass the limit by that many until the next prune: a folder
   of 100K entries that changes makes 100K links in that version. The sizes recorded after each backup are counted, each
   file by its length (from round 0.56.3 one of 1 MiB or more by the room its copy takes, where that is less: in the newest
-  version, once a batch that would prune for size has looked at it a minute or more after it was copied, and a copy whose
-  attributes were synced since counts its length again until the next such look) plus 4 KiB per
-  folder, and each inode in the newest version that holds it, so later prunes are right.
+  version, once a batch that would prune for size has looked at it a minute or more after it was copied and has stored what it
+  found, which the batch that finishes a cut one does not, nor one whose disk has no room for it, and a copy whose
+  attributes were synced since counts its length again until the next such look; one that no batch had looked at before and
+  whose copy cannot be looked at, in a folder that a daemon not run as root cannot search or at a path past the limit of 4,095
+  bytes, counts its length, so on a job near its size limit versions that would fit can be pruned, down to two, at each backup,
+  with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so) plus
+  4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
   to the row it had before the batch; read at the move's own path, the row can be another file's, which counted copies
   the replay never made and pruned versions for good (12 of 13 in a review's probe), where an estimate too low only
   passes the limit until the next prune. Charging a file the no-copy move links would prune versions for good for a copy
-  never made, the harm that move removes; an estimate too low only exceeds the limit until the next prune.
+  never made, the harm that move removes; an estimate too low only exceeds the limit until the next prune. Counting a file
+  of 1 MiB or more whose copy cannot be looked at as nothing would be worse for the common one, which has no holes and whose
+  length is right: the vault would stay over its limit by all of them for as long as the folder stays shut.
 - **Revisit when:** a job sits at its limit and its batches touch thousands of folders, or a vault's disk fills ahead of
   its limit. Also when such files are copied after all often: a vault that refuses hard links, or a pool that answers
-  EXDEV (one set to keep paths during a backup).
+  EXDEV (one set to keep paths during a backup). Also when a job loses versions to a large file whose copy cannot be looked at.
 - **Approved:** 2026-10-26, "Known limitation (Recommended)"; 2026-11-05, "Extend the entry (Recommended)"; 2026-11-06,
   "Change the text (Recommended)", for the measured overshoot of the folders; 2026-11-06, "Correct the text
   (Recommended)", for the links' bytes; 2026-11-13, "Widen the entry (Recommended)", for the moved files the replay
   copies and the moves that fall back to a copy. Widened to a file the estimate expects the no-copy move to link:
   chief's decision, 2026-11-24 (Q25 (a)), in force since the user's pick of Q24 (a) on 2026-11-26, "Build it
-  (Recommended)".
+  (Recommended)". Widened to a large file whose copy cannot be looked at: chief's decision, 2026-12-22 (Q139 (a)); undo
+  words: "fix Q139 of round 0.56.3 instead".
 
 ### A vault down to its only version can pass its size limit
 
@@ -419,12 +426,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is still mounted and hangs holds the job vault's folder flush the same way (the flush reaches it, as it reaches each
   listed disk: a step waits until it answers), and so the job's backup, with the pool's text only once it answers (new in
   0.55.9, which flushes such a disk; chief's decision, 2026-12-09, on the main session's wording from the final review:
-  spec Call 3; reasoned from the code, not run).
+  spec Call 3; reasoned from the code, not run). A restore onto a mergerfs pool looks once at each disk that was taken out of
+  the pool's list while mounted, for what it still holds at the restored place (round 0.56.3): one that hangs holds the restore
+  up for 30 seconds, each such disk its own 30, once a restore; then the restore says that the disk does not answer, with the
+  `umount -l` that detaches it, and goes on, its exit code unchanged (run in the container on a look that does not answer, not
+  on a disk that hangs). What that disk holds is then not known.
 - **Why:** the wait is what keeps a rename and its folder's changes in one batch, and a stop already hangs in this state;
-  showing it would add parts for a state that already stalls the daemon.
-- **Revisit when:** a hung disk during a rename is seen on the live jobs.
+  showing it would add parts for a state that already stalls the daemon. A restore's look that hangs in the kernel cannot be
+  ended by the program that made it, so it is made in a process of its own and left behind after 30 seconds, the time the
+  kernel gives a disk to answer one command by default.
+- **Revisit when:** a hung disk during a rename is seen on the live jobs, or a restore is held up by one.
 - **Approved:** 2026-11-05, the user's choice "Known limitation (Recommended)".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
+  The clause of a restore: chief's decision, 2026-12-22 (Q138 (a), on the condition that it does not stand still with nothing
+  printed); undo words: "Q138 as it was asked, with nothing printed".
 
 ### A rewrite made while down that keeps size and mtime
 
@@ -740,7 +755,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 140). They judge no refusal of their own, so two states read
+  record (README line 167). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -1437,7 +1452,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 140; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 167; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -1926,8 +1941,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look): not synced, and out of the pool's view; and in the hand-over that ends a folder restore, whose looks read no
   pool list, from the sync before it to the one after: the folders' owner, mode and times go onto such a disk where it
   holds the folder (one mounted over the restore's folder on a pool's disk holds the target), and a folder's copy on the
-  disk it covers, or on a disk out of the pool's list then, gets none, and is back in the pool's view with the owner and
-  mode the restore made it with once that disk is unmounted or listed again (by mergerfs's documented policies, not run).
+  disk it covers gets none (one on a disk the pool listed at the start and lists no more gets them on that disk itself,
+  from round 0.56.3), and is back in the pool's view with the owner and
+  mode the restore made it with once that disk is unmounted (by mergerfs's documented policies, not run).
   A file restore onto a pool has no look between its start and its sync, so a disk added to the pool or mounted under it
   in that time and gone again before the sync is never judged: a file the pool put on that disk is out of the pool's view
   and not synced by the restore, which says done.
@@ -1989,14 +2005,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   restore runs, over the folder it restores into or inside it, which a folder restore keeps private (mode 0700) until it
   ends. Reasoned from the code, not run (the same renames, through a pool onto a disk mounted over one of its disks and
   unmounted again within one batch, were run on a real mergerfs: each file copied onto it failed at its rename).
+  A mount that another user makes over the folder in the moment after the restore's last question about it is seen at the
+  next look: the restore stops there and says that the filesystem changed, and what was copied meanwhile went to that mount.
+  It takes a system where /etc/fuse.conf has `user_allow_other` (off by default) and a folder that others could write in before
+  the restore closed it; without that setting the restore fails and nothing goes there (reasoned from fusermount3's source, not
+  run).
 - **Why:** a look after each entry's rename and after the target's own metadata (about a statx each) would narrow those
   moments to a system call's gap, not close them; and a look at every folder of the tree, or at the mount table, at each
   batch would not see a disk mounted inside it and gone again before that look, nor give the restore a handle opened
-  before its writes to sync such a disk through.
+  before its writes to sync such a disk through. A user's mount is made by a program running as root, which checked the folder
+  earlier, so no question the restore asks is late enough.
 - **Revisit when:** a restore is found to have lost entries, or its target's own metadata, to a disk mounted over its
-  folder or inside it while it ran, or a program mounts disks inside folders that restores write into.
+  folder or inside it while it ran, or a program mounts disks inside folders that restores write into; or someone meets
+  another user's mount there.
 - **Approved:** chief's decision, 2026-12-05 (Q33 (a), a known limitation, the recommended option; with the final
-  review's shape, a disk mounted over a folder inside the restored tree).
+  review's shape, a disk mounted over a folder inside the restored tree). Widened to another user's mount made after the
+  restore's last question: chief's decision, 2026-12-22 (Q145 (a)); undo words: "fix Q145 of round 0.56.3 instead".
 
 ### A restore that cannot open its folder's place on a pool's disk says done with a warning
 
@@ -2059,7 +2083,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** on kernel 6.8 or later the daemon waits for a disk taken out of a mergerfs pool's list
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
-  `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it. A disk already out of the list at
+  `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it; from round 0.56.3 a
+  restore also says of such a disk of the pool it restores onto, a monitored one too, what it still holds at the restored place, its exit code unchanged. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
   does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
   folder from the newest version (each except, from round 0.56.1, in the first case below where the vault database is on a listed disk and the version's folder shows: there they warn and exit 1), and both read what the pool shows, so a file whose copies are on it is "never backed up":
@@ -2631,12 +2656,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   SIGHUP, an error) removes it from 0.55.9 on (`restore_entry()`'s `stop_copies()` discards it by its path, as
   `finish_restore_copies()` does a failed copy's). Remove the file by hand. The kill and the power cut are read from the
   code, not run; the stops are run in the tests.
+  A folder restore killed (not stopped with Ctrl-C) in one of two moments is not picked up by a run again. Before its marker is
+  in place it leaves its folder empty or with one such hidden file; after its marker is gone, a whole copy whose top folder
+  still has mode 0700 (on a pool, on one of its disks at least). The run again says that the target already exists, or for a
+  whole job in place that it is not empty; in place below the job's root it moves what is there aside and starts afresh. Each
+  moment is one small file's flush, or a few system calls, long. Remove that file or folder, or set the top folder's mode and
+  owner by hand; or restore into another folder. 0.56.2 does the same (run in the container, a kill before each change).
 - **Why:** telling a dead run's leftover from a running copy takes a partial name fixed per target and a lock held through
   the copy; restores may write into one folder at once (the command locks are shared), and `cp -a` replaces the locked
-  file for a symlink, which needs a route of its own. A folder restore's marker covers it already.
-- **Revisit when:** such a file is found after a kill, or something kills file restores.
+  file for a symlink, which needs a route of its own. A folder restore's marker covers its partial copies already, but for
+  those two moments: the first needs one more excuse in the check that a folder is empty; for the second the marker would have
+  to go later, which changes the folder's times and leaves a marker in a folder that is its owner's again.
+- **Revisit when:** such a file is found after a kill, or something kills file restores; for the folder restore's two moments,
+  the round after 0.56.3, planned to restore into a folder of its own and rename it into place, which ends them; or someone meets one.
 - **Approved:** chief's decision, 2026-12-07 (Q47 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
+  The folder restore's two moments: chief's decision, 2026-12-22 (Q144 (a)); undo words: "fix Q144 of round 0.56.3 instead".
 
 ### A touch of the top folder just before a backup reads it is kept but not named
 
@@ -2873,7 +2908,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 134), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 148), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -3070,6 +3105,108 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a disk `/etc/fstab` names inside the folder a restore writes is not mounted, and a folder or a whole job is
   restored above it: that disk's part of the files lands in the bare mount point, exit 0, hidden once the disk is mounted, where that disk's
   own files show (nothing of the vault or of that disk is lost). On a mergerfs pool, so too for such a disk inside the folder's place on a
-  disk of the pool (reasoned from the code, not run; README line 136 names it).
+  disk of the pool (reasoned from the code, not run; README line 147 names it).
 - **Why:** the look would need the picked version's entries under each such point.
+- **Revisit when:** the round after 0.56.3.
+
+### A vault disk with no free block when 0.56.3 first starts stops its jobs until a few KB are free
+
+- **Kind:** known limitation.
+- **What the operator sees:** a vault's disk with no free space at all when 0.56.3 first opens a job's vault database that an older release made: the job's attempts fail with
+  `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
+  state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: have some free space there before the first start).
+- **Why:** 0.56.3 writes two small things into the vault database before its first prune: a column for the room a sparse file's copy takes, and the number of the folder that holds the
+  newest version's files. Doing without them until they can be written needs a second form of every statement that names them, about 12 lines, for one moment in a vault's life.
+- **Revisit when:** a job meets it.
+- **Approved:** chief's decision, 2026-12-22 (Q136 (a)); undo words: "fix Q136 of round 0.56.3 instead".
+
+### Versions made by 0.56.2 or older keep the sizes they were named with
+
+- **Kind:** known limitation.
+- **What the operator sees:** from 0.56.3 a file of 1 MiB or more counts the room its copy takes ("Size estimates leave out a version's own small blocks"). A version that an older release made, and that alone holds a
+  large sparse file (one replaced or deleted since), still counts that file's length, as its change list's name does. So on a job near its size limit some of the oldest versions can still be
+  pruned early after the upgrade, as they were before it. New versions are counted right, and it ends once the old ones are pruned.
+- **Why:** each older version would have to be walked once to be counted again.
+- **Revisit when:** a job loses versions to it.
+- **Approved:** chief's decision, 2026-12-22 (Q137 (a), with the sentence in README line 31); undo words: "fix Q137 of round 0.56.3 instead".
+
+### A restore does not ask the disks of a pool that is itself a disk of the pool
+
+- **Kind:** known limitation.
+- **What the operator sees:** nothing. Before it writes, a restore asks on each disk of a mergerfs pool whether another user can change a folder on the way to it, and refuses where one can (README line 140). Where one of
+  those disks is a mergerfs pool of its own, or is mounted on a folder of another pool, it asks that pool's view alone: a folder that another user can change on one of that pool's disks is not told, and what a
+  restore run as root writes there can go to another place. Restore into a folder off such a pool where other users have rights on its disks. 0.56.2 asks no disk at all.
+- **Why:** it takes a pool built on a pool, and another user with rights on an inner disk; asking at every depth adds a part to each step of the restore.
+- **Revisit when:** someone runs such a pool.
+- **Approved:** chief's decision, 2026-12-22 (Q140 (a)); undo words: "fix Q140 of round 0.56.3 instead".
+
+### A restore knows the disks of a pool by their names alone, and one that 0.56.2 began names none
+
+- **Kind:** known limitation.
+- **What the operator sees:** nothing. A folder restore onto a mergerfs pool notes in its marker the disks it began on, by their names in the pool's list; run again, or accepted, it refuses any other disk that holds something at the
+  restore's place (README line 145). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
+  - a restore that 0.56.2 or an older release left unfinished names no disks, so each counts as one it began on, as on 0.56.2: a disk that was out then and came back before the restore is run again with 0.56.3
+    is not refused, but where other users can write in its part and it holds something;
+  - another disk mounted, between a stopped restore and its run again, under the name of one the restore began on; so too a disk that was out as the restore began where nothing told so (an unmarked folder of
+    another mounted disk: README line 147) and is mounted there again since.
+
+  Before you run such a restore again, look that the pool's disks are the ones it began on; or restore into a new folder.
+- **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
+  (from memory, not run), and swapping two disks under one name in the middle of a restore is an act of the operator's own.
+- **Revisit when:** it is reported; the round after 0.56.3, planned to restore into a folder of its own and rename it into place, ends it.
+- **Approved:** chief's decision, 2026-12-22 (Q142 (a) and Q143 (a)); undo words: "fix Q142 of round 0.56.3 instead", "fix Q143 of round 0.56.3 instead".
+
+### A second pool over the same disks can go by a restored folder's old mode for up to a second
+
+- **Kind:** known limitation.
+- **What the operator sees:** nothing. A restore makes its folder private (mode 0700) before it copies, and refreshes what its own mergerfs pool knows of it. A second pool mounted over one of the same disks remembers the mode it
+  saw last for its cache time (1 second by default), so a user who could write in that folder before the restore began can, for that second and through that second pool, still change what is in it.
+  Reasoned from mergerfs's source, not run; 0.56.2 has it too.
+- **Why:** it takes two pools over the same disks, a folder others could write in, and a race of one second; closing it means finding every other pool and asking each.
+- **Revisit when:** someone meets it, or runs such pools with folders others can write in; the round after 0.56.3, planned to restore into a folder of its own and rename it into place, ends it.
+- **Approved:** chief's decision, 2026-12-22 (Q146 (a)); undo words: "fix Q146 of round 0.56.3 instead".
+
+### A whole job's restore in place can be refused for space it does not need
+
+- **Kind:** deferred.
+- **What the operator sees:** `restore --in-place` of a whole job compares the free space with the size in the newest version's name, and refuses with `Not restoring the whole job into <root>: ... has <size> free, less than the
+  <size> the newest kept version, <version>, took in the vault; ...` A sparse file counts its length in that size until a backup that would prune for size has looked at its copy, so a restore that would fit can be refused, and
+  `took in the vault` is then untrue. The way out is the message's: restore into a folder instead, which asks for no space. 0.56.2 does so always, as it counts every file by its length.
+- **Why:** it is rare, and the right number means a look at each large file's copy before the restore.
+- **Revisit when:** the round after 0.56.3.
+
+### A monitored path or a destination given through a link is restored to where the link leads
+
+- **Kind:** deferred.
+- **What the operator sees:** the daemon at its start, and each command as it runs, take a monitored path that goes through a symlink for the place the link leads to at that moment, whoever made the link; a destination typed through one
+  is taken so too. Where another user can change the path (a job on a folder inside their home, say), a restore run as root can so write into another folder than the one meant (run in the container, on 0.56.2 too). Until this is
+  fixed, look where the path leads before you restore there as root (`readlink -f <path>`), or restore into a folder of your own by its real path; a whole job in place shows the folder it goes to before it asks.
+- **Why:** the monitored path is resolved where the rules are read, for the daemon and the commands alike, so what a job does then is a design of its own.
+- **Revisit when:** the round after 0.56.3.
+
+### A default ACL on the folder restored into stays on what is restored below it
+
+- **Kind:** deferred.
+- **What the operator sees:** the folder a restore goes into has a default ACL (`setfacl -d`): its entries are taken on by the files and folders made below it, and stay on them beside the version's own owner and mode, so a user the ACL
+  names keeps rights the version did not give (run in the container, off a pool; on a pool the ACL can be on one disk's folder alone). 0.56.2 does the same. Take the ACL off before the restore: `setfacl -b -k <folder>`.
+- **Why:** the restore would have to take the ACL off the folder it fills and off each file's copy; an administrator's own default ACL would then not pass on either, which needs a word first.
+- **Revisit when:** the round after 0.56.3.
+
+### A job can wait for a pool that another user's mount hides or stands in for
+
+- **Kind:** deferred.
+- **What the operator sees:** a job backs nothing up, with the `FAILED: waiting` line for a mergerfs pool inside its monitored folder that root cannot list (`the disks of pool <pool> cannot be listed: <error>`), for as long as a mount of
+  another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root is refused a look at (README line 82); this is what is
+  left. Unmount it, or leave its folder out by the job's skip list and restart reverberator.
+- **Why:** the wait, and its end, ask by the mount point alone; asking whose mount it is belongs in one place, with the next round's work.
+- **Revisit when:** the round after 0.56.3.
+
+### A pool's disk mounted back while a restore copies loses its files of the restored names
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore goes on onto a pool of folders (`/mnt/disk1/media:/mnt/disk2/media`) with one of its disks out, and says so: `Warning: <folder>, which mergerfs pool <pool> lists, is not there: ...`. If that disk is
+  mounted back while the restore copies, each file put in place in the pool deletes the file of the same name on that disk: files there of the same names as restored ones, newer ones too, are gone (read from mergerfs's
+  source: a rename takes the name off every other disk; not run on a real pool). 0.56.2 does the same, with no warning. Leave the disk out until the restore is over, as the warning says.
+- **Why:** no question asked before the copy can see it, and refusing to restore with a disk out would refuse a restore when it is needed. A restore into a folder of its own, renamed into place once it is whole, fills no name that a
+  disk can hold, and so ends it.
 - **Revisit when:** the round after 0.56.3.
