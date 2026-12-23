@@ -405,8 +405,8 @@ class ScratchTmpfs:
 	def mount(self) -> None:
 		os.makedirs(self.folder, exist_ok=True)
 		self.source = f'reverb-test-{os.getpid()}-{next(TMPFS_NAMES)}'
-		# a few small files: a tmpfs takes only what it holds
-		subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=64m', self.source, self.folder], check=True)
+		# a few small files: a tmpfs takes only what it holds. mode: a disk's root, not a tmpfs's own 1777, which a restore refuses on a pool's disk
+		subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=64m,mode=755', self.source, self.folder], check=True)
 
 	def unmount(self) -> None:
 		found = subprocess.run(['findmnt', '-n', '-r', '-o', 'SOURCE', '--mountpoint', self.folder], capture_output=True, text=True)
