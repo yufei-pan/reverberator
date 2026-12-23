@@ -885,6 +885,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 - Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
 
 Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
+- 0.56.3, 2026-12-23 (the gates on 29494c5's code; main 87d1b6c at the roll-out, docs and one test after it): the round after 0.56.2. A restore onto a mergerfs pool gives each folder its owner and mode on each disk itself, refuses before it changes anything where files would land under a disk that is not mounted, where a move aside could leave a part behind or where another user could change what
+  it writes, each with its way out, and names in its marker the disks it began on; a sparse file counts what it takes against the size limit; the newest version's folder removed by hand is noticed and its files copied again; a cut backup's removed folder on a pool is told; the scan's older refusals name their private folders. Record: `docs/progress/r0563.md`.
 - 0.56.2, 2026-12-21 (the gates on e878ff9's code, run twice; main c5d1a4c at the roll-out, docs only after e878ff9): the round after
   0.56.1, from its spec's sections and the entries 0.56.1 deferred: a commit cut while its change list is placed finished, never
   undone, whatever the database names (Q113 (a), Q114 (a)); a prune cut after its rename finished by the next scan; history and

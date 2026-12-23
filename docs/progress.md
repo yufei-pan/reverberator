@@ -55,11 +55,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 ## Open parts
 
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their "Revisit when". Behind it: a deferral is planned work; the
-user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.2 live (2026-12-21, Q132 (a), the user's answer; its record `docs/progress/r0562.md`). The round after it, **0.56.3**, is built on
-branch `r0563` from main f2cf03e: spec `specs/2026-12-21-r0563-design.md`, plan `plans/2026-12-21-r0563.md`, record `docs/progress/r0563.md` (each part D1 to D9 and F1 with its commits; how the restore
-on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with fixes; its fix wave and one last small pass, to 29494c5) are done. The suite in the container on the final tests: 13,305 passed, and only root's own tests failing, as ever. Left, in this order:
-- (Done on 2026-12-23: Task 11, the sessions in the test VM, and Task 12, the release gates and the return to 0.56.2: green, but for one test that expected the older behaviour as root, corrected.)
-- The release question to the user, asked as Q155 (2026-12-23); then the look at the live service right before the restart (Q136, Q137), the roll-out and the push.
+user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.3 LIVE (2026-12-23, Q155 (a), the user's answer; its record `docs/progress/r0563.md`: each part with its commits, the gates, the roll-out). Next: the push, then the round after it.
 
 For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its eight questions, Q156 to Q163, decided that day (Closed); Tasks 1 to 3 built, in their reviews): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
@@ -94,6 +90,7 @@ none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime
 where the day before's had 2,522): the daemon alone peaked at 940 MiB (anonymous, resident and swap), about 1.3 KiB an entry, went back to 312 MiB at the commit and to 258 later, 175 before it: so the peak follows the batch, and what is kept grew by 83 to 138 MiB, live or not given back, not told apart. Its memory peak (13.5 GB) counts the page cache and says nothing here.
 Read at 38 hours' uptime on 2026-12-23, idle: 263.5 MB anonymous (13.1 resident, 250.5 in swap), flat for the 13.7 hours since that batch, peak 1,059 MB; no child process in the service. That batch was 717,857 rows, 587,671 of them deletes (folders with many
 files removed). So the cause is the batch, and the answer the round after 0.56.3's part E1: its first part is merged on branch `r0565` (a delete holds 1,031 bytes an entry before it, 626 after; run), its trim is being built, its copies in parts follow.
+0.56.3's daemon runs since 2026-12-23 13:43:33 PST: the count of days starts anew there (housekeepd reads it on 2026-12-25).
 Another lead (2026-12-22): the footprint test's daemon keeps some 14 MB more after its burst in about one whole suite of eight (48.6 to 53.0 MB against 35 to 40 alone), on heads far apart; what holds it is not known.
 The readings, word for word: `docs/progress/p8.md`.
 
