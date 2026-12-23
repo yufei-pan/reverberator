@@ -57,7 +57,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their "Revisit when". Behind it: a deferral is planned work; the
 user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.3 LIVE (2026-12-23, Q155 (a), the user's answer; its record `docs/progress/r0563.md`: each part with its commits, the gates, the roll-out), pushed the same day at a1f4707. Next: the round after it.
 
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its questions, Q156 to Q166, decided that day (Closed); Tasks 1, 2 and 3 merged there, Task 5 in its last review, Tasks 4 and 8 building, 6, 7 and 9 to 12 to come): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its questions, Q156 to Q166, decided that day (Closed); Tasks 1, 2 and 3 merged there, Tasks 4, 6 and 8 built and in review, Task 7 building, Task 5 waiting on Q167, 9 to 12 to come): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -98,9 +98,16 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day (all Closed). One is open: Q167.
 
-None is open.
+**Q167 (row P1; round 0.56.4, part E4). A backup made on a mergerfs pool while the disk with a cut backup's files is out lacks every unchanged file, and says nothing. Mend it now, though two limitations accepted it?**
+You see a normal backup. It lacks the unchanged files that had been moved into the cut backup's folder on that disk, and so does every later one, until that disk is back and a person has done the step of a refusal; for good where the disk died.
+It takes a vault on a mergerfs pool, a backup cut part way (a crash, a power cut) and its disk then missing from the pool's list as the daemon first looks. None of your vaults is on a pool. Off a pool 0.56.3 already sees it and copies what is missing.
+It was accepted twice as a known limitation: chief's decision of 2026-12-21 (Q131 (b)) and of 2026-12-22 (Q135 (a), undo words "fix the cut backup on pools too"), as the way known then cost one more flush to the disk at every backup. A run over 691 states (2026-12-23) found the cheap way: each disk of the pool numbers the folder itself.
+- **(a) Mend it in 0.56.4 (Recommended).** The scan asks on a pool what it asks off one: about as many lines go as come. The next backup then copies again, once, what is out with the disk, with one WARNING. Both limitations go. One test more on a real pool.
+- (b) In the round after. Until then the step of the refusal that follows also moves the vault database out, on a pool; the holes in the backups made meanwhile stay.
+- (c) Refuse there until every disk is listed. Backups stop until a person acts, for good with a dead disk, which the user's answer of 2026-12-17 took out ("A backup cut in that window is kept as it was made", Q113 (a)).
+What waits on it: the merge of round 0.56.4's part E4 and its session in the test VM. It is being built for (a) on a branch of its own, not merged.
 
 ## Candidates, never agreed
 
