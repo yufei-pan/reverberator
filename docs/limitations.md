@@ -78,9 +78,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   get their owners), as the disk mounted again
   keeps the device number the restore recorded (its superblock, which the restore's open folder keeps alive, is used
   again); and a disk of the pool that is a bind mount, unmounted lazily and left so, whose bare mount point is on the
-  filesystem it was bound from. What a file's restore put at that place while the disk was out landed in its bare mount point,
-  hidden once the disk is mounted again; for the bind mount, what the restore put on it before the unmount is out of the
-  pool's view. Either way the restore says done (reasoned from the code, not run). On 6.8 or later each of
+  filesystem it was bound from. A copy made while one of the first two was out fails as it is put in place, once the disk is
+  mounted again (FAILED, naming it). Of the bind mount the restore says done: what it put on it before the unmount is out of the
+  pool's view, and what it put in the bare mount point after is hidden once it is mounted again (reasoned from the code, not run). On 6.8 or later each of
   these fails the restore, naming the disk or the folder, as the restore also compares the unique id of the mount each
   place is reached through; and the disks are kept across a restart, in pool-disks.json. This host runs 7.0. And before
   6.8 `history` and `restore` do not warn of a disk out of a pool's list: they read the daemon's pool-disks.json, which
@@ -1946,9 +1946,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk it covers gets none (one on a disk the pool listed at the start and lists no more gets them on that disk itself,
   from round 0.56.3), and is back in the pool's view with the owner and
   mode the restore made it with once that disk is unmounted (by mergerfs's documented policies, not run).
-  A file restore onto a pool has one look between its start and its sync, before its copy goes in place, so a disk added to
-  the pool or mounted under it and gone again before that look, or added after it and gone again before the sync, is never
-  judged: a file the pool put on that disk is out of the pool's view and not synced by the restore, which says done.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
   search, or at the restore's folder there and refusing that user (a FUSE mount root made without allow_other; one
   another user made is refused at the start),
@@ -1965,7 +1962,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   A disk that comes back in the moment that one batch of a restore run again goes in place, after its look, has its files of
   that batch's names replaced: a run again puts its copies over what is there, and through the pool that takes the name off
   every other disk. The restore then fails for that disk. (Run on the tests' stand-in pool: 3 of the disk's 20 files, with a
-  batch of 4; a first run replaces nothing.)
+  batch of 4; a first run replaces nothing.) So where a disk of the pool is out as you run a restore again, mount none back until the restore is done.
 - **Why:** a look per copy would narrow the window, not close it, and a look the kernel refuses sees nothing beyond it: a
   user other than root cannot look beyond a folder they cannot search, and a FUSE mount another user made without
   allow_other refuses every other user, root too, so a look refused there is judged by the nearest folder above it the
@@ -1981,8 +1978,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a folder they cannot search); widened to a FUSE mount that refuses the restore's user, root too, and to a file restore's
   time from its start to its sync: chief's decision, 2026-12-07 (Q42 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
-  TO BE ASKED (Q163), not approved yet: the clause on a disk that comes back while a batch of a restore run again goes in place
-  (round 0.56.4; what is left of the deferred entry on a pool's disk mounted back while a restore copies).
+  The clause on a disk that comes back while a batch of a restore run again goes in place: chief's decision, 2026-12-23 (Q163 (a)); undo words:
+  "look at each file before a restore run again replaces it".
 
 ### A mount over a restore's folder, or inside the restored tree, that comes and goes is not seen
 
@@ -3192,7 +3189,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Read from the code, not run on such a filesystem.)
 - **Why:** a run again replaces what the run before left, and cannot tell that from the other name without listing the folder for each entry it replaces.
 - **Revisit when:** someone meets it.
-- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; the wider words: to be asked (Q162).
+- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 

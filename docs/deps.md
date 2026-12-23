@@ -300,7 +300,7 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`) or where a copy runs alone
   (`cp_af_copy_path()` with no executor), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
   limits.
-- `AsyncExecutor`, for a backup's or a restore's copies (`cp -af --reflink=auto --sparse=always`, in the C locale) and
+- `AsyncExecutor`, for a backup's or a restore's copies (`cp -af -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT) and
   removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
   executors take their permits from the one semaphore every job shares (`BACKUP_SEMAPHORE`: twice the CPU count, or
   `--threads`), so it bounds the copies running at once across jobs.

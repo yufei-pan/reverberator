@@ -1,8 +1,8 @@
 '''
-Round 0.56.4: a restore puts each copy in place by a hard link, which replaces nothing, and looks at its pool before a batch goes in place, not after it. So
-a disk of a mergerfs pool that is mounted back, or added, while a restore copies keeps what it holds at the restored names: a rename through the pool
-deleted it there. And what else changed with the link: a target without hard links, a kill between the link and the removal of the copy's own name,
-two names that differ in case alone, a folder that appears at a restored file's name.
+Round 0.56.4: a restore onto a mergerfs pool puts each copy in place by a hard link, which replaces nothing, and looks at the pool before a batch goes in place, not
+after it. So a disk of the pool that is mounted back, or added, while a restore copies keeps what it holds at the restored names: a rename through the pool deleted it
+there. And what else changed with the link: a target without hard links, a kill between the link and the removal of the copy's own name, two names that differ in
+case alone, a folder that appears at a restored file's name.
 '''
 import contextlib
 import errno
@@ -535,8 +535,8 @@ def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_ove
 
 @pytest.mark.unit
 def test_a_disk_mounted_back_before_a_files_copy_goes_in_place_stops_its_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a: a file's restore had no look before its copy went in place. Now the look stops it: nothing is put there, and the folder off the pool is
-	# not written
+	# FAILS on 803ae6a: a file's restore had no look before its copy went in place. Now the look stops it: nothing is put there, and nothing in the folder off the pool is
+	# replaced or left behind
 	backed_up_tree(job)
 	elsewhere = elsewhere_of(tmp_path)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, True)

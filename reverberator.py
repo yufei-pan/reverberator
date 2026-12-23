@@ -1456,7 +1456,7 @@ COPY_STOP_GRACE_SECONDS = 2
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk of the pool that was not there or not
 # listed at the claim, or a place of one that was and that is unmounted or replaced since, still so at that look, or cannot be
 # looked at now, stops it there, for one statx of the folder per batch and on a pool one getxattr and one statx per place
-# recorded. A file's restore looks so before its one copy goes in place. Its hand-over, and --accept, look the same way before the first folder they write in, once per that many
+# recorded. A file's restore looks so before its one copy goes in place. A folder restore's hand-over, and --accept, look the same way before the first folder they write in, once per that many
 # after, and a hand-over again just before the target's own step (folder_looks())
 RESTORE_COPY_BATCH = 1000
 # copies a restore runs at once unless --threads says otherwise: enough to keep a disk busy, not so many that the
@@ -23226,6 +23226,7 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 				records[key] = then = None
 		line = place_replaced(held, branch, then)
 		if line is None and records[key] is not then:
+			# not there until now
 			line = DISK_JOINED.format(branch)
 		if line is not None:
 			report.fail(rel, line, rerun=not report.handing_over)
