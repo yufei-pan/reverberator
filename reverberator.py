@@ -22686,7 +22686,8 @@ def claim_restore_target(target:str, check = None) -> int:
 # claim found it, or the first look that found its branch there, None when it could not be looked at, BRANCH_ABSENT while the branch
 # was not there} of the places of held the claim opened (one statx of its fd) or could not open for the user (denied) or found no
 # branch at, for each batch look and sync_restore() to judge each by its own filesystem (place_replaced())
-# read_only, the handles whose filesystem was read-only at the claim already (a disk kept so on purpose), for sync_restore() to tell one turned so since
+# read_only, the handles whose filesystem was read-only at the claim already (a disk kept so on purpose), or could not be asked then (read_only_handles()),
+# for sync_restore() to tell one turned so since
 RestoreDisks = namedtuple('RestoreDisks', ['handles', 'devs', 'passed', 'dev', 'held', 'denied', 'pool', 'seen', 'found', 'read_only'], defaults=[frozenset()])
 
 # a place's record in RestoreDisks.found and .seen while its branch was not there to be looked at (ENOENT, ENOTDIR): not yet seen, so
@@ -22696,8 +22697,19 @@ RestoreDisks = namedtuple('RestoreDisks', ['handles', 'devs', 'passed', 'dev', '
 BRANCH_ABSENT = 'branch absent'
 
 def read_only_handles(fds:list) -> frozenset:
-	'''Those of fds whose filesystem is read-only now.'''
-	return frozenset(fd for fd in fds if os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+	'''
+	Those of fds whose filesystem is read-only now, or cannot be asked (fstatvfs() raises OSError: a FUSE filesystem with no statfs of its own, say):
+	one that could not be asked at the claim is not asked again at the sync, and one that fails only at the sync fails the restore there.
+	'''
+	found = set()
+	for fd in fds:
+		try:
+			if not os.fstatvfs(fd).f_flag & os.ST_RDONLY:
+				continue
+		except OSError:
+			pass
+		found.add(fd)
+	return frozenset(found)
 
 def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> RestoreDisks:
 	'''

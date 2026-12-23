@@ -327,6 +327,56 @@ def test_a_failed_sync_of_a_file_target_fails_the_restore(job, tmp_path, capsys,
 	assert len(failed) == 1 and failed[0].startswith('FAILED proj/a.txt: ') and 'write error' in failed[0] and disk_of(out) in failed[0]
 
 
+def statfs_fails(monkeypatch, since=lambda: True):
+	'''
+	os.fstatvfs answers ENOSYS, as a FUSE filesystem with no statfs of its own does (a share whose server stops answering between the run's
+	calls too: reasoned), once since() is true: the fds refused, in the list returned.
+	'''
+	real, refused = os.fstatvfs, []
+	def fstatvfs(fd):
+		if not since():
+			return real(fd)
+		refused.append(fd)
+		raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+	monkeypatch.setattr(os, 'fstatvfs', fstatvfs)
+	return refused
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('form', ['restore', 'accept'])
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+def test_a_restore_goes_on_where_the_targets_filesystem_answers_no_statfs(job, tmp_path, capsys, monkeypatch, fake_pool, where, form):
+	# FAILS: a traceback, OSError ENOSYS out of read_only_handles() at the claim, which leaves the folder this run made, so a run again says it already exists.
+	# 0.56.2 asks no statfs
+	backed_up(job)
+	out = destination(tmp_path) if where == 'off_a_pool' else pooled(tmp_path, fake_pool, {'one': ['one']})[0]
+	if form == 'accept':
+		unfinished(job, tmp_path, capsys, monkeypatch, out=out)
+	refused = statfs_fails(monkeypatch)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if form == 'accept' else []))
+	assert (code, err) == (0, ''), stdout
+	assert refused and not os.path.lexists(os.path.join(out, 'proj', rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('form', ['restore', 'accept'])
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+def test_a_statfs_that_stops_answering_after_the_claim_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, where, form):
+	# FAILS: the line says the disk reported a write error, out of the sync's handler. A handle that answered at the claim and does not at the sync
+	# counts as turned read-only, so what was restored is not known to be on disk
+	backed_up(job)
+	out = destination(tmp_path) if where == 'off_a_pool' else pooled(tmp_path, fake_pool, {'one': ['one']})[0]
+	if form == 'accept':
+		unfinished(job, tmp_path, capsys, monkeypatch, out=out)
+	synced = []
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(fd))
+	refused = statfs_fails(monkeypatch, since=lambda: synced)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if form == 'accept' else []))
+	assert code == rv.EXIT_COMMAND_FAILED, (code, stdout, err)
+	assert err.count('has turned read-only since the restore began: what was restored may not be on it') == 1, (stdout, err)
+	assert refused and marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
+
+
 def pooled(tmp_path, fake_pool, disks, other=None):
 	'''
 	The folder to restore into, out, on a mergerfs pool (FakePool) over the branches of disks, {disk: [branch names]}: each
