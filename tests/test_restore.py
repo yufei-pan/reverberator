@@ -306,7 +306,7 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 
 	def statx(dirfd, path, flags, mask, buffer):
 		if path == os.fsencode(target):
-			asked.append(mask)
+			asked.append((mask, flags))
 			ctypes.set_errno(errno.EIO)
 			return -1
 		if real_statx is None:
@@ -317,7 +317,8 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')
 	assert (code, stdout) == (rv.EXIT_USAGE, ''), err
-	assert 'already exists' in err and asked == [rv.STATX_NLINK]
+	# AT_NO_AUTOMOUNT too (fails on 51cff91): a look at a name mounts nothing, and without it an SMB client can answer for up to a second that a name just made is not there
+	assert 'already exists' in err and asked == [(rv.STATX_NLINK, rv.AT_SYMLINK_NOFOLLOW | 0x800 | rv.AT_STATX_FORCE_SYNC)]
 	assert tree(out) == {'a.txt': 'mine'}
 
 

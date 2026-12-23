@@ -593,6 +593,7 @@ def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, 
 		alone.mkdir()
 		exit_code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/{name}', str(alone), '--version', '0')
 		assert (exit_code, os.listdir(alone)) == (0, [name]), stdout
+	assert asked == ['a.txt', 'link', 'pipe']
 	asked.clear()
 	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
 	exit_code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')

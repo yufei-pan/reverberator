@@ -4809,6 +4809,6 @@ def test_in_place_onto_a_pool_with_something_mounted_inside_the_folder_is_refuse
 		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
 		code, out, err = in_place(job, tmp_path, capsys)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), err
-	assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run the '
-		'restore again, or restore into a folder instead (give a destination in place of --in-place)\n')
+	assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: restore into a folder instead '
+		f'(give a destination in place of --in-place), or, where {rv.FSTAB_PATH} does not name that mount, unmount it and run the restore again\n')
 	assert through == [] and moved_aside(target) == []

@@ -3545,22 +3545,23 @@ def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch,
 	assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
 
 
-@pytest.mark.parametrize('inside', ['disk', 'sub/disk'])
+@pytest.mark.parametrize('inside', [('disk',), ('sub/disk',), ('sub', 'sub/disk')], ids=['disk', 'sub_disk', 'one_in_another'])
 def test_a_folder_with_something_mounted_inside_it_is_refused_before_it_is_moved(inside, job, tmp_path, capsys, fake_pool):
 	# FAILS on 803ae6a, as on 0.56.3: the move aside takes the mount along, the disk then mounted under the folder moved aside, where removing that folder empties
-	# it, and the restore says done. Now the mount is named and nothing is moved; unmounted, the restore goes on
-	seed_monitor(job, {'proj/a.txt': 'a-v0', f'proj/{inside}/': None})
+	# it, and the restore says done. Now the last mount is named, which can be unmounted, and nothing is moved; with each unmounted, the restore goes on
+	seed_monitor(job, {'proj/a.txt': 'a-v0', f'proj/{inside[-1]}/': None})
 	run_backup(job)
 	write_rule(job)
 	write(job, 'proj/a.txt', 'a-now')
 	target = os.path.realpath(f'{job.monitor}/proj')
-	point = fake_pool.add_mount(os.path.join(target, inside))
-	code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
-	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, ''), err
-	assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run the '
-		'restore again, or restore into a folder instead (give a destination in place of --in-place)\n')
-	assert asides(job.monitor, 'proj') == [] and tree(target)['a.txt'] == 'a-now'
-	fake_pool.drop(point)
+	points = [fake_pool.add_mount(os.path.join(target, point)) for point in inside]
+	for point in reversed(points):
+		code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
+		assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, ''), err
+		assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: restore into a folder instead '
+			f'(give a destination in place of --in-place), or, where {rv.FSTAB_PATH} does not name that mount, unmount it and run the restore again\n')
+		assert asides(job.monitor, 'proj') == [] and tree(target)['a.txt'] == 'a-now'
+		fake_pool.drop(point)
 	code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
 	assert (code, err) == (0, ''), stdout
 	assert tree(target)['a.txt'] == 'a-v0' and len(asides(job.monitor, 'proj')) == 1
@@ -3583,3 +3584,31 @@ def test_in_place_root_counts_the_newest_versions_files_through_its_forward_link
 	with pytest.raises(rv.CommandError) as refused:
 		rv.confirm_whole_job_in_place('job', kept[0], kept, str(tmp_path), status, True, False, None, io.StringIO())
 	assert f'less than the {rv.show_size(2 << 20)} the newest kept version, V1, takes in the vault' in refused.value.message
+
+
+@pytest.mark.parametrize('case', ['folders', 'an_unreadable_entry', 'no_folder_at_its_top'])
+def test_in_place_root_counts_folders_and_goes_by_the_recorded_size_where_the_walk_cannot_tell(case, tmp_path, monkeypatch):
+	# FAILS: [folders] 51cff91 counts files alone, and goes on where the folders of a job, each a block of its own as the recorded sizes count them, take more than is free.
+	# [the other two] pins: an entry that cannot be read, or a version whose own folder is not there, tells nothing, so the size in the name decides
+	name = 'V1--2021-01-01_00-00-00_-0800'
+	top = tmp_path / 'vault' / name
+	for folder in ('d/e', 'f'):
+		os.makedirs(top / folder)
+	(top / 'd' / 'a').write_text('a' * 100)
+	taken = rv.tree_usage(str(top))[0]
+	assert taken == 3 * rv.FOLDER_BYTES + 100
+	if case == 'no_folder_at_its_top':
+		shutil.rmtree(top)
+	elif case == 'an_unreadable_entry':
+		walk = rv.iter_version_entries
+
+		def walking(*args, **kwargs):
+			yield from walk(*args, **kwargs)
+			yield 'x', rv.Walked('unreadable', str(top / 'x'), None, [], 'Input/output error')
+		monkeypatch.setattr(rv, 'iter_version_entries', walking)
+	kept = [rv.KeptVersion(1, str(top), name, 0.0, 4 << 20, 1, '')]
+	monkeypatch.setattr(os, 'statvfs', lambda path: os.statvfs_result((4096, 4096, 1 << 20, 2, 2, 100, 50, 50, 0, 255)))
+	status = types.SimpleNamespace(alive=False, jobs={})
+	with pytest.raises(rv.CommandError) as refused:
+		rv.confirm_whole_job_in_place('job', kept[0], kept, str(tmp_path), status, True, False, None, io.StringIO())
+	assert f'less than the {rv.show_size(taken if case == "folders" else 4 << 20)} the newest kept version, V1, takes in the vault' in refused.value.message

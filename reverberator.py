@@ -5035,6 +5035,7 @@ AT_FDCWD = -100
 STATX_MNT_ID_UNIQUE = 0x4000
 STATX_NLINK = 0x4
 AT_SYMLINK_NOFOLLOW = 0x100
+AT_NO_AUTOMOUNT = 0x800
 AT_EMPTY_PATH = 0x1000
 AT_STATX_FORCE_SYNC = 0x2000
 STATX_ATTR_MOUNT_ROOT = 0x2000
@@ -5148,12 +5149,13 @@ def links_now(path:str) -> int:
 
 def there_now(path:str) -> bool:
 	'''
-	Whether anything is at path, not followed, as the filesystem says at this moment: one statx the kernel takes to it, as
+	Whether anything is at path, not followed and nothing mounted for the look, as the filesystem says at this moment: one statx the kernel takes to it, as
 	links_now() makes it. The kernel keeps a FUSE filesystem's names and attributes for the times it gives (mergerfs's cache.entry
 	and cache.attr, 1 s by default), so an lstat on a pool can show a name for that long after it went from every disk. An NFS
 	client keeps them too; there the statx gets past them for a name whose file the server no longer has (the kernel then looks
 	the name up again), not for a name removed from a file the server still keeps (read from the kernel's source, not run on NFS, and
-	maybe only for as long as the client keeps the parent folder's attributes). True when the statx answers, False when it
+	maybe only for as long as the client keeps the parent folder's attributes); an SMB client asked without AT_NO_AUTOMOUNT answers for up to a second
+	from what it knew, that a name just made is not there (read from the source of 7.0, not run). True when the statx answers, False when it
 	finds no name there (ENOENT, or ENOTDIR for a name under a file); when it fails otherwise (EIO, ESTALE, EACCES) and without statx
 	an lstat, the cached look, decides, with the same two errors for gone and any other failure of it for there: a name not known to
 	be gone is there, so the start refuses it or moves it aside, where os.path.lexists(), 0.55.8's look, read it as absent.
@@ -5169,7 +5171,7 @@ def there_now(path:str) -> bool:
 		buffer = ctypes.create_string_buffer(STATX_SIZE)
 		# the link count, as links_now() asks it: FUSE answers a statx asking for nothing from its cache, and NFS one asking for the
 		# type alone, AT_STATX_FORCE_SYNC or not
-		if LIBC_STATX(AT_FDCWD, os.fsencode(path), AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, STATX_NLINK, buffer) == 0:
+		if LIBC_STATX(AT_FDCWD, os.fsencode(path), AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_FORCE_SYNC, STATX_NLINK, buffer) == 0:
 			return True
 		if ctypes.get_errno() in (errno.ENOENT, errno.ENOTDIR):
 			return False
@@ -14148,16 +14150,17 @@ class VaultNames:
 
 def copy_command(source_path:str, dest_path:str) -> list:
 	'''
-	The cp command copying source_path to dest_path, run with the C locale so it reports in the words finish_copies() reads.
+	The cp command copying source_path to dest_path, run with the C locale so it reports in the words finish_copies() reads, and without POSIXLY_CORRECT, under
+	which cp keeps to other rules than the ones below.
 
 	With -T and --remove-destination cp removes what stands at dest_path (never a folder, where it fails) and makes the file itself: it writes through no link
 	and into no file or folder it did not make, at no system call more (coreutils 9.7: one lstat in place of the open that asked whether the name is a folder).
 
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['env', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['env', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
 def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
 	'''
@@ -24486,8 +24489,8 @@ def refuse_pool_split(target:str) -> None:
 		# the move takes a mount below one of folders along; the last mounted is named, which no other one here lies below, so it can be unmounted
 		inside = next((point for point, _ in reversed(table) if any(lies_below(point, folder) for folder in folders)), None)
 		if inside is not None:
-			raise CommandError(f'Not restoring in place: {inside} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run '
-				'the restore again, or restore into a folder instead (give a destination in place of --in-place)', EXIT_COMMAND_FAILED)
+			raise CommandError(f'Not restoring in place: {inside} is mounted inside {target}, and would be moved aside with it. Nothing was moved: restore into a folder '
+				f'instead (give a destination in place of --in-place), or, where {FSTAB_PATH} does not name that mount, unmount it and run the restore again', EXIT_COMMAND_FAILED)
 	refuse_inside([real])
 	pool = target_pool(target, table)
 	if pool is None:
@@ -24709,7 +24712,10 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 		for entry_rel, walked in iter_version_entries(os.path.dirname(whole.path), whole.number, '', errors=errors):
 			if walked.kind == 'file':
 				taken += vault_room(walked.st)
-			elif walked.kind == 'unreadable' or not entry_rel and walked.kind != 'folder':
+			elif walked.kind == 'folder':
+				# as the recorded size counts one, which leaves out the version's own
+				taken += FOLDER_BYTES if entry_rel else 0
+			elif walked.kind == 'unreadable' or not entry_rel:
 				errors.append((entry_rel, walked.detail))
 		if not errors:
 			newest = taken

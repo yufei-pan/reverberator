@@ -2457,7 +2457,8 @@ def test_accept_whose_walk_a_look_stops_hands_nothing_over_and_accept_again_keep
 @pytest.mark.unit
 @pytest.mark.parametrize('when', ['before_the_first_folder', 'among_the_folders'])
 def test_a_pool_whose_disks_cannot_be_listed_at_a_look_of_the_hand_over_stops_it_and_accept_finishes_it(job, tmp_path, capsys, monkeypatch, fake_pool, when):
-	# fails on 803ae6a (says done), whose hand-over read no list: the pool's list cannot be read once, as a restore gives its folders their owners. The look
+	# fails on 803ae6a, whose hand-over read no list, so the sync after it met the failure with every folder handed over: the pool's list cannot be read once, as
+	# a restore gives its folders their owners. The look
 	# stops it there and says so, the marker stays, and the way on it prints, followed, ends with each folder given its own
 	backed_up_more(job)
 	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
