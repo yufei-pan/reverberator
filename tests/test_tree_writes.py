@@ -17,7 +17,7 @@ WRITE_CALLS = {'os.rename', 'os.replace', 'os.remove', 'os.unlink', 'os.mkdir', 
 	'os.utime', 'os.chmod', 'os.chown', 'os.lchown', 'os.setxattr', 'os.removexattr', 'os.truncate', 'os.mknod', 'os.mkfifo',
 	'shutil.rmtree', 'shutil.move', 'shutil.copystat', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree'}
 # what writes the tree it is given: used only by the functions USERS names
-WRITE_HELPERS = {'remove_entry', 'replace_entry', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path',
+WRITE_HELPERS = {'remove_entry', 'replace_entry', 'place_new_entry', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path',
 	'record_root_meta', 'real_folders_to(make)', 'mcae.run_command'}
 
 # the replay: these write a version's tree through a TreeWriter only, and so does all they call by name
@@ -39,7 +39,7 @@ USERS = {
 	# a roll-forward's put-back of version n's entries, directly in the tree before any writer runs
 	'put_back_recorded': {'remove_entry', 'copy_file_meta'},
 	# never the vault: a restore writes its destination
-	'finish_restore_copies': {'replace_entry'},
+	'finish_restore_copies': {'place_new_entry'},
 	'restore_entry': {'cp_af_copy_path'},
 }
 

@@ -2423,7 +2423,7 @@ def untold_line(pool, target, why):
 def gone_line(branch, pool, target):
 	'''The line of branch, by the name the pool mounted at pool lists it under, whose folder is not there.'''
 	return (f'Warning: {branch}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside what '
-		'is restored, or in place of it; files of the same names on it are deleted where it is mounted back while the restore runs, so leave it out until '
+		'is restored, or in place of it; the restore stops where it is mounted back meanwhile, so leave it out until '
 		'the restore is over\n')
 
 

@@ -64,11 +64,11 @@ def interrupted(tmp_path, capsys, monkeypatch, path, *extra):
 	finish_restore_copies = rv.finish_restore_copies
 	calls = []
 
-	def stopping(pending, report):
+	def stopping(pending, *rest):
 		calls.append(len(pending))
 		if len(calls) == 2:
 			raise KeyboardInterrupt
-		return finish_restore_copies(pending, report)
+		return finish_restore_copies(pending, *rest)
 	monkeypatch.setattr(rv, 'finish_restore_copies', stopping)
 	try:
 		return restore(tmp_path, capsys, path, *extra)
@@ -717,13 +717,13 @@ def test_one_run_of_a_restore_at_a_time(job, tmp_path, capsys, monkeypatch):
 	finish_restore_copies = rv.finish_restore_copies
 	second = []
 
-	def again(pending, report):
+	def again(pending, *rest):
 		if not second:
 			second.append('started')
 			# the same restore started again while this one fills its target: it finds the marker
 			second.append(restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0'))
 			second.append((os.path.isfile(marker), os.lstat(target).st_uid, stat.S_IMODE(os.lstat(target).st_mode)))
-		return finish_restore_copies(pending, report)
+		return finish_restore_copies(pending, *rest)
 	monkeypatch.setattr(rv, 'finish_restore_copies', again)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	_, (second_code, second_out, second_err), left = second

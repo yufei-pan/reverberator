@@ -1452,9 +1452,9 @@ COPY_STOP_WAIT_SECONDS = 60
 # a stopping daemon waits less: a stopped command is killed within about a second ( multiCMD 1.80 sees a stop at once and sends the
 # command's process group SIGKILL a second after SIGTERM: one that ignores SIGINT and SIGTERM ended 1.01 s after its stop )
 COPY_STOP_GRACE_SECONDS = 2
-# a restore puts its copies in place every RESTORE_COPY_BATCH of them, so a whole job's are never all waiting at once, and then
-# looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, or a place of a
-# disk the pool lists that the claim or a look recorded and that is unmounted or replaced since, still so at that look, or cannot be
+# a restore puts its copies in place every RESTORE_COPY_BATCH of them, so a whole job's are never all waiting at once, and right before that
+# looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk that joined with the restore's
+# folder on it, or a place of a disk the pool lists that the claim or a look recorded and that is unmounted or replaced since, still so at that look, or cannot be
 # looked at now, stops it there, for one statx of the folder per batch and on a pool one getxattr and one statx per place
 # recorded. Its hand-over, and --accept, look at the folder's filesystem before the first folder they write in, once per that many
 # after, and a hand-over again just before the target's own step (folder_looks())
@@ -12955,16 +12955,15 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 			errors.append(e)
 		return False
 
-def replace_entry(temp_path:str, dest_path:str, look = kind_at):
+def replace_entry(temp_path:str, dest_path:str):
 	'''
-	Put temp_path in dest_path's place. A real folder there is removed first, as is anything a folder cannot be renamed over. look
-	is kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
-	(TreeWriter.place()): a look that fails is never taken for nothing there.
+	Put temp_path in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first, as is anything a
+	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()).
 	'''
-	kind = look(dest_path)
+	kind = kind_in_version(dest_path)
 	if kind == 'd':
 		shutil.rmtree(dest_path)
-	elif kind is not None and look(temp_path) == 'd':
+	elif kind is not None and kind_in_version(temp_path) == 'd':
 		os.remove(dest_path)
 	os.replace(temp_path, dest_path)
 
@@ -18889,7 +18888,7 @@ class TreeWriter:
 
 	def place(self, temp:str, dest_rel:str) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
-		replace_entry(temp, self.path(dest_rel), kind_in_version)
+		replace_entry(temp, self.path(dest_rel))
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. Raises OSError.'''
@@ -21978,7 +21977,7 @@ class RestoreReport:
 		'''
 		Record that rel was not restored, and say so now. rerun False: a run again cannot fix it. error, the OSError that
 		failed a step of restoring rel when one did, says so too when it is ENAMETOOLONG, the target's filesystem refusing a
-		path as too long (its folder, the rename of its copy into place, a look at it): the same path is refused again; and when
+		path as too long (its folder, the step of its copy into place, a look at it): the same path is refused again; and when
 		it is EINVAL or EILSEQ for a rel holding a byte that is not UTF-8 (name_unstored()), the target's filesystem not storing
 		the name (NTFS keeps names in UTF-16): the same name is refused again, as a link text the target cannot store is
 		(LINK_UNSTORED), but for an ntfs3 target mounted with an 8-bit iocharset, which stores such names (read from the drivers, not run).
@@ -22135,19 +22134,19 @@ class RestoreReport:
 def place_new_entry(temp_path:str, dest_path:str):
 	'''
 	Put temp_path at dest_path only while nothing is there, never replacing what is: as a hard link of temp_path itself
-	(a symlink too), which leaves temp_path for the caller to remove, or where the filesystem has no hard links by a
-	rename once dest_path is found free: by an lstat that finds no name (ENOENT, or ENOTDIR for a name under a file), a look
+	(a symlink too), which leaves temp_path for the caller to remove, or where the link fails for any other cause than a name
+	taken by a rename once dest_path is found free: by an lstat that finds no name (ENOENT, or ENOTDIR for a name under a file), a look
 	that fails otherwise (EIO, ESTALE, EACCES) raising its OSError, never read as free, as a rename would replace what it could
-	not look at. FileExistsError when something is there.
+	not look at. FileExistsError when something is there. Through a mergerfs pool a link changes no disk but the one holding
+	temp_path, where a rename deletes the new name on every other disk too, seen or not (read from the source of 2.42.0).
 	'''
 	try:
 		os.link(temp_path, dest_path, follow_symlinks=False)
 	except FileExistsError:
 		raise
-	except OSError as e:
-		if e.errno not in (errno.EPERM, errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP):
-			raise
-		# the name could still be taken between the look and the rename, which only a link rules out
+	except OSError:
+		# filesystems without hard links answer by many errnos, and a disk that fails gives the rename its own error too. the name could
+		# still be taken between the look and the rename, which only a link rules out
 		try:
 			os.lstat(dest_path)
 		except (FileNotFoundError, NotADirectoryError):
@@ -22192,18 +22191,18 @@ def link_read_back_slashed(source:str, temp:str) -> bool:
 		raise
 	return back == text.replace('\\', '/')
 
-def finish_restore_copies(pending:list, report:RestoreReport) -> None:
+def finish_restore_copies(pending:list, report:RestoreReport, again:bool) -> None:
 	'''
 	Put the copies of pending in place once the executor has finished them, as finish_copies() does for a backup, and
 	empty pending. A copy that succeeded takes its destination's place and counts as restored, as does one for which cp
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
-	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
-	in, does not replace what appeared there meanwhile where it is put in place by a hard link (place_new_entry(), which finds the name taken;
-	where the filesystem has none its fallback is a rename after a look, which leaves a window; where a restore in place moved something aside
-	(report.aside), the line for a name found taken says to run the restore again, which moves that aside too); what is inside a folder target, where no other
-	user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run
-	resumed, claim_parts()'s fchmod), takes its destination's place (replace_entry()).
+	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place by a hard link, which
+	replaces nothing (place_new_entry(); where the filesystem has none its fallback is a rename after a look, which leaves a window): a name found taken is left as it is, a
+	failure of that entry. For the report's target itself, a restored file or symlink in a folder anyone may write in, its line says to run the restore again where a restore in place moved
+	something aside (report.aside), which moves that aside too; inside a folder target, where no other user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole
+	job's empty monitored path restored into or a run resumed, claim_parts()'s fchmod), no run again fixes it. again: this run picked up what an earlier run of the restore left, and a copy
+	takes the place of a file or a link found there, never of a folder.
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
 	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link fails the
@@ -22219,15 +22218,15 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 			lines = [line.strip() for line in copy.task.stderr if line.strip()]
 			error = '; '.join(lines)
 			succeeded = copy.task.returncode == 0
-			# the OSError that put the finished copy in place and failed, when one did
-			raised = None
+			# the OSError that put the finished copy in place and failed, when one did; and whether a run again would meet the same failure
+			raised, refused_again = None, False
 			temp_name = os.path.basename(copy.temp_path)
 			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
 				report.warn(rel, f'copied without all of its metadata: {error}')
 				report.note_unset(rel)
 				succeeded = True
 			if succeeded and copy.link:
-				# read back before it is placed (place_new_entry() and replace_entry() move the temporary copy away): neither failure below sets
+				# read back before it is placed (putting it in place takes the temporary copy away): neither failure below sets
 				# succeeded, which would fail the same copy again as cp's exit 0 in the last branch, so each skips the placement and goes on
 				try:
 					slashed = link_read_back_slashed(copy.source_path, copy.temp_path)
@@ -22244,15 +22243,22 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 					continue
 			if succeeded:
 				try:
-					if copy.dest_path == report.target:
+					try:
+						# by a link, which replaces nothing: a rename through a mergerfs pool deletes the name on every other disk, one mounted back meanwhile too
 						place_new_entry(copy.temp_path, copy.dest_path)
-						# the hard link left it, a rename did not
-						discard_copies([copy])
-					else:
-						replace_entry(copy.temp_path, copy.dest_path)
+					except FileExistsError:
+						if not again:
+							raise
+						# what an earlier run left there; a folder stays (EISDIR)
+						os.replace(copy.temp_path, copy.dest_path)
+					# the hard link left it, a rename did not
+					discard_copies([copy])
 				except FileExistsError:
 					succeeded, error = False, f'{copy.dest_path} appeared while restoring; left untouched'
-					if report.aside is not None:
+					# inside the folder, which no other user can write in, it is an entry of this version whose name differs in case alone, on a filesystem that
+					# does not tell them apart, or a disk of the pool come back, for which the sync fails: a run again would put this one over it
+					refused_again = copy.dest_path != report.target
+					if report.aside is not None and not refused_again:
 						# moved aside, and the name shows again: another disk of a pool held a copy too, or another program made one
 						error += '; run the restore again to move that aside too'
 				except OSError as e:
@@ -22272,9 +22278,9 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again: the failure is cp's own words, and counted final (a rename into place that failed has the OSError's
+				# refused again by a run again: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
 				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
-				refused_again = copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
+				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
 					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) == LINK_UNSTORED)
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
@@ -22696,6 +22702,9 @@ RestoreDisks = namedtuple('RestoreDisks', ['handles', 'devs', 'passed', 'dev', '
 # still so at the sync is judged there as a branch the pool lists since, whose folder there now is synced when a handle is of its
 # filesystem
 BRANCH_ABSENT = 'branch absent'
+
+# what fails a restore for a disk that has its folder now and was not in the pool, or not there, at the claim: said by a look (restore_look()) and by the sync, once
+DISK_JOINED = 'the disk {} joined the pool while the restore ran: what was restored onto it is not known to be on disk'
 
 def read_only_handles(fds:list) -> frozenset:
 	'''
@@ -23133,8 +23142,8 @@ def place_replaced(held:str, branch:str, then) -> 'str | None':
 
 def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) -> None:
 	'''
-	A folder restore's look once a batch of its copies (RESTORE_COPY_BATCH) is in place, so that what would fail its sync and is still
-	so at the look stops it there, not at the end of its walk (a move undone before the look is not seen). folder, the restore's, must
+	A folder restore's look once a batch of its copies (RESTORE_COPY_BATCH) is made, before they are put in place, so that what would fail its sync and is still
+	so at the look stops it there, with none of them in place, not at the end of its walk (a move undone before the look is not seen). folder, the restore's, must
 	still be on the filesystem the run opened it on (restore_moved()): else say_moved() and RestoreStopped; a pool unmounted, or its
 	mergerfs dead (ENOTCONN), fails here, as the folder is then on another filesystem or cannot be looked at. On a mergerfs pool
 	(disks.pool) the pool's list is read again, one getxattr of its control file: a list that cannot be read (EIO, ENOTSUP) fails
@@ -23152,9 +23161,11 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 	(place_replaced()): one unmounted or replaced since (a disk mounted over a branch, or over the folder's place on it, after the
 	claim), or one that cannot be looked at now, fails rel with the sync's line, a failure a run again may fix, and raises
 	RestoreStopped with report.moved unset, as a list that cannot be read does; the sync after the stop judges it again, and fails,
-	unsaid, while it is still so. A place that could not be looked at (None) is left to the sync. One statx per look (the folder's),
+	unsaid, while it is still so. So does the place of a disk that joined or was mounted back since the claim (on a filesystem no handle is of, disks.devs) where it
+	holds something (DISK_JOINED; not one the claim could not open and warned of): the sync fails for it, and in a run again a copy put
+	in place would take the place of that disk's file of its name. A place that could not be looked at (None) is left to the sync. One statx per look (the folder's),
 	and on a pool one getxattr, one statx of each place recorded with an identity (and the stats of nearest_existing_folder() and
-	one statx more for one whose folder is not there), and the stats and one statx of each branch not there yet. folder_looks()
+	one statx more for one whose folder is not there), the stats and one statx of each branch not there yet, and one lstat of each place on a filesystem no handle is of. folder_looks()
 	makes the looks of a hand-over and of --accept, by folders written in, which read no pool list.
 	'''
 	seen = restore_moved(disks, folder)
@@ -23186,23 +23197,26 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 		if then is None:
 			# could not be looked at when it was recorded: the sync says so, when it can look at it then
 			continue
-		if then is not BRANCH_ABSENT:
-			# judged as the sync judges it (place_replaced()): unmounted or replaced since, or not to be looked at now, stops the restore
-			# here, with the sync's line, as a list that cannot be read does
-			line = place_replaced(held, branch, then)
-			if line is not None:
-				report.fail(rel, line, rerun=True)
-				report.look_lines.add((rel, line))
-				raise RestoreStopped
-			continue
-		# not yet seen: looked at again, its identity recorded once its branch is there
-		try:
-			records[key] = place_identity(nearest_existing_folder(branch, os.path.relpath(held, branch)))
-		except (FileNotFoundError, NotADirectoryError):
-			# the branch itself (nearest_existing_folder() stops at it; or, in a race, the place went before the look): not yet seen
-			records[key] = BRANCH_ABSENT
-		except OSError:
-			records[key] = None
+		if then is BRANCH_ABSENT:
+			# not yet seen: looked at again, its identity recorded once its branch is there
+			try:
+				records[key] = place_identity(nearest_existing_folder(branch, os.path.relpath(held, branch)))
+			except (FileNotFoundError, NotADirectoryError):
+				# the branch itself (nearest_existing_folder() stops at it; or, in a race, the place went before the look): not yet seen
+				records[key] = BRANCH_ABSENT
+			except OSError:
+				records[key] = None
+		# judged as the sync judges it (place_replaced(), which has nothing to say of one not seen before): unmounted or replaced since, or not to be
+		# looked at now, stops the restore here, with the sync's line, as a list that cannot be read does
+		line = place_replaced(held, branch, then)
+		# so does a disk on a filesystem no handle is of with something at the restore's place, its own or a folder the pool made there for a copy: the sync
+		# fails the restore for it, and a copy put in place could replace what it holds. a place the claim could not open (denied) keeps its warning
+		if line is None and isinstance(records[key], tuple) and records[key][0] not in disks.devs and held not in disks.denied and os.path.lexists(held):
+			line = DISK_JOINED.format(branch)
+		if line is not None:
+			report.fail(rel, line, rerun=True)
+			report.look_lines.add((rel, line))
+			raise RestoreStopped
 
 def folder_looks(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str):
 	'''
@@ -23255,7 +23269,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	removed or a disk's mount point not made yet, which a pool keeps listing), which has nothing to be judged by. One the pool
 	added since, or a look listed on a filesystem no handle is of, whose folder is there now (os.stat()) on a filesystem no
 	handle is of, has no handle, and one opened now would miss an error another sync of it already saw, so it fails the
-	restore as a disk that joined, named by the disk holding the folder on it, as a copy may have landed there; one whose
+	restore as a disk that joined, named by its branch where the claim or a look listed that, else by the disk holding the folder on it, as a copy may have landed there; one whose
 	folder cannot be looked at fails it, saying so; one without the folder is passed over, as nothing can have landed
 	there. One the claim or a look listed and the pool lists no more, taken out through mergerfs's control file, fails it
 	as one that left, naming the branch, when the folder is on it now (os.stat() finds it, or cannot tell), or when its
@@ -23342,8 +23356,8 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 		# first found it there at each place of a branch a look listed (disks.seen): the identity of the nearest existing folder there
 		# (place_identity()), None, or BRANCH_ABSENT while it was not there
 		found = {**{held: disks.seen[branch] for held, branch in looked.items()}, **disks.found}
-		# the lines already said, each once: a look's (restore_look(), which judged a place by this rule and stopped the walk there; a
-		# place still so fails this sync, unsaid), a disk that joined (a branch the pool added since) by the disk holding the folder on
+		# the lines already said, each once: a look's (restore_look(), which judged a place by this rule, or found a disk that joined, and stopped the walk there; a
+		# place still so fails this sync, unsaid), a disk that joined by its branch where the claim or a look listed that, else by the disk holding the folder on
 		# it (two branches of it are one line), a branch the claim or a look listed that was unmounted or replaced by the branch itself
 		# (place_replaced()), a place that cannot be looked at by itself
 		said = {reason for failed, reason in report.look_lines if failed == rel}
@@ -23386,7 +23400,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 				else:
 					if dev in disks.devs:
 						continue
-					line = f'the disk {disk} joined the pool while the restore ran: what was restored onto it is not known to be on disk'
+					line = DISK_JOINED.format(placed.get(held, disk))
 			if line not in said:
 				said.add(line)
 				report.fail(rel, line, rerun=False)
@@ -23424,10 +23438,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	it was, the folder this run made is removed, and the CommandError names aside): the unfinished output of an earlier run of this same restore, or for the whole
 	job in place the empty monitored path (the caller checks which). It is marked as this restore's own
 	(write_restore_marker()) before anything is copied, and the folder is walked in the version (iter_version_entries(), so
-	what a folder forwards to is restored as a real tree): its folders are made as they are met and its files copied, threads at a time, each copy put in place every RESTORE_COPY_BATCH of them,
-	after which it looks at its folder (restore_look()): one on another filesystem than the claim's, or on a pool whose disks cannot
-	be listed or one of whose disks the claim or a look recorded with an identity is unmounted or replaced since, or cannot be looked
-	at now, stops the walk there, no copy starting after that look, and the sync runs as below. Once
+	what a folder forwards to is restored as a real tree): its folders are made as they are met and its files copied, threads at a time, the copies put in place every RESTORE_COPY_BATCH of them,
+	before which it looks at its folder (restore_look()): one on another filesystem than the claim's, or on a pool whose disks cannot
+	be listed, where a disk joined with something at the folder's place, or one of whose disks the claim or a look recorded with an identity is unmounted or replaced since, or cannot be looked
+	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is synced once the file is in place. That hand-over looks
@@ -23443,7 +23457,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	OSError is a failure of that entry alone; so is a folder whose place holds a symlink, something else or another
 	user's folder, which is left as it is and never written through: nothing in it is restored. A link to the live file of a
 	referenced backup (RESTORE_FINAL_KINDS), and an entry whose path the target's filesystem
-	refuses as too long (ENAMETOOLONG, at any step: its folder made, its copy by cp, the rename of it into place, a look
+	refuses as too long (ENAMETOOLONG, at any step: its folder made, its copy by cp, its step into place, a look
 	at it on resume), or a name that is not UTF-8 as it cannot store it (EINVAL or EILSEQ, at the same steps, see
 	RestoreReport.fail()), are failures no run again can fix: they hold nothing back, and the
 	restore goes on to its end without them, naming them. With resume, an entry
@@ -23562,7 +23576,16 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
 			check_stop()
 			report.progress(sys.stderr)
-		finish_restore_copies(pending, report)
+		if folders and pending:
+			try:
+				# before these copies are put in place: its folder still on its filesystem, and on a pool its disks listed, none there since the claim that
+				# holds something at the folder's place
+				restore_look(disks, target, report, rel)
+			except RestoreStopped:
+				# none of these goes in place, and no copy starts after them; the sync goes through the claim's handles as ever
+				report.walk_stopped = True
+				discard_copies(pending)
+		finish_restore_copies(pending, report, marked)
 		# the executor keeps every task it ran, which for a whole job would add up
 		mcae.cleanup(timeout=0)
 
@@ -23700,12 +23723,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				check_stop()
 				if len(pending) >= RESTORE_COPY_BATCH:
 					finish_batch()
-					try:
-						# once a batch's copies are in place: its folder still on its filesystem, and on a pool its disks listed
-						restore_look(disks, target, report, rel)
-					except RestoreStopped:
-						# no copy starts after it; the sync below goes through the claim's handles as ever
-						report.walk_stopped = True
+					if report.walk_stopped:
 						break
 				report.progress(sys.stderr)
 			for entry_rel, error in errors:
@@ -24281,8 +24299,8 @@ def move_target_aside(target:str):
 	asked again (refuse_pool_split()), a link, a FIFO or a node, the next copy, unasked; where a read-only disk holds it, it ends at that disk's own
 	error until the disk is writable. Where the filesystem has no hard links
 	that function's fallback is a rename after a look, which leaves a window for another program making the name in it (as it did before).
-	Inside the folder this restore made, by its own mkdir with mode 0700, no other user can put a name, and its copies replace what is at
-	their names (replace_entry()).
+	Inside the folder this restore made, by its own mkdir with mode 0700, no other user can put a name, and a name taken there fails its entry
+	(finish_restore_copies()).
 	'''
 	lock = None
 	try:
@@ -24536,7 +24554,7 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	  the root filesystem's), and the restore goes on.
 	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
 	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it. The line says to leave it out until the restore is over:
-	  mergerfs deletes the files of the same names on a branch mounted back meanwhile, as each copy is renamed into place (read from its source).
+	  one mounted back meanwhile, holding something at the target's place, stops the restore before its next copies go in place (restore_look()).
 	- any other branch the pool lists: nothing where the look answers, whether something is there or not, as the pool shows it.
 	A look that fails (mergerfs passes over a copy whose lstat fails, as on a shut-down XFS still mounted, and over a disk whose root cannot be listed), or
 	a record that cannot be read or decoded, is a line too, that it cannot be told, with why. A pool whose list cannot be read says nothing here: the
@@ -24564,8 +24582,7 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	for disk in [*left, *listed]:
 		if disk in listed and not there_now(disk):
 			say(f'{listed[disk]}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside '
-				'what is restored, or in place of it; files of the same names on it are deleted where it is mounted back while the restore runs, so leave it '
-				'out until the restore is over')
+				'what is restored, or in place of it; the restore stops where it is mounted back meanwhile, so leave it out until the restore is over')
 			continue
 		place = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool)))
 		def holds_a_copy() -> bool:

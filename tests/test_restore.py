@@ -750,7 +750,7 @@ def test_restore_stops_cleanly_on_a_signal(job, tmp_path, capsys, monkeypatch):
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 20)
 	finished, signalled, raised_inside = [], [], []
 	finish_restore_copies = rv.finish_restore_copies
-	monkeypatch.setattr(rv, 'finish_restore_copies', lambda pending, report: finished.append(len(pending)) or finish_restore_copies(pending, report))
+	monkeypatch.setattr(rv, 'finish_restore_copies', lambda pending, *rest: finished.append(len(pending)) or finish_restore_copies(pending, *rest))
 	wait = rv.multiCMD.AsyncExecutor.wait
 
 	def signalled_wait(self, *args, **kwargs):
@@ -926,10 +926,10 @@ def test_restore_file_never_replaces_what_appeared(job, tmp_path, capsys, monkey
 	target = os.path.join(out, 'a.txt')
 	finish_restore_copies = rv.finish_restore_copies
 
-	def appearing(pending, report):
+	def appearing(pending, *rest):
 		with open(target, 'w', encoding='utf-8') as f:
 			f.write('theirs')
-		return finish_restore_copies(pending, report)
+		return finish_restore_copies(pending, *rest)
 	monkeypatch.setattr(rv, 'finish_restore_copies', appearing)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')
 	assert code == rv.EXIT_COMMAND_FAILED
