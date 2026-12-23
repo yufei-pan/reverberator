@@ -260,7 +260,7 @@ def test_in_place_root_takes_no_lost_and_found_others_can_write_in(mode, job, fr
 	os.mkdir(found)
 	os.chmod(found, mode)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
-	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{job.monitor} is not empty' in err and 'rmdir' in err, (code, stdout, err)
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{job.monitor} is not empty' in err and 'unmount what is mounted on any other and remove it with rmdir' in err, (code, stdout, err)
 	assert os.listdir(job.monitor) == ['lost+found'] and not os.listdir(found)
 	# the way out as the text says it
 	os.rmdir(found)
@@ -875,6 +875,39 @@ def test_in_place_root_weighs_free_space_against_the_whole_tree(job, tmp_path, c
 	assert code == 0 and err.startswith('Restoring the whole job into ')
 	assert err.startswith(shown_disk + '\n') and stdout.startswith('Restored ')
 	assert tree(job.monitor) == {'big.txt': 'a' * 200000, 'small.txt': 's'}
+
+
+@pytest.mark.parametrize('case', ['a_sparse_file_that_fits', 'a_file_that_does_not_fit', 'files_that_cannot_be_looked_at'])
+def test_in_place_root_counts_what_the_newest_versions_files_take_where_its_name_would_refuse(case, job, tmp_path, capsys, monkeypatch):
+	# FAILS: [a_sparse_file_that_fits] 0.56.3 refuses, exit 2: the version's name counts the file by its length, 64 MiB, more than the 16 MiB free, though the copy takes 1 MiB. Now what
+	# the files take decides, and the line that says where the restore goes counts it too. [the other two] refused as before, with what the files take, or, where that
+	# cannot be told, the size in the name
+	seed_monitor(job, {'small.txt': 's'})
+	with open(f'{job.monitor}/image', 'wb') as f:
+		f.write(os.urandom((24 if case == 'a_file_that_does_not_fit' else 1) << 20))
+		f.truncate((24 if case == 'a_file_that_does_not_fit' else 64) << 20)
+	run_backup(job)
+	write_rule(job)
+	(version,) = versions(job)
+	assert version.size > 16 << 20
+	for name in os.listdir(job.monitor):
+		os.unlink(f'{job.monitor}/{name}')
+	taken = rv.tree_usage(version.path)[0]
+	if case == 'files_that_cannot_be_looked_at':
+		def refused(path):
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		monkeypatch.setattr(rv, 'tree_usage', refused)
+	statvfs = os.statvfs
+	small = os.statvfs_result((4096, 4096, 1 << 20, 4096, 4096, 100, 50, 50, 0, 255))
+	monkeypatch.setattr(os, 'statvfs', lambda path: small if os.fspath(path) == job.monitor else statvfs(path))
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+	if case == 'a_sparse_file_that_fits':
+		assert code == 0 and err.endswith(f': {rv.show_size(16 << 20)} free, V0 took {rv.show_size(taken)} in the vault\n') and 'may not fit' not in err, (code, stdout, err)
+		assert taken < 2 << 20 and os.lstat(f'{job.monitor}/image').st_size == 64 << 20
+	else:
+		size = taken if case == 'a_file_that_does_not_fit' else version.size
+		assert (code, stdout) == (rv.EXIT_USAGE, '') and f'less than the {rv.show_size(size)} the newest kept version, V0, takes in the vault' in err, (code, stdout, err)
+		assert os.listdir(job.monitor) == []
 
 
 def test_a_picked_up_whole_job_restore_skips_the_free_space_checks(job, tmp_path, capsys, monkeypatch):

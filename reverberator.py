@@ -24168,10 +24168,10 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			reason += '; where the pool lists a disk by that name, list the disk by its real path, or mount the pool again, else move the link away'
 			ways = ('or restore into a folder off the pool instead', 'or pick a destination off the pool')
 		elif on_disk:
-			# another destination on the pool can meet the same folder, however private: it is put right on its disk, or the pool is left. both chown and chmod,
+			# each destination on the pool can meet the same folder, however private: it is put right on its disk, or the pool is left. both chown and chmod,
 			# as either alone leaves a folder refused that has the other fault
 			fix = 'give that folder to root or to yourself (chown) and run chmod go-w on it, or ' if reason == f'another user can change {unsafe}' else ''
-			ways = (f'{fix}restore into a folder off the pool instead', f'{fix}pick a destination off the pool')
+			ways = tuple(f'{fix}{way}, off the pool if each one there meets the same folder' for way in ('restore into another folder instead', 'pick another destination'))
 		if dest is None:
 			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
 		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')
@@ -24232,7 +24232,7 @@ def require_empty_root(root:str):
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
 	if not empty:
-		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; remove any other empty one with rmdir); restore it into a folder instead')
+		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; unmount what is mounted on any other and remove it with rmdir); restore it into a folder instead')
 
 def nothing_to_accept(target:str) -> CommandError:
 	'''The refusal of --accept where no unfinished restore of the same path and version is.'''
@@ -24346,7 +24346,7 @@ def taken_out_way_out(target:str, pool:str, out:list) -> str:
 		f'again ({command}) and run the restore again, but what {"the disks still hold" if many else "the disk still holds"} of {target} shows again once '
 		f'{"they are" if many else "it is"} back, beside what is restored or in place of it')
 
-def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
+def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = None) -> None:
 	'''
 	A CommandError (EXIT_COMMAND_FAILED) where what a restore writes at target would land, or on a mergerfs pool could land, under a mount point
 	whose disk is not mounted, hidden once it is (round 0.56.3, spec D8). On default policies, with a listed disk of the pool not mounted, 0.56.2
@@ -24356,10 +24356,12 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	a pool with a disk out shows less than it holds. Changes nothing. Judged by the mount table and FSTAB_PATH, not by what the folders hold:
 	- the place looked at (target, or at): an fstab point at or above it with nothing mounted there (bare_fstab_point()): a plain disk, or the
 	  pool itself. A noauto line counts: with its disk not plugged in, the folder is a bare mount point.
+	- an fstab point below the place with nothing mounted there, where the version puts something in its folder: with fills, which tells that by the path below
+	  the place, given by the look under the lock alone, once the version is picked, and not with --accept, which copies nothing (round 0.56.4).
 	- each branch the pool lists, but one known to have no folder (there_now()), as nothing can land there. First the branch itself (not /, a mounted disk), by what
 	  holds the place on it: the mount holding the branch's parent folder, where that is on the root filesystem's device, as most bare mount
 	  points are (a marker not counting), or an fstab point at or above the branch; so a disk mounted below the branch that holds the place
-	  takes the restore. Then a point fstab names below the branch; else a place on another pool is asked in its turn (at: the place; the texts
+	  takes the restore. Then a point fstab names below the branch, at, above or, with fills, below the place; else a place on another pool is asked in its turn (at: the place; the texts
 	  name target), but none under another user's mount. An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but
 	  nothing tells (README line 77).
 	  The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
@@ -24381,7 +24383,11 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 		if say:
 			print(shown(f'Warning: {FSTAB_PATH} cannot be read ({e.strerror or e}), so whether a disk it names is missing cannot be told'), file=sys.stderr)
 	at = at or target
-	point = bare_fstab_point(at, table, fstab)
+	def hidden(place:str) -> 'str | None':
+		# at or above place, or below it where the version puts something
+		return bare_fstab_point(place, table, fstab) or (fills and next((point for point in fstab if lies_below(point, place)
+			and bare_fstab_point(point, table, fstab) and fills(os.path.relpath(point, place))), None))
+	point = hidden(at)
 	if point is None and (pool := target_pool(at, table)) is not None:
 		try:
 			branches = read_pool_branches(pool)
@@ -24398,11 +24404,11 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 			if (real != '/' and root is not None and above[1:2] == root[1:2] and mount_fingerprint(table, place) == above
 					or bare_fstab_point(place, table, [each for each in fstab if not each.startswith(real.rstrip('/') + '/')])):
 				out.append(branch)
-			elif missing := bare_fstab_point(place, table, fstab):
+			elif missing := hidden(place):
 				point = point or missing
 			# a place under another user's mount is not asked, which they answer as they please or never: the look at the way refuses it next
 			elif not any(place == each or lies_below(place, each) for each in theirs) and target_pool(place, table) not in (None, pool):
-				refuse_hidden_restore(target, at=place)
+				refuse_hidden_restore(target, at=place, fills=fills)
 		if out:
 			many = len(out) > 1
 			disk, them = ('the disks', 'them') if many else ('the disk', 'it')
@@ -24411,9 +24417,12 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 				f"{disk} {'are' if many else 'is'} mounted. This run changed nothing: mount {disk}; {taken_out_way_out(target, pool, out)}; or restore "
 				'into a folder off the pool', EXIT_COMMAND_FAILED)
 	if point is not None:
-		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored would be hidden once it is. '
-			f'This run changed nothing: mount it (or take its line out of {FSTAB_PATH}, if that disk is gone for good) and run the restore again, or '
-			'restore into a folder elsewhere', EXIT_COMMAND_FAILED)
+		gone = f'take its line out of {FSTAB_PATH}, if that disk is gone for good'
+		# with fills it is a point below the place, as the question without it, asked just before, passed: mounted now, that disk would go aside with a folder
+		# restored in place, or need a folder at a destination that must not be there yet
+		way = f'restore into a folder elsewhere, or {gone}, and run the restore again' if fills else f'mount it (or {gone}) and run the restore again, or restore into a folder elsewhere'
+		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored in it would be hidden once it is. '
+			f'This run changed nothing: {way}', EXIT_COMMAND_FAILED)
 
 def refuse_pool_split(target:str) -> None:
 	'''
@@ -24550,8 +24559,8 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	  there, so there it is a line unless the folder holds nothing (holds_nothing()), and the line says what the disk holds, as the folder, a mount point or a
 	  branch's own, is not what to move. A disk unmounted since, whose bare mount point holds nothing there, says nothing. It is looked at apart
 	  (look_apart()): the pool asks such a disk nothing, so one that hangs, as a disk dying may be why it was taken out, would hold the restore with nothing
-	  said. With no answer within RESTORE_LEFT_DISK_SECONDS it gets a line that it cannot be told, with the command that detaches it (none where that would be
-	  the root filesystem's), and the restore goes on.
+	  said. With no answer within RESTORE_LEFT_DISK_SECONDS it gets a line that it cannot be told, and the restore goes on. The line names no mount point to detach:
+	  a link on the way can have led the look to another mount than the disk's.
 	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
 	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it. The line says to leave it out until the restore is over:
 	  one mounted back meanwhile, holding something at the target's place, stops the restore before its next copies go in place (restore_look()).
@@ -24597,11 +24606,8 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			say(f'{untold}: {place}: {e.strerror or e}')
 			continue
 		if held is None:
-			# the mount holding the place, by its name, is the one that does not answer. never the root filesystem, which a plain folder of it is on, and which a
-			# link on the way can lead the look away from
-			point = mount_holding(table, place)[0]
-			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told' + ('' if point == '/' else
-				f'; a disk that will not answer again is detached with umount -l {shlex.quote(point)}'))
+			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; if that disk will not answer '
+				'again, detach it (umount -l, with the mount point of that disk)')
 		elif held:
 			what = f'what {disk} holds' if place == disk else place
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
@@ -24648,7 +24654,8 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	vault, and while status shows the daemon alive and job_name not stopped, that the job will back the restore up as
 	one large change; then, unless yes, ask whether to go on. The newest version's recorded size is the whole tree, and each
 	version below it holds only what the next one changed, so a file of version is in version or one above it: less free space
-	than the newest is a CommandError when starting afresh (a restore picked up has some of it in place), and less than all of
+	than the newest is a CommandError when starting afresh (a restore picked up has some of it in place; where its recorded size, which can count a sparse file by
+	its length, would refuse, what its files take now, tree_usage(), decides), and less than all of
 	them together from version up is said to be a restore that may not fit. No terminal on stdin to ask on is a CommandError, as
 	is any answer but yes
 	(with EXIT_COMMAND_FAILED). stdin and stderr are sys.stdin and sys.stderr unless given (what it says is a prompt, which stays on the terminal when the output is redirected).
@@ -24669,7 +24676,13 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	holders = [kept for kept in versions if kept.number >= version.number]
 	most = sum(kept.size for kept in holders)
 	if not resuming and free < whole.size:
-		raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(whole.size)} the newest kept version, V{whole.number}, took in the vault; is the right disk mounted there? Restore into a folder instead')
+		# its name can count a sparse file by its length: what its files take now decides, but where that cannot be told
+		newest = whole.size
+		with contextlib.suppress(OSError):
+			newest = tree_usage(whole.path)[0]
+		if free < newest:
+			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(newest)} the newest kept version, V{whole.number}, takes in the vault; is the right disk mounted there? Restore into a folder instead')
+		most += newest - whole.size
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
 	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
 	if not resuming and free < most:
@@ -24698,7 +24711,7 @@ def restore_command(args) -> int:
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
 	at (check_target()), what is
-	restored would land under a mount point whose disk is not mounted, in any form, on a pool or off (refuse_hidden_restore(), round 0.56.3; asked
+	restored would land under a mount point whose disk is not mounted, one inside the target too where the version holds something there, in any form, on a pool or off (refuse_hidden_restore(), round 0.56.3; asked
 	before a version is picked, and again under the restore lock before anything is moved or written), or
 	with --in-place, the target is a folder on a mergerfs pool whose move aside could be split (a mount at its own place on a disk of the pool; or
 	where the job vault's wait would hold for its path: a disk of the pool that counts as not mounted, failed, or is read-only and holds part of it,
@@ -24828,7 +24841,11 @@ def restore_command(args) -> int:
 			# the one asked about, which a whole job's confirmation named: a link turned since would have another folder written
 			if target != asked:
 				raise CommandError(f'Not restoring: this restore was asked about {asked}, and {target} would be written now, as a link on the way has changed: run it again', EXIT_COMMAND_FAILED)
-			refuse_hidden_restore(target, say=True)
+			def fills(below:str) -> bool:
+				# whether the version puts something in the folder at below: its walk gives that folder, then what is in it
+				return len(list(itertools.islice(iter_version_entries(job_vault, version.number, os.path.join(rel, below)), 2))) == 2
+			# --accept copies nothing
+			refuse_hidden_restore(target, say=True, fills=None if args.accept else fills)
 			# with --accept, a marker there is one of this restore's or a CommandError
 			found = check_target(target, rule.job_name, rel, args.in_place, version, accept=args.accept)
 			aside = None

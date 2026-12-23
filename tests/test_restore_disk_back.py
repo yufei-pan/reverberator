@@ -16,8 +16,8 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, write_rule, write_tree
-from tests.scratch_images import LoopImage, needs_ext4, SCRATCH
+from tests.harness import run_backup, seed_monitor, write_fstab, write_rule, write_tree
+from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
 from tests.test_restore_sync import _fast, a_disk_joins, destination, marker_of, off_the_root, pooled, restore  # noqa: F401
 
@@ -555,3 +555,37 @@ def test_nothing_is_put_where_a_link_on_a_real_disk_mounted_back_while_a_restore
 	write_tree(str(elsewhere), {'conf.txt': 'the one there', 'other': 'x'})
 	through_a_real_pool('a_destination', run, 'pfrd', listed == 'listed_first', {'docs': ('->', str(elsewhere)), 'f00.txt': 'newer'}, job, tmp_path, capsys, monkeypatch, off_the_root)
 	assert shot(str(elsewhere)) == {'conf.txt': 'the one there', 'other': 'x'}
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@needs_ext4
+@pytest.mark.parametrize('where', ['off_a_pool', 'below_a_disk_of_the_pool'])
+def test_a_disk_fstab_names_inside_what_is_restored_is_refused_until_it_is_mounted_or_its_line_goes_on_real_mounts(where, job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
+	# FAILS (reasoned, not run): 0.56.3 exits 0 at the first run with fstab naming the point, proj/sub/deep/x.txt in its bare folder. The stand-in's test in
+	# tests/test_restore_pool.py on the kernel's own mount table: a point inside the target, or inside its place on a disk of a real pool, with nothing mounted there. A run
+	# again of an unfinished restore, whose folder for it is there, goes on once a disk is mounted there too, and off a pool puts the file on it
+	backed_up_tree(job)
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', BATCH)
+	at = str(tmp_path / 'pool')
+	with a_real_pool_of_folders(at, 'pfrd', False, off_the_root) as (_, branches):
+		tops = [str(off_the_root / 'plain')] if where == 'off_a_pool' else branches
+		for top in tops:
+			os.makedirs(os.path.join(top, 'out'))
+		out = os.path.join(tops[0] if where == 'off_a_pool' else at, 'out')
+		what, argv, target = f'{job.monitor}/proj', (out, '--version', '0'), os.path.join(out, 'proj')
+		point = os.path.join(os.path.realpath(tops[0]), 'out', 'proj', 'sub')
+		said = f'Not restoring to {os.path.realpath(target)}: {point} is not mounted ({rv.FSTAB_PATH} names it), so what is restored in it would be hidden once it is.'
+		write_fstab(point)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv)
+		assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith(said) and os.listdir(out) == [], (code, stdout, err)
+		write_fstab()
+		cut_after_two_batches(tmp_path, capsys, monkeypatch, target, what, argv)
+		write_fstab(point)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv)
+		assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith(said), (code, stdout, err)
+		with ScratchTmpfs(point) as inner:
+			code, stdout, err = restore(tmp_path, capsys, what, *argv)
+			assert code == 0, (code, stdout, err)
+			assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
+			assert where == 'below_a_disk_of_the_pool' or os.path.isfile(os.path.join(inner.folder, 'deep', 'x.txt'))
