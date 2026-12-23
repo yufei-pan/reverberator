@@ -92,6 +92,8 @@ daemon or the children it runs (not told apart). On 2026-12-21 the daemon itself
 job's daily comparison (a tree of 789,000 entries) and stayed there; its children hold
 none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime now counts); the next one, sampled on 2026-12-22 (602,173 entries,
 where the day before's had 2,522): the daemon alone peaked at 940 MiB (anonymous, resident and swap), about 1.3 KiB an entry, went back to 312 MiB at the commit and to 258 later, 175 before it: so the peak follows the batch, and what is kept grew by 83 to 138 MiB, live or not given back, not told apart. Its memory peak (13.5 GB) counts the page cache and says nothing here.
+Read at 38 hours' uptime on 2026-12-23, idle: 263.5 MB anonymous (13.1 resident, 250.5 in swap), flat for the 13.7 hours since that batch, peak 1,059 MB; no child process in the service. That batch was 717,857 rows, 587,671 of them deletes (folders with many
+files removed). So the cause is the batch, and the answer the round after 0.56.3's part E1: its first part is merged on branch `r0565` (a delete holds 1,031 bytes an entry before it, 626 after; run), its trim is being built, its copies in parts follow.
 Another lead (2026-12-22): the footprint test's daemon keeps some 14 MB more after its burst in about one whole suite of eight (48.6 to 53.0 MB against 35 to 40 alone), on heads far apart; what holds it is not known.
 The readings, word for word: `docs/progress/p8.md`.
 
