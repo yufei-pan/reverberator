@@ -61,7 +61,7 @@ on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with 
 - (Done on 2026-12-23: Task 11, the sessions in the test VM, and Task 12, the release gates and the return to 0.56.2: green, but for one test that expected the older behaviour as root, corrected.)
 - The release question to the user, asked as Q155 (2026-12-23); then the look at the live service right before the restart (Q136, Q137), the roll-out and the push.
 
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; Tasks 1 and 2 building, Task 3 waits for Q156): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its eight questions, Q156 to Q163, decided that day (Closed); Tasks 1 to 3 building): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -99,7 +99,7 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153 and Q154 were decided on 2026-12-23 (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154 and Q156 to Q163 were decided on 2026-12-23 (all Closed).
 
 - **Q155 (row P1): roll out 0.56.3 now?** It is built, finally reviewed and gated (`docs/progress/r0563.md`).
   What changes for you: a restore onto a mergerfs pool gives every folder its owner and mode on each disk, and it refuses, before it changes anything and with the way out printed, where files would land under a disk that is not mounted, where a folder's move aside could leave a part behind, or where another user could change what it writes. A large sparse file (a core dump, say) counts what it really takes against
@@ -110,41 +110,11 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
   - (a) Roll out now (Recommended): merge, back up the rule file, restart the service, check it, then push once chief has looked at the scrub.
   - (b) Not yet: 0.56.2 goes on as it is; say what it should wait for.
 
-The questions below are the next round's (0.56.4), from its spec (`specs/2026-12-23-r0565-design.md`, branch `r0565`) and row P26; its build waits on them part by part, and none of them holds 0.56.3. You asked for none of these limits in words.
-
-- **Q156 (E2). A backup killed over a file whose path is too long: the small fix, or the larger design?** Such a file's path in the vault is longer than Linux allows (4,095 bytes), left by a release before 0.55.7 or by a vault moved to a longer path. Today a backup killed while the newest version holds one stops that job at every start until the vault's path is shorter. None of your vaults held one when it was looked at. Your words: "Accept: leave it out, warn (Recommended)" (2026-11-09); with (a) it stays in the newest version, named, as today.
-  - (a) The small fix (Recommended), 14 lines: off a pool, the kill of a backup that changed nothing near that file no longer stops the job; one that did still can. The larger design is dropped.
-  - (b) The design: the first backup leaves the file out, for 300 to 540 lines added and removed where every version is written; once the older versions are pruned the vault holds the file no more.
-  - (c) Neither: a known limitation; the way out is a shorter vault path.
-- **Q157 (E3). After the fix a full vault disk can still stop its jobs until a person frees a little. A known limitation?** You see `database or disk is full` at every attempt; no version is lost. It takes about 30 KB for a small job and 100 KB for your largest, where today it takes some 84 MB. Any of your jobs can meet it, if its disk has a few KB left just as a backup ends. SQLite cannot write with less. Looked at again if a job meets it.
-  - (a) Yes (Recommended), one entry with the one you have on a full disk at the first start.
-  - (b) The daemon then removes the oldest version, below what Keep N asks for: it goes on by itself, and history gets shorter than you set.
-- **Q158 (E5). The daemon goes on following a link on a job's monitored path. A known limitation?** The path in a job's row is resolved at every start and by every command. If a folder on it is replaced by a link, the next start backs up what the link leads to: the next version shows the old files as deleted, older ones keep them, the log says `has dirty Path Monitoring. Changing to <path>`, and the row holds the new path. Until that start a restore in place refuses such a link.
-  Only a job on a folder that another user can replace meets it. The daemon cannot know which of the two you mean. Looked at again if a job meets it.
-  - (a) Yes (Recommended): after a start whose log has that line, look at the row.
-  - (b) A later design: the row keeps the path as you wrote it, and a turned link stops the job until you say which tree is meant.
-- **Q159 (E6). A user who can mount inside a monitored folder can hold its job. A known limitation?** You see no backup and a `FAILED: waiting` line that names the mount, while it stands. Unmount it, or leave its folder out by the skip list. Only a job whose monitored folder holds another user's folders meets it. Whatever we ask such a mount, that user answers. Looked at again if it is met. Your words: "The whole job waits" (2026-12-09).
-  - (a) Yes (Recommended); no code changes.
-  - (b) Never wait for a pool that another user serves: 6 lines go, and nobody can hold a job; a disk out of such a pool, or such a mount over your own pool, then reads as files deleted.
-- **Q160 (E7). A backup killed between two steps and its new folder then removed by hand, off a pool: a known limitation?** You see nothing: the files that had not changed are then in no version, old or new, until each changes. It takes a vault on ntfs3, NFS, an older ZFS or FUSE (none of yours is), that kill, that removal, and one single entry at the top of the monitored folder. A fix is 12 lines for four things that must meet. Looked at again if a vault goes on one.
-  - (a) Yes (Recommended), a clause of the entry you have for a pool; every line that names such a folder now says not to remove it.
-  - (b) The fix: the next backup copies the files again and says so; older versions still lack them.
-- **Q161 (E1). Should Python use the C library's memory allocator (`PYTHONMALLOC=malloc`, one line in the unit)?** An idea of November, never agreed, for all four jobs. It costs about 4% more of the daemon's own CPU at every batch (run: twenty batches of 100 files, five times side by side: 3.36 to 3.85 s with Python's, 3.48 to 4.02 with the C library's, more each time). It buys idle memory after a large batch: 26 to 28 MiB in place of 32 to 54 once the rest of E1 is in (50 to 63 today); after small ones next to nothing. Your words: "every little bit will sum up" (2026-11-03): the CPU is spent all day, idle memory a host can swap out.
-  - (a) No (Recommended): the rest of E1 brings most of it, at no cost.
-  - (b) Yes: the least idle memory, for those 4%.
-- **Q162 (row P26). A restore run again after any failure puts the second of two names that differ in case over the first. Q154's limitation, in wider words?** Onto exFAT, FAT or a Windows share, which holds only one of `Makefile` and `makefile`, the first run names the second as FAILED; a run again, for whatever cause, puts it over the first with no word. Q154 (2026-12-23) spoke of a stopped restore alone. The way out is the same: restore into an empty folder instead, or onto a filesystem that tells upper case from lower. The vault holds both.
-  No job of yours meets it in a restore to a Linux disk. A fix lists the folder for each file replaced. Looked at again if someone meets it.
-  - (a) Yes, the wider words (Recommended).
-  - (b) List the folder in a run again: about 5 lines, slow in a folder of many files.
-- **Q163 (row P26). A pool's disk that comes back in the moment a restore run again puts a batch in place loses its files of that batch's names. A known limitation?** You see the restore fail and name that disk; its own files of those names, 1,000 at most, are replaced by the version's. A first run replaces nothing. A restore onto your pool can meet it, so your two jobs with a folder there. A look for each file narrows the moment and does not close it. Looked at again if it is met.
-  - (a) Yes (Recommended), a clause of the entry on a disk that joins a pool during a restore: mount none back until it is done.
-  - (b) A look before each file: one more call a file, a shorter moment, not none.
-
 ## Candidates, never agreed
 
 Kept so they are not lost; none is planned until the user picks it.
 - Footprint ideas the 0.55.5 measurement found and did not propose: a compare thread count, the sqlite cache size,
-  slimmer watch records, `python -OO` (`PYTHONMALLOC=malloc` is asked as Q161).
+  slimmer watch records, `python -OO` (`PYTHONMALLOC=malloc`: decided against, Q161, Closed).
 - One key in place of the restore marker's two (0.55.5's L8: it saves no I/O; "Not this round").
 - Size-based skipping (the skip-list spec's non-goal, "a separate, possible later feature").
 - One pass over the watches per folder move, by an index of each folder's subfolders held all the time (the round 22
