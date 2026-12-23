@@ -110,6 +110,12 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
   - (a) Roll out now (Recommended): merge, back up the rule file, restart the service, check it, then push once chief has looked at the scrub.
   - (b) Not yet: 0.56.2 goes on as it is; say what it should wait for.
 
+- **Q165 (row P1, round 0.56.4's part E2). A file whose path is too long for Linux can stop counting for a job's size limit. A clause of two known limitations?** You see a vault that goes over its size limit by that file's size, and at each start two lines that say the file was left out, though the newest version holds it.
+  It takes such a file in the vault already (left by a release before 0.55.7, or a vault moved to a longer path) and one of two events: a backup killed in the moment between the naming of its change list and its commit, or a vault database that was lost. After any other kill the file goes on counting. The way out is the entry's: a shorter vault path.
+  Why not fix it: no call reaches such a file, so its size can only be remembered, and both events lose the memory of it. You did not ask for it. None of your vaults held such a file when it was looked at. Looked at again if a job meets it. It holds nothing.
+  - (a) Yes (Recommended): a clause in "A backup killed part way can stop a job ..." and in the entry on what the size limit counts.
+  - (b) Ask the file's size through a handle of its folder: some lines more in the sum of a version, for a state that is rare.
+
 ## Candidates, never agreed
 
 Kept so they are not lost; none is planned until the user picks it.
