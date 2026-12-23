@@ -22597,8 +22597,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	def names_restore(folder:str):
 		# the job, path and version folder's marker names; None with no marker, or one root does not take, which is then something a part holds
 		with contextlib.suppress(CommandError):
-			marker = read_restore_marker(folder)
-			return marker and (marker['job'], marker['path'], marker['version'])
+			return (marker := read_restore_marker(folder)) and (marker['job'], marker['path'], marker['version'])
 	def takes_no_change(part:str, branch:str, e:OSError):
 		if marked and holds(part):
 			raise CommandError(f'{part}, part of the unfinished restore at {target}, is on a disk that takes no change now ({e.strerror or e}), so what it '
@@ -22637,11 +22636,10 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
 			if wrong is not None:
-				# the pool's own root, where the place is the disk as the pool lists it: not a thing to move
-				at_root = part == os.path.normpath(branch)
 				if wrong == 'cannot be looked at':
 					way = 'let root look at it there'
-				elif not at_root:
+				# at the pool's own root the place is the disk as the pool lists it: not a thing to move
+				elif part != os.path.normpath(branch):
 					way = 'move it away there'
 				elif wrong.startswith('belongs'):
 					# closed before its things are looked at: that user can put a name there until then
@@ -22678,7 +22676,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 			try:
 				# the marker of this restore alone is nothing of the operator's: the pool puts it where it puts a new file, on a disk that joined while it copied too
 				own = marked and names_restore(part) == names_restore(target) is not None
-				empty = holds_nothing(part) or own and os.listdir(part) == [RESTORE_MARKER_NAME]
+				empty = holds_nothing(part, RESTORE_MARKER_NAME if own else None)
 			except OSError:
 				if marked:
 					raise
@@ -23856,11 +23854,11 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			raise CommandError(f'Not restoring in place: {target} holds the vault {rule.vault_path}; restore into a folder instead')
 	return target
 
-def holds_nothing(folder:str) -> bool:
+def holds_nothing(folder:str, but:str = None) -> bool:
 	'''
 	Whether folder is empty but for maybe an empty lost+found of root's or this user's that no other user can write in, as the root of a disk just
 	made is. Another user's, or one its group or others can write in, counts as something: who has it open changes names in it, however private the
-	folder holding it is made. Raises OSError.
+	folder holding it is made. An entry named but counts as nothing. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -23870,11 +23868,14 @@ def holds_nothing(folder:str) -> bool:
 		...     os.chmod(os.path.join(folder, 'lost+found'), 0o770)
 		...     open_to_its_group = holds_nothing(folder)
 		...     os.chmod(os.path.join(folder, 'lost+found'), 0o700)
+		...     open(os.path.join(folder, 'own'), 'w').close()
+		...     but_one = holds_nothing(folder, 'own'), holds_nothing(folder)
+		...     os.unlink(os.path.join(folder, 'own'))
 		...     os.mkdir(os.path.join(folder, 'lost+found', '#12'))
-		...     empty, just_made, open_to_its_group, holds_nothing(folder)
-		(True, True, False, False)
+		...     empty, just_made, open_to_its_group, but_one, holds_nothing(folder)
+		(True, True, False, (True, False), False)
 	'''
-	names = os.listdir(folder)
+	names = [name for name in os.listdir(folder) if name != but]
 	found = os.path.join(folder, 'lost+found')
 	if names != ['lost+found']:
 		return not names

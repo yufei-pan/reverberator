@@ -4223,6 +4223,9 @@ def test_a_disk_added_while_it_copied_with_the_marker_written_on_it_goes_on(form
 		fake_pool.pools[pool.pool].append(c)
 		os.makedirs(part, 0o700, exist_ok=True)
 		os.chmod(part, 0o700)
+		if form == 'the_whole_job':
+			# a disk just made has one at its root
+			os.mkdir(os.path.join(part, 'lost+found'), 0o700)
 		if copies:
 			write_tree(part, {'a.txt': 'a-v0'})
 	stopped_at_the_first_copy(monkeypatch, joins)
