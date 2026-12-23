@@ -76,7 +76,9 @@ the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 
 - A: each file is put in place by a hard link, which replaces nothing, in place of a rename: a pool's disk that is mounted back while a restore copies keeps its files, and a folder of the operator's at a file's name is never removed.
 - B: the look at the pool's disks comes before a batch is put in place, not after it, and stops the restore where a disk has come back or joined: what a run again needs, as it does replace.
 - C: a disk that /etc/fstab names inside the restored folder and that is not mounted is refused where the version holds files there; a whole job about to be refused for space is judged by what its newest version really takes; three printed ways out put right.
-Next: its review, then a real pool in the test VM.
+BUILT (15 code lines more; 0 of 72 cases lose a file) and reviewed on 2026-12-23: it may go on to the test VM after one fix round, which runs; that round also refuses a folder's restore in place while another disk is mounted inside it. Next: a real pool in the test VM.
+
+**P27. How the daemon writes its later copies into a version's folders.** Source: a reading of the code around row P26 (2026-12-23), outside its change. State: its design is being written. It touches the same copies as the round after 0.56.3's part E1, item 6; which of the two is built first comes with the design.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes
@@ -108,11 +110,41 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
   - (a) Roll out now (Recommended): merge, back up the rule file, restart the service, check it, then push once chief has looked at the scrub.
   - (b) Not yet: 0.56.2 goes on as it is; say what it should wait for.
 
+The questions below are the next round's (0.56.4), from its spec (`specs/2026-12-23-r0565-design.md`, branch `r0565`) and row P26; its build waits on them part by part, and none of them holds 0.56.3. You asked for none of these limits in words.
+
+- **Q156 (E2). A backup killed over a file whose path is too long: the small fix, or the larger design?** Such a file's path in the vault is longer than Linux allows (4,095 bytes), left by a release before 0.55.7 or by a vault moved to a longer path. Today a backup killed while the newest version holds one stops that job at every start until the vault's path is shorter. None of your vaults held one when it was looked at. Your words: "Accept: leave it out, warn (Recommended)" (2026-11-09); with (a) it stays in the newest version, named, as today.
+  - (a) The small fix (Recommended), 14 lines: off a pool, the kill of a backup that changed nothing near that file no longer stops the job; one that did still can. The larger design is dropped.
+  - (b) The design: the first backup leaves the file out, for 300 to 540 lines added and removed where every version is written; once the older versions are pruned the vault holds the file no more.
+  - (c) Neither: a known limitation; the way out is a shorter vault path.
+- **Q157 (E3). After the fix a full vault disk can still stop its jobs until a person frees a little. A known limitation?** You see `database or disk is full` at every attempt; no version is lost. It takes about 30 KB for a small job and 100 KB for your largest, where today it takes some 84 MB. Any of your jobs can meet it, if its disk has a few KB left just as a backup ends. SQLite cannot write with less. Looked at again if a job meets it.
+  - (a) Yes (Recommended), one entry with the one you have on a full disk at the first start.
+  - (b) The daemon then removes the oldest version, below what Keep N asks for: it goes on by itself, and history gets shorter than you set.
+- **Q158 (E5). The daemon goes on following a link on a job's monitored path. A known limitation?** The path in a job's row is resolved at every start and by every command. If a folder on it is replaced by a link, the next start backs up what the link leads to: the next version shows the old files as deleted, older ones keep them, the log says `has dirty Path Monitoring. Changing to <path>`, and the row holds the new path. Until that start a restore in place refuses such a link.
+  Only a job on a folder that another user can replace meets it. The daemon cannot know which of the two you mean. Looked at again if a job meets it.
+  - (a) Yes (Recommended): after a start whose log has that line, look at the row.
+  - (b) A later design: the row keeps the path as you wrote it, and a turned link stops the job until you say which tree is meant.
+- **Q159 (E6). A user who can mount inside a monitored folder can hold its job. A known limitation?** You see no backup and a `FAILED: waiting` line that names the mount, while it stands. Unmount it, or leave its folder out by the skip list. Only a job whose monitored folder holds another user's folders meets it. Whatever we ask such a mount, that user answers. Looked at again if it is met. Your words: "The whole job waits" (2026-12-09).
+  - (a) Yes (Recommended); no code changes.
+  - (b) Never wait for a pool that another user serves: 6 lines go, and nobody can hold a job; a disk out of such a pool, or such a mount over your own pool, then reads as files deleted.
+- **Q160 (E7). A backup killed between two steps and its new folder then removed by hand, off a pool: a known limitation?** You see nothing: the files that had not changed are then in no version, old or new, until each changes. It takes a vault on ntfs3, NFS, an older ZFS or FUSE (none of yours is), that kill, that removal, and one single entry at the top of the monitored folder. A fix is 12 lines for four things that must meet. Looked at again if a vault goes on one.
+  - (a) Yes (Recommended), a clause of the entry you have for a pool; every line that names such a folder now says not to remove it.
+  - (b) The fix: the next backup copies the files again and says so; older versions still lack them.
+- **Q161 (E1). Should Python use the C library's memory allocator (`PYTHONMALLOC=malloc`, one line in the unit)?** An idea of November, never agreed, for all four jobs. It costs about 4% more of the daemon's own CPU at every batch (run: twenty batches of 100 files, five times side by side: 3.36 to 3.85 s with Python's, 3.48 to 4.02 with the C library's, more each time). It buys idle memory after a large batch: 26 to 28 MiB in place of 32 to 54 once the rest of E1 is in (50 to 63 today); after small ones next to nothing. Your words: "every little bit will sum up" (2026-11-03): the CPU is spent all day, idle memory a host can swap out.
+  - (a) No (Recommended): the rest of E1 brings most of it, at no cost.
+  - (b) Yes: the least idle memory, for those 4%.
+- **Q162 (row P26). A restore run again after any failure puts the second of two names that differ in case over the first. Q154's limitation, in wider words?** Onto exFAT, FAT or a Windows share, which holds only one of `Makefile` and `makefile`, the first run names the second as FAILED; a run again, for whatever cause, puts it over the first with no word. Q154 (2026-12-23) spoke of a stopped restore alone. The way out is the same: restore into an empty folder instead, or onto a filesystem that tells upper case from lower. The vault holds both.
+  No job of yours meets it in a restore to a Linux disk. A fix lists the folder for each file replaced. Looked at again if someone meets it.
+  - (a) Yes, the wider words (Recommended).
+  - (b) List the folder in a run again: about 5 lines, slow in a folder of many files.
+- **Q163 (row P26). A pool's disk that comes back in the moment a restore run again puts a batch in place loses its files of that batch's names. A known limitation?** You see the restore fail and name that disk; its own files of those names, 1,000 at most, are replaced by the version's. A first run replaces nothing. A restore onto your pool can meet it, so your two jobs with a folder there. A look for each file narrows the moment and does not close it. Looked at again if it is met.
+  - (a) Yes (Recommended), a clause of the entry on a disk that joins a pool during a restore: mount none back until it is done.
+  - (b) A look before each file: one more call a file, a shorter moment, not none.
+
 ## Candidates, never agreed
 
 Kept so they are not lost; none is planned until the user picks it.
 - Footprint ideas the 0.55.5 measurement found and did not propose: a compare thread count, the sqlite cache size,
-  slimmer watch records, `python -OO`, `PYTHONMALLOC=malloc`.
+  slimmer watch records, `python -OO` (`PYTHONMALLOC=malloc` is asked as Q161).
 - One key in place of the restore marker's two (0.55.5's L8: it saves no I/O; "Not this round").
 - Size-based skipping (the skip-list spec's non-goal, "a separate, possible later feature").
 - One pass over the watches per folder move, by an index of each folder's subfolders held all the time (the round 22

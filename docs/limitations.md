@@ -2347,9 +2347,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
     folder), which the scan reads as a cut, as either the vault database or `current_version` names the version before it, and `current_version` does not name that folder (or, for a first backup's lone V0, `current_version` is not
     there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
-    after one, two version folders of one number, every attempt refused until the later one and its change list are moved out of the job vault, keeping
-    them (run in the container on the tests' stand-in pool; with several numbers doubled, the later ones of all, at once; where the earlier one has no change list, make an empty one for it, named as the
-    others are). Never the older one: the job goes on after that too, but the versions before it lose, with no word, all that led into it (run, 2026-12-23); where it held more (other versions, the vault database), the states under "What
+    after one, two version folders of one number, every attempt refused until one of the two and its change list are moved out of the job vault, keeping
+    them. The one that stays is the one that the version before it leads into: look with `readlink` where a link in that version's folder points; with several numbers doubled, all that go, at once; and where the one that stays has no change list, make an empty one for it, named as the others are (it then reads as far as
+    its backup got). The other one moved out in its place, the job goes on too, but the versions before lose, with no word, all that led into it (run in the container on the tests' stand-in pool, 2026-12-23, a backup cut at 41 places); where it held more (other versions, the vault database), the states under "What
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
     not run. The placement above holds only where the disk comes back before the way
     out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
