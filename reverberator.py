@@ -8490,6 +8490,9 @@ def do_backup(backup_entries:dict,
 		# the commit: it stops the batch on a pool going or a disk dropping, but does not see a pool that appears meanwhile (the
 		# next batch's guard does), so this answer holds for the whole batch
 		on_pool = pool_guard.covers(job_vault)
+		# what a line that names the folder of a cut backup ends with, as that folder looks like a leftover: on a pool nothing tells a scan that a person removed
+		# it (forget_version_whose_files_are_gone() is not asked there)
+		leave = '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed' if on_pool else ''
 		if not vault_info_dict:
 			# the locks are held since the scan above. the line is an error only where the staging folder is there, read before the makedirs
 			# below: V0's start makes it and nothing removes it, so versions were there (removed by hand) or a first backup was begun (and cut
@@ -8626,7 +8629,7 @@ def do_backup(backup_entries:dict,
 				if not GREEN_LIGHT.is_set():
 					# the tree stays, and the next attempt compares it whole again
 					manifest.rollback()
-					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it',error=True)
+					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it{leave}',error=True)
 					return vaultInfo, manifest, False
 				backup_entries = rolled
 				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
@@ -8855,9 +8858,7 @@ def do_backup(backup_entries:dict,
 		if not backup_finished:
 			manifest.rollback()
 			if writer is not None:
-				# the tree stays, and what is told here of the vault is old: with no versions in it, any next call scans. On a pool nothing
-				# tells a scan that a person removed it (forget_version_whose_files_are_gone() is not asked there), so the line does
-				leave = '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed' if on_pool else ''
+				# the tree stays, and what is told here of the vault is old: with no versions in it, any next call scans
 				backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}: the next attempt finishes it{leave}', error=True)
 				return VaultInfo({}, 0, 0), manifest, False
 			backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}; not writing content file', error=True)

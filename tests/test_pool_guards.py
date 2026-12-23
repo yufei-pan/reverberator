@@ -277,6 +277,42 @@ def test_a_stopped_backup_on_a_pool_says_to_leave_its_folder_in_place(job, capsy
 	assert said.endswith(line)
 
 
+@pytest.mark.parametrize('vault', ['on_a_pool', 'off_a_pool'])
+def test_a_stopped_roll_forward_on_a_pool_says_it_too(job, capsys, monkeypatch, fake_pool, vault):
+	# FAILS [on_a_pool]: "The comparison of <tree> was interrupted: the next attempt finishes it" and no more, though it names the folder a stopped backup
+	# left, which looks like a leftover. A backup is stopped as above, then the roll-forward of it is stopped once it has compared. Off a pool the line
+	# is as it was: a pin
+	if vault == 'on_a_pool':
+		fake_pool.add(job.vault, ['a', 'b'])
+	two_versions(job)
+	seed_monitor(job, {'b.txt': 'changed'})
+	real_copy, roll = rv.TreeWriter.copy, rv.roll_forward_entries
+	def stopping(self, *args, **kwargs):
+		rv.GREEN_LIGHT.clear()
+		return real_copy(self, *args, **kwargs)
+	def stopped_after_comparing(*args, **kwargs):
+		rolled = roll(*args, **kwargs)
+		rv.GREEN_LIGHT.clear()
+		return rolled
+	try:
+		with monkeypatch.context() as patched:
+			patched.setattr(rv.TreeWriter, 'copy', stopping)
+			assert not backup(job, OrderedDict([event_entry(job, 'b.txt', 'modify')]))
+		rv.GREEN_LIGHT.set()
+		capsys.readouterr()
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'roll_forward_entries', stopped_after_comparing)
+			assert not backup(job)
+	finally:
+		rv.GREEN_LIGHT.set()
+	[left] = [name for name in os.listdir(job.job_vault) if name.startswith('V2--')]
+	line = f'The comparison of {os.path.join(job.job_vault, left)} was interrupted: the next attempt finishes it'
+	if vault == 'on_a_pool':
+		line += '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed'
+	[said] = [each for each in capsys.readouterr().out.splitlines() if 'was interrupted' in each]
+	assert said.endswith(line)
+
+
 # --- fix round 1 ---
 
 def two_versions(job):
