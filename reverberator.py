@@ -6312,10 +6312,10 @@ def pools_among(mounts:dict, points:dict) -> list:
 	(watched_inner_pools()) and each batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point
 	(mount_fingerprint()): no mount is asked. That type is text a user writes (fusermount3 takes subtype= from anyone, and a mergerfs a user
 	runs has it anyway), so a mount that another user serves at its mount point (points, {the followed path: the mount point};
-	other_users_mounts()) and that refuses root a look (its lstat's PermissionError, as a FUSE mount without allow_other answers every other
-	user) is no pool here: none of it is backed up, so there is nothing to wait for. One that answers root is waited for, or a disk out of such
-	a pool would read as files deleted. The table of other users' mounts is read only where a mount of the type is followed, and no mount but
-	another user's is looked at.
+	other_users_mounts()) and that root cannot look at (its lstat fails, in any way: a FUSE mount without allow_other answers every other user
+	PermissionError, and its server can have root's look answer EIO instead) is no pool here: none of it is backed up, so there is nothing to
+	wait for. One that answers root is waited for, or a disk out of such a pool would read as files deleted. The table of other users' mounts
+	is read only where a mount of the type is followed, and no mount but another user's is looked at.
 
 	Examples:
 		>>> mounts = {'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
@@ -6328,10 +6328,8 @@ def pools_among(mounts:dict, points:dict) -> list:
 	def refused(point:str) -> bool:
 		try:
 			os.lstat(point)
-		except PermissionError:
-			return True
 		except OSError:
-			pass
+			return True
 		return False
 	return [followed for followed in pools if points[followed] not in served or not refused(points[followed])]
 
@@ -22870,11 +22868,15 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 		# the job, path and version folder's marker names; None with no marker, or one root does not take, which is then something a part holds
 		with contextlib.suppress(CommandError):
 			return (marker := read_restore_marker(folder)) and (marker['job'], marker['path'], marker['version'])
+	def kept() -> str:
+		# what each way of running it again does with what was moved away: --accept copies nothing, and a run without it copies over what changed there since
+		return (': --accept keeps the folder without what was moved away; without --accept it is copied again from the version, and so is every file changed there since'
+			if report.accepted else '')
 	def takes_no_change(part:str, branch:str, e:OSError):
 		if marked and holds(part):
 			# taken out, the disk takes with it what it holds: with the marker there, no run could pick the restore up. lexists() answers no on a dead disk
 			way = (', or restore into another folder' if os.path.lexists(os.path.join(part, RESTORE_MARKER_NAME)) else
-				f'; {taken_out_way_out(target, disks.pool, [branch])}')
+				f'; {taken_out_way_out(target, disks.pool, [branch])}' + (' (--accept keeps the folder without what that disk holds)' if report.accepted else ''))
 			raise CommandError(f'{part}, part of the unfinished restore at {target}, is on a disk that takes no change now ({e.strerror or e}), so what it '
 				'holds could be neither replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the '
 				f'restore again{way}', EXIT_COMMAND_FAILED)
@@ -22911,14 +22913,19 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
 			if wrong is not None:
+				# at the pool's own root the place is the disk as the pool lists it: not a thing to move
+				at_root = part == os.path.normpath(branch)
+				# a disk that joined while the restore copied can hold the marker: moved away with the rest, no run could pick the restore up
+				holds_marker = wrong.startswith('belongs') and marked and os.path.lexists(os.path.join(part, RESTORE_MARKER_NAME))
 				if wrong == 'cannot be looked at':
 					way = 'let root look at it there'
-				# at the pool's own root the place is the disk as the pool lists it: not a thing to move
-				elif part != os.path.normpath(branch):
-					way = 'move it away there'
-				elif wrong.startswith('belongs'):
+				elif wrong.startswith('belongs') and (at_root or holds_marker):
 					# closed before its things are looked at: that user can put a name there until then
-					way = f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, off that disk'
+					but = f'but for {RESTORE_MARKER_NAME}, ' if holds_marker else ''
+					way = (f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, '
+						f'{but}{"off that disk" if at_root else "away there"}')
+				elif not at_root:
+					way = 'move it away there'
 				else:
 					way = 'list the disk by its real path, or mount the pool again,'
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
@@ -22942,7 +22949,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				but = f', but for {RESTORE_MARKER_NAME}' if marked else ''
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
-					f'option), and move away what it holds{but}: others could write there until now. Then run the restore again{" without --accept" if report.accepted else ""}', EXIT_COMMAND_FAILED)
+					f'option), and move away what it holds, hidden names too{but}: others could write there until now. Then run the restore again{kept()}', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
@@ -22967,7 +22974,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				why = ('' if not marked else ', and other users can write to it (closing it is not enough, as others could write there until now)' if branch in began else
 					', and that disk was not in the pool, or failed, when this restore began')
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{why}: not restoring over it. {restoring} move what it holds '
-					f'{"off that disk" if at_root else "away there"}{keep} and run the restore again{" without --accept" if report.accepted else ""}', EXIT_COMMAND_FAILED)
+					f'{"off that disk" if at_root else "away there"}{keep} and run the restore again{kept()}', EXIT_COMMAND_FAILED)
 			began.append(branch)
 		report.disks = list(dict.fromkeys(began))
 	except BaseException as e:
