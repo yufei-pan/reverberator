@@ -2485,7 +2485,7 @@ CHANGE_LIST_TEMP_NAME = 'writing' + CONTENT_FILE_EXTENSION_NAME
 # way back takes the marked folders for its own (its prefix matches)
 WHOLE_LIST_FOLDER_PREFIX = CHANGE_LIST_FOLDER_PREFIX + 'w-'
 
-def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str = None) -> str:
+def prepare_change_list(content_file_name:str, rows, pool:bool, private:str = None) -> str:
 	'''
 	The slow part of writing a change list, before its version's commit point: a list has its name only once whole and fsynced (the folder's flush follows the rename, and makes it durable)
 	[Q105] (spec Q105 (a2)). Its rows are written whole into a private folder of its own in the job vault (mkdtemp(), WHOLE_LIST_FOLDER_PREFIX)
@@ -2512,6 +2512,10 @@ def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str
 	RENAME_EXCHANGE); off a pool and outside a roll-forward, one that places no copy runs none, and there the folder is expected to cost what
 	it did made here, a checkpoint more than 0.56's commit: an expectation, measured in the test VM only for a batch with a copy); None: it
 	is made here, as the tests' direct calls do. Given, it is discarded on an error as one made here is.
+	rows: any iterable of rows (entry_row()), read once, as they are written: tsvz gets MANIFEST_BATCH_SIZE of them at a time, as it holds
+	four copies of what it is given. The whole list and those copies were a large batch's peak in memory (round 0.56.4, spec E1).
+	Only the first part's call may make the file: tsvz takes a look that fails (EIO, ESTALE) for "not there", and would make the list anew
+	without the parts before, so a later part raises FileNotFoundError instead, as any failure of the write.
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	# [Q105] the marked folder (made by the caller, or here), the temporary name, its fsync, the rename, the folder's flush
@@ -2519,8 +2523,16 @@ def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str
 		private = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
 	temp_path = os.path.join(private,CHANGE_LIST_TEMP_NAME)
 	list_path = os.path.join(private,os.path.basename(content_file_name))
+	rows = iter(rows)
+	first = True
 	try:
-		TSVZ.appendLinesTabularFile(temp_path,rows,header = ['path']+ BACKUP_ENTRY_VALUES_HEADER,createIfNotExist = True,verifyHeader = True,strict=True,teeLogger=tl,verbose=False)
+		while True:
+			part = list(itertools.islice(rows,MANIFEST_BATCH_SIZE))
+			# the first call is made with no rows too, as it writes the header
+			TSVZ.appendLinesTabularFile(temp_path,part,header = ['path']+ BACKUP_ENTRY_VALUES_HEADER,createIfNotExist = first,verifyHeader = True,strict=True,teeLogger=tl,verbose=False)
+			first = False
+			if len(part) < MANIFEST_BATCH_SIZE:
+				break
 		fsync_path(temp_path)
 		os.rename(temp_path,list_path)
 		if pool:
@@ -8471,7 +8483,7 @@ def do_backup(backup_entries:dict,
 		vault_inodes = vaultInfo.vault_inodes
 		# a batch cut after its hand-over, which this backup finishes
 		tree = vaultInfo.tree
-		# what the verification of the replay fixed, written after the batch's own rows
+		# what the verification of the replay fixed, written after the batch's own rows, and last the monitored root's own row where the version names it
 		verified = []
 		# the batch's entries the replay applied, the change list's first rows ( do_reverb_backup() ); a first version, which runs no
 		# replay, writes the batch's entries as they came
@@ -8898,9 +8910,9 @@ def do_backup(backup_entries:dict,
 				manifest.rollback()
 				raise JobFailure(f'the change list of {latest_version_info.path} is not there; if a disk is missing, it comes back at the next attempt')
 			previous_new_list = change_list_path(previous_entry.path,previous_size,previous_inodes)
-		# what the version applied, then what the verification fixed (spec section 9): history reads each row as a change of this version
-		content_file_content = [entry_row(path,values) for path,values in (backup_entries.items() if applied is None else applied)]
-		content_file_content += [entry_row(path,values) for path,values in verified]
+		# what the version applied: the change list's first rows, then what the verification fixed (verified; spec section 9): history reads
+		# each row as a change of this version. the rows are made as the list is written ( prepare_change_list() ), so none is held here
+		listed = backup_entries.items() if applied is None else applied
 		# commit before the content file: with no commit a first version is removed by the job's vault scan, a later one's
 		# tree waits for the roll-forward, and a list naming neither would describe a version the manifest does not hold
 		manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
@@ -8924,7 +8936,7 @@ def do_backup(backup_entries:dict,
 		# the job's record trouble before this write ( record_root_meta() keys it so ): any 'failed', a root it could not read included
 		trouble_before = ROOT_META_TROUBLE.get((monitor_path,job_vault))
 		root_kept = record_root_meta(monitor_path,backup_folder,root_now)
-		if not root_kept and tree is None and root_changed and not content_file_content and trouble_before != 'failed':
+		if not root_kept and tree is None and root_changed and not listed and not verified and trouble_before != 'failed':
 			# a fresh batch of the root's change alone whose record is not kept would commit a version that changes nothing: the attempt
 			# fails before the commit point, and the next rolls its tree forward, writing the record again, or commits as below should that
 			# write fail too ( spec section 8, Q54 ). With the trouble already 'failed' it commits, so a batch whose entries apply nothing
@@ -8934,8 +8946,8 @@ def do_backup(backup_entries:dict,
 			raise JobFailure(f"cannot write the record of {monitor_path}'s own metadata on {backup_folder} ({ROOT_META_XATTR}), and the backup holds nothing else; the next attempt goes on with it")
 		root_named = root_kept and root_changed
 		if root_named:
-			# the monitored root's own row, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
-			content_file_content.append(entry_row(os.path.join(monitor_path,''),BackupEntryValues(datetime.datetime.now().isoformat(),'attrib',None)))
+			# the monitored root's own row, the list's last, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
+			verified.append((os.path.join(monitor_path,''),BackupEntryValues(datetime.datetime.now().isoformat(),'attrib',None)))
 		manifest.set_inner_mounts(remember)
 		# [Q105] the change list's private folder is made here, empty, before the copies' flush below (chief's decision of 2026-12-16, spec section 1.4's
 		# Cost): on f2fs that flush is a checkpoint, which then covers the folder's creation, so the temporary name's fsync later makes no
@@ -8996,7 +9008,7 @@ def do_backup(backup_entries:dict,
 			# name nowhere is refused, as a missing disk may hide it (T-A), and so is one whose version's folder does not show (T-B): the
 			# daemon never makes a list. on a pool the private folder is flushed on each disk holding it (as sync=on_pool goes to
 			# place_change_list(): no mount table read off a pool)
-			prepared_list = prepare_change_list(content_file_name,content_file_content,pool=on_pool,private=private_folder)
+			prepared_list = prepare_change_list(content_file_name,(entry_row(path,values) for path,values in itertools.chain(listed,verified)),pool=on_pool,private=private_folder)
 			# a disk dropped while the list was written: its private folder may be on it
 			pool_guard.require()
 		except JobFailure:
@@ -10978,12 +10990,14 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	except JobFailure:
 		manifest.rollback()
 		raise
+	# one time and one record for all of these, as compare_scopes() has it for what it finds
+	copy_again = BackupEntryValues(datetime.datetime.now().isoformat(), 'modify', None)
 	for path in again:
 		if path in found or path + '/' in found:
 			continue
 		# a look that fails is no "not there" ( monitored_there(), spec 7 ): the copy is tried, and keeps the last copy with its line
 		if is_regular_file(path, unreadable=True):
-			found[path] = BackupEntryValues(datetime.datetime.now().isoformat(), 'modify', None)
+			found[path] = copy_again
 	return found
 
 def is_regular_file(path:str, unreadable:bool = False) -> bool:
@@ -11907,7 +11921,7 @@ def is_subpath(child, parent):
 	common = os.path.commonpath([child, parent])
 	return common == parent
 
-def prune_entries_covered_by_dir_creates(backup_entries:dict) -> OrderedDict:
+def prune_entries_covered_by_dir_creates(backup_entries:dict) -> dict:
 	'''
 	Drop the create, modify and attrib entries the walk of a folder create above them copies.
 
@@ -11915,10 +11929,11 @@ def prune_entries_covered_by_dir_creates(backup_entries:dict) -> OrderedDict:
 	replay first. Its walk skips the batch's move destinations, which arrive by their moves (mkdir n; mv d n/d), so an
 	entry at or under one of them inside the create is kept (chmod n/d/y), unless a create below that destination copies
 	it (mkdir n/d/s; echo > n/d/s/f). Deletes and moves are kept. The cost is the depth of each entry.
+	Returns a dict in the order of backup_entries.
 	'''
 	dir_creates = {path for path, values in backup_entries.items() if values.event == 'create' and path.endswith('/')}
 	move_destinations = {path for path, values in backup_entries.items() if values.event == 'move'}
-	pruned = OrderedDict()
+	pruned = {}
 	for path, values in backup_entries.items():
 		if values.event in ('create', 'modify', 'attrib') and dir_creates:
 			# each folder above it, nearest first: a create there copies it unless its walk skipped a destination below
@@ -11934,9 +11949,9 @@ def prune_entries_covered_by_dir_creates(backup_entries:dict) -> OrderedDict:
 		pruned[path] = values
 	return pruned
 
-def order_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
+def order_backup_entries_for_replay(backup_entries:dict) -> dict:
 	'''
-	Order entries so vault replay is safe with async cp/rm:
+	Order entries so vault replay is safe with async cp/rm, as a dict in this order:
 
 	1. deletes, deepest paths first (children before parents)
 	2. create/modify/attrib, shallowest first (parents before children)
@@ -12034,9 +12049,9 @@ def order_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
 	for i, move in enumerate(moves):
 		ordered.append(move)
 		ordered += behind.get(i, ())
-	return OrderedDict(ordered + after)
+	return dict(ordered + after)
 
-def prepare_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
+def prepare_backup_entries_for_replay(backup_entries:dict) -> dict:
 	'''Prune redundant child ops under dir creates, then order for safe replay.'''
 	return order_backup_entries_for_replay(prune_entries_covered_by_dir_creates(backup_entries))
 
@@ -16289,6 +16304,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	Add to backup_entries what differs between scopes of monitor_path and the manifest rows describing version_path,
 	in the caller's transaction: nothing is begun, committed or rolled back here, so the rows can be the ones a backup
 	is still writing, and version_path the version it is writing. Returns the number of tracked entries compared.
+	What it adds shares one time, its start, and one record (BackupEntryValues) for each kind of change.
 
 	The vault is read, at version_path only, for unverified rows and for copies an older release left unchecked, and what
 	is read is recorded, as delta_generate_backup_entries() describes. The trusted rels are rows this backup wrote from the
@@ -16312,6 +16328,9 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	in a paused folder compares nothing. version_path is the tree, which holds no daemon link.
 	'''
 	start_time = time.monotonic()
+	# one time, and one record for each kind of change, for all this comparison finds: a batch of 600,000 entries holds four records, not 600,000
+	found_at = datetime.datetime.now().isoformat()
+	kinds = {event: BackupEntryValues(found_at,event,None) for event in ('create','modify','attrib','delete')}
 	xattrs_since = ctime_bound(scopes.changed_since, scopes.changed_since_wall)
 	skip = skip_paused(skip, paused)
 	subtrees = []
@@ -16359,7 +16378,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				manifest.set_records(((rel, found),))
 				recorded += 1
 			if event and (attributes or event != 'attrib'):
-				backup_entries[monitor_entry] = BackupEntryValues(datetime.datetime.now().isoformat(),event,None)
+				backup_entries[monitor_entry] = kinds[event]
 	def walk(rel):
 		return iter_scope_entries(monitor_path,rel,skip=skip,errors=walk_errors) if rel else iter_tree_entries(monitor_path,skip=skip,errors=walk_errors)
 	# a subtree as a file, before it became a folder: no row under the subtree, so not found deleted there
@@ -16437,7 +16456,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 		deleted.extend(gone)
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
-			backup_entries[os.path.join(monitor_path,rel)] = BackupEntryValues(datetime.datetime.now().isoformat(),'delete',None)
+			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
 	if paths or len(subtrees) != 1:
 		count = len(subtrees) + len(paths)
 		compared_what = f' in {count} touched scope{"" if count == 1 else "s"}'
@@ -19679,15 +19698,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				copied = sub_rel if sub_is_dir else None
 		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 	def replay(entries):
-		# entries as prepare_backup_entries_for_replay() orders them. returns {path: whether it was applied}: a create or
-		# modify whose source is gone, or whose place in the version lies behind a link, is not, nor a move whose copy fallback copied
-		# nothing ( copy_instead_of_move(), delete_and_copy() )
-		applied = {}
+		# entries as prepare_backup_entries_for_replay() orders them. returns the paths of those it did not apply ( any other was applied ): a create
+		# or modify whose source is gone, or whose place in the version lies behind a link, a delete whose row stays, a move whose copy fallback
+		# copied nothing ( copy_instead_of_move(), delete_and_copy() )
+		refused = set()
 		need_delete_barrier = False
 		for event_source_real_path, event_values in entries.items():
 			# a big batch queues its copies long before its first wait for them
 			poll_pools()
-			applied[event_source_real_path] = True
 			backuperTeeLogToTl(path=monitor_path,message=f'Processing {event_source_real_path} {event_values}')
 			event_relative_path = os.path.relpath(path=event_source_real_path,start=monitor_path)
 			file_vault_target_path = os.path.join(backup_folder,event_relative_path)
@@ -19697,7 +19715,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				delete_path(isDir=isDir,vault_real_path=file_vault_target_path,relative_path=event_relative_path,mcae=mcae)
 				# applied once its row is gone, asked now, as a later move of the batch can bring a row to its place: one the length rule
 				# keeps stays in the version, with its row
-				applied[event_source_real_path] = manifest.lookup(as_folder_entry(event_relative_path) if isDir else event_relative_path) is None
+				if manifest.lookup(as_folder_entry(event_relative_path) if isDir else event_relative_path) is not None:
+					refused.add(event_source_real_path)
 				need_delete_barrier = True
 				continue
 			if need_delete_barrier:
@@ -19706,27 +19725,29 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				need_delete_barrier = False
 			if event_values.event in {'create','modify'}:
 				# we just over write the vault file with the source file
-				applied[event_source_real_path] = copy_path(isDir=isDir,monitor_path=monitor_path,source_real_path=event_source_real_path,
-				 source_relative_path=event_relative_path,mcae=mcae)
+				if not copy_path(isDir=isDir,monitor_path=monitor_path,source_real_path=event_source_real_path,
+						source_relative_path=event_relative_path,mcae=mcae):
+					refused.add(event_source_real_path)
 			elif event_values.event == 'attrib':
 				# under Only Sync Attributes a file's attributes may be synced onto the version's own entry, which writes no temporary
 				# name: it is measured by its own path here, and by its copy's temporary path only where a copy is written ( below )
 				if left_out(event_relative_path,isDir or only_sync_attributes):
 					# nothing synced or copied: the version keeps what the tree holds there, and its row
-					applied[event_source_real_path] = False
+					refused.add(event_source_real_path)
 					continue
 				untracked = untracked_folder_above(event_relative_path)
 				if untracked is not None:
 					# the walk copies the file or makes the folder: its landing or its making says whether the entry is applied ( copy_path() )
 					queued.add(as_folder_entry(event_relative_path) if isDir else event_relative_path)
-					applied[event_source_real_path] = copy_untracked_folder(untracked,mcae)
+					if not copy_untracked_folder(untracked,mcae):
+						refused.add(event_source_real_path)
 					continue
 				# the parents a prior version lacked are made, as real folders
 				if not make_folders_to(event_relative_path):
 					# no copy is tried, so nothing is unsynced or marked: its rows go, and those of the entry above it that is no folder
 					# ( not_through_link() ), so the next comparison makes that folder again with all under it ( round 0.56, spec section 17 )
 					not_through_link(event_relative_path,isDir,'syncing attributes onto')
-					applied[event_source_real_path] = False
+					refused.add(event_source_real_path)
 					continue
 				if isDir:
 					if kind_in_version(file_vault_target_path) not in (None, 'd'):
@@ -19737,7 +19758,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# create, which makes it in place of what is there ( make_real_folder() ), and copies all under it
 						backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not syncing the attributes of {event_source_real_path} onto {file_vault_target_path}, which is not a real folder in the version; not tracking it')
 						manifest.remove_tree(as_folder_entry(event_relative_path))
-						applied[event_source_real_path] = False
+						refused.add(event_source_real_path)
 						continue
 					# the folder's metadata once the batch has written into it: its times alone when nothing else of it
 					# differs from the version's ( a full comparison finds a folder whose mtime alone moved )
@@ -19774,12 +19795,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# would be another file's: the file is copied as it is, as without only_sync_attributes, unless its copy's
 						# temporary path passes the limit: then nothing is written, and the version keeps what the tree holds there
 						if left_out(event_relative_path,False):
-							applied[event_source_real_path] = False
+							refused.add(event_source_real_path)
 							continue
 						if not writer.copy(event_source_real_path,event_relative_path,mcae,pending):
 							# nothing was queued ( its source went since the replay began ): no copy comes to put it in the version, so no row is made for
 							# it, and one the version held stays as it is, with the version's last copy. the entry is not applied
-							applied[event_source_real_path] = False
+							refused.add(event_source_real_path)
 							continue
 						written.wrote_in(event_relative_path)
 						queued.add(event_relative_path)
@@ -19807,14 +19828,16 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				link_target_backup_real_path = os.path.join(backup_folder,link_target_relative_path)
 				if not renamed_in_place(link_source_relative_path,link_target_relative_path):
 					# a path or a name a rule refuses (renamed_in_place(): both rules apply): nothing is tried there, and the delete and the copy each take both rules
-					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
+						refused.add(event_source_real_path)
 					continue
 				if link_target_relative_path.startswith(link_source_relative_path.rstrip('/') + '/'):
 					# a new place inside the old one ( mv site site.old; mv site.new site; mv site.old site/old, or mv D x; mkdir D;
 					# mv x D/D when its batch holds the move ): the version can never rename an entry into itself, so it is not
 					# tried, and no rows move. one warning, which copy_instead_of_move() logs with the branch it takes
-					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
-						line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its new place is inside its old one in the version')
+					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+							line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its new place is inside its old one in the version'):
+						refused.add(event_source_real_path)
 					continue
 				if isDir:
 					left = leave_out_moved(link_source_relative_path,link_target_relative_path,mcae)
@@ -19878,7 +19901,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: {e}; doing delete & copy instead')
 					# its own target is copied now, by a folder above it too ( copy_untracked_folder() )
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
-					applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					if not delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
+						refused.add(event_source_real_path)
 				except JobFailure:
 					# a record that failed, a disk that dropped, or a look at the version that failed: no copy instead, as the next attempt
 					# finishes it
@@ -19886,8 +19910,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				except NotRenamed:
 					# its source or the folder it goes into is not in the version, as the batch's collapse cannot tell ( a copy
 					# a live move outran, or a folder the version holds elsewhere ). nothing is wrong, so one warning and no traceback
-					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
-						line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its source or the folder it goes into is not in the version')
+					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+							line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its source or the folder it goes into is not in the version'):
+						refused.add(event_source_real_path)
 				except Exception as e:
 					if isinstance(e, OSError) and e.errno == errno.EXDEV:
 						# the move's own rename alone answers EXDEV here ( TreeWriter.rename(): a record's error is a JobFailure, and
@@ -19895,8 +19920,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# pool whose create policy keeps paths with ignorepponrename not true ( set so during the batch, after the job vault's
 						# wait ). what the rename removed and recorded stands, as for NotRenamed: the copy, or
 						# the source's delete alone when the entry moved on, puts the version right. foreseen, so one warning and no traceback
-						applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
-							line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: the vault refuses that rename (Invalid cross-device link)')
+						if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+								line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: the vault refuses that rename (Invalid cross-device link)'):
+							refused.add(event_source_real_path)
 					else:
 						if held_name_line(e,writer.job_vault) is not None:
 							# a write of a name the vault's filesystem refuses (a rename onto a held name): the attempt's one plain line, not a
@@ -19908,13 +19934,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						backuperTeeLogToTl(path=monitor_path,message='Doing delete & copy instead')
 						move_targets.discard(event_relative_path + ('/' if isDir else ''))
 						# if we fail to move, we just copy the file
-						applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+						if not delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
+							refused.add(event_source_real_path)
 				# the copy fallback's rows are its own copies' too, so both ways need the re-check
 				if isDir and skip_list is not None and skip_list.location_dependent:
 					recheck_moved_folder(as_folder_entry(link_target_relative_path),mcae)
 		if need_delete_barrier:
 			wait_for_async_commands(mcae)
-		return applied
+		return refused
 	def pruned_entries(entries, kept):
 		# the rels of the entries the prune dropped from entries ( prepare_backup_entries_for_replay() leaves them to the folder create above them ),
 		# kept being what it left, a folder's ending with /: the walk of that folder makes or copies each as its own, so each is queued before the
@@ -19944,14 +19971,15 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if recheck_mounts is not None:
 			# a disk unmounted while the comparison walked looks emptied
 			recheck_mounts(fixes)
-		applied = {}
+		refused = set()
 		if fixes:
-			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
-			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
+			# its folders' deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none. a file's is
+			# not added, as the growth scan is over ( gone )
+			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete' and path.endswith('/'))
 			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 			prepared = prepare_backup_entries_for_replay(fixes)
 			queued.update(pruned_entries(fixes,prepared))
-			applied = replay(prepared)
+			refused = replay(prepared)
 			wait_for_async_commands(mcae)
 			if not GREEN_LIGHT.is_set():
 				return
@@ -19961,35 +19989,34 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			written.wrote_in(rel)
 		fix_time = datetime.datetime.now().isoformat()
 		missing_entries = OrderedDict((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'create', None)) for rel in missing)
-		copied = {}
 		copy_fixes = []
 		if missing_entries:
 			prepared = prepare_backup_entries_for_replay(missing_entries)
 			queued.update(pruned_entries(missing_entries,prepared))
-			copied = replay(prepared)
+			not_copied = replay(prepared)
 			wait_for_async_commands(mcae)
 			# its line after the wait, counting what was copied, as 'Fixed N differences' counts the rows applied: an entry whose copy a rule
 			# refuses is none, and 'Copying 1' with nothing copied would be said before it. read once (applied_fixes() pops bound_left)
-			copy_fixes = list(applied_fixes(missing_entries, copied))
+			copy_fixes = list(applied_fixes(missing_entries, not_copied))
 			if copy_fixes:
 				backuperTeeLogToTl(path=monitor_path,message=f'Copying {len(copy_fixes)} tracked entries missing from {backup_folder}')
 		# the fixes applied, judged once no copy of theirs is left in flight ( the waits above ), as the change list takes them: one the replay
 		# left out ( a name or a path a rule refuses, which the comparison does not ask ) or could not apply is none. its line, after the
 		# replay, counts the rows applied, never what the comparison found to do: the comparison yields no moves, so each row is one fix. read
 		# once, as applied_fixes() pops bound_left
-		fixed = list(applied_fixes(fixes, applied))
+		fixed = list(applied_fixes(fixes, refused))
 		if fixed:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixed {len(fixed)} differences between {backup_folder} and the touched places of the monitored tree')
 		if verified is not None:
 			verified.extend(fixed)
 			verified.extend((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'delete', None)) for rel in removed)
 			verified.extend(copy_fixes)
-	def applied_fixes(entries, results):
-		# the entries the version holds, the batch's for the change list or the verification's fixes, from replay()'s results: an entry is
+	def applied_fixes(entries, refused):
+		# the entries the version holds, the batch's for the change list or the verification's fixes. refused is replay()'s answer: an entry is
 		# applied when the replay applied it ( not when its source is gone, its place behind a link or past the length rule, a delete's row
 		# still there, or a move's copy fallback copied nothing ), and its own copy, when it queued one, was put in place ( one that failed
 		# keeps the last copy ). the rows are asked as the replay met each entry ( a delete's, a move's source ), as a later move or create of the
-		# batch carries rows elsewhere ( mv b/b h/x; mv h b/f ). an entry the replay pruned, left to a folder create above it, has no result: its
+		# batch carries rows elsewhere ( mv b/b h/x; mv h b/f ). an entry the replay pruned, left to a folder create above it, is not in refused: its
 		# making or copy is its folder's walk's, and it is in queued from before the replay ( pruned_entries() ), so it is applied when the walk made
 		# it ( a folder, in place ) or its copy was put in place ( a file ), as for any entry, and never by its row, which the version may hold
 		# whatever the walk did. a move whose copy fallback left the version holding its source ( fallen_back: the length rule
@@ -20001,7 +20028,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				yield os.path.join(monitor_path, left), BackupEntryValues(values.iso_time, 'delete', None)
 			is_dir = path.endswith('/')
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
-			done = rel not in queued and (path not in results or results[path])
+			done = rel not in queued and path not in refused
 			removed = fallen_back.get(path) if values.event == 'move' and values.source_path is not None else None
 			if done:
 				yield (path, values) if removed is not False else (path, BackupEntryValues(values.iso_time, 'create', None))
@@ -20089,9 +20116,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# applied is listed as the move, but for False, the create of its target ( the version holds its source still ); one not applied is the delete of
 	# its source for True, and names nothing for False or None
 	fallen_back = {}
-	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
-	# once it finds them ( verify() )
-	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
+	# the rels ( no trailing / ) of the folders the batch deletes, for delete_path()'s lines, with those of the verification's deletes once it
+	# finds them ( verify() ): only a folder lies above another entry, so a deleted file is held only while the growth scan is due, which asks for each
+	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete' and (growth is not None or path.endswith('/'))}
 	# the no-copy move's per batch ( copy_or_link() ): the compare's two block buffers, made at its first compare; whether a compare raised,
 	# which the batch's first logs; and {old rel: size} of each old file linked, for the line, which counts those the tree still holds
 	blocks = None
@@ -20105,7 +20132,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 		leave_out_grown(leave,mcae)
 		queued.update(pruned_entries(given,backup_entries))
-		results = replay(backup_entries)
+		refused = replay(backup_entries)
 		wait_for_async_commands(mcae)
 		if applied is not None:
 			# what this replay applied, judged before the verification writes its own fixes: the growth's leave-outs first, which happened
@@ -20113,7 +20140,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# out just before its move's, so a folder's move reads as moving only what the version holds
 			left_time = datetime.datetime.now().isoformat()
 			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in leave)
-			applied.extend(applied_fixes(given,results))
+			applied.extend(applied_fixes(given,refused))
 		# the moves are made: whatever they left out, the verification's copies take whole, and its fixes are judged by their own copies and makings
 		move_targets.clear()
 		queued.clear()

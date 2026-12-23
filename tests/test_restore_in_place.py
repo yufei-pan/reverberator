@@ -3457,7 +3457,7 @@ def test_a_root_put_back_before_the_retry_commits_an_empty_list(job, monkeypatch
 	assert rv.load_root_meta(kept[1].path).mode == was and change_rows(kept[1]) == [] and ROOT_CHANGED not in lines
 
 
-@pytest.mark.parametrize('mark', ['clear', 'failed_write', 'failed_read'])
+@pytest.mark.parametrize('mark', ['clear', 'failed_write', 'failed_read', 'verified'])
 def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch, poll_fast, mark):
 	# FAILS for 'clear': 0.55.8 commits an empty V2 (DID NOT RAISE); pin for 'failed_write' and 'failed_read', an empty version as on 0.55.8
 	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_there()
@@ -3465,7 +3465,8 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 	# record trouble clear, the attempt fails and the roll-forward commits as in the test of one failure. With the mark already 'failed',
 	# the batch commits an empty version with no failed attempt, whether an earlier batch with another change (b.txt's write) set it by a
 	# write that failed, or by reads of the root that failed (its look's, its commit's and record_root_meta()'s own, given no reading,
-	# a stand-in root_meta_now() answering EIO) before the reads work again
+	# a stand-in root_meta_now() answering EIO) before the reads work again. 'verified' is a pin: the stand-in answers its first look "not there"
+	# and leaves a.txt, which the batch also names as touched, so its verification copies it: the version commits that one fix with no failed attempt
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'sub/f.txt': 'a', 'b.txt': 'b'})
@@ -3475,7 +3476,7 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 	os.chmod(job.monitor, mode)
 	calls = failing_record_writes(monkeypatch, times=1 if mark == 'clear' else None)
 	lines = _logged_lines(monkeypatch)
-	if mark != 'clear':
+	if mark.startswith('failed'):
 		write(job, 'b.txt', 'b1')
 		with monkeypatch.context() as patched:
 			callers = failing_root_reads(patched, job, lambda caller, n: True) if mark == 'failed_read' else []
@@ -3491,6 +3492,8 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 	def monitored_there(path):
 		if os.path.realpath(path) == os.path.realpath(gone) and not looks:
 			looks.append(path)
+			if mark == 'verified':
+				return False
 			os.remove(gone)
 		return real_there(path)
 	monkeypatch.setattr(rv, 'monitored_there', monitored_there)
@@ -3509,12 +3512,13 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 		assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
 		assert lines.count(ROOT_CHANGED) == 1 and lines.count(f'The metadata of {job.monitor} is kept on {orphan} again') == 1
 	else:
-		assert len(run_backup(job, batch, keep_n_versions=2)) == 2
+		touched = rv.TouchedScopes([], ['a.txt']) if mark == 'verified' else None
+		assert len(run_backup(job, batch, keep_n_versions=2, touched=touched)) == 2
 		kept = versions(job)
-		assert [version.number for version in kept] == [2, 3] and not orphan_trees(job)
-		assert change_rows(kept[1]) == [] and rv.load_root_meta(kept[1].path).mode != mode
+		assert [version.number for version in kept] == ([1, 2] if mark == 'verified' else [2, 3]) and not orphan_trees(job)
+		assert change_rows(kept[1]) == ([('create', gone)] if mark == 'verified' else []) and rv.load_root_meta(kept[1].path).mode != mode
 		assert len(looks) == 1 and len(calls) == before + 1 and ROOT_CHANGED not in lines
-	assert not os.path.lexists(gone) and any(line.startswith('Not tracking a.txt') for line in lines)
+	assert os.path.lexists(gone) == (mark == 'verified') and any(line.startswith('Not tracking a.txt') for line in lines)
 	assert sum('Cannot keep the metadata' in line for line in lines) == 1
 
 

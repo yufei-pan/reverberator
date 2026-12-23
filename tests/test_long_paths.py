@@ -1025,12 +1025,14 @@ def test_each_version_commit_records_its_number_and_the_next_paths_bytes(job):
 def test_at_v8_a_lone_delete_of_an_entry_at_4095_bytes_in_v9_commits_v9_without_it(job, capsys):
 	# pin: a delete is measured where the version written holds the entry (V9, where 4,095 bytes fit), not one number on, by the check
 	# before the hand-over as by the replay's delete: a lone delete makes V9, which lacks the entry, and V8 keeps it. Counting V10 in the
-	# check would drop the batch, with a false "this version keeps it" line, and make no version
+	# check would drop the batch, with a false "this version keeps it" line, and make no version. V9's list names the delete once: the growth scan,
+	# due in V9's batch, is told of the deleted files too, or it would leave this one out itself, a second row
 	folder, file = nine_versions(job, with_file=True)
 	os.remove(file)
 	capsys.readouterr()
 	versions = backup(job, (rel_of(job, file), 'delete'))
 	assert not_backed_up(capsys) == {}
+	assert [(row.path, row.event) for row in rv.iter_change_list(change_list_of(versions[-1]))] == [(file, 'delete')]
 	assert len(versions) == 10 and listed(versions[-1], job, folder) == [] and not tracked(job, rel_of(job, file))
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 

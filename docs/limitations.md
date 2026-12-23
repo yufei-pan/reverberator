@@ -3198,6 +3198,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** someone meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
 
+### A failed look at the journal starts it anew
+
+- **Kind:** deferred.
+- **What the operator sees:** with `--journal`, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
+  rows alone. No version, restore or history reads that file (read from tsvz 3.39's source, not run).
+- **Why:** tsvz takes any look that fails for "not there" and may then make the file. The fix is tsvz's: only a file that is not there may be made.
+- **Revisit when:** a tsvz release that tells the two apart, whose version this program then asks for.
+
 ### A job can wait for a pool that another user's mount hides or stands in for
 
 - **Kind:** deferred.

@@ -572,6 +572,8 @@ def test_a_change_list_has_its_name_only_once_whole(job, root_records, monkeypat
 			during.append((os.path.dirname(path), sorted(os.listdir(os.path.dirname(path)))))
 		return result
 	def prepare(content_file_name, rows, *args, **kwargs):
+		# the rows come as an iterable read once
+		rows = list(rows)
 		list_path = real_prepare(content_file_name, rows, *args, **kwargs)
 		after.append((content_file_name, list_path, sorted(os.listdir(os.path.dirname(list_path))), [row.path for row in rv.iter_change_list(list_path)],
 			[rv.stored_name(row[0]) for row in rows]))

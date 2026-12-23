@@ -1667,6 +1667,8 @@ def test_a_first_backup_killed_from_its_lists_rename_to_its_commit_keeps_v0_and_
 	given = []
 	real_prepare = rv.prepare_change_list
 	def prepare(content_file_name, rows, *args, **kwargs):
+		# the rows come as an iterable read once
+		rows = list(rows)
 		given.append([(rv.stored_name(row[0]), row[1], row[2], None if row[3] in (None, '', 'None') else rv.stored_name(row[3])) for row in rows])
 		return real_prepare(content_file_name, rows, *args, **kwargs)
 	real_commit = daemon().VaultManifest.commit

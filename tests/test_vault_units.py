@@ -1665,7 +1665,9 @@ def test_a_cut_batchs_file_whose_second_look_fails_is_forced_to_a_modify(r_job, 
 	st = os.lstat(source)
 	put_text(r_job.monitor, 'small.txt', 's1')
 	os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
-	cut_before_the_commit(r_job, [(False, 'modify', 'small.txt', None)], monkeypatch)
+	# a second file the cut batch wrote, which the comparison trusts too
+	put_text(r_job.monitor, 'd/inner.txt', 'i1')
+	cut_before_the_commit(r_job, [(False, 'modify', 'small.txt', None), (False, 'modify', 'd/inner.txt', None)], monkeypatch)
 	real_lstat, real_compare, real_roll = os.lstat, rv.compare_scopes, rv.roll_forward_entries
 	armed, failed, returned = [], [], []
 	def compare_scopes(*args, **kwargs):
@@ -1686,7 +1688,9 @@ def test_a_cut_batchs_file_whose_second_look_fails_is_forced_to_a_modify(r_job, 
 		patched.setattr(os, 'lstat', lstat)
 		roll_forward(r_job)
 	assert armed and failed, 'the roll-forward never took a look at the file after its comparison'
-	assert [(os.path.relpath(path, r_job.monitor), values.event) for path, values in returned[-1].items()] == [('small.txt', 'modify')]
+	assert sorted((os.path.relpath(path, r_job.monitor), values.event) for path, values in returned[-1].items()) == [('d/inner.txt', 'modify'), ('small.txt', 'modify')]
+	# one record for all the roll-forward adds, as a comparison makes one for each kind
+	assert len({id(values) for values in returned[-1].values()}) == 1
 	assert read_bytes(os.path.join(committed_versions(r_job)[-1], 'small.txt')) == b's1'
 
 
