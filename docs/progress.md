@@ -83,9 +83,9 @@ backups (the replay time of the first linked move against the same job's latest 
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
 
-**P25. A restore works in a folder of its own and puts what is whole in place at the end.** Source: the fourth design check of round 0.56.3 (2026-12-22, `t8d-design4-report.md` beside the build's record, its prototype in `t8d-design4/`); its spec being written since 2026-12-22 on branch `r0564` (`specs/2026-12-22-r0564-restore-design.md`). Behind it: "simpler and
-smarter is better" (2026-11-03) and "one of the core for reverberator is reuse existing linux features and easy browse / restore" (2026-11-04). State: PROPOSED as the first part of the round after 0.56.3; its build waits for Q147 and Q148, its spec does not. Why: about three in five of the findings of eight reviews need one property of today's restore, that
-it fills a folder that can already stand on a disk; in a new folder with a name of its own none of them has a state left, and the code gets shorter (13,063 to 13,002 code lines on the prototype). What it ends: a disk of a pool that is mounted back while a restore copies has its files of the same names deleted (until then a warning says to leave it out), and what
+**P25. A restore works in a folder of its own and puts what is whole in place at the end.** Source: the fourth design check of round 0.56.3 (2026-12-22, `t8d-design4-report.md` beside the build's record, its prototype in `t8d-design4/`); its spec is written (2026-12-22, branch `r0564`, `specs/2026-12-22-r0564-restore-design.md`) and being checked by a fresh reader; runs on a real pool are owed before its build (its section 13). Behind it: "simpler and
+smarter is better" (2026-11-03) and "one of the core for reverberator is reuse existing linux features and easy browse / restore" (2026-11-04). State: PROPOSED as the first part of the round after 0.56.3; its build waits for Q147, Q148 and Q151. Why: about three in five of the findings of eight reviews need one property of today's restore, that
+it fills a folder that can already stand on a disk; in a new folder with a name of its own none of them has a state left, and the code gets shorter (13,239 to 13,025 code lines on the prototype). What it ends: a disk of a pool that is mounted back while a restore copies has its files of the same names deleted (until then a warning says to leave it out), and what
 Q142 to Q144 and Q146 leave.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
@@ -113,13 +113,18 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22 (Closed). N
   What the operator sees: today a folder's restore fills the folder at its place from the first file on, and one that stops leaves it there half filled. With (a) the restore works in a hidden folder beside that place and renames it there at the end; until then nothing at the place changes, and with `--in-place` the old folder stays usable until the new one is whole. Run the same restore
   again to go on, or with `--accept` to put in place what there is; to give up, remove the hidden folder. What it costs: a person cannot look at what is restored under its own name before the end; paths are up to 63 bytes longer meanwhile, so an entry within that of the system's limit fails; a restore that an older release left unfinished starts again. What it touches: "easy browse / restore"
   (2026-11-04). Why: nothing that stands at the place, on any disk of a pool, is then ever taken over, written over or deleted. Waits on it: P25's build.
-  - (a) Yes: only once it is whole (Recommended).
+  - (a) Yes: only once it is whole, a file the same way: the old one stays in place until the new one is whole (Recommended).
   - (b) No: fill the folder at its place, as today, with today's checks and the limits they leave.
 - **Q148 (row P25, the round after 0.56.3): should a whole job's restore in place be refused where other users can write in the monitored folder, with the one command that closes it printed?**
   What the operator sees: today the restore closes such a folder itself (mode 0700) while it copies and gives it the version's mode at the end. With (a) it says who can write there and prints `chmod go-w <folder>`; run again after that, it goes on, and the folder has the version's mode at the end. It refuses what works today: a shared folder (mode 2775, say) made ready for a restore. Why: ten findings of the
   reviews come only from the restore closing such a folder itself, on each disk, while a user may have it open; every other folder a restore writes into is refused in that state already. Your rule it touches: "never refuse what is actually safe": here it is not safe while they can write. Waits on it: P25's build.
   - (a) Refuse, with the command printed (Recommended).
   - (b) Close it itself, as today.
+- **Q151 (row P25, the round after 0.56.3): should a backup leave out the hidden folder a restore works in?**
+  What the operator sees: while a restore runs in a folder that a job monitors, or lies there unfinished, no version of that job holds the hidden folder `.<32 hex digits>.reverberator-restoring`; what is restored is backed up once, when it is in place. Without it each file is copied into the vault as it comes, and a stopped restore stays in the versions made meanwhile, as the half-filled
+  target does today. What it costs: a rule of the daemon's own (a name it passes over), 57 ns an entry of the daily comparison. It touches "as light and as fast as possible" (2026-11-03). You did not ask for it. Waits on it: section 6 of the spec (`specs/2026-12-22-r0564-restore-design.md`, branch `r0564`) alone.
+  - (a) Leave it out (Recommended).
+  - (b) Back it up like any folder.
 
 ## Candidates, never agreed
 
