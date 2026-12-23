@@ -101,28 +101,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154 and Q156 to Q164 were decided on 2026-12-23 (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day (all Closed).
 
-- **Q155 (row P1): roll out 0.56.3 now?** It is built, finally reviewed and gated (`docs/progress/r0563.md`).
-  What changes for you: a restore onto a mergerfs pool gives every folder its owner and mode on each disk, and it refuses, before it changes anything and with the way out printed, where files would land under a disk that is not mounted, where a folder's move aside could leave a part behind, or where another user could change what it writes. A large sparse file (a core dump, say) counts what it really takes against
-  a job's size limit, so fewer old versions go early. The newest version's folder removed by hand is noticed, and its files are copied again. What it costs: one restart of the service (about 45 seconds until every job has had its first pass, as last time), and at the first start one walk of each job's newest version. Going back to 0.56.2 works, from an idle daemon. New known limitations: the entries of docs/limitations.md
-  approved on 2026-12-21 to 12-23 (Q135 to Q150, Q153; chief's decisions but for the user's own). Looked at on 2026-12-22: no live job would lose an old version early at the restart, and every vault disk has ample free space.
-  One thing to know of the gates: one test of the whole suite failed at the gated commit, as it expected the older behaviour as root; it was corrected and its file run again, not every gate, as no line of the program changed.
-  Waits on it: the merge into main, the restart, the push.
-  - (a) Roll out now (Recommended): merge, back up the rule file, restart the service, check it, then push once chief has looked at the scrub.
-  - (b) Not yet: 0.56.2 goes on as it is; say what it should wait for.
-
-- **Q165 (row P1, round 0.56.4's part E2). A file whose path is too long for Linux can stop counting for a job's size limit. A clause of two known limitations?** You see a vault that goes over its size limit by that file's size, and at each start two lines that say the file was left out, though the newest version holds it.
-  It takes such a file in the vault already (left by a release before 0.55.7, or a vault moved to a longer path) and one of two events: a backup killed in the moment between the naming of its change list and its commit, or a vault database that was lost. After any other kill the file goes on counting. The way out is the entry's: a shorter vault path.
-  Why not fix it: no call reaches such a file, so its size can only be remembered, and both events lose the memory of it. You did not ask for it. None of your vaults held such a file when it was looked at. Looked at again if a job meets it. It holds nothing.
-  - (a) Yes (Recommended): a clause in "A backup killed part way can stop a job ..." and in the entry on what the size limit counts.
-  - (b) Ask the file's size through a handle of its folder: some lines more in the sum of a version, for a state that is rare.
-
-- **Q166 (row P1; 0.56.3's docs and round 0.56.4's part E4). Two folders of one version number, back after a pool's disk was away: may the versions before them read short in rare places, as a known limitation?** You see every backup of that job refused, with the two folders named. From 0.56.4 the line says which one to move out. Mostly every version then reads as before.
-  It does not where the version before leads into both folders (a file was put back as it was before the second was made), or where one of them is a backup cut in the moment between two renames (3 of 47 places run): some files or one folder are then missing from the older versions. The folder moved out still holds what it held.
-  It takes a pool's disk that is missing from the pool's list when the daemon first starts, with that version on it, a backup made meanwhile, and the disk back. Why not fix it: the older versions rest on two folders, and only one can stay. You did not ask for it. None of your vaults is on a pool. Looked at again if it is met. It holds nothing.
-  - (a) Yes (Recommended): a clause of the approved entry on a disk that is out of the pool's list when the daemon first looks; the line itself says that the versions before can read short.
-  - (b) Let both folders stay, and older versions read through either: a design of its own in every reader of a version.
+None is open.
 
 ## Candidates, never agreed
 

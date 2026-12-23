@@ -2350,7 +2350,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     after one, two version folders of one number, every attempt refused until one of the two and its change list are moved out of the job vault, keeping
     them. The one that stays is the one that the version before it leads into: look with `readlink` where the links in that version's folder point; where they lead into both, the earlier by name (the versions before then miss what they led into the other for); with several numbers doubled, all that go, at once; and where the one that stays has no change list, make an empty one for it, named as the others are (it then reads as far as
     its backup got). The other one moved out in its place, the job goes on too, but the versions before lose, with no word, all that led into it (run in the container off a pool, 2026-12-23, a backup cut at 41 places; on the tests' stand-in pool, with the database out too, 44 of 47 places read right, and at 3, a cut between the two renames that
-    record a folder, the versions before lack that folder, with no word: this last clause to be asked, Q166); where it held more (other versions, the vault database), the states under "What
+    record a folder, the versions before lack that folder, with no word); where it held more (other versions, the vault database), the states under "What
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
     not run. The placement above holds only where the disk comes back before the way
     out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
@@ -2462,6 +2462,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Q131 (b)'s clause, a cut inside the list's write on a pool left to the removal as on 0.56.1: chief's decision, 2026-12-21 (Q131 (b)),
   in place of chief's decision of 2026-12-20 (Q127 (a)) that refused such a list; undo words: "keep Q127's refusal and the stop as built
   in round 0.56.2, with the step added to the stop's line".
+  The clause on which of two folders of one number stays, and what then reads short: chief's decision, 2026-12-23 (Q166 (a)); undo words: "older versions must read through both folders of one number".
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
