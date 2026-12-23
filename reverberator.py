@@ -22940,7 +22940,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 					way = 'move it away there'
 				else:
 					way = 'list the disk by its real path, or mount the pool again,'
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again'
+					f'{kept() if wrong.startswith("belongs") else ""}', EXIT_COMMAND_FAILED)
 			parts.append(part)
 		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
 		changed = [(fd, st.st_mode) for fd, _, st, _ in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]

@@ -3277,15 +3277,15 @@ def test_accept_warns_of_a_folder_handed_over_in_the_pools_view_alone(job, tmp_p
 	assert 'not to 1234:' in err and f'{part}, its part on a disk' in err and 'Restore this folder again into another folder' in err and 'chown' not in err, (code, out, err)
 
 
-@pytest.mark.parametrize('form', ['picked_up', 'the_whole_job'])
+@pytest.mark.parametrize('form', ['picked_up', 'the_whole_job', 'accept'])
 def test_a_part_of_another_users_is_not_restored_into(form, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: restored into it, its owner reading and changing what root writes there. The owner is stood in, as the test's user can give a folder to no other.
 	# Below the pool's root the way out is one act in a folder of root's; [the_whole_job] at a disk's own root the folder is closed before its things are moved, as
-	# that user can put a name there until then
+	# that user can put a name there until then. [accept] FAILS on 00ed330: the way out moves things away, and says nothing of what --accept then keeps
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
 	part = b if form == 'the_whole_job' else os.path.join(b, 'out', 'proj')
-	if form == 'picked_up':
+	if form != 'the_whole_job':
 		os.mkdir(part)
 	os.chmod(part, 0o755)
 	shown_as_uid_1234(monkeypatch, part)
@@ -3294,9 +3294,9 @@ def test_a_part_of_another_users_is_not_restored_into(form, job, tmp_path, capsy
 	assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, belongs to uid 1234: not restoring into it.' in err, (code, out, err)
 	way =(f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, off that disk' if form == 'the_whole_job'
 		else 'move it away there')
-	assert f'restore into another folder, or {way} and run the restore again' in err, err
+	assert f'restore into another folder, or {way} and run the restore again{KEPT if form == "accept" else ""}\n' in err, err
 	assert os.listdir(part) == [] and stat.S_IMODE(os.lstat(part).st_mode) == 0o755
-	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) == (form == 'picked_up')
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) == (form != 'the_whole_job')
 
 
 def test_a_whole_job_goes_on_where_the_roots_others_can_write_are_made_private_on_each_disk(job, tmp_path, capsys, fake_pool, monkeypatch):
@@ -4426,7 +4426,7 @@ def test_a_joined_disks_part_of_another_users_with_the_marker_is_given_to_root_a
 	way = 'off that disk' if form == 'the_whole_job' else 'away there'
 	assert code == rv.EXIT_COMMAND_FAILED and (f'{part}, what {target} is on a disk of its pool, belongs to uid 1234: not restoring into it. This run restored nothing: '
 		f'restore into another folder, or give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, but for '
-		f'{rv.RESTORE_MARKER_NAME}, {way} and run the restore again\n') in err, (code, out, err)
+		f'{rv.RESTORE_MARKER_NAME}, {way} and run the restore again{KEPT if again == "accept" else ""}\n') in err, (code, out, err)
 	# followed: the folder given to root (the stand-in ends), closed, and all it holds but the marker moved away
 	os.chmod(part, 0o700)
 	aside = tmp_path / 'aside'
