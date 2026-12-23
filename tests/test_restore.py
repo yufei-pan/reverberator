@@ -352,41 +352,77 @@ def test_there_now_reads_a_look_that_fails_as_there(tmp_path, monkeypatch):
 	assert rv.there_now(present) is True and rv.there_now(absent) is False
 
 
-def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_at(tmp_path, monkeypatch):
+@pytest.mark.parametrize('link', [True, False], ids=['no_hard_links', 'without_asking_for_one'])
+def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_at(link, tmp_path, monkeypatch):
 	# FAILS on cefbb25: place_new_entry() on a filesystem with no hard links (vfat, exFAT: link answers EPERM) asked os.path.lexists(), which
 	# reads a failed lstat as free, and renamed the copy over the file there: data lost, the restore reporting success. Now a look that fails
-	# (EIO) raises its OSError and the file stays as it was, with the copy left for the caller to discard; one that finds a name still
-	# raises FileExistsError, and a free name is renamed into
+	# (EIO) counts as taken and the file stays as it was, with the copy left for the caller to discard; one that finds a name raises
+	# FileExistsError too, and a free name is renamed into. So with no link asked for, as inside a restore's own folder off a pool
 	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'target')
 	for path, text in ((temp, 'restored'), (dest, 'mine')):
 		with open(path, 'w') as f:
 			f.write(text)
-	real_link, real_lstat = os.link, os.lstat
+	real_lstat, real_statx = os.lstat, rv.LIBC_STATX
 
-	def link(source, destination, *args, **kwargs):
+	def linking(source, destination, *args, **kwargs):
 		raise OSError(errno.EPERM, os.strerror(errno.EPERM), destination)
 
 	def lstat(path, *args, **kwargs):
 		if os.fspath(path) == dest and failing:
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real_lstat(path, *args, **kwargs)
+
+	def statx(dirfd, path, flags, mask, buffer):
+		if path == os.fsencode(dest) and failing:
+			ctypes.set_errno(errno.EIO)
+			return -1
+		if real_statx is None:
+			ctypes.set_errno(errno.ENOSYS)
+			return -1
+		return real_statx(dirfd, path, flags, mask, buffer)
 	failing = [True]
-	monkeypatch.setattr(os, 'link', link)
+	monkeypatch.setattr(os, 'link', linking)
 	monkeypatch.setattr(os, 'lstat', lstat)
-	with pytest.raises(OSError) as refused:
-		rv.place_new_entry(temp, dest)
-	assert refused.value.errno == errno.EIO and not isinstance(refused.value, FileExistsError)
+	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+	with pytest.raises(FileExistsError):
+		rv.place_new_entry(temp, dest, link)
 	with open(dest) as f:
 		assert f.read() == 'mine'
 	assert os.path.exists(temp)
 	failing.clear()
 	with pytest.raises(FileExistsError):
-		rv.place_new_entry(temp, dest)
+		rv.place_new_entry(temp, dest, link)
 	os.remove(dest)
-	rv.place_new_entry(temp, dest)
+	assert rv.place_new_entry(temp, dest, link) is False
 	with open(dest) as f:
 		assert f.read() == 'restored'
 	assert not os.path.exists(temp)
+
+
+def test_a_restore_without_hard_links_takes_the_fresh_look_over_the_cached_one(tmp_path, monkeypatch):
+	# FAILS on 803ae6a: the fallback asked an lstat, which a FUSE filesystem can answer from the kernel's cache: a name free there and renamed over, though it
+	# is on disk. The fresh look (there_now()) decides
+	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'target')
+	for path, text in ((temp, 'restored'), (dest, 'mine')):
+		with open(path, 'w') as f:
+			f.write(text)
+	real_lstat = os.lstat
+
+	def linking(source, destination, *args, **kwargs):
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM), destination)
+
+	def cached(path, *args, **kwargs):
+		if os.fspath(path) == dest:
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real_lstat(path, *args, **kwargs)
+	if rv.LIBC_STATX is None:
+		pytest.skip('statx cannot be asked here, so the cached look is the only one')
+	monkeypatch.setattr(os, 'link', linking)
+	monkeypatch.setattr(os, 'lstat', cached)
+	with pytest.raises(FileExistsError):
+		rv.place_new_entry(temp, dest)
+	with open(dest) as f:
+		assert f.read() == 'mine'
 
 
 def a_restore_of_proj(job, tmp_path):

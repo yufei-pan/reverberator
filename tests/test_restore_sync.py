@@ -1661,10 +1661,10 @@ def a_final_failure(kind, job, monkeypatch):
 	if kind == 'rename':
 		place_new_entry = rv.place_new_entry
 
-		def placing(temp_path, dest_path):
+		def placing(temp_path, dest_path, *rest):
 			if dest_path.endswith('/proj/sub/b.txt'):
 				raise refused
-			return place_new_entry(temp_path, dest_path)
+			return place_new_entry(temp_path, dest_path, *rest)
 		monkeypatch.setattr(rv, 'place_new_entry', placing)
 		return 'proj/sub/b.txt', re.escape(str(refused)), ['a.txt', 'b.txt']
 	lstat = os.lstat
@@ -1753,9 +1753,9 @@ def refusing_the_name(monkeypatch, code):
 			refused.append(path)
 			raise OSError(code, os.strerror(code), path)
 
-	def placing(temp_path, dest_path):
+	def placing(temp_path, dest_path, *rest):
 		check(dest_path)
-		return place_new_entry(temp_path, dest_path)
+		return place_new_entry(temp_path, dest_path, *rest)
 
 	def making(dest):
 		check(dest)

@@ -12620,7 +12620,8 @@ def unreadable_reported(reported:set) -> bool:
 def remove_entry(path:str):
 	'''Remove what is at path, a folder with everything in it; nothing there is fine.'''
 	try:
-		if os.path.isdir(path) and not os.path.islink(path):
+		# one lstat: os.path.isdir() would follow a link first, and a stat of where it leads can hang on a dead mount
+		if stat.S_ISDIR(os.lstat(path).st_mode):
 			shutil.rmtree(path)
 		else:
 			os.remove(path)
@@ -22131,29 +22132,30 @@ class RestoreReport:
 		# the paths, details and cp's messages can quote monitored names
 		return '\n'.join(shown(line) for line in lines)
 
-def place_new_entry(temp_path:str, dest_path:str):
+def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 	'''
-	Put temp_path at dest_path only while nothing is there, never replacing what is: as a hard link of temp_path itself
-	(a symlink too), which leaves temp_path for the caller to remove, or where the link fails for any other cause than a name
-	taken by a rename once dest_path is found free: by an lstat that finds no name (ENOENT, or ENOTDIR for a name under a file), a look
-	that fails otherwise (EIO, ESTALE, EACCES) raising its OSError, never read as free, as a rename would replace what it could
-	not look at. FileExistsError when something is there. Through a mergerfs pool a link changes no disk but the one holding
-	temp_path, where a rename deletes the new name on every other disk too, seen or not (read from the source of 2.42.0).
+	Put temp_path at dest_path only while nothing is there, never replacing what is. With link, as a hard link of temp_path itself
+	(a symlink too), which leaves temp_path for the caller to remove, answering True; where the link fails for any other cause than a
+	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there counts
+	as taken, as a rename would replace what it could not look at. FileExistsError when something is there. A link is what a mergerfs
+	pool needs: it changes no disk but the one holding temp_path, where a rename deletes the new name on every other disk too, seen or
+	not (read from the source of 2.42.0). In a restore's own private folder off a pool no other user can make a name, so a look and a
+	rename do there.
 	'''
-	try:
-		os.link(temp_path, dest_path, follow_symlinks=False)
-	except FileExistsError:
-		raise
-	except OSError:
-		# filesystems without hard links answer by many errnos, and a disk that fails gives the rename its own error too. the name could
-		# still be taken between the look and the rename, which only a link rules out
+	if link:
 		try:
-			os.lstat(dest_path)
-		except (FileNotFoundError, NotADirectoryError):
+			os.link(temp_path, dest_path, follow_symlinks=False)
+			return True
+		except FileExistsError:
+			raise
+		except OSError:
+			# filesystems without hard links answer by many errnos, and a disk that fails gives the rename its own error too. the name could
+			# still be taken between the look and the rename, which only a link rules out
 			pass
-		else:
-			raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
-		os.rename(temp_path, dest_path)
+	if there_now(dest_path):
+		raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
+	os.rename(temp_path, dest_path)
+	return False
 
 # a restore's FAILED text for a symlink whose text holds a backslash that the target's filesystem reads back as a slash (ntfs3, with or without
 # windows_names: V-R1, the test VM's read-back), link_read_back_slashed(): round 0.56.2, spec section 6
@@ -22191,18 +22193,19 @@ def link_read_back_slashed(source:str, temp:str) -> bool:
 		raise
 	return back == text.replace('\\', '/')
 
-def finish_restore_copies(pending:list, report:RestoreReport, again:bool) -> None:
+def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled:bool) -> None:
 	'''
 	Put the copies of pending in place once the executor has finished them, as finish_copies() does for a backup, and
 	empty pending. A copy that succeeded takes its destination's place and counts as restored, as does one for which cp
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
-	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place by a hard link, which
-	replaces nothing (place_new_entry(); where the filesystem has none its fallback is a rename after a look, which leaves a window): a name found taken is left as it is, a
-	failure of that entry. For the report's target itself, a restored file or symlink in a folder anyone may write in, its line says to run the restore again where a restore in place moved
-	something aside (report.aside), which moves that aside too; inside a folder target, where no other user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole
-	job's empty monitored path restored into or a run resumed, claim_parts()'s fchmod), no run again fixes it. again: this run picked up what an earlier run of the restore left, and a copy
-	takes the place of a file or a link found there, never of a folder.
+	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place only while
+	nothing is there (place_new_entry()): a name found taken is left as it is, a failure of that entry. By a hard link, whose failing otherwise than as a name taken leaves a look and a
+	rename, which leaves a window, where pooled (the target is on a mergerfs pool) and for the report's target itself, a file or symlink in a folder anyone may write in; inside a folder
+	target off a pool by a look and a rename alone. Where a link was made the copy's own name goes by an unlink, and a warning names it where that fails. For the report's target its line
+	says to run the restore again where a restore in place moved something aside (report.aside), which moves that aside too; inside a folder target, where no other user can write (mode
+	0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run resumed, claim_parts()'s fchmod), no run again fixes it. again: this
+	run picked up what an earlier run of the restore left, and a copy takes the place of a file or a link found there, never of a folder.
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
 	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link fails the
@@ -22244,15 +22247,23 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool) -> Non
 			if succeeded:
 				try:
 					try:
-						# by a link, which replaces nothing: a rename through a mergerfs pool deletes the name on every other disk, one mounted back meanwhile too
-						place_new_entry(copy.temp_path, copy.dest_path)
+						# by a link where the target is on a mergerfs pool (pooled), as a rename through it deletes the name on every other disk, one
+						# mounted back meanwhile too, or in a folder anyone may write in; in the restore's own folder off a pool a look and a rename do
+						linked = place_new_entry(copy.temp_path, copy.dest_path, pooled or copy.dest_path == report.target)
 					except FileExistsError:
 						if not again:
 							raise
 						# what an earlier run left there; a folder stays (EISDIR)
 						os.replace(copy.temp_path, copy.dest_path)
-					# the hard link left it, a rename did not
-					discard_copies([copy])
+						linked = False
+					if linked:
+						# the hard link left it. a plain unlink: the copy's own name is never a folder, and no link is followed
+						try:
+							os.unlink(copy.temp_path)
+						except FileNotFoundError:
+							pass
+						except OSError as e:
+							report.warn(rel, f'restored, but the hidden name it was copied under stays beside it ({e.strerror or e}): remove {copy.temp_path}')
 				except FileExistsError:
 					succeeded, error = False, f'{copy.dest_path} appeared while restoring; left untouched'
 					# inside the folder, which no other user can write in, it is an entry of this version whose name differs in case alone, on a filesystem that
@@ -23585,7 +23596,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				# none of these goes in place, and no copy starts after them; the sync goes through the claim's handles as ever
 				report.walk_stopped = True
 				discard_copies(pending)
-		finish_restore_copies(pending, report, marked)
+		finish_restore_copies(pending, report, marked, disks is not None and disks.pool is not None)
 		# the executor keeps every task it ran, which for a whole job would add up
 		mcae.cleanup(timeout=0)
 

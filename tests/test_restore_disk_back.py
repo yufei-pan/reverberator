@@ -21,7 +21,7 @@ from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
 from tests.test_restore_sync import _fast, a_disk_joins, destination, marker_of, off_the_root, pooled, restore  # noqa: F401
 
-# twelve files, so three batches of four before the last folders' files
+# fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
 TREE = {**{f'proj/f{n:02}.txt': f'v0-{n}' for n in range(12)}, 'proj/docs/conf.txt': 'v0-conf', 'proj/docs/new.txt': 'v0-new', 'proj/sub/deep/x.txt': 'v0-x'}
 BATCH = 4
 FIFO = object()
@@ -342,10 +342,10 @@ def same_entries(target, held):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('code', ['EPERM', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL', 'EIO', 'EMLINK', 'EACCES'])
-def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, tmp_path, capsys, monkeypatch):
+def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS for ENOSYS, EINVAL, EIO, EMLINK and EACCES: 0.56.3 fails a restored file with the link's own error (FAILED ...: Function not implemented, on sshfs
-	# or rclone), so it can never be restored there; for EPERM and EOPNOTSUPP at the folder, which it put in place by a rename and asked no link for. Now a folder
-	# asks a link for each entry, and whatever a link fails with, a look and a rename take its place
+	# or rclone), so it can never be restored there; for EPERM and EOPNOTSUPP at the folder, which it put in place by a rename and asked no link for. Now a link
+	# is asked for a file restored alone, and for each entry of a folder restored onto a pool, and whatever a link fails with, a look and a rename take its place
 	held = every_kind(job)
 	asked = []
 
@@ -359,18 +359,18 @@ def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, 
 		exit_code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/{name}', str(alone), '--version', '0')
 		assert (exit_code, os.listdir(alone)) == (0, [name]), stdout
 	asked.clear()
-	out = destination(tmp_path)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
 	exit_code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert exit_code == 0 and same_entries(os.path.join(out, 'proj'), held), stdout
 	assert sorted(asked) == ['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe']
 
 
 @pytest.mark.unit
-def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a_run_again_finishes(job, tmp_path, capsys):
-	# FAILS: 0.56.3 renames each copy into place, so the kill at the first removal of a copy's own name never comes. Now an entry is there under two names
-	# for a moment: a kill in it leaves both, and the run again removes the copy's own name and ends with one name each
+def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a_run_again_finishes(job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.3 renames each copy into place, so the kill at the first removal of a copy's own name never comes. Now an entry put in place on a pool is
+	# there under two names for a moment: a kill in it leaves both, and the run again removes the copy's own name and ends with one name each
 	held = every_kind(job)
-	out = destination(tmp_path)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
 	target = os.path.join(out, 'proj')
 	pid = os.fork()
 	if not pid:
@@ -393,12 +393,107 @@ def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a
 
 
 @pytest.mark.unit
-def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_target_holds_one(job, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
+	# FAILS [off_a_pool]: 803ae6a links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
+	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed
+	held = every_kind(job)
+	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
+	linked, removed = [], []
+	link = os.link
+
+	def linking(src, dst, **kwargs):
+		linked.append(os.path.basename(dst))
+		return link(src, dst, **kwargs)
+
+	def removing(call):
+		def calling(path, *args, **kwargs):
+			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+				removed.append(path)
+			return call(path, *args, **kwargs)
+		return calling
+	monkeypatch.setattr(os, 'link', linking)
+	for name in ('remove', 'unlink'):
+		monkeypatch.setattr(os, name, removing(getattr(os, name)))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 0 and same_entries(os.path.join(out, 'proj'), held), stdout
+	assert sorted(linked) == (['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe'] if where == 'on_a_pool' else [])
+	assert len(removed) == len(linked)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('form', ['a_folder', 'a_file'])
+def test_a_copys_own_name_that_cannot_be_removed_is_named(form, job, tmp_path, capsys, monkeypatch, fake_pool):
+	# FAILS: 803ae6a says nothing where it cannot remove it, and the restore says done: the entry is there under a second, hidden name, which a job restored in
+	# place backs up as a file of its own
+	every_kind(job)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
+	real = {name: getattr(os, name) for name in ('remove', 'unlink')}
+
+	def refused(name):
+		def call(path, *args, **kwargs):
+			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+				raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+			return real[name](path, *args, **kwargs)
+		return call
+	for name in real:
+		monkeypatch.setattr(os, name, refused(name))
+	path = f'{job.monitor}/proj' + ('' if form == 'a_folder' else '/a.txt')
+	code, stdout, err = restore(tmp_path, capsys, path, out, '--version', '0')
+	left = partials(out)
+	assert (code, failed_lines(stdout)) == (0, []) and left, stdout
+	warned = [line for line in stdout.splitlines() if line.startswith('WARNING')]
+	assert sorted(line.rsplit(' ', 1)[1] for line in warned) == sorted(os.path.join(out, rel) for rel in left), stdout
+	assert all('restored, but the hidden name it was copied under stays beside it (Operation not permitted): remove ' in line for line in warned)
+
+
+def followed_links(monkeypatch, top):
+	'''The links below top that a stat follows from here on, in the list returned.'''
+	followed, real = [], os.stat
+
+	def stat_(path, *args, **kwargs):
+		if not isinstance(path, int) and kwargs.get('follow_symlinks', True) and os.fsdecode(path).startswith(top + '/') and os.path.islink(path):
+			followed.append(path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'stat', stat_)
+	return followed
+
+
+@pytest.mark.unit
+def test_a_restored_link_is_never_followed(job, tmp_path, capsys, monkeypatch, fake_pool):
+	# FAILS: 803ae6a removes each copy's own name by remove_entry(), which asked os.path.isdir() first: a stat of wherever a restored link leads, which on a
+	# dead NFS or sshfs mount holds the restore, and mounts an autofs one
+	seed_monitor(job, {'proj/a.txt': 'a'})
+	os.symlink(str(tmp_path), os.path.join(job.monitor, 'proj', 'link'))
+	run_backup(job)
+	write_rule(job)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
+	followed = followed_links(monkeypatch, out)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 0 and os.readlink(os.path.join(out, 'proj', 'link')) == str(tmp_path), stdout
+	assert followed == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('verb', ['remove_now', 'discard_temp'])
+def test_a_batch_removes_a_link_without_following_it(verb, tmp_path, monkeypatch):
+	# FAILS: 803ae6a asks os.path.isdir() before os.path.islink(): a stat of wherever the link leads, the daemon's too
+	link = tmp_path / 'link'
+	os.symlink(str(tmp_path), link)
+	followed = followed_links(monkeypatch, str(tmp_path))
+	writer = rv.TreeWriter(str(tmp_path))
+	writer.remove_now('link') if verb == 'remove_now' else writer.discard_temp(str(link))
+	assert not os.path.lexists(link) and followed == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_target_holds_one(where, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS: 0.56.3 renames the second over the first and says done, exit 0: one file of the pair is not restored and nothing says so. A target that does not
 	# tell upper case from lower (exFAT, FAT, a Windows share) is stood in for: a name is found under whatever case the folder holds it. Now the second is a
 	# failure that names it and leaves the first, the restore finishes without it, exit 1, and no run again is offered, as one would put it over the first
 	held = every_kind(job, {'proj/Makefile': 'one of them', 'proj/makefile': 'the other', 'proj/sub/c.txt': 'c-v0'})
-	out = destination(tmp_path)
+	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
 	target = os.path.join(out, 'proj')
 
 	def there(path):
@@ -406,8 +501,11 @@ def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_ta
 		if isinstance(path, int) or not os.fsdecode(path).startswith(out + '/'):
 			return path
 		folder, name = os.path.split(os.fsdecode(path))
-		with os.scandir(folder) as entries:
+		with contextlib.suppress(OSError), os.scandir(folder) as entries:
 			return next((entry.path for entry in entries if entry.name.casefold() == name.casefold()), path)
+		return path
+	# the fresh look (statx) finds a name under any case too, as on such a filesystem
+	monkeypatch.setattr(rv, 'there_now', lambda path, call=rv.there_now: call(there(path)))
 	real ={name: getattr(os, name) for name in ('link', 'rename', 'replace', 'lstat')}
 	for name in ('link', 'rename', 'replace'):
 		monkeypatch.setattr(os, name, lambda src, dst, call=real[name], **kwargs: call(src, there(dst), **kwargs))
