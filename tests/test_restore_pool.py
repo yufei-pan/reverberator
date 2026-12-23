@@ -3844,6 +3844,18 @@ def test_the_marker_names_its_disks_as_written_and_refuses_another_form(job):
 			rv.read_restore_marker(folder)
 
 
+def handles_read_only(monkeypatch, fake_pool, disk):
+	'''os.fstatvfs of a handle on disk answers ST_RDONLY while the stand-in pool has it read-only, as the kernel's does (FakePool answers statvfs alone).'''
+	real = os.fstatvfs
+	def fstatvfs(fd):
+		found = real(fd)
+		path = os.path.realpath(f'/proc/self/fd/{fd}')
+		if not (path + '/').startswith(disk + '/') or not fake_pool.is_read_only(path):
+			return found
+		return os.statvfs_result(tuple(found[:8]) + (found.f_flag | os.ST_RDONLY,) + tuple(found[9:]), {'f_fsid': found.f_fsid})
+	monkeypatch.setattr(os, 'fstatvfs', fstatvfs)
+
+
 @pytest.mark.parametrize('mode', [0o777, 0o2775])
 @pytest.mark.parametrize('form', ['the_whole_job', 'picked_up'])
 def test_a_part_open_to_others_on_a_read_only_disk_is_refused_before_a_copy_until_it_is_closed(form, mode, job, tmp_path, capsys, fake_pool, monkeypatch):
@@ -3856,6 +3868,7 @@ def test_a_part_open_to_others_on_a_read_only_disk_is_refused_before_a_copy_unti
 		os.mkdir(part)
 	os.chmod(part, mode)
 	fake_pool.set_read_only(b)
+	handles_read_only(monkeypatch, fake_pool, b)
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	copies, copy = [], rv.cp_af_copy_path
 	monkeypatch.setattr(rv, 'cp_af_copy_path', lambda *args, **kwargs: copies.append(args) or copy(*args, **kwargs))
@@ -3880,6 +3893,7 @@ def test_a_whole_job_beside_a_read_only_disk_no_other_user_can_write_goes_on_wit
 	kept = a if listed == 'first' else b
 	os.chmod(kept, 0o755)
 	fake_pool.set_read_only(kept)
+	handles_read_only(monkeypatch, fake_pool, kept)
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 0 and err.count('WARNING') == 1 and f"'{kept}'" in err, (code, out, err)

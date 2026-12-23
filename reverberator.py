@@ -22677,7 +22677,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				continue
 			try:
 				# the marker of this restore alone is nothing of the operator's: the pool puts it where it puts a new file, on a disk that joined while it copied too
-				own = marked and names_restore(part) == names_restore(target)
+				own = marked and names_restore(part) == names_restore(target) is not None
 				empty = holds_nothing(part) or own and os.listdir(part) == [RESTORE_MARKER_NAME]
 			except OSError:
 				if marked:
