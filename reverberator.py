@@ -8789,7 +8789,7 @@ def do_backup(backup_entries:dict,
 					rooms, spared = manifest.look_at_rooms(tree_now)
 					# a row with no record whose look fails (a path past the limit, a folder this daemon cannot search) counts nothing: no number
 					# stands in for the sum, as the one the version was named by can count lengths where the rows hold rooms, and versions that fit
-					# would go. So it can prune too little, by those files, in an attempt that then makes no version: the commit sums the rows
+					# would go. So it can prune too little, by those files, in an attempt that can then make no version: the commit sums the rows
 					# again, without unseen_ok, and raises where one the replay neither replaced nor dropped still cannot be looked at
 					counted = tree_totals(manifest,tree_now,unseen_ok=True)[0] - spared
 					if spared:
@@ -24378,7 +24378,7 @@ def refuse_pool_split(target:str) -> None:
 	node can have a copy on each (a create policy of all or epall), but its split is told where the pool shows the copy left: the restore does not write
 	over it and says so, and each run of the same restore again moves one more copy aside, but one on a read-only disk, at whose own error those runs end
 	until it is writable (move_target_aside()). A copy on a disk the pool cannot see (its
-	folder gone with its disk, or a disk that answers no lstat, as a shut-down XFS) is not seen by this restore, as by any other.
+	folder gone with its disk, or a disk that answers no lstat, as a shut-down XFS) stays where it is, and warn_left_copies() says so.
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk, a bind or a tmpfs, or a disk of the
 	pool's own list nested there; at a pool's root, whose places are its disks' own roots, none is asked), which cannot be moved aside (rename(2):
 	EBUSY; reasoned, not run through mergerfs). No pool put right moves it, so it comes first; its way out is a restore into a folder.
