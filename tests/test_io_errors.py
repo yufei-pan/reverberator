@@ -5,6 +5,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -357,7 +358,38 @@ def test_copies_run_cp_with_the_c_locale(job, monkeypatch):
 	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
 	rv.cp_af_copy_path(src, os.path.join(version, 'b.txt'))
 	for command in (task.command, commands[0]):
-		assert command[:3] == ['env', 'LC_ALL=C', 'cp'] and command[3:6] == ['-af', '--reflink=auto', '--sparse=always']
+		assert command[:3] == ['env', 'LC_ALL=C', 'cp'] and command[3:8] == ['-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
+
+
+@pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])
+def test_a_copy_writes_through_nothing_at_its_hidden_name(stands, tmp_path):
+	# nothing that stands at a copy's hidden name is written through or into (fails on 803ae6a): cp makes the copy's own file or fails
+	source, there, outside = tmp_path / 'source', tmp_path / 'there', tmp_path / 'outside'
+	for folder in (source, there, outside):
+		folder.mkdir()
+	(source / 'name').write_text('from the version')
+	(outside / 'file').write_text('outside')
+	temp = rv.partial_copy_path(str(there / 'x'))
+	held = None
+	if stands == 'a_link_to_a_file':
+		os.symlink(outside / 'file', temp)
+	elif stands == 'a_link_to_a_folder':
+		os.symlink(outside, temp)
+	elif stands == 'a_folder':
+		os.mkdir(temp)
+	else:
+		held = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+	done = subprocess.run(rv.copy_command(str(source / 'name'), temp), capture_output=True, text=True)
+	assert (outside / 'file').read_text() == 'outside' and os.listdir(outside) == ['file']
+	if stands == 'a_folder':
+		assert done.returncode != 0 and os.listdir(temp) == []
+		return
+	assert done.returncode == 0 and stat.S_ISREG(os.lstat(temp).st_mode), done.stderr
+	with open(temp) as f:
+		assert f.read() == 'from the version'
+	if held is not None:
+		assert os.pread(held, 100, 0) == b'' and os.fstat(held).st_ino != os.lstat(temp).st_ino
+		os.close(held)
 
 
 def test_file_name_cannot_make_a_content_failure_look_metadata_only(job):

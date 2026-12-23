@@ -74,8 +74,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   lacks them, older versions keep them, and they are copied again at the latest by the first full comparison after the
   disk is back (reasoned). And a restore on such a kernel does not see three lazy unmounts made while it runs: a disk of
   the pool, or the restore's own folder when that is a mount point, unmounted lazily and mounted again at the same point
-  between two of the restore's looks (before each 1,000 copies go in place, at its syncs, and for its own folder in its
-  hand-over), as the disk mounted again
+  between two of the restore's looks (before each 1,000 copies go in place, at its syncs, and before each 1,000 folders
+  get their owners), as the disk mounted again
   keeps the device number the restore recorded (its superblock, which the restore's open folder keeps alive, is used
   again); and a disk of the pool that is a bind mount, unmounted lazily and left so, whose bare mount point is on the
   filesystem it was bound from. What a file's restore put at that place while the disk was out landed in its bare mount point,
@@ -431,8 +431,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   spec Call 3; reasoned from the code, not run). A restore onto a mergerfs pool looks once at each disk that was taken out of
   the pool's list while mounted, of the disks in the daemon's record (kernel 6.8 or later, seen listed by this mount), for what it
   still holds at the restored place (round 0.56.3): one that hangs holds the restore
-  up for 30 seconds, each such disk its own 30, once a restore; then the restore says that the disk does not answer, with the
-  `umount -l` that detaches it, and goes on, its exit code unchanged (run in the container on a look that does not answer, not
+  up for 30 seconds, each such disk its own 30, once a restore; then the restore says that the disk does not answer and, if it will not again, to detach it with
+  `umount -l`, and goes on, its exit code unchanged (run in the container on a look that does not answer, not
   on a disk that hangs). What that disk holds is then not known.
 - **Why:** the wait is what keeps a rename and its folder's changes in one batch, and a stop already hangs in this state;
   showing it would add parts for a state that already stalls the daemon. A restore's look that hangs in the kernel cannot be
@@ -758,7 +758,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 168). They judge no refusal of their own, so two states read
+  record (README line 169). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -968,7 +968,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     ...: Invalid argument`, or the multibyte error), the restore finishes without it and exits 1, and asks for no run again,
     as for a link too long (the same errors for a text that is valid UTF-8, an ntfs3 target mounted with an 8-bit `iocharset`
     included, are a failure a run again may fix). The same holds for a file, a link or a folder whose NAME holds such bytes,
-    restored onto a target that cannot store it (NTFS: EINVAL or EILSEQ at the rename of its copy into place, or at its
+    restored onto a target that cannot store it (NTFS: EINVAL or EILSEQ at the step of its copy into place, or at its
     folder's mkdir): named, counted as one no run again fixes (`RestoreReport.fail()`, as for ENAMETOOLONG), the rest
     restored, the folders handed over, the marker gone, no run again offered; an ntfs3 target mounted with an 8-bit `iocharset`
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
@@ -1455,7 +1455,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 168; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 169; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -1931,7 +1931,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a folder restore into a folder on a mergerfs pool reads the pool's list at its start, before
-  each 1,000 copies go in place, and at its sync, and looks then at the restore's folder's place on each disk the pool
+  each 1,000 copies go in place, before each 1,000 folders get their owners, and at its sync, and looks then at the restore's folder's place on each disk the pool
   lists. It fails at its sync when a disk one of those looks listed has left the pool with the restore's folder on it, and
   stops at a batch's look, or fails at the sync, when such a disk was unmounted since, or another disk was mounted at it
   or over the restore's folder on it since. A disk added through mergerfs's control file, or mounted at a disk the pool lists (one not mounted at the
@@ -1939,15 +1939,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   looks, within one batch of copies, is still not seen. Every entry but a folder is copied under a temporary name and
   put in place at the end of its batch, just after the look, so an entry copied onto that disk fails (FAILED,
   naming it) as it is put in place once the disk is gone, and a folder made on it, gone from the pool's view with it, fails the
-  restore at its hand-over. What is lost with the restore saying done: in the hand-over that ends a folder restore, whose looks read no
-  pool list, from the sync before it to the one after: the folders' owner, mode and times go onto such a disk where it
+  restore at its hand-over. What is lost with the restore saying done: in the hand-over that ends a folder restore, between
+  two of its looks (once each 1,000 folders) or after the last: the folders' owner, mode and times go onto such a disk where it
   holds the folder (one mounted over the restore's folder on a pool's disk holds the target), and a folder's copy on the
   disk it covers gets none (one on a disk the pool listed at the start and lists no more gets them on that disk itself,
   from round 0.56.3), and is back in the pool's view with the owner and
   mode the restore made it with once that disk is unmounted (by mergerfs's documented policies, not run).
-  A file restore onto a pool has no look between its start and its sync, so a disk added to the pool or mounted under it
-  in that time and gone again before the sync is never judged: a file the pool put on that disk is out of the pool's view
-  and not synced by the restore, which says done.
+  A file restore onto a pool has one look between its start and its sync, before its copy goes in place, so a disk added to
+  the pool or mounted under it and gone again before that look, or added after it and gone again before the sync, is never
+  judged: a file the pool put on that disk is out of the pool's view and not synced by the restore, which says done.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
   search, or at the restore's folder there and refusing that user (a FUSE mount root made without allow_other; one
   another user made is refused at the start),
@@ -1980,14 +1980,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a folder they cannot search); widened to a FUSE mount that refuses the restore's user, root too, and to a file restore's
   time from its start to its sync: chief's decision, 2026-12-07 (Q42 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
-  TO BE ASKED, not approved yet: the clause on a disk that comes back while a batch of a restore run again goes in place
+  TO BE ASKED (Q163), not approved yet: the clause on a disk that comes back while a batch of a restore run again goes in place
   (round 0.56.4; what is left of the deferred entry on a pool's disk mounted back while a restore copies).
 
 ### A mount over a restore's folder, or inside the restored tree, that comes and goes is not seen
 
 - **Kind:** known limitation.
 - **What the operator sees:** a restore, on a pool or off one, looks at its folder (the folder it restores into, or the
-  folder holding a restored file): a folder restore before each 1,000 copies go in place; every restore at its syncs
+  folder holding a restored file): a restore before each 1,000 copies go in place, a file's one copy too; every restore at its syncs
   (before a folder restore's hand-over and after it); and a folder restore's hand-over before the first folder it gives
   its metadata, once each 1,000 after, and just before the target's own step (its marker's removal and its metadata).
   Found on another filesystem or mount than the one it began on, or not to be looked at, the restore stops there, or
@@ -1996,9 +1996,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   put in place at the end of its batch, just after the look, so an entry copied onto that disk fails (FAILED,
   naming it) as it is put in place once the disk is gone; a folder made on it fails the restore at its hand-over (gone from where
   the restore made it); and the marker not found at the target's step fails it too. What is lost with the restore saying
-  done: a restored file put in place on that disk (a file's restore has no look before that) when it is unmounted before the
-  sync's look: out of view, and not synced; the
-  target's own owner, mode and times, when the disk is mounted in the moment between the marker's removal and that write
+  done: the target's own owner, mode and times, when the disk is mounted in the moment between the marker's removal and that write
   and unmounted before the sync after (the target keeps the restoring user's owner and mode 0700); and a folder's own
   owner, mode and times, written onto that disk where it holds a folder at that path, when it comes and goes between two
   of the hand-over's looks. A disk mounted over a folder inside the restored tree is never looked at or synced, as the
@@ -2017,8 +2015,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   It takes a system where /etc/fuse.conf has `user_allow_other` (off by default) and a folder that others could write in before
   the restore closed it; without that setting the restore fails and nothing goes there (reasoned from fusermount3's source, not
   run).
-- **Why:** a look after a restored file went in place and after the target's own metadata (about a statx each) would narrow those
-  moments to a system call's gap, not close them; and a look at every folder of the tree, or at the mount table, at each
+- **Why:** a look after the target's own metadata (about a statx) would narrow that
+  moment to a system call's gap, not close it; and a look at every folder of the tree, or at the mount table, at each
   batch would not see a disk mounted inside it and gone again before that look, nor give the restore a handle opened
   before its writes to sync such a disk through. A user's mount is made by a program running as root, which checked the folder
   earlier, so no question the restore asks is late enough.
@@ -2916,7 +2914,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 148), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 149), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -3143,11 +3141,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** nothing. A folder restore onto a mergerfs pool notes in its marker the disks it began on, by their names in the pool's list; run again, or accepted, it refuses any other disk that holds something at the
-  restore's place (README line 145). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
+  restore's place (README line 146). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
   - a restore that 0.56.2 or an older release left unfinished names no disks, so each counts as one it began on, as on 0.56.2: a disk that was out then and came back before the restore is run again with 0.56.3
     is not refused, but where other users can write in its part and it holds something;
   - another disk mounted, between a stopped restore and its run again, under the name of one the restore began on; so too a disk that was out as the restore began where nothing told so (an unmarked folder of
-    another mounted disk: README line 147) and is mounted there again since.
+    another mounted disk: README line 148) and is mounted there again since.
 
   Before you run such a restore again, look that the pool's disks are the ones it began on; or restore into a new folder.
 - **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
@@ -3188,12 +3186,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a folder holding two such names (`Makefile` and `makefile`) is restored onto exFAT, FAT or a Windows share, which can hold only one of them. The restore names the second,
-  `FAILED <path>: ... appeared while restoring; left untouched`, and finishes without it, exit 1: restore that one alone into another folder. Two folders whose names differ so become one, with the files of both.
-  A restore that was stopped and is run again puts the second file over the first with no word: after a stopped restore onto such a filesystem, restore into an empty folder again, or onto a filesystem that tells
+  `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both.
+  A restore run again, after a stop or a failure, puts the second file over the first with no word: onto such a filesystem, rather than run it again, restore into an empty folder again, or onto a filesystem that tells
   upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Read from the code, not run on such a filesystem.)
 - **Why:** a run again replaces what the run before left, and cannot tell that from the other name without listing the folder for each entry it replaces.
 - **Revisit when:** someone meets it.
-- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair".
+- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; the wider words: to be asked (Q162).
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 
@@ -3202,14 +3200,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root cannot look at (README line 82); this is what is
   left. Unmount it, or leave its folder out by the job's skip list and restart reverberator.
 - **Why:** the wait, and its end, ask by the mount point alone; asking whose mount it is belongs in one place, with the next round's work.
-- **Revisit when:** the round after 0.56.3.
-
-### A folder restored in place takes a disk that is mounted inside it along
-
-- **Kind:** deferred.
-- **What the operator sees:** `restore --in-place` of a folder with another disk mounted inside it exits 0 and says nothing of that disk. The old folder's move aside takes the mount with it, so the disk is now mounted under `<target>.before-restore-<time>`, and removing that folder with `rm -rf` empties the disk; the version's files for that disk are in a plain folder at its old place,
-  hidden once the disk is mounted there again, as at the next boot (run in a container on a real mount, 2026-12-23). 0.56.2 does the same. Unmount the disk before such a restore, or restore into a folder; after one, unmount it from the folder moved aside before that folder is removed. A whole job in place is refused while anything is mounted inside it, as its folder is not empty.
-- **Why:** found after round 0.56.3's gates. The fix is to refuse before anything is moved, naming the mount.
 - **Revisit when:** the round after 0.56.3.
 
 ### A backup killed between two renames, its new folder then removed by hand, can leave files out

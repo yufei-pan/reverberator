@@ -1456,7 +1456,7 @@ COPY_STOP_GRACE_SECONDS = 2
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk that joined with the restore's
 # folder on it, or a place of a disk the pool lists that the claim or a look recorded and that is unmounted or replaced since, still so at that look, or cannot be
 # looked at now, stops it there, for one statx of the folder per batch and on a pool one getxattr and one statx per place
-# recorded. Its hand-over, and --accept, look at the folder's filesystem before the first folder they write in, once per that many
+# recorded. A file's restore looks so before its one copy goes in place. Its hand-over, and --accept, look the same way before the first folder they write in, once per that many
 # after, and a hand-over again just before the target's own step (folder_looks())
 RESTORE_COPY_BATCH = 1000
 # copies a restore runs at once unless --threads says otherwise: enough to keep a disk busy, not so many that the
@@ -14150,11 +14150,14 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	The cp command copying source_path to dest_path, run with the C locale so it reports in the words finish_copies() reads.
 
+	With -T and --remove-destination cp removes what stands at dest_path (never a folder, where it fails) and makes the file itself: it writes through no link
+	and into no file or folder it did not make, at no system call more (coreutils 9.7: one lstat in place of the open that asked whether the name is a folder).
+
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['env', 'LC_ALL=C', 'cp', '-af', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['env', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['env', 'LC_ALL=C', 'cp', '-af', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['env', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
 def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
 	'''
@@ -22051,7 +22054,7 @@ class RestoreReport:
 			# its sync before the hand-over failed, or a look found its folder moved: nothing was handed over, and the marker stays
 			head = f'Did not keep {self.target} as it is, restored from V{self.version.number}: gave no folder its own metadata, copied nothing'
 		elif self.accepted and not self.target_handing_over:
-			# a look among the folders found its folder moved (accept_restore()): the target, handed over last, and its marker stay
+			# a look among the folders found its folder moved, or stopped for a disk of the pool (accept_restore()): the target, handed over last, and its marker stay
 			head = f'Did not finish keeping {self.target} as it is, restored from V{self.version.number}: gave {self.handed_over} folders their own metadata, copied nothing'
 		elif self.accepted:
 			head = f'Kept {self.target} as it is, restored from V{self.version.number}: gave {self.handed_over} folders their own metadata, copied nothing'
@@ -22102,7 +22105,7 @@ class RestoreReport:
 		elif self.failed > self.final and self.marker is not None:
 			lines.append(f'{self.failed - self.final} failed: run the same restore again to retry them, or again with --accept to keep the result as it is. {unfinished_note(self.target)}')
 		elif (self.handing_over and not self.target_handing_over) or (self.moved and self.marker is not None):
-			# a look among the folders found the folder moved (a folder restore's hand-over, or --accept's): the target, handed over last,
+			# a look among the folders found the folder moved, or stopped for a disk of the pool (a folder restore's hand-over, or --accept's): the target, handed over last,
 			# and its marker stay. Or a move was found once a sync had cleared the marker's record (at a hand-over's first look, or
 			# --accept's before it), with nothing handed over; or the marker was not found at the target's step (ENOENT,
 			# hand_over_folders()). Another error removing it is a warning: the target is handed over, the marker stays, and the restore
@@ -22121,7 +22124,9 @@ class RestoreReport:
 				# what stays private goes with the folder still there
 				way = f'Once {self.target} can be looked at again, run the same restore again with --accept to finish it. {note}. If it was removed (not just unmounted), nothing is left to finish: run the same restore again'
 			else:
-				way = f'Once {self.target} {again}, run the same restore again with --accept to finish it. {note}'
+				# not moved: the look stopped for a disk of the pool, or its list, which its FAILED line names
+				once = f'{self.target} {again}' if self.moved else 'what the FAILED line names is put right'
+				way = f'Once {once}, run the same restore again with --accept to finish it. {note}'
 			lines.append(way)
 		elif self.left_private:
 			lines.append(f'Left {self.target} private (mode 0700), as not everything was restored')
@@ -22266,10 +22271,13 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 							report.warn(rel, f'restored, but the hidden name it was copied under stays beside it ({e.strerror or e}): remove {copy.temp_path}')
 				except FileExistsError:
 					succeeded, error = False, f'{copy.dest_path} appeared while restoring; left untouched'
-					# inside the folder, which no other user can write in, it is an entry of this version whose name differs in case alone, on a filesystem that
-					# does not tell them apart, or a disk of the pool come back, for which the sync fails: a run again would put this one over it
+					# inside the folder, which no other user can write in, it is an entry of this version whose name differs in case alone, on a filesystem that does not
+					# tell them apart, a file a program of root's or the user's own made meanwhile, or a disk of the pool come back, for which the sync fails: a run
+					# again would put this one over it, so the line says to restore that entry alone
 					refused_again = copy.dest_path != report.target
-					if report.aside is not None and not refused_again:
+					if refused_again:
+						error += '; restore that entry alone into another folder'
+					elif report.aside is not None:
 						# moved aside, and the name shows again: another disk of a pool held a copy too, or another program made one
 						error += '; run the restore again to move that aside too'
 				except OSError as e:
@@ -23153,12 +23161,12 @@ def place_replaced(held:str, branch:str, then) -> 'str | None':
 
 def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) -> None:
 	'''
-	A folder restore's look once a batch of its copies (RESTORE_COPY_BATCH) is made, before they are put in place, so that what would fail its sync and is still
-	so at the look stops it there, with none of them in place, not at the end of its walk (a move undone before the look is not seen). folder, the restore's, must
-	still be on the filesystem the run opened it on (restore_moved()): else say_moved() and RestoreStopped; a pool unmounted, or its
-	mergerfs dead (ENOTCONN), fails here, as the folder is then on another filesystem or cannot be looked at. On a mergerfs pool
+	A restore's look once a batch of its copies (RESTORE_COPY_BATCH), or the one copy of a file's restore, is made, before they are put in place, so that what
+	would fail its sync and is still so at the look stops it there, with none of them in place, not at the end of its walk (a move undone before the look is not
+	seen). folder, the restore's (the folder holding a file target), must still be on the filesystem the run opened it on (restore_moved()): else say_moved() and
+	RestoreStopped; a pool unmounted, or its mergerfs dead (ENOTCONN), fails here, as the folder is then on another filesystem or cannot be looked at. On a mergerfs pool
 	(disks.pool) the pool's list is read again, one getxattr of its control file: a list that cannot be read (EIO, ENOTSUP) fails
-	rel, a failure a run again may fix, as a run again lists the pool at its own claim, and raises RestoreStopped with report.moved
+	rel, a failure a run again may fix (--accept, once report.handing_over), as a run again lists the pool at its own claim, and raises RestoreStopped with report.moved
 	unset (the folder is where it was, so its marker is written by its path as after any failure, and the sync after the stop makes
 	its own look at the pool, whose failure makes the run again copy everything again). Each branch it lists that neither the claim
 	nor an earlier look listed joins disks.seen, with the identity (place_identity(): st_dev and mount) of the nearest
@@ -23174,10 +23182,13 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 	RestoreStopped with report.moved unset, as a list that cannot be read does; the sync after the stop judges it again, and fails,
 	unsaid, while it is still so. So does the place of a disk that joined or was mounted back since the claim (on a filesystem no handle is of, disks.devs) where it
 	holds something (DISK_JOINED; not one the claim could not open and warned of): the sync fails for it, and in a run again a copy put
-	in place would take the place of that disk's file of its name. A place that could not be looked at (None) is left to the sync. One statx per look (the folder's),
-	and on a pool one getxattr, one statx of each place recorded with an identity (and the stats of nearest_existing_folder() and
-	one statx more for one whose folder is not there), the stats and one statx of each branch not there yet, and one lstat of each place on a filesystem no handle is of. folder_looks()
-	makes the looks of a hand-over and of --accept, by folders written in, which read no pool list.
+	in place would take the place of that disk's file of its name. So does, by the claim's own rule (unsafe_folder_on_path()), the place of a disk no handle is of,
+	asked at each look, and of a branch not there until this look, asked once, where the place or the way there is not one the claim would take. A look that fails once
+	stops the restore too: a place that could not be looked at (None) is judged by place_replaced() at that look, and left to the sync only where the claim warned of it
+	(disks.denied). One statx per look (the folder's), and on a pool one getxattr, one statx of each place recorded with an identity (and the stats of
+	nearest_existing_folder() and one statx more for one whose folder is not there), the stats and one statx of each branch not there yet, and, while a disk no handle
+	is of is listed, one statx and, unless it finds something, the claim's question (a read of the mount table and an lstat per name on the way) of each such place. folder_looks()
+	makes the looks of a hand-over and of --accept, by folders written in.
 	'''
 	seen = restore_moved(disks, folder)
 	if seen is not False:
@@ -23188,7 +23199,7 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 	try:
 		branches = read_pool_branches(disks.pool)
 	except OSError as e:
-		report.fail(rel, f'the disks of pool {disks.pool} could not be listed while the restore ran: {e}', rerun=True)
+		report.fail(rel, f'the disks of pool {disks.pool} could not be listed while the restore ran: {e}', rerun=not report.handing_over)
 		raise RestoreStopped
 	claimed = dict(disks.held)
 	inside = None
@@ -23205,8 +23216,8 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 				inside = os.path.relpath(os.path.realpath(folder), disks.pool)
 			records, key, held = disks.seen, branch, os.path.join(branch, inside)
 		then = records.get(key, BRANCH_ABSENT)
-		if then is None:
-			# could not be looked at when it was recorded: the sync says so, when it can look at it then
+		if then is None and held in disks.denied:
+			# the claim could not open it for the user nor look at it, and warned: the sync says so, when it can look at it then
 			continue
 		if then is BRANCH_ABSENT:
 			# not yet seen: looked at again, its identity recorded once its branch is there
@@ -23216,36 +23227,38 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 				# the branch itself (nearest_existing_folder() stops at it; or, in a race, the place went before the look): not yet seen
 				records[key] = BRANCH_ABSENT
 			except OSError:
-				records[key] = None
+				records[key] = then = None
 		# judged as the sync judges it (place_replaced(), which has nothing to say of one not seen before): unmounted or replaced since, or not to be
 		# looked at now, stops the restore here, with the sync's line, as a list that cannot be read does
 		line = place_replaced(held, branch, then)
 		# so does a disk on a filesystem no handle is of with something at the restore's place, its own or a folder the pool made there for a copy: the sync
-		# fails the restore for it, and a copy put in place could replace what it holds. a place the claim could not open (denied) keeps its warning
-		if line is None and isinstance(records[key], tuple) and records[key][0] not in disks.devs and held not in disks.denied and os.path.lexists(held):
-			line = DISK_JOINED.format(branch)
+		# fails the restore for it, and a copy put in place could replace what it holds. and so does, by the claim's own question, a disk no handle is of, or a
+		# branch come late, whose place or the way there the claim would not take. a place the claim could not open (denied) keeps its warning
+		if line is None and isinstance(records[key], tuple) and held not in disks.denied:
+			known = records[key][0] in disks.devs
+			if not known and there_now(held) or (not known or then is BRANCH_ABSENT) and unsafe_folder_on_path(os.path.normpath(held), branch) is not None:
+				line = DISK_JOINED.format(branch)
 		if line is not None:
-			report.fail(rel, line, rerun=True)
+			report.fail(rel, line, rerun=not report.handing_over)
 			report.look_lines.add((rel, line))
 			raise RestoreStopped
 
 def folder_looks(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str):
 	'''
 	The look to call before each folder that a folder restore's hand-over, or --accept's walk or hand-over, writes in by its path (its
-	partial files, its metadata, the marker): a look at folder's filesystem alone (restore_look() with no pool list, as nothing is
-	copied), before the first folder and every RESTORE_COPY_BATCH-th after, so a folder found moved stops it (RestoreStopped) as a
-	folder restore's copies do, once per that many; and called with target True, before the target's own step in a hand-over (its
+	partial files, its metadata, the marker): restore_look(), on a pool its list too, as a disk come back can show something else at a folder's place,
+	before the first folder and every RESTORE_COPY_BATCH-th after, so a folder found moved, or a disk the look stops for, stops it
+	(RestoreStopped) as a folder restore's copies do, once per that many; and called with target True, before the target's own step in a hand-over (its
 	marker's removal and its metadata, by its path), whatever the count, so neither is written by the target's path onto a
 	filesystem mounted over it before that look (in the moment after it, the marker not found at the path is taken as such a
 	move, hand_over_folders(); in the moment between the marker's removal and the target's own metadata, that metadata goes to
 	the filesystem now at the path, and the sync after fails the restore while the move is still there): one look more a
 	hand-over. One per walk or hand-over, as each counts its own folders.
 	'''
-	alone = disks._replace(pool=None)
 	met = itertools.count()
 	def look(target:bool = False):
 		if next(met) % RESTORE_COPY_BATCH == 0 or target:
-			restore_look(alone, folder, report, rel)
+			restore_look(disks, folder, report, rel)
 	return look
 
 def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_over:bool = False) -> bool:
@@ -23290,8 +23303,8 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	user could not open its place (disks.denied) was not failed: one synced by another branch's handle of its filesystem
 	is judged as any; one warned of is judged by place_replaced() alone (unmounted or replaced since, or not to be looked at
 	now), and otherwise stays the warning it was while the pool lists it, as does one whose place the claim could not look at,
-	which cannot be told so. The branches the pool lists say each line once (a disk that joined
-	once for two branches of it); a branch that left is said once by the loop of those, and can be one a look failed already
+	which cannot be told so. The branches the pool lists say each line once (a disk that joined once
+	for each of its branches that the claim or a look listed, and once for two it added since); a branch that left is said once by the loop of those, and can be one a look failed already
 	(unmounted or replaced, then taken out before the sync): two lines name it then. Before the syncs, and
 	again once they ran, on a pool and off one, folder must still be reached through the
 	filesystem and mount the run opened it on (disks.dev, restore_moved()): a filesystem unmounted under it (a lazy unmount, or
@@ -23368,8 +23381,8 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 		# (place_identity()), None, or BRANCH_ABSENT while it was not there
 		found = {**{held: disks.seen[branch] for held, branch in looked.items()}, **disks.found}
 		# the lines already said, each once: a look's (restore_look(), which judged a place by this rule, or found a disk that joined, and stopped the walk there; a
-		# place still so fails this sync, unsaid), a disk that joined by its branch where the claim or a look listed that, else by the disk holding the folder on
-		# it (two branches of it are one line), a branch the claim or a look listed that was unmounted or replaced by the branch itself
+		# place still so fails this sync, unsaid), a disk that joined by its branch where the claim or a look listed that (two branches of one disk are then two
+		# lines), else by the disk holding the folder on it (one line for two), a branch the claim or a look listed that was unmounted or replaced by the branch itself
 		# (place_replaced()), a place that cannot be looked at by itself
 		said = {reason for failed, reason in report.look_lines if failed == rel}
 		for disk, held in now if pooled else ():
@@ -23455,8 +23468,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
-	afterwards, and the disks are synced again; a file target's folder is synced once the file is in place. That hand-over looks
-	at its folder's filesystem as --accept's does (folder_looks(), the last look just before the target's own step): found moved,
+	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
+	as --accept's does (folder_looks(): the same look, the pool's list too, the last just before the target's own step): found moved or stopped for a disk of the pool,
 	or its marker not found at the target's step (hand_over_folders(): moved, or the marker removed), it stops there, the target
 	(handed over last) and its marker as they were, and the sync after it fails; stopped among the folders, the summary says to
 	finish it with --accept once the folder is back. A folder its hand-over finds not where it was made (gone, or anything but a
@@ -23472,8 +23485,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	at it on resume), or a name that is not UTF-8 as it cannot store it (EINVAL or EILSEQ, at the same steps, see
 	RestoreReport.fail()), are failures no run again can fix: they hold nothing back, and the
 	restore goes on to its end without them, naming them. With resume, an entry
-	already there as restoring it leaves it (already_restored()) is kept, anything else in its place is replaced by a
-	copy, and partial files a killed run left are removed. With marked, the folder target was found holding this
+	already there as restoring it leaves it (already_restored()) is kept and partial files a killed run left are removed; in a run
+	again of this restore (marked) anything else in its place is replaced by a copy, where a whole job's first run leaves what
+	appeared there meanwhile and fails it. With marked, the folder target was found holding this
 	restore's marker: it is read again once the target is locked, and a CommandError when it has gone meanwhile; the
 	entries it names as kept without all of their metadata come back as warnings when they are kept again, and the
 	marker a run leaves names those it knows of (RESTORE_MARKER_UNSET_LIMIT at most).
@@ -23587,11 +23601,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
 			check_stop()
 			report.progress(sys.stderr)
-		if folders and pending:
+		if pending and disks is not None:
 			try:
-				# before these copies are put in place: its folder still on its filesystem, and on a pool its disks listed, none there since the claim that
-				# holds something at the folder's place
-				restore_look(disks, target, report, rel)
+				# before these copies are put in place: the folder they go into still on its filesystem, and on a pool its disks listed, none there since the
+				# claim that holds something at that folder's place
+				restore_look(disks, target if folders else os.path.dirname(target), report, rel)
 			except RestoreStopped:
 				# none of these goes in place, and no copy starts after them; the sync goes through the claim's handles as ever
 				report.walk_stopped = True
@@ -23778,8 +23792,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			# a folder handed to its owner now could be swapped for a symlink before a re-run writes into it
 			report.left_private = True
 			return
-		# its folder looked at as --accept's hand-over looks, from its first folder and again just before the target's own step: found
-		# moved, the target, handed over last, keeps its marker for a later --accept, and the sync below fails
+		# looked at as --accept's hand-over looks, from its first folder and again just before the target's own step: found
+		# moved, or stopped for a disk of the pool, the target, handed over last, keeps its marker for a later --accept, and the sync below fails
 		look = folder_looks(disks, target, report, rel)
 		def stop_or_look(at_target:bool = False):
 			check_stop()
@@ -23898,7 +23912,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	must be copied again, is refused (refuse_accept_unsynced()); a sync that fails records recopy 'sync failed' in it.
 	Both syncs go through the handles open_restore_disks() opened at the claim. It looks at its folder's filesystem before the first
 	folder it writes in and every RESTORE_COPY_BATCH-th after, in its walk and again in its hand-over, there also just before the
-	target's own step (folder_looks(): restore_look() with no pool list, as it copies nothing). A folder found on another
+	target's own step (folder_looks(): restore_look(), on a pool its list too). A folder found on another
 	filesystem than the claim's (a lazy unmount, or another filesystem mounted over it), by such a look or by a sync
 	(sync_restore()), ends it with that failure: nothing more is written by
 	the folder's path, the sync after a look's stop fails so, and the marker, on the claim's filesystem, stays as it was, with no
@@ -24243,7 +24257,7 @@ def require_empty_root(root:str):
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
 	if not empty:
-		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; unmount what is mounted on any other and remove it with rmdir); restore it into a folder instead')
+		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; remove any other empty one with rmdir, unmounting first what is mounted on it); restore it into a folder instead')
 
 def nothing_to_accept(target:str) -> CommandError:
 	'''The refusal of --accept where no unfinished restore of the same path and version is.'''
@@ -24429,17 +24443,21 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 				'into a folder off the pool', EXIT_COMMAND_FAILED)
 	if point is not None:
 		gone = f'take its line out of {FSTAB_PATH}, if that disk is gone for good'
-		# with fills it is a point below the place, as the question without it, asked just before, passed: mounted now, that disk would go aside with a folder
-		# restored in place, or need a folder at a destination that must not be there yet
+		# with fills it is a point below the place, as the question without it, asked just before, passed: mounted now, a folder restored in place with that disk
+		# inside is refused (refuse_pool_split()), and a destination needs a folder there that must not be there yet
 		way = f'restore into a folder elsewhere, or {gone}, and run the restore again' if fills else f'mount it (or {gone}) and run the restore again, or restore into a folder elsewhere'
 		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored in it would be hidden once it is. '
 			f'This run changed nothing: {way}', EXIT_COMMAND_FAILED)
 
 def refuse_pool_split(target:str) -> None:
 	'''
-	A CommandError (EXIT_COMMAND_FAILED) where the mergerfs pool holding target, which a restore --in-place is to move aside, could move a folder there on some
-	of its disks only and answer done (spec section 5 of round 0.56.2; D4 of round 0.56.3). Asked by restore_command() before a version is picked and
-	again under the restore lock, each time after refuse_hidden_restore(). Changes nothing.
+	A CommandError (EXIT_COMMAND_FAILED) where the move aside of target, a folder a restore --in-place is to move, would take a mount along, or where the
+	mergerfs pool holding it could move it on some of its disks only and answer done (spec section 5 of round 0.56.2; D4 of round 0.56.3). Asked by
+	restore_command() before a version is picked and again under the restore lock, each time after refuse_hidden_restore(). Changes nothing.
+
+	On a pool or off one, first: anything mounted inside target (by the mount table; a disk, a bind, a tmpfs or a pool) goes aside with it, the disk then under
+	the folder moved aside, where removing that folder empties it, and the version's files for it land in a plain folder at its old place; on a pool, so does
+	a mount below target's place on a disk of it, asked after the one at the place itself.
 
 	Could the move leave a part behind? Asked of a folder, and of nothing else: a folder has parts on several disks, and mergerfs passes
 	over a read-only disk, and under a policy that acts on one disk over every other, in a rename and answers done once any disk renamed its part
@@ -24474,6 +24492,15 @@ def refuse_pool_split(target:str) -> None:
 	if os.path.islink(target) or not os.path.isdir(target):
 		return
 	table = current_mount_table()
+	real = os.path.realpath(target)
+
+	def refuse_inside(folders:list):
+		# the move takes a mount below one of folders along; the last mounted is named, which no other one here lies below, so it can be unmounted
+		inside = next((point for point, _ in reversed(table) if any(lies_below(point, folder) for folder in folders)), None)
+		if inside is not None:
+			raise CommandError(f'Not restoring in place: {inside} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run '
+				'the restore again, or restore into a folder instead (give a destination in place of --in-place)', EXIT_COMMAND_FAILED)
+	refuse_inside([real])
 	pool = target_pool(target, table)
 	if pool is None:
 		return
@@ -24484,14 +24511,15 @@ def refuse_pool_split(target:str) -> None:
 		reason = fstab_unreadable(e)
 	# no fstab point: refuse_hidden_restore() has judged each
 	state = pool_state(target, table, [], vault=True)
-	real = os.path.realpath(target)
 	points = {point for point, _ in table}
-	mounted = [place for place in pool_places(real, state) if place in points] if real != pool else []
+	places = pool_places(real, state) if real != pool else []
+	mounted = [place for place in places if place in points]
 	split = f'{target} is on mergerfs pool {pool}, where moving it aside could leave part of it behind'
 	if mounted:
 		what = f'{mounted[0]} is a mount point' if len(mounted) == 1 else f'{", ".join(mounted)} are mount points'
 		raise CommandError(f'{split}: {what}, which cannot be moved aside. Nothing was moved; restore into a folder instead (give a destination in place of '
 			'--in-place)', EXIT_COMMAND_FAILED)
+	refuse_inside(places)
 	reason, words = reason or state.problem, ", as the job vault's wait words it"
 	if reason is None:
 		# rename's own policy, which the wait does not name
@@ -24602,7 +24630,7 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	for disk in [*left, *listed]:
 		if disk in listed and not there_now(disk):
 			say(f'{listed[disk]}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside '
-				'what is restored, or in place of it; the restore stops where it is mounted back meanwhile, so leave it out until the restore is over')
+				'what is restored, or in place of it; the restore stops where it is mounted back meanwhile with something at its place, so leave it out until the restore is over')
 			continue
 		place = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool)))
 		def holds_a_copy() -> bool:
@@ -24618,7 +24646,7 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			continue
 		if held is None:
 			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; if that disk will not answer '
-				'again, detach it (umount -l, with the mount point of that disk)')
+				'again, detach it (umount -l, with the mount point of that disk, never /)')
 		elif held:
 			what = f'what {disk} holds' if place == disk else place
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
@@ -24666,8 +24694,8 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	one large change; then, unless yes, ask whether to go on. The newest version's recorded size is the whole tree, and each
 	version below it holds only what the next one changed, so a file of version is in version or one above it: less free space
 	than the newest is a CommandError when starting afresh (a restore picked up has some of it in place; where its recorded size, which can count a sparse file by
-	its length, would refuse, what its files take now, tree_usage(), decides), and less than all of
-	them together from version up is said to be a restore that may not fit. No terminal on stdin to ask on is a CommandError, as
+	its length, would refuse, what its files take now, summed through its forward links (vault_room()), decides), and less than all of
+	them together from version up, by their recorded sizes, is said to be a restore that may not fit. No terminal on stdin to ask on is a CommandError, as
 	is any answer but yes
 	(with EXIT_COMMAND_FAILED). stdin and stderr are sys.stdin and sys.stderr unless given (what it says is a prompt, which stays on the terminal when the output is redirected).
 	'''
@@ -24687,13 +24715,18 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	holders = [kept for kept in versions if kept.number >= version.number]
 	most = sum(kept.size for kept in holders)
 	if not resuming and free < whole.size:
-		# its name can count a sparse file by its length: what its files take now decides, but where that cannot be told
-		newest = whole.size
-		with contextlib.suppress(OSError):
-			newest = tree_usage(whole.path)[0]
+		# its name can count a sparse file by its length: what its files take now decides, but where that cannot be told. they are summed by the restore's own
+		# walk, through the forward links, as a folder a batch left as links holds next to nothing of its own
+		newest, errors, taken = whole.size, [], 0
+		for entry_rel, walked in iter_version_entries(os.path.dirname(whole.path), whole.number, '', errors=errors):
+			if walked.kind == 'file':
+				taken += vault_room(walked.st)
+			elif walked.kind == 'unreadable' or not entry_rel and walked.kind != 'folder':
+				errors.append((entry_rel, walked.detail))
+		if not errors:
+			newest = taken
 		if free < newest:
 			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(newest)} the newest kept version, V{whole.number}, takes in the vault; is the right disk mounted there? Restore into a folder instead')
-		most += newest - whole.size
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
 	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
 	if not resuming and free < most:
@@ -24724,7 +24757,7 @@ def restore_command(args) -> int:
 	at (check_target()), what is
 	restored would land under a mount point whose disk is not mounted, one inside the target too where the version holds something there, in any form, on a pool or off (refuse_hidden_restore(), round 0.56.3; asked
 	before a version is picked, and again under the restore lock before anything is moved or written), or
-	with --in-place, the target is a folder on a mergerfs pool whose move aside could be split (a mount at its own place on a disk of the pool; or
+	with --in-place, the target is a folder with something mounted inside it, or on a mergerfs pool inside its place on a disk of the pool, or a folder on a pool whose move aside could be split (a mount at its own place on a disk of the pool; or
 	where the job vault's wait would hold for its path: a disk of the pool that counts as not mounted, failed, or is read-only and holds part of it,
 	an unreadable fstab, branch list, modes or branch, or a policy of rename that is neither all nor epall or cannot be told), refused before a version is
 	picked, and again under the restore lock before anything is moved (refuse_pool_split(), round 0.56.2, spec section 5, and round 0.56.3), or an

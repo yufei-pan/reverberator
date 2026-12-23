@@ -2506,14 +2506,14 @@ def untold_line(pool, target, why):
 def gone_line(branch, pool, target):
 	'''The line of branch, by the name the pool mounted at pool lists it under, whose folder is not there.'''
 	return (f'Warning: {branch}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside what '
-		'is restored, or in place of it; the restore stops where it is mounted back meanwhile, so leave it out until '
+		'is restored, or in place of it; the restore stops where it is mounted back meanwhile with something at its place, so leave it out until '
 		'the restore is over\n')
 
 
 def hung_line(disk, pool, target):
 	'''The line of disk, out of the list of the pool mounted at pool, which does not answer.'''
 	return (f'Warning: {disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; if that disk will not '
-		'answer again, detach it (umount -l, with the mount point of that disk)\n')
+		'answer again, detach it (umount -l, with the mount point of that disk, never /)\n')
 
 
 def recorded(state, pool, mount_id, disks, boot=None):
@@ -4797,3 +4797,18 @@ def test_a_disk_back_with_its_old_tree_is_refused_until_its_things_are_moved_awa
 		os.rename(os.path.join(part, name), str(tmp_path / f'aside-{name}'))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 0, (code, out, err)
+
+
+@pytest.mark.parametrize('where', ['in the pool', 'under a disk of the pool'])
+def test_in_place_onto_a_pool_with_something_mounted_inside_the_folder_is_refused_before_the_move(where, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS on 803ae6a: a disk mounted inside the folder, as the pool shows it or below its place on a disk, moves aside with the folder, and the restore says done.
+	# Now the mount is named and nothing is moved
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	point = fake_pool.add_mount(os.path.join(target if where == 'in the pool' else os.path.join(b, 'proj'), 'inner'))
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), err
+	assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run the '
+		'restore again, or restore into a folder instead (give a destination in place of --in-place)\n')
+	assert through == [] and moved_aside(target) == []

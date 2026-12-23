@@ -357,7 +357,7 @@ def test_a_refusal_a_batch_raises_is_kept_in_the_jobs_record(job, tmp_path, boar
 
 
 @pytest.mark.unit
-def test_a_healthy_jobs_records_hold_no_vault_refusal_and_its_scan_writes_none(job, tmp_path, board, poll_fast, root_records):
+def test_a_healthy_jobs_records_hold_no_vault_refusal_and_its_scan_writes_none(job, tmp_path, board, poll_fast, root_records, monkeypatch):
 	# pin: 0.56.1 writes these same records. Round 0.56.2, spec section 12: a scan that reads the vault drops a refusal only where one is
 	# kept, so a healthy attempt writes no record more: the daemon's own path (the_daemons_job()) on cut_shape()'s V0 and V1 with c.txt made
 	# since, which the start's full comparison commits as V2. Up to that commit's record (the first with last_success) every record written
@@ -365,6 +365,14 @@ def test_a_healthy_jobs_records_hold_no_vault_refusal_and_its_scan_writes_none(j
 	# them), so the scan that read the vault wrote none, and no record holds vault_refusal
 	cut_shape(job)
 	write(job, 'c.txt', 'c')
+	backuper = rv.backuper
+
+	def once_running(*args, **kwargs):
+		# run_job() says 'running' only after it started this thread: a wait the thread had begun by then would show over that record too, which is then the
+		# same as the wait's, a record more that is not the scan's
+		wait_until(lambda: kwargs['job']._state == 'running', timeout=30, message='run_job did not say running')
+		backuper(*args, **kwargs)
+	monkeypatch.setattr(rv, 'backuper', once_running)
 	with the_daemons_job(job) as records:
 		wait_until(lambda: any(record['last_success'] for record in records), timeout=30, message='the start did not commit')
 	committed = next(index for index, record in enumerate(records) if record['last_success'])

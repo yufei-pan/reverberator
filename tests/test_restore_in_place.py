@@ -7,6 +7,7 @@ import shutil
 import stat
 import sys
 import time
+import types
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
@@ -260,7 +261,7 @@ def test_in_place_root_takes_no_lost_and_found_others_can_write_in(mode, job, fr
 	os.mkdir(found)
 	os.chmod(found, mode)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
-	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{job.monitor} is not empty' in err and 'unmount what is mounted on any other and remove it with rmdir' in err, (code, stdout, err)
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{job.monitor} is not empty' in err and 'remove any other empty one with rmdir, unmounting first what is mounted on it' in err, (code, stdout, err)
 	assert os.listdir(job.monitor) == ['lost+found'] and not os.listdir(found)
 	# the way out as the text says it
 	os.rmdir(found)
@@ -880,8 +881,8 @@ def test_in_place_root_weighs_free_space_against_the_whole_tree(job, tmp_path, c
 @pytest.mark.parametrize('case', ['a_sparse_file_that_fits', 'a_file_that_does_not_fit', 'files_that_cannot_be_looked_at'])
 def test_in_place_root_counts_what_the_newest_versions_files_take_where_its_name_would_refuse(case, job, tmp_path, capsys, monkeypatch):
 	# FAILS: [a_sparse_file_that_fits] 0.56.3 refuses, exit 2: the version's name counts the file by its length, 64 MiB, more than the 16 MiB free, though the copy takes 1 MiB. Now what
-	# the files take decides, and the line that says where the restore goes counts it too. [the other two] refused as before, with what the files take, or, where that
-	# cannot be told, the size in the name
+	# the files take decides the refusal; the warning that it may not fit goes on being judged by the recorded sizes (fails on 803ae6a, which said the files' take in
+	# place of them and no warning). [the other two] refused as before, with what the files take, or, where that cannot be told, the size in the name
 	seed_monitor(job, {'small.txt': 's'})
 	with open(f'{job.monitor}/image', 'wb') as f:
 		f.write(os.urandom((24 if case == 'a_file_that_does_not_fit' else 1) << 20))
@@ -894,15 +895,21 @@ def test_in_place_root_counts_what_the_newest_versions_files_take_where_its_name
 		os.unlink(f'{job.monitor}/{name}')
 	taken = rv.tree_usage(version.path)[0]
 	if case == 'files_that_cannot_be_looked_at':
-		def refused(path):
-			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
-		monkeypatch.setattr(rv, 'tree_usage', refused)
+		walk = rv.iter_version_entries
+
+		def unlisted(job_vault, number, rel, refused = (), errors = None):
+			entries = walk(job_vault, number, rel, refused, errors)
+			yield next(entries)
+			if errors is not None:
+				errors.append((rel, PermissionError(errno.EACCES, os.strerror(errno.EACCES), version.path)))
+		monkeypatch.setattr(rv, 'iter_version_entries', unlisted)
 	statvfs = os.statvfs
 	small = os.statvfs_result((4096, 4096, 1 << 20, 4096, 4096, 100, 50, 50, 0, 255))
 	monkeypatch.setattr(os, 'statvfs', lambda path: small if os.fspath(path) == job.monitor else statvfs(path))
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
 	if case == 'a_sparse_file_that_fits':
-		assert code == 0 and err.endswith(f': {rv.show_size(16 << 20)} free, V0 took {rv.show_size(taken)} in the vault\n') and 'may not fit' not in err, (code, stdout, err)
+		assert code == 0 and err.endswith(f': {rv.show_size(16 << 20)} free, V0 took {rv.show_size(version.size)} in the vault\n'
+			'V0 may not fit: its files can come from any of V0, more than the free space\n'), (code, stdout, err)
 		assert taken < 2 << 20 and os.lstat(f'{job.monitor}/image').st_size == 64 << 20
 	else:
 		size = taken if case == 'a_file_that_does_not_fit' else version.size
@@ -3536,3 +3543,43 @@ def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch,
 	kept = versions(job)
 	assert [version.number for version in kept] == [1, 2] and not orphan_trees(job)
 	assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
+
+
+@pytest.mark.parametrize('inside', ['disk', 'sub/disk'])
+def test_a_folder_with_something_mounted_inside_it_is_refused_before_it_is_moved(inside, job, tmp_path, capsys, fake_pool):
+	# FAILS on 803ae6a, as on 0.56.3: the move aside takes the mount along, the disk then mounted under the folder moved aside, where removing that folder empties
+	# it, and the restore says done. Now the mount is named and nothing is moved; unmounted, the restore goes on
+	seed_monitor(job, {'proj/a.txt': 'a-v0', f'proj/{inside}/': None})
+	run_backup(job)
+	write_rule(job)
+	write(job, 'proj/a.txt', 'a-now')
+	target = os.path.realpath(f'{job.monitor}/proj')
+	point = fake_pool.add_mount(os.path.join(target, inside))
+	code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
+	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, ''), err
+	assert err == (f'Not restoring in place: {point} is mounted inside {target}, and would be moved aside with it. Nothing was moved: unmount it and run the '
+		'restore again, or restore into a folder instead (give a destination in place of --in-place)\n')
+	assert asides(job.monitor, 'proj') == [] and tree(target)['a.txt'] == 'a-now'
+	fake_pool.drop(point)
+	code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert tree(target)['a.txt'] == 'a-v0' and len(asides(job.monitor, 'proj')) == 1
+
+
+def test_in_place_root_counts_the_newest_versions_files_through_its_forward_links(tmp_path, monkeypatch):
+	# FAILS on 803ae6a: the newest version's folder was counted by tree_usage(), which takes a forward link for nothing, and a folder a batch handed over, or one
+	# cut past that, holds mostly links: a job that does not fit went on with no word
+	names = [f'V{n}--2021-01-0{n}_00-00-00_-0800' for n in (1, 2)]
+	vault = tmp_path / 'vault'
+	for name in names:
+		os.makedirs(vault / name / 'd')
+	with open(vault / names[1] / 'd' / 'big', 'wb') as f:
+		f.write(os.urandom(2 << 20))
+	os.symlink(f'../../{names[1]}/d/big', vault / names[0] / 'd' / 'big')
+	# the newest kept version, the hand-over's links in its folder, its name counting more than the free space
+	kept = [rv.KeptVersion(1, str(vault / names[0]), names[0], 0.0, 4 << 20, 1, '')]
+	monkeypatch.setattr(os, 'statvfs', lambda path: os.statvfs_result((4096, 1, 1 << 20, 1 << 20, 1 << 20, 100, 50, 50, 0, 255)))
+	status = types.SimpleNamespace(alive=False, jobs={})
+	with pytest.raises(rv.CommandError) as refused:
+		rv.confirm_whole_job_in_place('job', kept[0], kept, str(tmp_path), status, True, False, None, io.StringIO())
+	assert f'less than the {rv.show_size(2 << 20)} the newest kept version, V1, takes in the vault' in refused.value.message
