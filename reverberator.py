@@ -22593,8 +22593,6 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	'''
 	others = stat.S_IWGRP | stat.S_IWOTH
 	restoring = 'This run restored nothing: restore into another folder, or'
-	# what is moved away may be this restore's own copies: --accept keeps what is there, where a run without it copies what is missing
-	again = ' without --accept' if report.accepted else ''
 	parts, opened, changed = [], [], []
 	mounts = other_users_mounts()
 	# the disks this restore began on. a marker of 0.56.2 names none: each counts, as it did there
@@ -22678,10 +22676,11 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 		# the disks' parts first: the pool's folder has the first listed disk's mode, and the text is to name the disk
 		for fd, place in (*((fd, part) for fd, part, *_ in opened), (lock, target)):
 			if os.fstat(fd).st_mode & others:
+				# the marker stays. what else is moved may be this restore's own copies, which --accept would keep the folder without: a run without it copies them
 				but = f', but for {RESTORE_MARKER_NAME}' if marked else ''
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
-					f'option), and move away what it holds{but}: others could write there until now. Then run the restore again{again}', EXIT_COMMAND_FAILED)
+					f'option), and move away what it holds{but}: others could write there until now. Then run the restore again{" without --accept" if report.accepted else ""}', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
@@ -22706,7 +22705,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				why = ('' if not marked else ', and other users can write to it (closing it is not enough, as others could write there until now)' if branch in began else
 					', and that disk was not in the pool, or failed, when this restore began')
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{why}: not restoring over it. {restoring} move what it holds '
-					f'{"off that disk" if at_root else "away there"}{keep} and run the restore again{again}', EXIT_COMMAND_FAILED)
+					f'{"off that disk" if at_root else "away there"}{keep} and run the restore again{" without --accept" if report.accepted else ""}', EXIT_COMMAND_FAILED)
 			began.append(branch)
 		report.disks = list(dict.fromkeys(began))
 	except BaseException as e:
