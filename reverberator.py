@@ -22370,7 +22370,7 @@ def lock_restore_target(fd:int, target:str):
 	try:
 		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 	except BlockingIOError:
-		raise CommandError(f'{target}: another run of this restore, or another program, holds a lock on it; let that finish first')
+		raise CommandError(f'{target}: another run of this restore, or another program, holds a lock on it (lslocks names the program); let that finish first')
 	except OSError:
 		pass
 
@@ -23763,7 +23763,7 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	asked, place = [], folder
 	# every pool on the way up from the folder: a disk, or another pool, can be mounted on a folder of one, and its mount goes with that folder
 	while (held := mount_holding(table, place)) is not None:
-		if mergerfs_mount(table, place) == held[0]:
+		if mount_fingerprint(table, place)[4:5] == (MERGERFS_FSTYPE,):
 			asked.append((held[0], os.path.relpath(place, held[0])))
 		if held[0] == '/':
 			break
@@ -23774,8 +23774,11 @@ def unsafe_folder_on_disks(folder:str, target:str):
 		try:
 			branches = read_pool_branches(pool)
 		except OSError as e:
+			# a bind mount of a pool's folder has the pool's type in the table and no control file: ENOENT there, which nothing put right changes
+			way = ("where that is a bind mount of a pool's folder, which lists no disks, restore to the folder's own path in the pool" if e.errno == errno.ENOENT
+				else 'once they can be, run the restore again')
 			raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e.strerror or e}), so whether another user can change '
-				'the way there cannot be told. This run changed nothing: once they can be, run the restore again, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
+				f'the way there cannot be told. This run changed nothing: {way}, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
 		for branch in map(os.path.normpath, branches):
 			unsafe = unsafe_folder_on_path(os.path.dirname(branch) if inside is None else os.path.normpath(os.path.join(branch, inside)), branch)
 			if unsafe is not None:
@@ -23838,7 +23841,8 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 		reason = unsafe_folder_reason(unsafe)
 		ways = ('restore into a folder only you (or root) can write to instead', 'pick a destination only you (or root) can write to')
 		# a link is named only on a pool's disk (off one the path is resolved): who can write there is not what is wrong
-		if os.path.islink(unsafe):
+		# the link is not asked at another user's mount: they answer as they please, or never, and the restore would stand still with nothing said
+		if unsafe not in other_users_mounts() and os.path.islink(unsafe):
 			reason += '; where the pool lists a disk by that name, list the disk by its real path, or mount the pool again, else move the link away'
 			ways = ('or restore into a folder off the pool instead', 'or pick a destination off the pool')
 		if dest is None:
@@ -23854,29 +23858,33 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 
 def holds_nothing(folder:str) -> bool:
 	'''
-	Whether folder is empty but for maybe an empty lost+found of root's or this user's, as the root of a disk just made is. Another user's counts as
-	something: who has it open changes names in it, however private the folder holding it is made. Raises OSError.
+	Whether folder is empty but for maybe an empty lost+found of root's or this user's that no other user can write in, as the root of a disk just
+	made is. Another user's, or one its group or others can write in, counts as something: who has it open changes names in it, however private the
+	folder holding it is made. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
 		...     empty = holds_nothing(folder)
-		...     os.mkdir(os.path.join(folder, 'lost+found'))
+		...     os.mkdir(os.path.join(folder, 'lost+found'), 0o700)
 		...     just_made = holds_nothing(folder)
+		...     os.chmod(os.path.join(folder, 'lost+found'), 0o770)
+		...     open_to_its_group = holds_nothing(folder)
+		...     os.chmod(os.path.join(folder, 'lost+found'), 0o700)
 		...     os.mkdir(os.path.join(folder, 'lost+found', '#12'))
-		...     empty, just_made, holds_nothing(folder)
-		(True, True, False)
+		...     empty, just_made, open_to_its_group, holds_nothing(folder)
+		(True, True, False, False)
 	'''
 	names = os.listdir(folder)
 	found = os.path.join(folder, 'lost+found')
 	if names != ['lost+found']:
 		return not names
 	st = os.lstat(found)
-	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not os.listdir(found)
+	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not os.listdir(found)
 
 def require_empty_root(root:str):
 	'''
 	A CommandError unless root, a job's monitored path, is a folder of this user's holding nothing but maybe an empty
-	lost+found: the whole job is restored in place only into such a folder, as a disk replacing the one lost holds, for
+	lost+found (holds_nothing()): the whole job is restored in place only into such a folder, as a disk replacing the one lost holds, for
 	the monitored path cannot be moved aside (it is often a mount point).
 	'''
 	instead = 'restore the whole job into a folder instead'
@@ -23890,7 +23898,7 @@ def require_empty_root(root:str):
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
 	if not empty:
-		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found is fine); restore it into a folder instead')
+		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; remove any other empty one with rmdir); restore it into a folder instead')
 
 def nothing_to_accept(target:str) -> CommandError:
 	'''The refusal of --accept where no unfinished restore of the same path and version is.'''
@@ -24018,7 +24026,8 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 	  holds the place on it: the mount holding the branch's parent folder, where that is on the root filesystem's device, as most bare mount
 	  points are (a marker not counting), or an fstab point at or above the branch; so a disk mounted below the branch that holds the place
 	  takes the restore. Then a point fstab names below the branch; else a place on another pool is asked in its turn (at: the place; the texts
-	  name target). An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but nothing tells (README line 77).
+	  name target), but none under another user's mount. An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but
+	  nothing tells (README line 77).
 	  The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
 	  moveonenospc, on by default, moves a write that fills its disk to any branch.
 	Refused wider than the harm: a folder of the root filesystem listed on purpose, which nothing tells from a bare mount point, and a disk of
@@ -24045,7 +24054,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 		except OSError:
 			return
 		# out: the branches something could land on with no disk mounted, as the pool lists them
-		root, out = mount_fingerprint(table, '/'), []
+		root, out, theirs = mount_fingerprint(table, '/'), [], other_users_mounts()
 		for branch in branches:
 			real = os.path.realpath(branch)
 			if not there_now(real):
@@ -24057,7 +24066,8 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None) -> None:
 				out.append(branch)
 			elif missing := bare_fstab_point(place, table, fstab):
 				point = point or missing
-			elif target_pool(place, table) not in (None, pool):
+			# a place under another user's mount is not asked, which they answer as they please or never: the look at the way refuses it next
+			elif not any(place == each or lies_below(place, each) for each in theirs) and target_pool(place, table) not in (None, pool):
 				refuse_hidden_restore(target, at=place)
 		if out:
 			many = len(out) > 1
