@@ -22576,9 +22576,9 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	which the pool's own calls hand over only what their policy picks.
 	Changed, each part on itself, as the pool's policy can take one disk's part alone, and the pool's folder last, as its answer is what the kernel keeps. A
 	part that takes no change now (its disk read-only, or failing) is refused where marked and it holds something: what an earlier run put there could be neither
-	replaced nor handed over; the way out of a disk gone for good is in the text (taken_out_way_out()). Any other is given all the same, and the hand-over's
-	warning names it.
-	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk, whatever the disk; with first, a first run of a
+	replaced nor handed over; the way out of a disk gone for good is in the text (taken_out_way_out()), but for a part that holds the marker, which would go with
+	its disk. Any other is given all the same, and the hand-over's warning names it.
+	Looked at once after: refused is a folder other users can still write in, on a disk, named first, or through the pool, whatever the disk; with first, a first run of a
 	whole job in place, a target that holds something by now; and a part that holds something on a disk this restore did not begin on, or, on one it began on,
 	where other users could write in that part before this claim closed it, as no run of it leaves one so. This restore's own marker alone there is nothing: the
 	pool puts a new file, the marker written anew among them, where its create policy says, on a disk that joined while it copied too. The disks it began on are
@@ -22593,6 +22593,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	'''
 	others = stat.S_IWGRP | stat.S_IWOTH
 	restoring = 'This run restored nothing: restore into another folder, or'
+	# what is moved away may be this restore's own copies: --accept keeps what is there, where a run without it copies what is missing
+	again = ' without --accept' if report.accepted else ''
 	parts, opened, changed = [], [], []
 	mounts = other_users_mounts()
 	# the disks this restore began on. a marker of 0.56.2 names none: each counts, as it did there
@@ -22610,9 +22612,12 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 			return (marker := read_restore_marker(folder)) and (marker['job'], marker['path'], marker['version'])
 	def takes_no_change(part:str, branch:str, e:OSError):
 		if marked and holds(part):
+			# taken out, the disk takes with it what it holds: with the marker there, no run could pick the restore up. lexists() answers no on a dead disk
+			way = (', or restore into another folder' if os.path.lexists(os.path.join(part, RESTORE_MARKER_NAME)) else
+				f'; {taken_out_way_out(target, disks.pool, [branch])}')
 			raise CommandError(f'{part}, part of the unfinished restore at {target}, is on a disk that takes no change now ({e.strerror or e}), so what it '
 				'holds could be neither replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the '
-				f'restore again; {taken_out_way_out(target, disks.pool, [branch])}', EXIT_COMMAND_FAILED)
+				f'restore again{way}', EXIT_COMMAND_FAILED)
 	try:
 		uid = mounted_by(target)
 		if uid is not None:
@@ -22653,7 +22658,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 					way = 'move it away there'
 				elif wrong.startswith('belongs'):
 					# closed before its things are looked at: that user can put a name there until then
-					way = f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds off that disk'
+					way = f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, off that disk'
 				else:
 					way = 'list the disk by its real path, or mount the pool again,'
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
@@ -22670,11 +22675,13 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 			os.fchmod(lock, 0o700)
 		except OSError as e:
 			raise CommandError(f'{target} takes no change now ({e.strerror or e}). This run restored nothing; once it can be written again, run the restore again', EXIT_COMMAND_FAILED)
-		for fd, place in ((lock, target), *((fd, part) for fd, part, *_ in opened)):
+		# the disks' parts first: the pool's folder has the first listed disk's mode, and the text is to name the disk
+		for fd, place in (*((fd, part) for fd, part, *_ in opened), (lock, target)):
 			if os.fstat(fd).st_mode & others:
+				but = f', but for {RESTORE_MARKER_NAME}' if marked else ''
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
-					'option), and run the restore again', EXIT_COMMAND_FAILED)
+					f'option), and move away what it holds{but}: others could write there until now. Then run the restore again{again}', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
@@ -22696,8 +22703,10 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				at_root = part == os.path.normpath(branch)
 				# this restore's marker stays: moved away, or off the pool with its disk, no run could pick the restore up
 				keep = f', but for {RESTORE_MARKER_NAME},' if own else ", or take the disk out of the pool's list," if at_root else ''
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{"" if not marked else ", and other users can write to it" if branch in began else ", and that disk was not in the pool, or failed, when this restore began"}: '
-					f'not restoring over it. {restoring} move what it holds {"off that disk" if at_root else "away there"}{keep} and run the restore again', EXIT_COMMAND_FAILED)
+				why = ('' if not marked else ', and other users can write to it (closing it is not enough, as others could write there until now)' if branch in began else
+					', and that disk was not in the pool, or failed, when this restore began')
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{why}: not restoring over it. {restoring} move what it holds '
+					f'{"off that disk" if at_root else "away there"}{keep} and run the restore again{again}', EXIT_COMMAND_FAILED)
 			began.append(branch)
 		report.disks = list(dict.fromkeys(began))
 	except BaseException as e:
@@ -23868,7 +23877,8 @@ def holds_nothing(folder:str, but:str = None) -> bool:
 	'''
 	Whether folder is empty but for maybe an empty lost+found of root's or this user's that no other user can write in, as the root of a disk just
 	made is. Another user's, or one its group or others can write in, counts as something: who has it open changes names in it, however private the
-	folder holding it is made. An entry named but counts as nothing. Raises OSError.
+	folder holding it is made. So does another user's mount on it (other_users_mounts()), which is not looked at. An entry named but counts as
+	nothing. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -23889,6 +23899,9 @@ def holds_nothing(folder:str, but:str = None) -> bool:
 	found = os.path.join(folder, 'lost+found')
 	if names != ['lost+found']:
 		return not names
+	# another user's mount on it answers each look as they please, as root's closed, empty folder too: the mount table is asked before the lstat
+	if found in other_users_mounts():
+		return False
 	st = os.lstat(found)
 	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not os.listdir(found)
 
@@ -24186,7 +24199,8 @@ def look_apart(look, seconds:float) -> 'bool | None':
 	if not child:
 		try:
 			if not os.fork():
-				# every file but the pipe's end it answers on
+				# every file but the pipe's end it answers on, nor the folder the operator stood in, which it would keep busy
+				os.chdir('/')
 				os.closerange(0, answer)
 				os.closerange(answer + 1, max(map(int, os.listdir('/proc/self/fd'))) + 1)
 				try:
@@ -24225,7 +24239,8 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	  there, so there it is a line unless the folder holds nothing (holds_nothing()), and the line says what the disk holds, as the folder, a mount point or a
 	  branch's own, is not what to move. A disk unmounted since, whose bare mount point holds nothing there, says nothing. It is looked at apart
 	  (look_apart()): the pool asks such a disk nothing, so one that hangs, as a disk dying may be why it was taken out, would hold the restore with nothing
-	  said. With no answer within RESTORE_LEFT_DISK_SECONDS it gets a line that it cannot be told, with the command that detaches it, and the restore goes on.
+	  said. With no answer within RESTORE_LEFT_DISK_SECONDS it gets a line that it cannot be told, with the command that detaches it (none where that would be
+	  the root filesystem's), and the restore goes on.
 	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
 	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it. The line says to leave it out until the restore is over:
 	  mergerfs deletes the files of the same names on a branch mounted back meanwhile, as each copy is renamed into place (read from its source).
@@ -24272,9 +24287,11 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			say(f'{untold}: {place}: {e.strerror or e}')
 			continue
 		if held is None:
-			# the mount holding the place is the one that does not answer
-			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; a disk that will not '
-				f'answer again is detached with umount -l {shlex.quote(mount_holding(table, place)[0])}')
+			# the mount holding the place, by its name, is the one that does not answer. never the root filesystem, which a plain folder of it is on, and which a
+			# link on the way can lead the look away from
+			point = mount_holding(table, place)[0]
+			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told' + ('' if point == '/' else
+				f'; a disk that will not answer again is detached with umount -l {shlex.quote(point)}'))
 		elif held:
 			what = f'what {disk} holds' if place == disk else place
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '

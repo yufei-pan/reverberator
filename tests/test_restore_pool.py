@@ -4,6 +4,7 @@ prune whose temporaries a restore of a folder passed over, and its five tests: t
 '''
 import ctypes
 import errno
+import fcntl
 import json
 import os
 import re
@@ -1973,10 +1974,14 @@ def assert_handed_over(job, pool, target, owners, rel='proj', left=()):
 	return found
 
 
-def takes_no_change_text(part, target, error, pool, branch):
-	'''The line an unfinished restore at target, picked up or accepted, is refused with where part, a part of its folder on branch of pool, takes no change: error, the disk's own.'''
+def takes_no_change_text(part, target, error, pool, branch, marker=False):
+	'''
+	The line an unfinished restore at target, picked up or accepted, is refused with where part, a part of its folder on branch of pool, takes no change: error,
+	the disk's own. With marker, part holds the restore's marker, which the disk taken out of the pool's list would take with it.
+	'''
+	way = ', or restore into another folder' if marker else f'; {rv.taken_out_way_out(target, pool, [branch])}'
 	return (f"{part}, part of the unfinished restore at {target}, is on a disk that takes no change now ({os.strerror(error)}), so what it holds could be neither "
-		f'replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the restore again; {rv.taken_out_way_out(target, pool, [branch])}\n')
+		f'replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the restore again{way}\n')
 
 
 # each form of a restore that hands a folder over: the form of FORMS it is
@@ -2403,9 +2408,12 @@ def gone_line(branch, pool, target):
 
 
 def hung_line(disk, pool, target, point):
-	'''The line of disk, out of the list of the pool mounted at pool, which does not answer: point, the mount holding the target's place on it.'''
-	return (f'Warning: {disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; a disk that will not '
-		f'answer again is detached with umount -l {shlex.quote(point)}\n')
+	'''
+	The line of disk, out of the list of the pool mounted at pool, which does not answer: point, the mount holding the target's place on it, None where that is the
+	root filesystem's, which gets no command.
+	'''
+	command = '' if point is None else f'; a disk that will not answer again is detached with umount -l {shlex.quote(point)}'
+	return f'Warning: {disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told{command}\n'
 
 
 def recorded(state, pool, mount_id, disks, boot=None):
@@ -2764,24 +2772,28 @@ def test_a_listed_disk_below_a_folder_that_cannot_be_searched_is_said(job, tmp_p
 	assert_restored('a_destination', target)
 
 
-@pytest.mark.parametrize('disk', ['the_mount_itself', 'a_folder_on_it'])
+@pytest.mark.parametrize('disk', ['the_mount_itself', 'a_folder_on_it', 'a_folder_of_the_root_filesystem'])
 def test_a_disk_out_of_the_list_that_does_not_answer_is_said_and_left_behind(disk, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: the restore stood still, with nothing said, until the disk answered. A disk b c, out of the list, hangs as a dying disk does: the look at it is left
-	# behind after the limit (30 s; here 3), the restore goes on, whole, and the line names the mount holding the place, quoted. The process left behind holds
-	# nothing of the restore's but the pipe it would answer on, neither its output nor a lock, and is no child of it, so no zombie is kept
+	# behind after the limit (30 s; here 3), the restore goes on, whole, and the line names the mount holding the place, quoted, but no command where that is the
+	# root filesystem's, which a plain folder of it is on: umount -l / is never printed. The process left behind stands in /, holds
+	# nothing of the restore's but the pipe it would answer on, neither its output, nor a lock, nor a file above the pipe's number, and is no child of it, so no zombie is kept
 	v0_of(job)
 	disks = tmp_path / 'disks'
 	if disk == 'the_mount_itself':
 		pool = ShownPool(fake_pool, job.monitor, ['a', 'b c'])
-	else:
+	elif disk == 'a_folder_on_it':
 		for mounted in ('a', 'b c'):
 			fake_pool.add_mount(str(disks / mounted))
 		pool = ShownPool(fake_pool, job.monitor, ['a', str(disks / 'b c' / 'media')], fstype=None)
+	else:
+		fake_pool.add_mount(str(disks / 'a'))
+		pool = ShownPool(fake_pool, job.monitor, ['a', str(tmp_path / 'srv' / 'b c')], fstype=None)
 	a, b = pool.disks
 	pool.hold(a, {'out/': None})
 	pool.hold(b, {'out/proj/old.txt': 'old'})
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
-	point = b if disk == 'the_mount_itself' else os.path.dirname(b)
+	point = {'the_mount_itself': b, 'a_folder_on_it': os.path.dirname(b), 'a_folder_of_the_root_filesystem': None}[disk]
 	taken_out(tmp_path, fake_pool, pool, b)
 	monkeypatch.setattr(rv, 'RESTORE_LEFT_DISK_SECONDS', 3)
 	me, looking, real = os.getpid(), tmp_path / 'looking', os.lstat
@@ -2792,14 +2804,20 @@ def test_a_disk_out_of_the_list_that_does_not_answer_is_said_and_left_behind(dis
 			time.sleep(60)
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'lstat', lstat)
+	# the folder the restore is typed in, and a file of its caller's open above the number the pipe gets
+	monkeypatch.chdir(tmp_path)
+	with open(tmp_path / 'above', 'w', encoding='ascii') as file:
+		above = fcntl.fcntl(file.fileno(), fcntl.F_DUPFD, 500)
 	started = time.monotonic()
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	os.close(above)
 	took = time.monotonic() - started
 	left = int(looking.read_text())
 	try:
 		assert (code, err) == (0, hung_line(b, pool.pool, target, point)) and 3 <= took < 30, (code, took, out, err)
 		assert_restored('a_destination', target)
 		assert [os.readlink(f'/proc/{left}/fd/{fd}').split(':')[0] for fd in os.listdir(f'/proc/{left}/fd')] == ['pipe']
+		assert os.readlink(f'/proc/{left}/cwd') == '/'
 		with pytest.raises(ChildProcessError):
 			os.waitpid(left, os.WNOHANG)
 	finally:
@@ -2876,7 +2894,7 @@ def test_a_target_that_takes_no_change_is_said_and_left(job, tmp_path, capsys, f
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'fchmod', fchmod)
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, takes_no_change_text(os.path.join(a, 'out', 'proj'), target, errno.EROFS, pool.pool, a)), (code, out, err)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, takes_no_change_text(os.path.join(a, 'out', 'proj'), target, errno.EROFS, pool.pool, a, marker=True)), (code, out, err)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, err) == (0, ''), (code, out, err)
 
@@ -3101,7 +3119,7 @@ def test_an_unfinished_restore_whole_on_one_disk_that_takes_no_change_is_said_an
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	# asked and changed on the part itself first: a disk whose mount takes no change is named there, one that is RO by the pool's list alone by the pool's own answer
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, takes_no_change_text(os.path.join(a, 'out', 'proj'), target, errno.EROFS, pool.pool, a) if how == 'by_its_mount' else
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, takes_no_change_text(os.path.join(a, 'out', 'proj'), target, errno.EROFS, pool.pool, a, marker=True) if how == 'by_its_mount' else
 		f'{target} takes no change now ({os.strerror(errno.EROFS)}). This run restored nothing; once it can be written '
 		'again, run the restore again\n'), (code, out, err)
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
@@ -3111,13 +3129,17 @@ def test_an_unfinished_restore_whole_on_one_disk_that_takes_no_change_is_said_an
 	assert_restored(form, target)
 
 
-def test_a_disk_that_died_holding_part_of_an_unfinished_restore_is_taken_out_by_the_command_printed(job, tmp_path, capsys, fake_pool, monkeypatch):
+@pytest.mark.parametrize('marker', ['on_the_other_disk', 'on_it'])
+def test_a_disk_that_died_holding_part_of_an_unfinished_restore_is_taken_out_by_the_command_printed(marker, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: the text said to run again once that disk can be written again, which a disk that is gone for good never can
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'picked_up')
 	part = os.path.join(b, 'out', 'proj')
 	os.mkdir(part, 0o700)
 	write_tree(part, {'old.txt': 'put here by the earlier run'})
+	if marker == 'on_it':
+		# pin: a dead disk answers no lexists(), so the way out is said as for any other: the pool shows no marker of it, and no run reaches it
+		os.rename(os.path.join(a, 'out', 'proj', rv.RESTORE_MARKER_NAME), os.path.join(part, rv.RESTORE_MARKER_NAME))
 	def failing(real):
 		def call(path, *args, **kwargs):
 			if not isinstance(path, int) and (os.fsdecode(path) + '/').startswith(b + '/'):
@@ -3129,6 +3151,8 @@ def test_a_disk_that_died_holding_part_of_an_unfinished_restore_is_taken_out_by_
 			dead.setattr(os, name, failing(getattr(os, name)))
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '') and takes_no_change_text(part, target, errno.EIO, pool.pool, b) in err, (code, out, err)
+	if marker == 'on_it':
+		return
 	# out of the list, nothing looks at it again
 	pool.run_command_of(err)
 	assert fake_pool.pools[pool.pool] == [a]
@@ -3185,7 +3209,7 @@ def test_a_part_of_another_users_is_not_restored_into(form, job, tmp_path, capsy
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	# the whole job says first where it writes
 	assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, belongs to uid 1234: not restoring into it.' in err, (code, out, err)
-	way =(f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds off that disk' if form == 'the_whole_job'
+	way =(f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds, hidden names too, off that disk' if form == 'the_whole_job'
 		else 'move it away there')
 	assert f'restore into another folder, or {way} and run the restore again' in err, err
 	assert os.listdir(part) == [] and stat.S_IMODE(os.lstat(part).st_mode) == 0o755
@@ -3337,10 +3361,14 @@ def test_an_unfinished_restore_with_a_part_open_to_others_that_holds_something_i
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'listdir', listdir)
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
-	why = 'that disk was not in the pool' if named == 'the_disk_a_alone' else 'other users can write to it'
+	why = ('that disk was not in the pool' if named == 'the_disk_a_alone' else
+		'other users can write to it (closing it is not enough, as others could write there until now)')
 	text = (f'{target} cannot be looked at on every disk of its pool ({part}: {os.strerror(errno.EIO)}).' if listing == 'fails'
 		else f'{part}, what {target} is on a disk of its pool, holds something, and {why}')
 	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(text), (code, out, err)
+	if listing == 'answers':
+		# what is moved away may be the restore's own copies, which --accept would keep the folder without
+		assert err.endswith(f'and run the restore again{" without --accept" if form == "accept" else ""}\n'), err
 	assert modes(target, os.path.join(a, 'out', 'proj'), part) == before
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
@@ -3681,24 +3709,30 @@ def test_a_refusal_after_the_claims_change_off_a_pool_gives_the_folder_its_mode_
 	assert modes(target) == [0o775]
 
 
-@pytest.mark.parametrize('owner', [1234, 0], ids=['anothers', 'roots'])
-def test_a_lost_and_found_counts_as_nothing_only_as_roots_or_this_users(owner, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS at anothers: restored. Who has it open changes names in it while the restore writes through the pool, however private the root is made
+@pytest.mark.parametrize('owner, mounted', [(1234, False), (0, False), (0, True)], ids=['anothers', 'roots', 'another_users_mount_that_says_roots'])
+def test_a_lost_and_found_counts_as_nothing_only_as_roots_or_this_users(owner, mounted, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS at anothers and at the mount: restored. Who has it open changes names in it while the restore writes through the pool, however private the root is made. A
+	# mount of another user's on it answers as they please, as root's closed, empty folder, and is not looked at
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
 	found = os.path.join(os.path.realpath(b), 'lost+found')
-	os.mkdir(found)
+	os.mkdir(found, 0o700)
+	if mounted:
+		served_by(fake_pool, found, 1234)
+	asked = []
 	lstat = os.lstat
 	def looking(path, *args, **kwargs):
 		st = lstat(path, *args, **kwargs)
 		if os.fsdecode(path) != found:
 			return st
+		asked.append(path)
 		fields, rest = st.__reduce__()[1]
 		return os.stat_result((*fields[:4], owner, owner, *fields[6:]), rest)
 	monkeypatch.setattr(os, 'lstat', looking)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
-	if owner:
+	if owner or mounted:
 		assert code != 0 and f'{os.path.realpath(b)}, what {target} is on a disk of its pool, holds something:' in err, (code, out, err)
+		assert not (mounted and asked), asked
 	else:
 		assert code == 0, (code, out, err)
 
@@ -3906,32 +3940,66 @@ def handles_read_only(monkeypatch, fake_pool, disk):
 
 
 @pytest.mark.parametrize('mode', [0o777, 0o2775])
-@pytest.mark.parametrize('form', ['the_whole_job', 'picked_up'])
-def test_a_part_open_to_others_on_a_read_only_disk_is_refused_before_a_copy_until_it_is_closed(form, mode, job, tmp_path, capsys, fake_pool, monkeypatch):
+@pytest.mark.parametrize('form', ['the_whole_job', 'picked_up', 'accept'])
+@pytest.mark.parametrize('listed', ['first', 'last'])
+def test_a_part_open_to_others_on_a_read_only_disk_is_refused_before_a_copy_until_it_is_closed(listed, form, mode, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: restored into it, the disk joining the marker's list with its part open, so a user who can write there, once the disk is writable, puts a link in
 	# it. A read-only disk gets no other mode, and a disk listed through a read-only bind mount of a disk writable elsewhere takes her link while the job copies
+	# [first] FAILS where the pool's folder, which has the first listed disk's mode, is asked before the parts: the text names the target and no disk
 	pool, a, b = two_disks_of_modes(job, fake_pool)
-	argv, target = form_on(job, pool, (a, b), form)
-	part = b if form == 'the_whole_job' else os.path.join(b, 'out', 'proj')
-	if form == 'picked_up':
+	kept, other = (a, b) if listed == 'first' else (b, a)
+	# the unfinished restore, its marker, on the disk that takes changes
+	argv, target = form_on(job, pool, (other, kept), form)
+	part = kept if form == 'the_whole_job' else os.path.join(kept, 'out', 'proj')
+	if form != 'the_whole_job':
 		os.mkdir(part)
 	os.chmod(part, mode)
-	fake_pool.set_read_only(b)
-	handles_read_only(monkeypatch, fake_pool, b)
+	fake_pool.set_read_only(kept)
+	handles_read_only(monkeypatch, fake_pool, kept)
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	copies, copy = [], rv.cp_af_copy_path
 	monkeypatch.setattr(rv, 'cp_af_copy_path', lambda *args, **kwargs: copies.append(args) or copy(*args, **kwargs))
-	before, there = modes(a, part), sorted(os.listdir(target))
+	before, there = modes(other, part), sorted(os.listdir(target))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to {part}, and its disk takes no other mode now.' in err, (code, out, err)
 	assert f'let that disk be written and run chmod go-w on {shlex.quote(part)} ' in err, err
-	assert copies == [] and os.listdir(part) == [] and sorted(os.listdir(target)) == there and modes(a, part) == before, (copies, err)
-	# the way out, as printed
-	fake_pool.set_read_only(b, False)
+	assert copies == [] and os.listdir(part) == [] and sorted(os.listdir(target)) == there and modes(other, part) == before, (copies, err)
+	but = '' if form == 'the_whole_job' else f', but for {rv.RESTORE_MARKER_NAME}'
+	again = ' without --accept' if form == 'accept' else ''
+	assert err.endswith(f'option), and move away what it holds{but}: others could write there until now. Then run the restore again{again}\n'), err
+	# the way out, as printed: nothing is held there, and an accepted one is run again without --accept
+	fake_pool.set_read_only(kept, False)
 	os.chmod(part, mode & ~0o022)
+	argv = tuple(arg for arg in argv if arg != '--accept')
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 0, (code, out, err)
-	assert_restored(form, target)
+	assert_restored('a_destination' if form == 'accept' else form, target)
+
+
+@pytest.mark.parametrize('form', ['picked_up', 'accept'])
+def test_a_disk_that_takes_no_mode_holding_copies_of_the_restore_ends_whole_as_its_text_says(form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS at accept: the text said to run the restore again, and --accept again keeps the folder without what was moved away, exit 0. b, begun on and mounted
+	# umask=000 since, says it took the chmod and shows 0777 still, holding copies of this restore's
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	part = os.path.join(b, 'out', 'proj')
+	os.mkdir(part)
+	write_tree(part, {'a.txt': 'a-v0'})
+	name_disks(target, a, b)
+	os.chmod(part, 0o777)
+	real = os.fchmod
+	with monkeypatch.context() as stuck:
+		stuck.setattr(os, 'fchmod', lambda fd, mode: None if os.path.realpath(f'/proc/self/fd/{fd}') == part else real(fd, mode))
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+	again = ' without --accept' if form == 'accept' else ''
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'Not restoring into {target}: other users can write to {part},') and err.endswith(
+		f'move away what it holds, but for {rv.RESTORE_MARKER_NAME}: others could write there until now. Then run the restore again{again}\n'), (code, out, err)
+	# followed: the disk mounted with another umask, what it holds moved away, and the restore run without --accept
+	os.chmod(part, 0o755)
+	os.rename(os.path.join(part, 'a.txt'), tmp_path / 'aside.txt')
+	code, out, err = restoring(job, tmp_path, capsys, *(arg for arg in argv if arg != '--accept'))
+	assert code == 0, (code, out, err)
+	assert_restored('a_destination', target)
 
 
 @pytest.mark.parametrize('listed', ['first', 'last'])
@@ -3981,6 +4049,8 @@ def test_a_restore_begun_off_a_pool_asks_each_disk_once_its_folder_is_on_one(job
 	pool = ShownPool(fake_pool, str(dest), ['own', 'used'])
 	own, used = pool.disks
 	os.rename(tmp_path / 'held', os.path.join(own, 'proj'))
+	# one copy there for sure: which of the restore's folders and files a run had made by its stop is the order its filesystem lists them in
+	write_tree(os.path.join(own, 'proj'), {'a.txt': 'a-v0'})
 	pool.hold(used, {'proj/a.txt': 'newer'})
 	refusal = f'{{}}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool, or failed, when this restore began: '
 	code, out, err = command(tmp_path, capsys, 'restore', *argv)
@@ -4240,16 +4310,17 @@ def test_a_disk_added_while_it_copied_with_the_marker_written_on_it_goes_on(form
 		way = 'off that disk' if form == 'the_whole_job' else 'away there'
 		assert code == rv.EXIT_COMMAND_FAILED and (f'{part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool, or failed, when '
 			f'this restore began: not restoring over it. This run restored nothing: restore into another folder, or move what it holds {way}, but for '
-			f'{rv.RESTORE_MARKER_NAME}, and run the restore again\n') in err, (code, out, err)
+			f'{rv.RESTORE_MARKER_NAME}, and run the restore again{" without --accept" if again == "accept" else ""}\n') in err, (code, out, err)
 		os.rename(os.path.join(part, 'a.txt'), tmp_path / 'aside.txt')
-		code, out, err = restoring(job, tmp_path, capsys, *argv, *more)
+		# as printed: an accepted one is run again without --accept, which copies what was moved away
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 0, (code, out, err)
-	if again == 'run_again':
+	if again == 'run_again' or copies:
 		assert_restored(form, target)
 	assert marker_record_gone(target)
 
 
-@pytest.mark.parametrize('differs', ['path', 'version'])
+@pytest.mark.parametrize('differs', ['job', 'path', 'version'])
 def test_the_marker_of_another_restore_alone_on_a_disk_not_begun_on_is_something_it_holds(differs, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# pin beside the above: a disk with another restore's marker alone is refused as any that holds something, and nothing in it is excepted
 	pool, a, b = two_disks_of_modes(job, fake_pool)

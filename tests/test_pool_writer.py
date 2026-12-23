@@ -3618,8 +3618,9 @@ def test_accept_after_a_restore_cut_among_a_folders_disks_of_a_real_pool_hands_e
 @pytest.mark.parametrize('form', ['picked_up', 'accepted'])
 def test_an_unfinished_restore_on_a_real_pool_beside_a_disk_remounted_read_only_is_refused_until_it_is_writable(form, tmp_path, capsys):
 	# FAILS: 0.56.2 exits 0, the read-only disk's part left at 0700 and root. Round 0.56.3, spec D5: an unfinished restore's folder on both f2fs disks of a pool (func.mkdir=all),
-	# disk b remounted read-only: refused with b's own error, nothing copied, the marker kept; b writable again, the same restore exits 0 and the pool and each disk
-	# have the mode, owner, time and attribute of V0's folders. Not run in the container but on the tests' stand-in pool
+	# its marker on disk b, which is remounted read-only: refused with b's own error, no way to take b out of the pool named, as the marker would go with it, nothing
+	# copied, the marker kept; b writable again, the same restore exits 0 and the pool and each disk have the mode, owner, time and attribute of V0's folders. Not run
+	# in the container but on the tests' stand-in pool
 	from tests.test_restore import restore as run_restore, tree
 	from tests.test_restore_pool import takes_no_change_text
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool:
@@ -3634,10 +3635,15 @@ def test_an_unfinished_restore_on_a_real_pool_beside_a_disk_remounted_read_only_
 		[v0] = rv.list_versions(job.job_vault)
 		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
 		assert [stat.S_IMODE(os.lstat(os.path.join(place, 'proj')).st_mode) for place in held] == [0o700, 0o700]
+		marker = os.path.join(held[1], 'proj', rv.RESTORE_MARKER_NAME)
+		if not os.path.lexists(marker):
+			# pfrd draws the disk by free space: where it drew a, the marker is moved onto b, as its rename would have left it there
+			shutil.move(os.path.join(held[0], 'proj', rv.RESTORE_MARKER_NAME), marker)
+			time.sleep(1.5)
 		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0', *(['--accept'] if form == 'accepted' else []))
 		make_read_only(pool, pool.branches[1], 'remount')
 		pooled = os.path.realpath(pool.vault)
-		text = takes_no_change_text(os.path.join(held[1], 'proj'), target, errno.EROFS, pooled, rv.read_pool_branches(pooled)[1])
+		text = takes_no_change_text(os.path.join(held[1], 'proj'), target, errno.EROFS, pooled, rv.read_pool_branches(pooled)[1], marker=True)
 		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', text)
 		assert os.listdir(target) == [rv.RESTORE_MARKER_NAME]
 		make_read_only(pool, pool.branches[1], 'remount', False)
@@ -3761,7 +3767,7 @@ def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(firs
 		monkeypatch.setattr(rv, 'finish_restore_copies', lambda *args: during.append([stat.S_IMODE(os.lstat(root).st_mode) for root in (a, b)]) or finish(*args))
 		code, said, err = run_restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
 		if first == 'read_only':
-			assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to {target},' in err, (code, said, err)
+			assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to {a},' in err, (code, said, err)
 			assert os.listdir(a) == os.listdir(b) == during == [] and stat.S_IMODE(os.lstat(b).st_mode) == 0o777
 		else:
 			assert code == 0 and during and all(modes == [0o700, 0o700] for modes in during), (code, said, err, during)
