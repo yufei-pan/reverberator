@@ -362,8 +362,8 @@ def test_a_restore_goes_on_where_the_targets_filesystem_answers_no_statfs(job, t
 @pytest.mark.parametrize('form', ['restore', 'accept'])
 @pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
 def test_a_statfs_that_stops_answering_after_the_claim_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, where, form):
-	# FAILS: the line says the disk reported a write error, out of the sync's handler. A handle that answered at the claim and does not at the sync
-	# counts as turned read-only, so what was restored is not known to be on disk
+	# FAILS: the line says the disk has turned read-only since the restore began, without the error. A handle that answered at the claim and does not at
+	# the sync fails the restore with its error, as what was restored is not known to be on disk
 	backed_up(job)
 	out = destination(tmp_path) if where == 'off_a_pool' else pooled(tmp_path, fake_pool, {'one': ['one']})[0]
 	if form == 'accept':
@@ -373,7 +373,8 @@ def test_a_statfs_that_stops_answering_after_the_claim_fails_the_restore(job, tm
 	refused = statfs_fails(monkeypatch, since=lambda: synced)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if form == 'accept' else []))
 	assert code == rv.EXIT_COMMAND_FAILED, (code, stdout, err)
-	assert err.count('has turned read-only since the restore began: what was restored may not be on it') == 1, (stdout, err)
+	gone = OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+	assert err.count(f'reported a write error as the restore was written out to it ({gone}): what was restored may not be on it') == 1, (stdout, err)
 	assert refused and marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
 
 

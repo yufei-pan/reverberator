@@ -22699,8 +22699,8 @@ BRANCH_ABSENT = 'branch absent'
 
 def read_only_handles(fds:list) -> frozenset:
 	'''
-	Those of fds whose filesystem is read-only now, or cannot be asked (fstatvfs() raises OSError: a FUSE filesystem with no statfs of its own, say):
-	one that could not be asked at the claim is not asked again at the sync, and one that fails only at the sync fails the restore there.
+	Those of fds whose filesystem is read-only now, or cannot be asked (fstatvfs() raises OSError: a FUSE filesystem with no statfs of its own, say),
+	asked at the claim: one that could not be asked then is not asked again at the sync, and one that fails only at the sync fails the restore there.
 	'''
 	found = set()
 	for fd in fds:
@@ -23306,7 +23306,8 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 		try:
 			syncfs_fd(handle, folder)
 			# syncfs() of a filesystem flagged read-only answers at once and writes nothing (btrfs sets the flag at a critical error)
-			if handle not in disks.read_only and read_only_handles([handle]):
+			# asked here, not by read_only_handles(), so that a handle that cannot be asked now fails with its error
+			if handle not in disks.read_only and os.fstatvfs(handle).f_flag & os.ST_RDONLY:
 				ending = "the files restored are on disk, but their folders' owners, modes and times and the marker's removal may not be" if after_hand_over else 'what was restored may not be on it'
 				return f'the disk {disk} has turned read-only since the restore began: {ending}'
 		except OSError as e:
