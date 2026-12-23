@@ -6312,10 +6312,10 @@ def pools_among(mounts:dict, points:dict) -> list:
 	(watched_inner_pools()) and each batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point
 	(mount_fingerprint()): no mount is asked. That type is text a user writes (fusermount3 takes subtype= from anyone, and a mergerfs a user
 	runs has it anyway), so a mount that another user serves at its mount point (points, {the followed path: the mount point};
-	other_users_mounts()) and that refuses root a look (its lstat's PermissionError, as a FUSE mount without allow_other answers every other
-	user) is no pool here: none of it is backed up, so there is nothing to wait for. One that answers root is waited for, or a disk out of such
-	a pool would read as files deleted. The table of other users' mounts is read only where a mount of the type is followed, and no mount but
-	another user's is looked at.
+	other_users_mounts()) and that root cannot look at (its lstat fails, in any way: a FUSE mount without allow_other answers every other user
+	PermissionError, and its server can have root's look answer EIO instead) is no pool here: none of it is backed up, so there is nothing to
+	wait for. One that answers root is waited for, or a disk out of such a pool would read as files deleted. The table of other users' mounts
+	is read only where a mount of the type is followed, and no mount but another user's is looked at.
 
 	Examples:
 		>>> mounts = {'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
@@ -6328,10 +6328,8 @@ def pools_among(mounts:dict, points:dict) -> list:
 	def refused(point:str) -> bool:
 		try:
 			os.lstat(point)
-		except PermissionError:
-			return True
 		except OSError:
-			pass
+			return True
 		return False
 	return [followed for followed in pools if points[followed] not in served or not refused(points[followed])]
 
