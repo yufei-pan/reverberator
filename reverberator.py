@@ -8490,8 +8490,8 @@ def do_backup(backup_entries:dict,
 		# the commit: it stops the batch on a pool going or a disk dropping, but does not see a pool that appears meanwhile (the
 		# next batch's guard does), so this answer holds for the whole batch
 		on_pool = pool_guard.covers(job_vault)
-		# what a line that names the folder of a cut backup ends with, as that folder looks like a leftover: on a pool nothing tells a scan that a person removed
-		# it (forget_version_whose_files_are_gone() is not asked there)
+		# what the lines of a stopped comparison and a stopped backup end with, as the folder of the cut backup they name looks like a leftover: on a pool
+		# nothing tells a scan that a person removed it (forget_version_whose_files_are_gone() is not asked there)
 		leave = '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed' if on_pool else ''
 		if not vault_info_dict:
 			# the locks are held since the scan above. the line is an error only where the staging folder is there, read before the makedirs
@@ -24150,7 +24150,7 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			reason += '; where the pool lists a disk by that name, list the disk by its real path, or mount the pool again, else move the link away'
 			ways = ('or restore into a folder off the pool instead', 'or pick a destination off the pool')
 		elif on_disk:
-			# another destination on the pool meets the same folder, however private: it is put right on its disk, or the pool is left. both chown and chmod,
+			# another destination on the pool can meet the same folder, however private: it is put right on its disk, or the pool is left. both chown and chmod,
 			# as either alone leaves a folder refused that has the other fault
 			fix = 'give that folder to root or to yourself (chown) and run chmod go-w on it, or ' if reason == f'another user can change {unsafe}' else ''
 			ways = (f'{fix}restore into a folder off the pool instead', f'{fix}pick a destination off the pool')
@@ -24691,7 +24691,8 @@ def restore_command(args) -> int:
 	user can change, is under another user's mount, is another user's or no folder (claim_parts(), round 0.56.3; in any form), or holds something on a disk the
 	restore did not begin on, as its marker names them (for the whole job's first run in place, on any disk), or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
 	before a version is picked and again under the restore lock), or the target resolved again under that lock is not the one asked about
-	(a link on the way has changed; in place below the job's root restore_target()'s own refusal of that comes first, exit 2),
+	(a link on the way has changed; in place below the job's root restore_target()'s own refusal of that comes first, exit 2, except where that link is
+	the monitored path itself or above it: exit 1 then),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round

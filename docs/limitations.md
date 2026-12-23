@@ -279,8 +279,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so) plus
   4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
   On a vault on ZFS (or ntfs3 mounted with `delalloc`), which counts a new copy's blocks only some seconds after it was written, a file of 1 MiB or more that one backup copies and the next
-  replaces or deletes within about 5 seconds counts near nothing in the older version's size, for good, so a job with a size limit can keep more than the limit allows until Keep N Versions
-  prunes it (reasoned from ZFS's documentation, not run; 0.56.2 counts its length).
+  replaces or deletes within about 5 seconds counts near nothing in the older version's size, for good, so a job with a size limit can keep more than the limit allows until that version
+  is pruned (reasoned from ZFS's documentation, not run; 0.56.2 counts its length).
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
@@ -3222,9 +3222,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A backup killed between two renames, its new folder then removed by hand, can leave files out
 
 - **Kind:** deferred.
-- **What the operator sees:** off a mergerfs pool, on a filesystem that cannot exchange two names in one step (ntfs3): a backup is killed between the two renames that move a folder's files,
-  and the new folder it left is then removed by hand. Where the newest version holds no other link into that folder, the version is taken for whole, and the files that have not changed are
-  left out of the next versions with no line. 0.56.2 does the same (reasoned from the code, not run). Never remove a cut backup's folder: the next start finishes it.
+- **What the operator sees:** off a mergerfs pool, on a filesystem that cannot exchange two names in one step (ntfs3, NFS, older ZFS, exFAT, a FUSE filesystem): a backup is killed between the two
+  renames that move a folder's files, and the new folder it left is then removed by hand. Where the newest version holds no other link into that folder, the version is taken for whole, and the
+  files that have not changed are left out of the next versions with no line. 0.56.2 does the same (run in the container on both, with a stand-in kill and no exchange; a folder left in place is
+  finished exactly). Never remove a cut backup's folder: the next start finishes it.
 - **Why:** the scan knows the loss by a link into the removed folder that the newest version still holds, and the one link is in staging between the two renames, under a random name; knowing
   it there takes a rule of its own (first_forward_link() knows a link by its text and its place).
 - **Revisit when:** the round after 0.56.3.

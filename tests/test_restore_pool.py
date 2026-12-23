@@ -372,8 +372,8 @@ def break_pool(how, fake_pool, broken, target, pool, b):
 	'''
 	The pool made one a restore --in-place refuses a folder's move on (disk b of the pool at pool, the one holding part of the folder, or the pool's own reads;
 	broken, a MonkeyPatch the test undoes before the pool is put right): the lines a restore --in-place of target prints for it, and what puts the pool right
-	again. The job vault's wait holds for each state but two, rename's own policy unread (the wait does not read it) and the branch list unread (the look at
-	the way refuses): the wait's reason is printed in its frame, but where the restore's first question refuses it (round 0.56.3).
+	again. The job vault's wait holds for each state but one, rename's own policy unread (the wait does not read it). The wait's reason is printed in its
+	frame, but where the restore refuses first in its own words: at its first question (round 0.56.3), or, the branch list unread, at its look at the way.
 	'''
 	if how == 'disk not mounted':
 		fake_pool.drop(b)
@@ -2191,7 +2191,7 @@ def test_a_disk_that_takes_no_change_from_the_copy_on_is_named_for_each_folder_i
 	monkeypatch.setattr(rv, 'finish_restore_copies', lambda *args: fake_pool.set_read_only(broken) or finish_restore_copies(*args))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	if refuse == errno.EROFS:
-		assert code == rv.EXIT_COMMAND_FAILED and err.count('has turned read-only since the restore began: what was restored may not be on it') == 1, (code, out, err)
+		assert code == rv.EXIT_COMMAND_FAILED and err.count(f'the disk {broken} has turned read-only since the restore began: what was restored may not be on it') == 1, (code, out, err)
 		assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 		return
 	parts = [os.path.join(broken, 'out', rel) for rel in ('proj/sub', 'proj')]
@@ -2983,8 +2983,8 @@ def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, cap
 @pytest.mark.parametrize('form,wrong,followed', [('a_destination', 'open', 'on_the_disk'), ('a_destination', 'open', 'off_the_pool'), ('a_destination', 'anothers', 'on_the_disk'),
 	('a_destination', 'a_file', 'off_the_pool'), ('a_folder', 'open', 'on_the_disk'), ('a_folder', 'open', 'off_the_pool'), ('a_folder', 'anothers', 'on_the_disk')])
 def test_the_way_out_of_a_folder_a_disk_alone_holds_leads_out(form, wrong, followed, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: told "pick a destination only you (or root) can write to" (in place: "restore into a folder only you (or root) can write to instead"), where every
-	# destination on the pool meets the same folder of disk b, however private. [a_folder: in place] b's own folder, where the pool holds the folder restored
+	# FAILS: told "pick a destination only you (or root) can write to" (in place: "restore into a folder only you (or root) can write to instead"), where another
+	# destination on the pool can meet the same folder of disk b, however private. [a_folder: in place] b's own folder, where the pool holds the folder restored
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
 	in_place = form == 'a_folder'
