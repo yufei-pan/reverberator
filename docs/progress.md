@@ -97,7 +97,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them (all Closed). - **Q155 (row P1): roll out 0.56.3 now?** It is built, finally reviewed and gated (`docs/progress/r0563.md`).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153 and Q154 were decided on 2026-12-23 (all Closed).
+
+- **Q155 (row P1): roll out 0.56.3 now?** It is built, finally reviewed and gated (`docs/progress/r0563.md`).
   What changes for you: a restore onto a mergerfs pool gives every folder its owner and mode on each disk, and it refuses, before it changes anything and with the way out printed, where files would land under a disk that is not mounted, where a folder's move aside could leave a part behind, or where another user could change what it writes. A large sparse file (a core dump, say) counts what it really takes against
   a job's size limit, so fewer old versions go early. The newest version's folder removed by hand is noticed, and its files are copied again. What it costs: one restart of the service (about 45 seconds until every job has had its first pass, as last time), and at the first start one walk of each job's newest version. Going back to 0.56.2 works, from an idle daemon. New known limitations: the entries of docs/limitations.md
   approved on 2026-12-21 to 12-23 (Q135 to Q150, Q153; chief's decisions but for the user's own). Looked at on 2026-12-22: no live job would lose an old version early at the restart, and every vault disk has ample free space.
