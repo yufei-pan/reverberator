@@ -883,10 +883,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   finishes it. If a person removes it by hand first, that version and those before it read short wherever they led into it, and the next versions
   leave out the files that have not changed since, most with no line (one changed shortly before the cut can get ERROR lines, `Not copying to ...` the last);
   a file comes back when it changes, and all of them once the vault database is moved out of the job vault, an empty file made in its place, and the
-  daemon started again (run on a stand-in pool). The line of a backup that a stop cut says not to remove
-  the folder (`Backup incomplete for <folder>: the next attempt finishes it; do not remove that folder by hand: ...`); after a kill or a power loss no
-  line names it before the next start, which finishes it. Off a pool the scan tells the loss and the next backup copies the files again (round 0.56.3,
-  spec D1).
+  daemon started again (run on a stand-in pool). Each failure's line that names the folder while no
+  change list is in place says not to remove it, on a pool and off one (`Backup incomplete for <folder>: the next attempt finishes it; do not remove that folder by hand: it can hold the
+  only copy of files that older versions show`, say); after a kill or a power loss no line names it before the next start, which finishes it. Off a
+  pool the scan tells the loss and the next backup copies the files again (round 0.56.3, spec D1).
 - **Why:** the scan knows the folder by its inode number, and mergerfs numbers a folder by its name (docs/deps.md), so on a pool the number says nothing
   about the folder. The other way, the database forgetting the version before each backup moves its files and naming it again at the end, costs one
   more flush to the disk at every backup of a vault on a pool, for good, and a whole read of the newest version after a cut one, against a state that only a removal by hand makes.
@@ -1099,11 +1099,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     line the job fails with carries the path to count, in bytes, not characters: take off at least that count minus 4,095,
     and one more. The look's line, `cannot look at <path> in the version: File name too long; its path is <n> bytes, past
     the limit of 4,095, ...`, gives it as n, the bytes of the path
-    it met. The others quote the path at their end: `recording <entry> in <the previous version's folder> failed: [Errno
+    it met. The others quote the path: `recording <entry> in <the previous version's folder> failed: [Errno
     36] File name too long: '<path>'` (the first line on XFS, where the vault's links stop short of the path, and each
     retry there after a failed attempt; the entry it starts with is what the change reached, not the path to count),
-    `cannot make the tree <the cut version's folder> ready for its roll-forward: [Errno 36] File name too long: '<path>'`
-    (each retry after a failed attempt where the vault's links fit), and, where the roll-forward's own replay meets the
+    `cannot make the tree <the cut version's folder> ready for its roll-forward: [Errno 36] File name too long: '<path>';
+    do not remove that folder by hand: ...` (each retry after a failed attempt where the vault's links fit), and, where the roll-forward's own replay meets the
     path, `OSError: [Errno 36] File name too long: '<path>'`, after a traceback. A backup stops at the first such path it
     meets, which can be shorter than the longest entry's, so when the next attempt names another path, take off more, or
     take off more at once. On a pool the path on its disks counts, which is longer than the path the line names by the
@@ -1176,9 +1176,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     `FAILED: OSError: ...` (reasoned, not run on a pool).
 
   The way out is a shorter path for the vault: move the vault to a shorter path, or, off a pool, give its Vault Path through a shorter link; on a pool, mount its disks at shorter paths, or make the vault's path below
-  the pool's mount point shorter. Restart reverberator after each change of the Vault Path, a move or a link. Off a pool the line ends with the path that is too long: take off the bytes it has over 4,095, and one more.
+  the pool's mount point shorter. Restart reverberator after each change of the Vault Path, a move or a link. Off a pool the line quotes the path that is too long: take off the bytes it has over 4,095, and one more.
   In the pool's case above the line names the path as the pool spells it, which is within the limit: add to it the bytes the pool's disk path is longer by before counting (README line 59 says how). Where the entry is a
-  folder the line can end `[Errno 5] cannot read <folder> in <version>` instead: the path is the version's and the folder's together. Nothing is lost: every version reads as before, and the job goes on from where the
+  folder the line can say `[Errno 5] cannot read <folder> in <version>` instead: the path is the version's and the folder's together. Nothing is lost: every version reads as before, and the job goes on from where the
   kill left it (run off a pool from each kill above that stopped the job, by a link and by a move in turn).
 - **Why:** after a kill the start repairs the newest version by path, and Linux refuses a path past 4,095 bytes. It passes over such an entry where the backup had changed nothing near it; where it had, it has to put back what
   the backup changed there, by path. To leave the entry out of the next version through a handle of its folder would end the first case, for 300 to 540 lines where every version is written, and a monitored path of some
@@ -2651,7 +2651,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version folder cannot be written (an error writing trusted.reverberator.root other than no room: EIO, a quota's EDQUOT,
   say), fails its attempt: the record's error line (`Cannot keep the metadata of <folder> on <version folder>: <error>;
   ...`), then a FAILED alert, `cannot write the record of <folder>'s own metadata on <version folder>
-  (trusted.reverberator.root), and the backup holds nothing else; the next attempt goes on with it`, where 0.55.8 committed
+  (trusted.reverberator.root), and the backup holds nothing else; the next attempt goes on with it; do not remove that folder by
+  hand: it can hold the only copy of files that older versions show`, where 0.55.8 committed
   an empty version with that line. The first retry, 60 s later (each further failure in a row doubles the wait), rolls the
   tree that attempt handed over forward and writes the record again. When that write fails too, the roll-forward commits as
   0.55.8 did: a version that changes nothing, keeping the version before's record (its error line not repeated); under
@@ -2830,8 +2831,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   rename on a pool (a record's, a folder move's, the prune's, and from round 0.56.1 each of the hand-over's two renames, its
   tree's and its skeleton's) finds a part left behind and fails the attempt, the hand-over's with `a disk of the pool left
   part of <version> behind when it was renamed to <next version> (a disk read-only by its mode where the pool gives no
-  modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename` (for the skeleton, `a disk
-  of the pool left part of the skeleton of <version> in staging when it was renamed in`, then the same cause and end), and
+  modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename`, and not to remove that folder by hand (for the
+  skeleton, `a disk of the pool left part of the skeleton of <version> in staging when it was renamed in`, then the same cause, and the scan's finish), and
   that scan renames each disk's part on the disk itself, past mergerfs's modes. As the look fails the attempt, no hand-over commits a version past such a
   split, where 0.56 committed one that read wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for round
   0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full comparison

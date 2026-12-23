@@ -2764,7 +2764,7 @@ def orphan_trees(job):
 def root_record_reason(job, version_folder):
 	'''FAILED's reason for a fresh batch of nothing but the root's change whose record cannot be written on version_folder (spec 8).'''
 	return (f"cannot write the record of {job.monitor}'s own metadata on {version_folder} ({rv.ROOT_META_XATTR}), and the backup holds nothing "
-		'else; the next attempt goes on with it')
+		f'else; the next attempt goes on with it{rv.KEEP_CUT_FOLDER}')
 
 
 def two_versions_and_a_chmod(job):

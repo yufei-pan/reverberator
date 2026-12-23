@@ -311,6 +311,8 @@ def test_a_failed_flush_after_the_swap_fails_the_attempt_and_the_next_scan_finis
 	assert failure.value.permanent is False
 	monkeypatch.undo()
 	attempt = os.path.join(job.job_vault, state[0])
+	# the line that names the folder says to keep it, as every line of a backup whose change list is not in place
+	assert failure.value.reason.endswith(f'; not placing the change list of {attempt}{rv.KEEP_CUT_FOLDER}')
 	assert link_number(job) == 3 and os.path.isdir(attempt) and len(private_folders(job)) == 1
 	assert [kept.number for kept in rv.list_versions(job.job_vault)] == [0, 1, 2]
 	# the manifest committed, so the scan finishes the commit

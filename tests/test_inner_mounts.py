@@ -3138,11 +3138,11 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 			rv.get_vault_info(vault)
 	if file == 'eio':
 		assert reached == [(vault,)]
-		want = f'cannot place the change list of {named}: {path} cannot be read: {os.strerror(errno.EIO)}: {rv.INNER_MOUNTS_WAY_OUT}'
+		want = f'cannot place the change list of {named}: {path} cannot be read: {os.strerror(errno.EIO)}: {rv.INNER_MOUNTS_WAY_OUT}{rv.KEEP_CUT_FOLDER}'
 	else:
 		with pytest.raises(ValueError) as bad:
 			rv.read_inner_mounts_file(vault)
-		want = f'cannot place the change list of {named}: {path} cannot be read ({bad.value}): {rv.INNER_MOUNTS_WAY_OUT}'
+		want = f'cannot place the change list of {named}: {path} cannot be read ({bad.value}): {rv.INNER_MOUNTS_WAY_OUT}{rv.KEEP_CUT_FOLDER}'
 	assert refused.value.reason == want and not refused.value.permanent
 	assert begun == [] and _vault_as_it_is(job) == before
 	if file != 'eio':
@@ -3177,7 +3177,7 @@ def test_a_placement_whose_database_write_fails_leaves_no_transaction_open(job, 
 			with pytest.raises(rv.VaultScanError) as refused:
 				rv.get_vault_info(vault, manifest)
 		assert reached == [['d2/', 'd3/']]
-		assert refused.value.reason == f'cannot place the change list of {named}: disk I/O error' and not refused.value.permanent
+		assert refused.value.reason == f'cannot place the change list of {named}: disk I/O error{rv.KEEP_CUT_FOLDER}' and not refused.value.permanent
 		assert not manifest.in_transaction and _vault_as_it_is(job) == before
 	finally:
 		manifest.close()

@@ -1817,7 +1817,7 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 		assert job_vault_wait_reason(job) is None
 		[v1] = [os.path.join(job.job_vault, folder) for folder in os.listdir(job.job_vault) if version_number(folder) == 1]
 		assert failure.value.reason == (f'a disk of the pool left part of {v0} behind when it was renamed to {v1} (a disk read-only by its mode where '
-			"the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
+			f"the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename{rv.KEEP_CUT_FOLDER}")
 		# one disk's part renamed, the other's kept at V0, which the pool lists; nothing committed
 		kept = [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, name))]
 		assert len(kept) == 1 and os.listdir(v0) and committed_versions(job) == [v0], kept

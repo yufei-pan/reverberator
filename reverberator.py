@@ -8335,6 +8335,11 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 		raise JobFailure(f'cannot read {monitor_path}: {root_error}')
 	log_unreadable(job_name, monitor_path, errors, reported)
 
+# the end of each failure's line that names the folder of a backup stopped before its change list was in place: with none that folder looks like a leftover,
+# while the files of the versions before were moved into it: removed by hand, they are gone from those versions. The line of a first backup stopped as it
+# copies goes without it: no version is before that one, and the next scan removes its folder
+KEEP_CUT_FOLDER = '; do not remove that folder by hand: it can hold the only copy of files that older versions show'
+
 def do_backup(backup_entries:dict,
 			 job_name:str,monitor_path:str,vault_path:str,
 			 only_sync_attributes:bool, keep_n_versions:int , 
@@ -8540,9 +8545,6 @@ def do_backup(backup_entries:dict,
 		# the commit: it stops the batch on a pool going or a disk dropping, but does not see a pool that appears meanwhile (the
 		# next batch's guard does), so this answer holds for the whole batch
 		on_pool = pool_guard.covers(job_vault)
-		# what the lines of a stopped comparison and a stopped backup end with, as the folder of the cut backup they name looks like a leftover: on a pool
-		# nothing tells a scan that a person removed it (forget_version_whose_files_are_gone() is not asked there)
-		leave = '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed' if on_pool else ''
 		if not vault_info_dict:
 			# the locks are held since the scan above. the line is an error only where the staging folder is there, read before the makedirs
 			# below: V0's start makes it and nothing removes it, so versions were there (removed by hand) or a first backup was begun (and cut
@@ -8679,7 +8681,7 @@ def do_backup(backup_entries:dict,
 				if not GREEN_LIGHT.is_set():
 					# the tree stays, and the next attempt compares it whole again
 					manifest.rollback()
-					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it{leave}',error=True)
+					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it{KEEP_CUT_FOLDER}',error=True)
 					return vaultInfo, manifest, False
 				backup_entries = rolled
 				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
@@ -8909,7 +8911,7 @@ def do_backup(backup_entries:dict,
 			manifest.rollback()
 			if writer is not None:
 				# the tree stays, and what is told here of the vault is old: with no versions in it, any next call scans
-				backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}: the next attempt finishes it{leave}', error=True)
+				backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}: the next attempt finishes it{KEEP_CUT_FOLDER}', error=True)
 				return VaultInfo({}, 0, 0), manifest, False
 			backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}; not writing content file', error=True)
 			return vaultInfo, manifest, False
@@ -8979,7 +8981,7 @@ def do_backup(backup_entries:dict,
 			# cannot fail at every retry; an empty tree ( a monitored folder that holds nothing ) is a skeleton the next scan removes, and
 			# the mark then holds that root-only batch before the locks ( root_meta_changed() )
 			manifest.rollback()
-			raise JobFailure(f"cannot write the record of {monitor_path}'s own metadata on {backup_folder} ({ROOT_META_XATTR}), and the backup holds nothing else; the next attempt goes on with it")
+			raise JobFailure(f"cannot write the record of {monitor_path}'s own metadata on {backup_folder} ({ROOT_META_XATTR}), and the backup holds nothing else; the next attempt goes on with it{KEEP_CUT_FOLDER}")
 		root_named = root_kept and root_changed
 		if root_named:
 			# the monitored root's own row, the list's last, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
@@ -9084,7 +9086,7 @@ def do_backup(backup_entries:dict,
 			try:
 				fsync_vault_folder(job_vault)
 			except OSError as e:
-				raise JobFailure(f'cannot sync {job_vault} to disk after moving current_version: {e}; not placing the change list of {backup_folder}')
+				raise JobFailure(f'cannot sync {job_vault} to disk after moving current_version: {e}; not placing the change list of {backup_folder}{KEEP_CUT_FOLDER}')
 		# a disk dropped since the check above
 		pool_guard.require()
 		if writer is not None:
@@ -9126,7 +9128,7 @@ def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
 	`status --json`, outside this repo) cuts a reason short, when a sync failed: the caller commits nothing.
 	'''
-	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk')
+	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk{KEEP_CUT_FOLDER}')
 
 def flush_or_fail(job_vault:str, job_name:str, stopped:str) -> None:
 	'''flush_vault_disks(), for a step that must not go on past a disk not written out: JobFailure, the disk first as a status card cuts a reason short, ending in stopped, when a sync failed. The pool's own check (PoolNotReady) goes through as it is.'''
@@ -10679,7 +10681,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	if pooled and changed:
 		forget_pool_cache(tree)
 	if failed:
-		raise JobFailure(f'copying the metadata of {", ".join(failed)} onto the tree {tree} failed, and the next attempt goes on, or names what is next')
+		raise JobFailure(f'copying the metadata of {", ".join(failed)} onto the tree {tree} failed, and the next attempt goes on, or names what is next{KEEP_CUT_FOLDER}')
 	return copied
 
 def forget_pool_cache(path:str) -> None:
@@ -10941,12 +10943,12 @@ def prepare_roll_forward(info:VaultInfo, manifest:'VaultManifest', guard:PoolGua
 	remove_shadowed_links(previous)
 	job_vault = os.path.dirname(os.path.normpath(previous))
 	if put_back_forward_links(previous, info.tree, manifest, guard) if described else put_back_staged_links(previous, info.tree, job_vault, guard):
-		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next')
+		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next{KEEP_CUT_FOLDER}')
 	remove_mixed_names(previous, info.tree, guard)
 	recorded = give_back_folder_times(previous, manifest)
 	# off a pool previous lists every entry the tree keeps whatever the manifest, a staged link given back by the scan: pass 2 runs
 	if put_back_recorded(previous, info.tree, recorded, described or not vault_disks(info.tree)[0], guard):
-		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next')
+		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next{KEEP_CUT_FOLDER}')
 	# every step above read the previous version through the pool, where a disk gone since the whole read hides what it holds: a short
 	# list of what the batch recorded, folders not given their times. The scan's result is used by a batch whose own guard begins after
 	# the disk is back, so the check is here: with every disk there all along, the view stood (as read_vault_whole() does)
@@ -11124,7 +11126,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 			elif entry.is_file(follow_symlinks=False):
 				made.append(rel)
 	if errors:
-		raise OSError(errno.EIO, f'cannot read {", ".join(rel for rel, _ in errors)} in {tree}')
+		raise OSError(errno.EIO, f'cannot read {", ".join(rel for rel, _ in errors)} in {tree}{KEEP_CUT_FOLDER}')
 	return made
 
 def measure_previous(previous:str, tree:str) -> tuple:
@@ -11225,9 +11227,9 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 		try:
 			mounts = read_inner_mounts_file(job_vault)
 		except OSError as e:
-			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}: {INNER_MOUNTS_WAY_OUT}') from e
+			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}: {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
 		except ValueError as e:
-			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}') from e
+			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
 		if mounts is not None:
 			manifest.begin()
 			manifest.set_inner_mounts(mounts)
@@ -11248,7 +11250,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 		place_change_list(change_list_path(orphan, size, inodes), private)
 	except (OSError, sqlite3.Error) as e:
 		manifest.rollback()
-		raise VaultScanError(f'cannot place the change list of {name}: {e}')
+		raise VaultScanError(f'cannot place the change list of {name}: {e}{KEEP_CUT_FOLDER}')
 	return True
 
 def measure_version(version:str, seen:set) -> tuple:
@@ -11506,7 +11508,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	try:
 		repair_pool_vault(job_vault, guard)
 	except OSError as e:
-		raise VaultScanError(f'cannot finish a cut rename in {job_vault}: {e}')
+		# the error can name the folder
+		raise VaultScanError(f'cannot finish a cut rename in {job_vault}: {e}{KEEP_CUT_FOLDER}')
 	listing = read_vault_whole(job_vault, guard)
 	if listing is None:
 		return VaultInfo({},0,0)
@@ -11647,7 +11650,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			# a lone V0 that is a first backup's cut goes, whatever it holds, as 0.56 had it
 			bare = (cut and newest is None) or is_skeleton(orphan)
 		except OSError as e:
-			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}')
+			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}{KEEP_CUT_FOLDER}')
 		if not cut:
 			try:
 				# [Q105] T-C names a list of a folder of 0.56's prefix alone (which may hold part of one, a kill inside its write) only where
@@ -11784,7 +11787,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		try:
 			info = info._replace(recorded=prepare_roll_forward(info, manifest, guard))
 		except (OSError, sqlite3.Error, VersionLookError) as e:
-			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}') from e
+			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}{KEEP_CUT_FOLDER}') from e
 	return info
 
 def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | None':
@@ -18517,7 +18520,7 @@ class TreeWriter:
 		self.needs_flush = False
 		for folder, times in self.saved.items():
 			os.utime(self.kept_path(folder), ns=times, follow_symlinks=False)
-		flush_or_fail(self.job_vault, os.path.basename(self.job_vault), f'the batch writing {self.tree} stops here; the next attempt goes on with it')
+		flush_or_fail(self.job_vault, os.path.basename(self.job_vault), f'the batch writing {self.tree} stops here; the next attempt goes on with it{KEEP_CUT_FOLDER}')
 
 	def flush_if_needed(self) -> None:
 		'''Before a change of the tree: the records guarding it are on every disk. A record made by pre_record() has been; this is for one made since.'''
@@ -18545,7 +18548,7 @@ class TreeWriter:
 				else:
 					self.hl_record(rel)
 		except OSError as e:
-			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}') from e
+			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}{KEEP_CUT_FOLDER}') from e
 		self.flush_if_needed()
 
 	def held_in_tree(self, rel:str) -> 'str | None':
@@ -19207,7 +19210,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 		os.rename(newest_path, new_path)
 		if pooled and part_left(newest_path):
 			raise JobFailure(f'a disk of the pool left part of {newest_path} behind when it was renamed to {new_path} (a disk read-only by its mode '
-				"where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
+				f"where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename{KEEP_CUT_FOLDER}")
 		writer.flush()
 		os.rename(skeleton, newest_path)
 		os.utime(newest_path, ns=times, follow_symlinks=False)

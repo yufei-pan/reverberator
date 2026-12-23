@@ -1046,7 +1046,7 @@ def test_a_normal_stop_mid_batch_is_finished_at_the_next_start(plain_r_vault, mo
 		rv.GREEN_LIGHT.set()
 		monkeypatch.setattr(rv.TreeWriter, 'copy', real_copy)
 	tree = next(name for name in os.listdir(job_vault) if version_number(name) == 3)
-	assert any(line == f'Backup incomplete for {os.path.join(job_vault, tree)}: the next attempt finishes it' for line in lines)
+	assert any(line == f'Backup incomplete for {os.path.join(job_vault, tree)}: the next attempt finishes it{rv.KEEP_CUT_FOLDER}' for line in lines)
 	# the versions read as they did, the tree stays, with no list
 	for number in (1, 2):
 		assert read_view(job_vault, folder_of(job_vault, number)) == vault.base[number]

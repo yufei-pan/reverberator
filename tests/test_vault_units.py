@@ -5,6 +5,7 @@ heard; a sync that fails commits nothing and fails the attempt, whose next attem
 comparison no longer syncs; and no failed-sync marker is written. The kernel's rule stands in at the syncfs binding
 (tests/errseq.py): one model per filesystem, sampled at each open.
 '''
+import contextlib
 import datetime
 import errno
 import os
@@ -25,8 +26,8 @@ from tests.crash_batches import backup_events, put_text
 from tests.errseq import open_folders
 from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, recording_renames, renames_noted, run_backup, skeleton_on_the_disks, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import needs_mount, ScratchTmpfs
-from tests.test_pool_guards import record_text
-from tests.test_r_scan import link_on_a_disk, root_records
+from tests.test_pool_guards import KEEP_THE_FOLDER, record_text
+from tests.test_r_scan import cut_as_prepare_change_list_returns, link_on_a_disk, root_records
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, version_number
 
@@ -2474,7 +2475,7 @@ def test_a_hand_over_whose_tree_rename_leaves_a_part_fails_and_the_scan_finishes
 	[v1] = [os.path.join(r_job.job_vault, name) for name in folders_numbered(r_job, 1)]
 	real = os.path.realpath(r_job.job_vault)
 	assert (os.path.join(real, os.path.basename(v0)), os.path.join(real, os.path.basename(v1))) in through
-	assert failed.value.reason == f"a disk of the pool left part of {v0} behind when it was renamed to {v1} {LOOK_CAUSE}: the next attempt's scan finishes the rename"
+	assert failed.value.reason == f"a disk of the pool left part of {v0} behind when it was renamed to {v1} {LOOK_CAUSE}: the next attempt's scan finishes the rename{KEEP_THE_FOLDER}"
 	# the split, and nothing committed: b's part under V0, which the pool shows there, a's under V1, V1 with no list, the skeleton in staging
 	assert os.listdir(os.path.join(b, os.path.basename(v0))) == ['d'] and sorted(os.listdir(os.path.join(a, os.path.basename(v1)))) == ['big.txt', 'small.txt']
 	assert os.listdir(v0) == ['d'] and committed_versions(r_job) == [v0]
@@ -4004,3 +4005,97 @@ def test_finishing_a_cut_commit_fsyncs_both_off_a_pool_too(r_job, fake_pool, mon
 	monkeypatch.setattr(rv, 'fsync_vault_folder', fsync)
 	assert list(rv.get_vault_info(r_job.job_vault).vault_info_dict) == [0, 1]
 	assert fsyncs == [r_job.job_vault] * 2 and len(committed_versions(r_job)) == 2
+
+
+# ---- round 0.56.4: every line that names the folder of a stopped backup says not to remove it by hand
+
+def standing_in(patched, owner, name, answer):
+	'''owner.name answered by answer(the real call, *its arguments) from now on: the arguments of each call.'''
+	real, calls = getattr(owner, name), []
+	def stand_in(*args, **kwargs):
+		calls.append(args)
+		return answer(lambda: real(*args, **kwargs), *args)
+	patched.setattr(owner, name, stand_in)
+	return calls
+
+
+def disk_error(*args):
+	raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def read_only_rename(tree):
+	'''os.rename()'s error where the part of the version before on a disk that takes no change is renamed to tree.'''
+	raise OSError(errno.EROFS, os.strerror(errno.EROFS), os.path.join(os.path.dirname(tree), 'V0'), None, tree)
+
+
+def no_sync(patched):
+	'''Every sync of the vault's disks fails from now on.'''
+	patched.setattr(rv, 'flush_vault_disks', lambda *args: ['/dev/fake'])
+
+
+def unlistable(patched, folder):
+	'''The folder cannot be listed from now on: the listings tried.'''
+	tried = []
+	on_folder_open(patched, folder, lambda: tried.append(folder) or disk_error())
+	return tried
+
+
+# each line: what is there when it is said (a batch cut before its commit, whose next attempt says it; nothing, for a fresh batch; a change of
+# the monitored folder's own mode alone), and what is stood in for to force it, which gives the calls that reached it
+LINES_OF_A_CUT_FOLDER = {
+	'the_folders_own_metadata': ('cut', lambda patched, job: standing_in(patched, rv, 'copy_file_meta', lambda real, source, dest, failed, *rest: failed.append(dest))),
+	'the_links_given_back': ('cut', lambda patched, job: standing_in(patched, rv, 'put_back_forward_links', lambda real, *args: no_sync(patched) or True)),
+	'the_put_back': ('cut', lambda patched, job: standing_in(patched, rv, 'put_back_recorded', lambda real, *args: no_sync(patched) or True)),
+	'not_made_ready': ('cut', lambda patched, job: standing_in(patched, rv, 'give_back_folder_times', disk_error)),
+	'the_look_at_the_folder': ('cut', lambda patched, job: standing_in(patched, rv, 'is_skeleton', disk_error)),
+	'what_the_batch_made': ('cut, the rows being listed anew', lambda patched, job: unlistable(patched, os.path.join(tree_of(job), 'made'))),
+	'the_list_not_placed': ('cut, its list whole', lambda patched, job: standing_in(patched, rv, 'place_change_list', disk_error)),
+	'the_copies_flush': ('fresh', lambda patched, job: standing_in(patched, rv, 'flush_copies', lambda real, *args: no_sync(patched) or real())),
+	# the flush after the tree's rename, the first with the folder there
+	'the_records_flush': ('fresh', lambda patched, job: standing_in(patched, rv.TreeWriter, 'flush', lambda real, writer: os.path.isdir(writer.tree) and no_sync(patched) or real())),
+	'the_records': ('fresh', lambda patched, job: standing_in(patched, rv.TreeWriter, 'hl_record', disk_error)),
+	'a_part_left_behind': ('fresh', lambda patched, job: standing_in(patched, rv, 'part_left', lambda real, path: True)),
+	'a_cut_rename_not_finished': ('cut', lambda patched, job: standing_in(patched, rv, 'repair_pool_vault', lambda real, *args: read_only_rename(tree_of(job)))),
+	'the_roots_record': ('root', lambda patched, job: standing_in(patched, rv, 'record_root_meta', lambda real, *args: False)),
+}
+# the look at an old name after a rename and a rename finished disk by disk are a pool's, and off one the scan has removed what the batch made
+ON_A_POOL_ALONE = ('a_part_left_behind', 'a_cut_rename_not_finished', 'what_the_batch_made')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('line, vault', [(line, vault) for line in LINES_OF_A_CUT_FOLDER for vault in ('off_a_pool', 'on_a_pool') if vault == 'on_a_pool' or line not in ON_A_POOL_ALONE])
+def test_every_line_that_names_a_cut_backups_folder_says_to_keep_it(r_job, root_records, fake_pool, monkeypatch, line, vault):
+	# FAILS: each line ends without it. A backup that stops part way leaves its folder with no change list, which looks like a leftover, while the files
+	# of the versions before were moved into it: whichever line names that folder ends by saying so. The two lines of a stop, "Backup incomplete for ..."
+	# and "The comparison of ...", are tests/test_pool_guards.py's
+	state, stand_in = LINES_OF_A_CUT_FOLDER[line]
+	if vault == 'on_a_pool':
+		pool_vault(r_job, fake_pool)
+	base(r_job)
+	if state.startswith('cut'):
+		put_text(r_job.monitor, 'd/inner.txt', 'i1')
+		put_text(r_job.monitor, 'made/f', 'f')
+		events = [(False, 'modify', 'd/inner.txt', None), (True, 'create', 'made', None), (False, 'create', 'made/f', None)]
+		if state == 'cut, its list whole':
+			cut_as_prepare_change_list_returns(r_job, lambda: backup_events(r_job, events, **KEPT))
+		else:
+			cut_before_the_commit(r_job, events, monkeypatch)
+	if state == 'cut, the rows being listed anew':
+		# as a kill between the emptying of the vault database and its listing leaves it: it names V0, and describes no version
+		with contextlib.closing(sqlite3.connect(os.path.join(r_job.job_vault, rv.MANIFEST_FILE_NAME))) as connection, connection:
+			connection.execute('DELETE FROM entries')
+			connection.execute("UPDATE meta SET value = value || ? WHERE key = 'version'", (rv.MANIFEST_LISTING_MARK,))
+	if state == 'root':
+		os.chmod(r_job.monitor, 0o700)
+	with monkeypatch.context() as patched:
+		if vault == 'off_a_pool' and line in ('the_records_flush', 'the_records'):
+			# two renames, as on a pool
+			no_exchange(patched)
+		reached = stand_in(patched, r_job)
+		with pytest.raises((rv.JobFailure, OSError)) as failed:
+			if state == 'fresh':
+				backup_events(r_job, modify_big(r_job), **KEPT)
+			else:
+				roll_forward(r_job)
+	said = str(failed.value)
+	assert reached and os.path.basename(tree_of(r_job)) in said and said.endswith(KEEP_THE_FOLDER), said

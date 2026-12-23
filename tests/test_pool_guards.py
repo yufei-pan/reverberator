@@ -27,6 +27,9 @@ pytestmark = pytest.mark.unit
 
 OPTIONS = dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
 
+# what every line that names the folder of a stopped backup ends with
+KEEP_THE_FOLDER = '; do not remove that folder by hand: it can hold the only copy of files that older versions show'
+
 
 def backup(job, entries=None, **options):
 	'''do_backup() of entries (a whole comparison, or a complete V0, without), its manifest closed: whether it committed.'''
@@ -250,10 +253,10 @@ def test_a_failed_attempt_waits_then_compares_the_whole_tree(job, fake_pool, mon
 
 
 @pytest.mark.parametrize('vault', ['on_a_pool', 'off_a_pool'])
-def test_a_stopped_backup_on_a_pool_says_to_leave_its_folder_in_place(job, capsys, monkeypatch, fake_pool, vault):
-	# FAILS [on_a_pool]: the line ends at "finishes it". A folder a stopped backup leaves has no change list and looks like a leftover; once it is
-	# removed by hand from a vault on a pool, nothing tells the next scan (docs/limitations.md, "A cut backup's folder removed by hand, on a
-	# pool"), so the line that names it says so. Off a pool the scan tells it (round 0.56.3, spec D1), and the line is as it was: a pin
+def test_a_stopped_backup_says_to_leave_its_folder_in_place(job, capsys, monkeypatch, fake_pool, vault):
+	# FAILS: on_a_pool the line gives another reason (the next versions would leave out files that have not changed), off_a_pool it ends at "finishes
+	# it". A folder a stopped backup leaves has no change list and looks like a leftover, while the files of the versions before were moved into it:
+	# removed by hand they are gone from those versions, on a pool and off it (docs/limitations.md, "A cut backup's folder removed by hand, on a pool")
 	if vault == 'on_a_pool':
 		fake_pool.add(job.vault, ['a', 'b'])
 	two_versions(job)
@@ -270,18 +273,14 @@ def test_a_stopped_backup_on_a_pool_says_to_leave_its_folder_in_place(job, capsy
 	finally:
 		rv.GREEN_LIGHT.set()
 	[left] = [name for name in os.listdir(job.job_vault) if name.startswith('V2--')]
-	line = f'Backup incomplete for {os.path.join(job.job_vault, left)}: the next attempt finishes it'
-	if vault == 'on_a_pool':
-		line += '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed'
 	[said] = [each for each in capsys.readouterr().out.splitlines() if 'Backup incomplete for' in each]
-	assert said.endswith(line)
+	assert said.endswith(f'Backup incomplete for {os.path.join(job.job_vault, left)}: the next attempt finishes it{KEEP_THE_FOLDER}')
 
 
 @pytest.mark.parametrize('vault', ['on_a_pool', 'off_a_pool'])
-def test_a_stopped_roll_forward_on_a_pool_says_it_too(job, capsys, monkeypatch, fake_pool, vault):
-	# FAILS [on_a_pool]: "The comparison of <tree> was interrupted: the next attempt finishes it" and no more, though it names the folder a stopped backup
-	# left, which looks like a leftover. A backup is stopped as above, then the roll-forward of it is stopped once it has compared. Off a pool the line
-	# is as it was: a pin
+def test_a_stopped_roll_forward_says_it_too(job, capsys, monkeypatch, fake_pool, vault):
+	# FAILS, as the test above: "The comparison of <tree> was interrupted: the next attempt finishes it" names the folder a stopped backup left too. A backup
+	# is stopped as above, then the roll-forward of it is stopped once it has compared
 	if vault == 'on_a_pool':
 		fake_pool.add(job.vault, ['a', 'b'])
 	two_versions(job)
@@ -306,11 +305,8 @@ def test_a_stopped_roll_forward_on_a_pool_says_it_too(job, capsys, monkeypatch, 
 	finally:
 		rv.GREEN_LIGHT.set()
 	[left] = [name for name in os.listdir(job.job_vault) if name.startswith('V2--')]
-	line = f'The comparison of {os.path.join(job.job_vault, left)} was interrupted: the next attempt finishes it'
-	if vault == 'on_a_pool':
-		line += '; do not remove that folder by hand: on a mergerfs pool the next versions would leave out files that have not changed'
 	[said] = [each for each in capsys.readouterr().out.splitlines() if 'was interrupted' in each]
-	assert said.endswith(line)
+	assert said.endswith(f'The comparison of {os.path.join(job.job_vault, left)} was interrupted: the next attempt finishes it{KEEP_THE_FOLDER}')
 
 
 # --- fix round 1 ---
