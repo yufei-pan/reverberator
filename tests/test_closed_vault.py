@@ -1,0 +1,300 @@
+'''
+Who can get into a job's vault: the mode its folder is made with, the WARNING of a start on a vault that other users can get into, and what a
+command says to a user the vault is closed to. A second user needs root, so the unit tests stand in for one: a folder of mode 000 for a vault
+that is closed, os.geteuid() for the daemon's user; the last test has a real one.
+'''
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+
+import pytest
+
+import reverberator as rv
+from tests.harness import create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
+
+as_another_user = pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')
+CLOSED = '; it is closed to this user and open to root: run this command as root'
+
+
+def mode_of(path):
+	return stat.S_IMODE(os.stat(path).st_mode)
+
+
+@pytest.fixture
+def open_job(monkeypatch):
+	'''A job in a folder of /tmp that every user can get into, as each folder above it (pytest's own are closed), made under the umask 022.'''
+	old = os.umask(0o022)
+	root = tempfile.mkdtemp(prefix='reverb-open-', dir='/tmp')
+	os.chmod(root, 0o755)
+	try:
+		job = create_job(root)
+		seed_monitor(job, {'a.txt': 'a'})
+		yield job
+	finally:
+		os.umask(old)
+		shutil.rmtree(root)
+
+
+def start(job, monkeypatch, fails=0):
+	'''
+	One start of job as the daemon runs it, run_job() with the real backuper() alone, until its first version is committed: its first fails attempts
+	fail in their backup, once the vault was there. Returns how many attempts it took.
+	'''
+	real, attempts = rv.do_backup, []
+	def do_backup(*args, **kwargs):
+		if len(attempts) <= fails:
+			raise OSError(5, 'Input/output error')
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	monkeypatch.setattr(rv, 'job_retry_delay', lambda failures: 0)
+	ready = threading.Event()
+	ready.set()
+	def start_attempt(control, attempt):
+		attempts.append(attempt)
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'N/A',
+			threading.Event(), ready), kwargs=dict(job=control), name=f'{job.job_name} backuper', daemon=True)
+		thread.start()
+		return [thread]
+	runner = threading.Thread(target=rv.run_job, args=(rv.JobControl(job.job_name), start_attempt), daemon=True)
+	runner.start()
+	try:
+		wait_for_committed_count(job, 1)
+	finally:
+		rv.GREEN_LIGHT.clear()
+		runner.join(10)
+		rv.GREEN_LIGHT.set()
+		monkeypatch.setattr(rv, 'do_backup', real)
+	assert not runner.is_alive(), 'the job did not stop'
+	return len(attempts)
+
+
+# --- the mode of a new job's vault ---
+
+@pytest.mark.unit
+@pytest.mark.parametrize('made_by', ['the_wait', 'a_backup', 'a_start'])
+def test_a_new_job_vault_is_made_for_its_owner_alone(open_job, monkeypatch, poll_fast, made_by):
+	# FAILS: 0755, as the umask leaves it. The Vault Path above it, made by the start where it is not there, and the version's folder in it keep
+	# the umask's mode
+	if made_by == 'the_wait':
+		assert rv.wait_for_path(None, None, open_job.job_vault, 'job vault not made yet', create=True, vault=True)
+	elif made_by == 'a_backup':
+		run_backup(open_job)
+	else:
+		os.rmdir(open_job.vault)
+		start(open_job, monkeypatch)
+	assert mode_of(open_job.job_vault) == 0o700 and mode_of(open_job.vault) == 0o755
+	if made_by != 'the_wait':
+		version = os.path.join(open_job.job_vault, os.readlink(os.path.join(open_job.job_vault, 'current_version')))
+		assert mode_of(version) == 0o755
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('mode', [0o755, 0o750, 0o2770])
+def test_a_job_vault_that_is_there_keeps_its_mode(open_job, monkeypatch, poll_fast, mode):
+	# pin: a start and its backup change no mode of a folder that is there, the job vault's or the Vault Path's
+	os.mkdir(open_job.job_vault)
+	os.chmod(open_job.job_vault, mode)
+	os.chmod(open_job.vault, 0o751)
+	start(open_job, monkeypatch)
+	assert mode_of(open_job.job_vault) == mode and mode_of(open_job.vault) == 0o751
+
+
+# --- the WARNING of a start ---
+
+def warnings_of_an_open_vault(job, capsys):
+	out = capsys.readouterr()
+	return [line for line in (out.out + out.err).splitlines() if 'can be entered by other users' in line]
+
+
+def folders_of_others(monkeypatch, *theirs):
+	'''
+	The owners as command_to_close() reads them, for folders the test made, which are all the runner's own: each folder reads as root's, those in theirs as
+	another user's (a real second owner needs root: the last test has one).
+	'''
+	real, real_stat = rv.command_to_close, os.stat
+	def owned(path, *args, **kwargs):
+		kind, (fields, rest) = real_stat(path, *args, **kwargs).__reduce__()
+		return kind((*fields[:4], 1234 if path in theirs else 0, *fields[5:]), rest)
+	def asked(job_vault):
+		with monkeypatch.context() as patch:
+			patch.setattr(os, 'stat', owned)
+			return real(job_vault)
+	monkeypatch.setattr(rv, 'command_to_close', asked)
+
+
+CHMOD, CHOWN = 'chmod 700 {0}', 'chown root {0}; chmod 700 {0}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('own, above, uid, theirs, told', [
+	pytest.param(0o755, 0o755, 0, '', CHMOD, id='open_to_all'),
+	pytest.param(0o750, 0o755, 0, '', CHMOD, id='open_to_its_group'),
+	pytest.param(0o711, 0o755, 0, '', CHMOD, id='entered_and_not_listed'),
+	pytest.param(0o744, 0o755, 0, '', None, id='listed_and_not_entered'),
+	pytest.param(0o700, 0o755, 0, '', None, id='closed'),
+	pytest.param(None, 0o755, 0, '', None, id='made_by_the_start'),
+	pytest.param(0o755, 0o700, 0, '', None, id='a_closed_folder_above'),
+	pytest.param(0o700, 0o755, 0, 'vault', CHOWN, id='another_users_vault'),
+	pytest.param(0o755, 0o700, 0, 'above', CHMOD, id='another_users_closed_folder_above'),
+	pytest.param(0o700, 0o700, 0, 'vault', None, id='another_users_vault_below_a_closed_folder'),
+	pytest.param(0o755, 0o755, 1234, '', None, id='a_daemon_that_is_not_roots'),
+])
+def test_a_start_names_a_vault_other_users_can_get_into_once(open_job, monkeypatch, poll_fast, capsys, own, above, uid, theirs, told):
+	# FAILS where told: no line. One WARNING a start, over its three attempts here, that names the command; pin elsewhere. An owner can open its own folder
+	if own is not None:
+		os.mkdir(open_job.job_vault)
+		os.chmod(open_job.job_vault, own)
+	os.chmod(open_job.vault, above)
+	monkeypatch.setattr(os, 'geteuid', lambda: uid)
+	folders_of_others(monkeypatch, *{'': (), 'vault': (open_job.job_vault,), 'above': (open_job.vault,)}[theirs])
+	assert start(open_job, monkeypatch, fails=2) == 3
+	vault = open_job.job_vault
+	lines = warnings_of_an_open_vault(open_job, capsys)
+	assert len(lines) == (told is not None)
+	if told:
+		assert '[WARNING]' in lines[0]
+		assert lines[0].endswith(f'| {open_job.job_name} | {vault} can be entered by other users of this machine: close it with {told.format(vault)}, '
+			'unless you trust each of them with it')
+
+
+@pytest.mark.unit
+def test_a_vault_through_a_link_is_judged_by_the_folders_it_leads_through(open_job):
+	# FAILS: rv.command_to_close() is new. The folders above are the real path's: one closed there keeps others out, whatever the link's own folder is.
+	# The command names the vault as it is spelled, quoted for a shell
+	os.makedirs(os.path.join(open_job.root, 'disk', 'vaults', 'my job'))
+	link = os.path.join(open_job.root, 'link')
+	os.symlink('disk/vaults', link)
+	assert rv.command_to_close(os.path.join(link, 'my job')) == f"chmod 700 '{link}/my job'"
+	os.chmod(os.path.join(open_job.root, 'disk'), 0o700)
+	assert not rv.command_to_close(os.path.join(link, 'my job'))
+
+
+# --- what a command says of a vault closed to its user ---
+
+def command_line(job, command, *more):
+	path = os.path.join(job.monitor, 'a.txt')
+	return {'status': ['status'], 'history': ['history', path], 'restore': ['restore', path, job.root, '--version', '0']}[command] + ['--rule', job.rule_path, *more]
+
+
+@pytest.mark.unit
+def test_a_vault_is_asked_after_by_the_effective_ids(open_job, monkeypatch):
+	# FAILS: by the real ids, which pass over an effective uid and, for a user who is not root, a capability, a process that may read the vault is stopped
+	os.mkdir(open_job.job_vault)
+	real = os.access
+	monkeypatch.setattr(os, 'access', lambda path, mode, effective_ids=False, **kwargs: effective_ids and real(path, mode, **kwargs))
+	rv.require_job_vault(open_job.job_vault)
+
+
+@pytest.mark.unit
+def test_an_error_that_is_not_a_closed_door_names_nobody(open_job, capsys, monkeypatch):
+	# pin: a dead disk's or a stale mount's line must not send its reader to root
+	write_rule(open_job)
+	def dead(job_vault):
+		raise OSError(errno.EIO, os.strerror(errno.EIO), job_vault)
+	monkeypatch.setattr(rv, 'list_versions', dead)
+	monkeypatch.setattr(os, 'geteuid', lambda: 1234)
+	capsys.readouterr()
+	assert rv.run_command(['status', '--rule', open_job.rule_path, '--state_dir', os.path.join(open_job.root, 'state')]) == 0
+	assert f"vault not readable: {open_job.vault}: [Errno 5] Input/output error: '{open_job.job_vault}'\n" in capsys.readouterr().out
+
+
+@as_another_user
+@pytest.mark.unit
+def test_a_command_stops_at_a_vault_it_may_list_and_not_enter(open_job, capsys):
+	# pin: listing it is not enough, and the line is the vault's
+	run_backup(open_job)
+	write_rule(open_job)
+	os.chmod(open_job.job_vault, 0o600)
+	try:
+		capsys.readouterr()
+		code = rv.run_command(command_line(open_job, 'history', '--state_dir', os.path.join(open_job.root, 'state')))
+		assert (code, capsys.readouterr().err) == (rv.EXIT_COMMAND_FAILED,
+			f"The vault {open_job.job_vault} cannot be read: [Errno 13] Permission denied: '{open_job.job_vault}'{CLOSED}\n")
+	finally:
+		os.chmod(open_job.job_vault, 0o755)
+
+
+@as_another_user
+@pytest.mark.unit
+@pytest.mark.parametrize('command', ['status', 'history', 'restore'])
+@pytest.mark.parametrize('closed', ['job_vault', 'vault_path'])
+def test_a_command_says_who_can_read_a_vault_closed_to_its_user(open_job, capsys, monkeypatch, command, closed):
+	# FAILS: the error alone, for the job vault's in history and restore a line on its staging folder and the vault's layout. As root (an NFS export
+	# that squashes root, say) there is nobody to name
+	run_backup(open_job)
+	write_rule(open_job)
+	state = os.path.join(open_job.root, 'state')
+	folder = open_job.job_vault if closed == 'job_vault' else open_job.vault
+	why = f"[Errno 13] Permission denied: '{open_job.job_vault}'"
+	os.chmod(folder, 0)
+	try:
+		for hint, uid in ((CLOSED, os.geteuid()), ('', 0)):
+			monkeypatch.setattr(os, 'geteuid', lambda: uid)
+			capsys.readouterr()
+			code = rv.run_command(command_line(open_job, command, '--state_dir', state))
+			said = capsys.readouterr()
+			if command == 'status':
+				assert code == 0 and f'vault not readable: {open_job.vault}: {why}{hint}\n' in said.out, said
+			else:
+				assert (code, said.out, said.err) == (rv.EXIT_COMMAND_FAILED, '', f'The vault {open_job.job_vault} cannot be read: {why}{hint}\n')
+	finally:
+		os.chmod(folder, 0o755)
+
+
+@as_another_user
+@pytest.mark.unit
+@pytest.mark.parametrize('command', ['history', 'restore'])
+def test_a_command_says_who_can_take_a_lock_closed_to_its_user(open_job, capsys, command):
+	# FAILS: the error alone. The daemon's lock files are its own (0600), so this is what another user meets first with the daemon's state folder
+	run_backup(open_job)
+	write_rule(open_job)
+	state = os.path.join(open_job.root, 'state')
+	os.mkdir(state)
+	lock = rv.job_lock_path(open_job.job_name, 'history', state)
+	os.close(rv.open_job_lock(lock))
+	os.chmod(lock, 0)
+	capsys.readouterr()
+	code = rv.run_command(command_line(open_job, command, '--state_dir', state))
+	assert (code, capsys.readouterr().err) == (rv.EXIT_COMMAND_FAILED, f'Cannot take the history lock of job {open_job.job_name}, which keeps its versions '
+		f"from being pruned while they are read: [Errno 13] Permission denied: '{lock}'{CLOSED}\n")
+
+
+@pytest.mark.process
+@pytest.mark.skipif(os.geteuid() != 0, reason='needs root, for a second user')
+def test_a_second_user_is_kept_out_of_a_new_vault_and_told_to_run_the_commands_as_root(open_job):
+	# FAILS: the vault is open. The vault, its rule and its state folder as root's daemon leaves them, and each command run by uid 65534, with
+	# the daemon's state folder and with one of its own; then the vault opened by root's chmod, as before
+	def as_user(*command):
+		return subprocess.run(command, user=65534, group=65534, extra_groups=[], capture_output=True, text=True, cwd='/')
+	run_backup(open_job)
+	write_rule(open_job)
+	state, own_state = os.path.join(open_job.root, 'state'), os.path.join(open_job.root, 'own')
+	os.mkdir(state)
+	os.close(rv.open_job_lock(rv.job_lock_path(open_job.job_name, 'history', state)))
+	os.mkdir(own_state)
+	os.chown(own_state, 65534, 65534)
+	run = lambda command, state_dir: as_user(sys.executable, reverberator_script(), *command_line(open_job, command, '--state_dir', state_dir))
+	if as_user(sys.executable, reverberator_script(), 'status', '--help').returncode:
+		pytest.skip(f'uid 65534 cannot run {sys.executable} on {reverberator_script()}')
+	assert as_user('ls', open_job.job_vault).returncode != 0
+	for state_dir in (state, own_state):
+		shown = run('status', state_dir)
+		assert shown.returncode == 0 and f'vault not readable: {open_job.vault}: ' in shown.stdout and CLOSED in shown.stdout, shown
+		for command in ('history', 'restore'):
+			refused = run(command, state_dir)
+			assert refused.returncode == rv.EXIT_COMMAND_FAILED and refused.stderr.endswith(CLOSED + '\n'), refused
+			assert ('history lock' in refused.stderr) == (state_dir == state), refused
+	os.chmod(open_job.job_vault, 0o755)
+	assert as_user('ls', open_job.job_vault).returncode == 0
+	assert 'last backup' in run('status', state).stdout and run('history', own_state).returncode == 0
+	# the vault given to that user, who gets in again: the command a WARNING names shuts that user out
+	os.chown(open_job.job_vault, 65534, 65534)
+	os.chmod(open_job.job_vault, 0o700)
+	assert as_user('ls', open_job.job_vault).returncode == 0
+	subprocess.run(rv.command_to_close(open_job.job_vault), shell=True, check=True)
+	assert as_user('ls', open_job.job_vault).returncode != 0 and rv.command_to_close(open_job.job_vault) == ''

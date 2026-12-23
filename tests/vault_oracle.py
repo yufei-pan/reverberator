@@ -586,6 +586,19 @@ def daemon_links(job_vault: str, folder_name: str) -> list:
 	return found
 
 
+def process_umask() -> int:
+	'''
+	This process's umask, read without setting it (Umask in /proc/self/status), as a daemon's threads can be making folders meanwhile.
+
+	Examples:
+		>>> old = os.umask(0o027)
+		>>> process_umask() == 0o027 and os.umask(old) == 0o027
+		True
+	'''
+	with open('/proc/self/status', encoding='utf-8') as f:
+		return int(re.search(r'^Umask:\s*([0-7]+)$', f.read(), re.MULTILINE)[1], 8)
+
+
 def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: bool = True, free_file_meta: bool = False,
 		unfinished_tree: bool = False) -> list:
 	'''
@@ -608,8 +621,8 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	is no version read here, and it shares with the newest listed version, which is then loose as an older one. Limit: an inode
 	read by one version only passes for never shared, but a batch that changes a file's attributes in place and then swaps
 	it for a fresh copy, or drops it, leaves a version with the changed attributes on an inode no other version reads; that exact vault is
-	reported, and the check is not widened for it. A version's own folder must have the mode and owner of the job vault's (the
-	daemon makes both, and a version's root is recorded in its attribute instead). The newest version is the real
+	reported, and the check is not widened for it. A version's own folder must have the mode mkdir gives (process_umask()) and the job vault's owner (the
+	daemon makes both, the job vault's for its owner alone, and a version's root is recorded in its attribute instead). The newest version is the real
 	tree and holds no daemon link, except a user's own link whose text has that form, which the
 	monitored tree holds with that text (expected for the newest version). Staging holds nothing but links a cut left there naming the
 	newest version folder (kept_in_staging()), and a link whose text cannot be read, which the daemon keeps while an orphan stands
@@ -622,11 +635,9 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	Examples:
 		>>> import tempfile
 		>>> with tempfile.TemporaryDirectory() as vault:
-		...     os.chmod(vault, 0o755)
 		...     os.mkdir(os.path.join(vault, STAGING))
 		...     for name in ('V0--x', 'V1--y'):
 		...         os.mkdir(os.path.join(vault, name))
-		...         os.chmod(os.path.join(vault, name), 0o755)
 		...     open(os.path.join(vault, 'V0--x--1.00_KiB-1.00_ino.modified_contents.nsv'), 'w').close()
 		...     os.symlink('V0--x', os.path.join(vault, 'current_version'))
 		...     views = {0: read_view(vault, 'V0--x')}
@@ -692,7 +703,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 			if name.endswith(PARTIAL_SUFFIX) or (name.startswith('.reverberator-change-list-') and folder != job_vault):
 				problems.append(f'left over: {os.path.join(folder, name)!r}')
 	holder = ntfs_holder(job_vault)
-	vault_st = os.lstat(job_vault)
+	vault_st, umask = os.lstat(job_vault), process_umask()
 	if holder is not None and holder.of(job_vault) is not None:
 		# the job vault's part the pool shows is an NTFS disk's, whose mode and owner say nothing of the daemon's (ntfs-3g shows its own for every
 		# entry, and a part mergerfs made there copies them where the disk can keep them): the daemon's are on a disk of another kind, if one holds
@@ -704,9 +715,10 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 		if disk is not None and disk.fstype == 'fuseblk' and disk.shown is not None:
 			want = disk.shown
 		else:
-			want = (stat.S_IMODE(vault_st.st_mode), vault_st.st_uid, vault_st.st_gid)
+			# the special bits (setgid) come from the folder it is made in
+			want = (stat.S_IMODE(vault_st.st_mode) & ~0o777 | 0o777 & ~umask, vault_st.st_uid, vault_st.st_gid)
 		if (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid) != want:
-			problems.append(f'V{number}: the version folder has mode {stat.S_IMODE(st.st_mode):o}, owner {st.st_uid}:{st.st_gid}, not the job vault\'s')
+			problems.append(f'V{number}: the version folder has mode {stat.S_IMODE(st.st_mode):o}, owner {st.st_uid}:{st.st_gid}, not the daemon\'s own ({want[0]:o}, {want[1]}:{want[2]})')
 	listed_versions = [number for number in kept if lists.get(folders[number])]
 	# a folder after the newest listed one has no list: the tree of a cut batch, which the newest listed version links to (with unfinished_tree,
 	# left out of kept: a stopped attempt's)

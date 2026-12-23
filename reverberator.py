@@ -664,6 +664,8 @@ class JobControl:
 		# only, so a daemon that starts again has none), and published as the record's vault_refusal, which history and restore repeat
 		# ( keep_vault_refusal(), round 0.56.2 spec section 12 )
 		self._vault_refusal = None
+		# whether this start has looked at who can get into the job's vault ( backuper() ), across attempts
+		self.vault_looked_at = False
 
 	def start_attempt(self):
 		with self._lock:
@@ -1332,7 +1334,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	listed and lists no more (POOL_BRANCHES, the daemon's record, which pool_state() feeds and asks; a command reads the
 	daemon's file instead, vault_pool_warning(), and waits for nothing). flag None: no signature flag, the wait
 	ends once the disk is there and path is a folder. create: once the disk is there and nothing is at path, it is made
-	(os.makedirs), so never under a bare mount point; a path that cannot be made raises JobFailure.
+	(os.makedirs), so never under a bare mount point, the job vault's folder (vault) for its owner alone (0700): a folder that is there keeps its mode; a path that cannot be made raises JobFailure.
 	Logs nothing for DISK_WAIT_GRACE_SECONDS, then an alert, repeated every DISK_WAIT_REPEAT_SECONDS, and once the wait
 	it alerted for ends, one line saying the job goes on. Of the job's waits for one path, only the oldest alerts
 	(JobControl.alerts).
@@ -1387,7 +1389,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 			polled = True
 			if reason is None and create and not os.path.lexists(path):
 				try:
-					os.makedirs(path, exist_ok=True)
+					os.makedirs(path, 0o700 if vault else 0o777, exist_ok=True)
 				except OSError as e:
 					raise JobFailure(f'vault path {path} does not exist and cannot be created: {e}')
 			if reason is None:
@@ -7337,6 +7339,35 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		raise
 	return vaultInfo, manifest, False
 
+def command_to_close(job_vault:str) -> str:
+	'''
+	The command that closes job_vault to the other users of this machine, '' where none of them can get into it, by the modes and the owners alone: a folder lets
+	another user in by its group's or others' x, or as its owner, who can open it; others get into job_vault where it lets them in and so does each folder above
+	its real path. A job_vault that is another user's is taken back first, as its owner could open it again, and closed even where the chown is refused. One stat for a closed folder of the daemon's own.
+
+	Examples:
+		>>> top = tempfile.mkdtemp()
+		>>> vault = os.path.join(top, 'job')
+		>>> os.mkdir(vault)
+		>>> def asked(above, own): os.chmod(top, above); os.chmod(vault, own); return command_to_close(vault) == f'chmod 700 {shlex.quote(vault)}'
+		>>> asked(0o755, 0o755), asked(0o755, 0o710), asked(0o755, 0o744), asked(0o755, 0o700), asked(0o700, 0o755)
+		(True, True, False, False, False)
+		>>> shutil.rmtree(top)
+	'''
+	daemon = os.geteuid()
+	def lets_in(st):
+		return st.st_mode & (stat.S_IXGRP | stat.S_IXOTH) or st.st_uid != daemon
+	vault = os.stat(job_vault)
+	if not lets_in(vault):
+		return ''
+	folder = os.path.realpath(job_vault)
+	while folder != '/' and lets_in(os.stat(folder)):
+		folder = os.path.dirname(folder)
+	if folder != '/':
+		return ''
+	quoted = shlex.quote(job_vault)
+	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
+
 def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,monitor_path:str,vault_path:str,vault_path_signature:str,
 			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event=None,
 			 only_sync_attributes:bool = DEFAULT_ONLY_SYNC_ATTRIBUTES, keep_n_versions:int = DEFAULT_KEEP_N_VERSIONS, 
@@ -7406,6 +7437,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			return
 		vault_fs_flag = FS_SIGNATURE_MONITOR.register(vault_path,vault_path_signature)
 		wait_for_vault(vault_fs_flag)
+		if job is not None and running() and not job.vault_looked_at:
+			# once a start, over all its attempts, now that the vault is there. A daemon that is not root's has a vault of its own to share
+			job.vault_looked_at = True
+			if os.geteuid() == 0 and (close := command_to_close(job_vault)):
+				backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
 		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
 		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
@@ -8365,7 +8401,7 @@ def do_backup(backup_entries:dict,
 	pool = pool_guard.state_of(monitor_path)
 	if not os.path.lexists(job_vault):
 		try:
-			os.makedirs(job_vault,exist_ok=True)
+			os.makedirs(job_vault,0o700,exist_ok=True)
 		except Exception as _:
 			backuperTeeLogToTl(job_name,f'Warning: Vault path {job_vault} does not exist and failed to create it. Backuper Stopped!',error=True)
 			if vaultInfo is None:
@@ -20897,6 +20933,10 @@ def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 	return {'alive': status.alive, 'pid': record.get('pid'), 'version': shown(version) if isinstance(version, str) else version,
 		'started_at': record.get('started_at'), 'rule_path': shown(rule_path)}
 
+def closed_to_this_user(e:OSError) -> str:
+	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
+	return '; it is closed to this user and open to root: run this command as root' if e.errno == errno.EACCES and os.geteuid() != 0 else ''
+
 def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dict:
 	'''
 	One job as the status command shows it, from its status record (None when it has none) and its vault: its state
@@ -20929,7 +20969,7 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 		mounted = os.path.isdir(rule.vault_path) and bool(os.listdir(rule.vault_path))
 	except OSError as e:
 		# a stale mount or a permission error on one vault must not stop the others showing
-		vault['error'] = shown(e)
+		vault['error'] = shown(f'{e}{closed_to_this_user(e)}')
 		view['versions'] = None
 		return view
 	vault['mounted'] = mounted
@@ -21317,7 +21357,7 @@ def command_lock(job_name:str, kind:str, state_dir:str = None):
 	try:
 		lock.__enter__()
 	except OSError as e:
-		raise CommandError(f'Cannot take the {kind} lock of job {job_name}, which {COMMAND_LOCK_PURPOSE[kind]}: {e}', EXIT_COMMAND_FAILED)
+		raise CommandError(f'Cannot take the {kind} lock of job {job_name}, which {COMMAND_LOCK_PURPOSE[kind]}: {e}{closed_to_this_user(e)}', EXIT_COMMAND_FAILED)
 	try:
 		yield lock
 	finally:
@@ -21338,12 +21378,17 @@ def command_restore_locks(job_name:str, state_dir:str = None):
 def require_job_vault(job_vault:str):
 	'''
 	A CommandError unless job_vault is a folder: a disk not mounted leaves an empty mount point, which is no reason to say
-	nothing was backed up. Any other error looking at it is raised as it is.
+	nothing was backed up; and one, before anything in it is read, where it is closed to the user running the command (a new job's vault is made for root
+	alone). Any other error looking at it is raised as it is.
 	'''
 	try:
 		there = stat.S_ISDIR(os.stat(job_vault).st_mode)
+		if there and not os.access(job_vault, os.R_OK | os.X_OK, effective_ids=True):
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), job_vault)
 	except (FileNotFoundError, NotADirectoryError):
 		there = False
+	except PermissionError as e:
+		raise CommandError(f'The vault {job_vault} cannot be read: {e}{closed_to_this_user(e)}', EXIT_COMMAND_FAILED)
 	if not there:
 		raise CommandError(f'The vault {job_vault} is not there (is its disk mounted?)', EXIT_COMMAND_FAILED)
 

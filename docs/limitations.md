@@ -23,15 +23,27 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### World-readable vault database and change lists
 
 - **Kind:** known limitation.
-- **What the operator sees:** any local user can read `.reverberator_manifest.sqlite` and the `V<n>--…modified_contents.nsv`
-  change lists in a job vault. Together they list every backed-up file name and its size, the names in a job that holds secrets included.
+- **What the operator sees:** in a job vault that other users can get into (one made before 0.56.4 that keeps its mode, or one opened since),
+  each of them can read `.reverberator_manifest.sqlite` and the `V<n>--…modified_contents.nsv` change lists. Together they list every
+  backed-up file name and its size, the names in a job that holds secrets included. From 0.56.4 the folder of a new job's vault is made for
+  root alone (0700), so, where the vault's filesystem keeps modes (README line 27), nobody else reads them there until it is opened.
   From 0.56.4 the names of deleted files can stay readable in the vault database after every version that held them is pruned, until SQLite writes over their place
   (run: about 3,800 of 5,000 deleted from neighbouring folders of 100,000 files; 23 to 83 of 200 deleted one here and one there from 40,000, in real backups).
-- **Why:** making them root-only (0600) would leave only root able to run status, history and restore. The user chose to
-  keep them readable.
+- **Why:** the user chose to keep them readable. What a closed vault takes from other users is browsing by hand and status's vault
+  numbers: history and restore, with the daemon's state folder, are the daemon's user's already (its lock files are 0600).
   A SQLite built to wipe the pages a delete frees, as Debian's is, is one of the two causes that a listing anew of the database needed free space of its own size (the other, emptying and listing it in one transaction), and with it a delete of the rows of neighbouring files writes nearly twice as much: from 0.56.4 the daemon has SQLite wipe only where that writes nothing more.
 - **Revisit when:** a vault is shared with users who must not see other jobs' file names.
-- **Approved:** 2026-10-23, the user's choice "Known limitation". The names of deleted files: chief's decision, 2026-12-23 (Q164 (a)); undo words: "wipe the names of deleted files from the vault database at once".
+- **Approved:** 2026-10-23, the user's choice "Known limitation"; a new job's vault made for root alone from 0.56.4: the user's answer, 2026-12-23, "Close new vaults (Recommended)". The names of deleted files: chief's decision, 2026-12-23 (Q164 (a)); undo words: "wipe the names of deleted files from the vault database at once".
+
+### A vault open to users who are not trusted
+
+- **Kind:** known limitation.
+- **What the operator sees:** a vault that other users can get into should be open only to users you trust, and lie below folders that are root's: close it with
+  `chmod 700 <Vault Path>/<job name>` (after `chown root` where that folder is another user's), as the WARNING at each start says (README line 27).
+  The daemon changes no mode of a job vault's folder that is there.
+- **Why:** who may get into a vault is the operator's to say, and one opened on purpose stays so.
+- **Revisit when:** somebody needs a vault shared with users they do not trust.
+- **Approved:** the user's answer, 2026-12-23, "Close new vaults (Recommended)", which leaves a vault that is opened to others, or was before, as it is.
 
 ### Size records rounded to 2 decimals
 

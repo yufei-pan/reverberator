@@ -1549,6 +1549,27 @@ def test_the_hibernated_disks_way_out(poll_fast):
 			subprocess.run(['mount', '-o', 'remount,rw', b], check=True)
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_new_job_vault_is_closed_on_each_disk_of_a_real_pool_that_gets_it():
+	# FAILS: 0755 on both disks. The job vault's wait makes the folder through the pool, on the disk its create policy picks; with that disk taking no new
+	# entries (NC), the next folder made in it goes to the other disk, where mergerfs first makes the job vault with the mode the pool shows
+	with exdev_pool() as pool:
+		job = create_job(pool.root)
+		assert rv.wait_for_path(None, None, job.job_vault, 'job vault not made yet', create=True, vault=True)
+		parts = [os.path.join(branch, job.job_name) for branch in pool.branches]
+		[first] = [branch for branch, part in zip(pool.branches, parts) if os.path.isdir(part)]
+		set_branch_mode(pool, first, 'NC')
+		os.mkdir(os.path.join(job.job_vault, 'x'))
+		assert [stat.S_IMODE(os.lstat(part).st_mode) for part in parts] == [0o700, 0o700]
+		os.rmdir(os.path.join(job.job_vault, 'x'))
+		set_branch_mode(pool, first, 'RW')
+		seed_monitor(job, {f'd{n}/{name}': name for n in range(3) for name in 'abcdefgh'})
+		run_backup(job)
+		assert [stat.S_IMODE(os.lstat(part).st_mode) for part in parts] == [0o700, 0o700]
+		assert check_vault(job.job_vault, {0: snapshot_tree(job.monitor)}, set()) == []
+
+
 # ---- spec §12, part 2 (round 0.56): on a pool, a look at the old name after each folder rename, on mergerfs 2.42.0 (the VM gate, Task 24
 # step 3). Item 11: VM (3)'s shape, a disk's mode set to RO by a hook just before one of the three folder renames the look follows. Item
 # 12: VM P1's shape, a staged folder on an ext4 disk and an NTFS disk renamed onto a name the NTFS disk refuses
