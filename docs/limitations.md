@@ -3217,6 +3217,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (reasoned); it is to be tried on a real pool first.
 - **Revisit when:** the round after 0.56.3.
 
+### A folder restored in place takes a disk that is mounted inside it along
+
+- **Kind:** deferred.
+- **What the operator sees:** `restore --in-place` of a folder with another disk mounted inside it exits 0 and says nothing of that disk. The old folder's move aside takes the mount with it, so the disk is now mounted under `<target>.before-restore-<time>`, and removing that folder with `rm -rf` empties the disk; the version's files for that disk are in a plain folder at its old place,
+  hidden once the disk is mounted there again, as at the next boot (run in a container on a real mount, 2026-12-23). 0.56.2 does the same. Unmount the disk before such a restore, or restore into a folder; after one, unmount it from the folder moved aside before that folder is removed. A whole job in place is refused while anything is mounted inside it, as its folder is not empty.
+- **Why:** found after round 0.56.3's gates. The fix is to refuse before anything is moved, naming the mount.
+- **Revisit when:** the round after 0.56.3.
+
 ### A backup killed between two renames, its new folder then removed by hand, can leave files out
 
 - **Kind:** deferred.
