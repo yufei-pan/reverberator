@@ -58,7 +58,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.2 live (2026-12-21, Q132 (a), the user's answer; its record `docs/progress/r0562.md`). The round after it, **0.56.3**, is built on
 branch `r0563` from main f2cf03e: spec `specs/2026-12-21-r0563-design.md`, plan `plans/2026-12-21-r0563.md`, record `docs/progress/r0563.md` (each part D1 to D9 and F1 with its commits; how the restore
 on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with fixes; its fix wave and one last small pass, to 29494c5) are done. Left, in this order:
-- Task 12, the release gates and the return to 0.56.2, under way since 2026-12-23 00:29 PST. (Task 11, the sessions in the test VM, is done: nothing this round brought in failed.)
+- (Done on 2026-12-23: Task 11, the sessions in the test VM, and Task 12, the release gates and the return to 0.56.2: green, but for one test that expected the older behaviour as root, corrected.)
 - The release question to the user, the look at the live service right before the restart (Q136, Q137), the scrub and the push.
 
 For the round after 0.56.3: row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
