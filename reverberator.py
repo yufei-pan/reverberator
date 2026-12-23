@@ -24132,7 +24132,10 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 		if dest is not None:
 			raise CommandError(f'{named} is not a folder: give an existing folder to restore into')
 		raise CommandError(f'Not restoring in place: {folder} is not a folder now; restore the folder it was in place first, or restore into a folder')
-	unsafe = unsafe_folder_on_path(folder) or unsafe_folder_on_disks(folder, target)
+	unsafe = unsafe_folder_on_path(folder)
+	on_disk = unsafe is None
+	if on_disk:
+		unsafe = unsafe_folder_on_disks(folder, target)
 	if unsafe is not None:
 		# the copies are written by path: one who can rename a folder on the way could send them anywhere
 		reason = unsafe_folder_reason(unsafe)
@@ -24142,6 +24145,11 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 		if unsafe not in other_users_mounts() and os.path.islink(unsafe):
 			reason += '; where the pool lists a disk by that name, list the disk by its real path, or mount the pool again, else move the link away'
 			ways = ('or restore into a folder off the pool instead', 'or pick a destination off the pool')
+		elif on_disk:
+			# another destination on the pool meets the same folder, however private: it is put right on its disk, or the pool is left. both chown and chmod,
+			# as either alone leaves a folder refused that has the other fault
+			fix = 'give that folder to root or to yourself (chown) and run chmod go-w on it, or ' if reason == f'another user can change {unsafe}' else ''
+			ways = (f'{fix}restore into a folder off the pool instead', f'{fix}pick a destination off the pool')
 		if dest is None:
 			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
 		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')

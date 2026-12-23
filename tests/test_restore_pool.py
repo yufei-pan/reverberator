@@ -2965,6 +2965,54 @@ def test_a_folder_above_the_target_is_asked_on_each_disk(how, job, tmp_path, cap
 	assert not os.path.lexists(target)
 
 
+@pytest.mark.parametrize('form,wrong,followed', [('a_destination', 'open', 'on_the_disk'), ('a_destination', 'open', 'off_the_pool'), ('a_destination', 'anothers', 'on_the_disk'),
+	('a_destination', 'a_file', 'off_the_pool'), ('a_folder', 'open', 'on_the_disk'), ('a_folder', 'open', 'off_the_pool'), ('a_folder', 'anothers', 'on_the_disk')])
+def test_the_way_out_of_a_folder_a_disk_alone_holds_leads_out(form, wrong, followed, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: told "pick a destination only you (or root) can write to" (in place: "restore into a folder only you (or root) can write to instead"), where every
+	# destination on the pool meets the same folder of disk b, however private. [a_folder: in place] b's own folder, where the pool holds the folder restored
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	in_place = form == 'a_folder'
+	folder = b if in_place else os.path.join(b, 'out')
+	chowned = []
+	if wrong == 'open':
+		os.chmod(folder, 0o777)
+	elif wrong == 'a_file':
+		shutil.rmtree(folder)
+		write_tree(b, {'out': 'a file'})
+	else:
+		# the test's user can give a folder to no other: the owner is stood in until the "chown"
+		lstat = os.lstat
+		def looking(path, *args, **kwargs):
+			st = lstat(path, *args, **kwargs)
+			if chowned or os.fsdecode(path) != folder:
+				return st
+			fields, named = st.__reduce__()[1]
+			return os.stat_result((*fields[:4], 1234, 1234, *fields[6:]), named)
+		monkeypatch.setattr(os, 'lstat', looking)
+	way = 'restore into a folder off the pool instead' if in_place else 'pick a destination off the pool'
+	if wrong == 'a_file':
+		said = f'{folder} is a file, not a folder'
+	else:
+		said, way = f'another user can change {folder}', f'give that folder to root or to yourself (chown) and run chmod go-w on it, or {way}'
+	head = 'Not restoring in place' if in_place else f'Not restoring into {os.path.join(pool.pool, "out")}'
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, out, err) == (rv.EXIT_USAGE, '', f'{head}: {said}; {way}\n')
+	assert moved_aside(target) == [] if in_place else not os.path.lexists(target)
+	if followed == 'on_the_disk':
+		chowned.append(True)
+		os.chmod(folder, stat.S_IMODE(os.lstat(folder).st_mode) & ~0o022)
+		code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]) if in_place else None)
+		assert (code, err) == (0, ''), (code, out, err)
+		assert_restored(form, target)
+	else:
+		elsewhere = tmp_path / 'elsewhere'
+		elsewhere.mkdir()
+		code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), str(elsewhere), '--version', '0')
+		assert (code, err) == (0, ''), (code, out, err)
+		assert tree(str(elsewhere / 'proj')) == PROJ_V0
+
+
 @pytest.mark.parametrize('mode', [0o775, 0o777, 0o1777])
 def test_a_whole_job_is_not_copied_where_others_can_still_write_after_the_claim(mode, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: restored, the pool showing the open mode for the whole copy
