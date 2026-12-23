@@ -278,9 +278,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   bytes, counts its length, so on a job near its size limit versions that would fit can be pruned, down to two, at each backup,
   with no line that names the file: run in the container, 2026-12-22, in both states; 0.56.2 counts every such file so) plus
   4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
-  On a vault on ZFS (or ntfs3 mounted with `delalloc`), which counts a new copy's blocks only some seconds after it was written, a file of 1 MiB or more that one backup copies and the next
-  replaces or deletes within about 5 seconds counts near nothing in the older version's size, for good, so a job with a size limit can keep more than the limit allows until that version
-  is pruned (reasoned from ZFS's documentation, not run; 0.56.2 counts its length).
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
@@ -293,15 +290,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   where the file is sparse, which is what counting its room mends.
 - **Revisit when:** a job sits at its limit and its batches touch thousands of folders, or a vault's disk fills ahead of
   its limit. Also when such files are copied after all often: a vault that refuses hard links, or a pool that answers
-  EXDEV (one set to keep paths during a backup). Also when a job loses versions to a large file whose copy cannot be looked at, and when a vault on ZFS passes its limit.
+  EXDEV (one set to keep paths during a backup). Also when a job loses versions to a large file whose copy cannot be looked at.
 - **Approved:** 2026-10-26, "Known limitation (Recommended)"; 2026-11-05, "Extend the entry (Recommended)"; 2026-11-06,
   "Change the text (Recommended)", for the measured overshoot of the folders; 2026-11-06, "Correct the text
   (Recommended)", for the links' bytes; 2026-11-13, "Widen the entry (Recommended)", for the moved files the replay
   copies and the moves that fall back to a copy. Widened to a file the estimate expects the no-copy move to link:
   chief's decision, 2026-11-24 (Q25 (a)), in force since the user's pick of Q24 (a) on 2026-11-26, "Build it
   (Recommended)". Widened to a large file whose copy cannot be looked at: chief's decision, 2026-12-22 (Q139 (a)); undo
-  words: "fix Q139 of round 0.56.3 instead". The clause on a copy seconds old on ZFS: chief's decision, 2026-12-22 (Q149 (a)); undo words: "count a copy younger than 60 seconds by its
-  length".
+  words: "fix Q139 of round 0.56.3 instead". A clause on a copy
+  seconds old on ZFS (chief's decision, 2026-12-22, Q149 (a)) was taken out on 2026-12-23: ZFS counts a copy's blocks right after the sync that every backup makes before its commit (run in the test VM), so there is no such state.
 
 ### A vault down to its only version can pass its size limit
 
