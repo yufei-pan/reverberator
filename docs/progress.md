@@ -61,7 +61,7 @@ on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with 
 - (Done on 2026-12-23: Task 11, the sessions in the test VM, and Task 12, the release gates and the return to 0.56.2: green, but for one test that expected the older behaviour as root, corrected.)
 - The release question to the user, asked as Q155 (2026-12-23); then the look at the live service right before the restart (Q136, Q137), the roll-out and the push.
 
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its eight questions, Q156 to Q163, decided that day (Closed); Tasks 1 to 3 building): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its eight questions, Q156 to Q163, decided that day (Closed); Tasks 1 and 3 building, Task 2 built and in review): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -109,6 +109,12 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
   Waits on it: the merge into main, the restart, the push.
   - (a) Roll out now (Recommended): merge, back up the rule file, restart the service, check it, then push once chief has looked at the scrub.
   - (b) Not yet: 0.56.2 goes on as it is; say what it should wait for.
+
+- **Q164 (row P1, round 0.56.4's part E3). May the names of files deleted together stay readable in the vault database after their versions are pruned?** A clause of a known limitation you approved on 2026-10-23, "World-readable vault database and change lists": any local user who can reach the vault can read the names and sizes of all that is backed up.
+  Today, on Debian, SQLite writes zeros over what a delete frees, so a name is gone once its row is. That wiping is one of the two reasons why a full vault disk needs the database's own size free (84 MiB at 800,000 entries) before its job goes on. From 0.56.4 it wipes only where that writes nothing more: the name of a file deleted by itself still goes; of 5,000 files deleted from neighbouring folders about 3,800 names stayed in the file, until SQLite uses their place again (run). You did not ask for it in words. Looked at again when a vault is shared with users who must not see other jobs' names, as the entry says.
+  It holds nothing: the part is built so, and is changed back by one line.
+  - (a) Yes (Recommended): the clause in that entry and one sentence in the README.
+  - (b) Go on wiping all: a full disk then needs the database's size free, as today.
 
 ## Candidates, never agreed
 
