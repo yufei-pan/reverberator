@@ -10,7 +10,7 @@ entry. The Python packages are pyproject.toml's, with the version the tests ran 
 A union filesystem over several disks (branches), which a vault or a monitored folder can sit on. Run on 2.42.0.
 
 **What we use.** The control file `.mergerfs` at the pool's root, through extended attributes:
-- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`), and `user.mergerfs.branches` beside it at a look of a
+- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`; by a restore onto a pool too: for its questions, once each 1,000 copies are in place, and at its syncs), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
   `RO` or `NC`; run on 2.42.0 (VM (2), on 68ffb80, during round 0.56's design), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
   mode is exactly `RO`); `user.mergerfs.category.create`, where it may keep paths `user.mergerfs.ignorepponrename`, and from
@@ -46,7 +46,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - relied on, not read, from round 0.56.3: `moveonenospc`, on by default (`pfrd`): a write that fails with ENOSPC or EDQUOT moves its file
   to a branch the option's policy picks and goes on, its parent folders made there (its docs, config/moveonenospc, and 2.42.0's source,
   `src/fs_movefile_and_open.cpp`; not run). So the restore refuses a branch with no disk mounted whatever the create policy is;
-- in tests only: the branch list's `+>` (append one) edit of `user.mergerfs.branches`, and the list
+- in tests only: the branch list's `+>` (append one) and, from round 0.56.1, `+<` (prepend one) edits of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
 - read on a branch folder, never through the pool, from round 0.56.2: mergerfs's branch marker, the entry `.mergerfs.branch` in the
@@ -159,11 +159,17 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   it doesn't stop after finding a valid branch)". So a folder, a symlink, a FIFO or a device node is on every disk holding its folder
   under either, and a regular file, which `create` makes, on one. Of these `refuse_pool_split()` asks the pool about a folder alone: a move
   that takes one disk's copy of a link, a FIFO or a node alone is told where the pool shows the copy left, as the restore does not write over
-  it (a copy on a disk the pool cannot see, gone with its folder or failing its `lstat`, is not seen by this restore, as by any other)
+  it (a copy on a disk the pool cannot see, gone with its folder or failing its `lstat`, stays where it is, and the restore says so)
   (round 0.56.3, spec D4; it reads no create policy, as the move aside stays in the target's own folder: round 0.56.2, spec section 5; the
   policies read there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
+- mergerfs counts a path as there on a disk only where its `lstat` of it there answers (2.42.0's source, `fs_exists.hpp`), and its listing of a folder answers as
+  soon as one disk's could be read (`fuse_readdir_cor.cpp`): a copy behind an error, as on a shut-down XFS that is still mounted, is passed over with no word. So from
+  round 0.56.3 a restore looks at its target's place on each disk itself, and says what it cannot tell (`warn_left_copies()`; run on the tests' stand-in pool).
+- On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run): each
+  file that a restore renames into place is so removed on a disk that was out as the restore began and is mounted back while it copies (docs/limitations.md, "A pool's
+  disk mounted back while a restore copies loses its files of the restored names").
 - mergerfs lists folder branches as given (V-A1, 2.42.0, the test VM, 2026-12-19): each is held by its disk's mount, not a mount root,
   which is why 0.56.1's check took every folder branch for not mounted. Through the pool (V-A2, the same session and 2026-12-20) the
   marker file shows at the pool's root as an entry of the tree, so a job whose monitored tree holds the pool's root backs it up as a file;
