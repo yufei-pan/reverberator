@@ -261,6 +261,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode, `full_hash`, is called by its
   doctests and two tests, and by no daemon call), and `SkipList` fingerprints its patterns with it: another hash would
   make every stored one differ.
+- **sqlite3** (the standard library's, over the system's own SQLite; run on 3.46.1): the vault database (`VaultManifest`). Debian builds SQLite with
+  `SECURE_DELETE`: a page a delete frees is copied into the journal and written over with zeros. The daemon has it wipe only where
+  that writes no page more, at each open (`PRAGMA secure_delete = FAST`, SQLite 3.20), which lasts for that connection alone. And a page is copied into the journal before it is used again unless it was free
+  when the transaction began: what empties a table and fills it again commits in between (`VaultManifest.rebuild()`), or it needs free space of the table's size. The file can still grow, as a table filled
+  again packs its pages differently (about 6% at most for a database grown over many backups, run on a tmpfs).
 - **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 

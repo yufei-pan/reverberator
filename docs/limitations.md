@@ -25,10 +25,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** any local user can read `.reverberator_manifest.sqlite` and the `V<n>--…modified_contents.nsv`
   change lists in a job vault. Together they list every backed-up file name and its size, the names in a job that holds secrets included.
+  From 0.56.4 the names of deleted files can stay readable in the vault database after every version that held them is pruned, until SQLite writes over their place
+  (run: about 3,800 of 5,000 deleted from neighbouring folders of 100,000 files; 23 to 83 of 200 deleted one here and one there from 40,000, in real backups).
 - **Why:** making them root-only (0600) would leave only root able to run status, history and restore. The user chose to
   keep them readable.
+  A SQLite built to wipe the pages a delete frees, as Debian's is, is one of the two causes that a listing anew of the database needed free space of its own size (the other, emptying and listing it in one transaction), and with it a delete of the rows of neighbouring files writes nearly twice as much: from 0.56.4 the daemon has SQLite wipe only where that writes nothing more.
 - **Revisit when:** a vault is shared with users who must not see other jobs' file names.
-- **Approved:** 2026-10-23, the user's choice "Known limitation".
+- **Approved:** 2026-10-23, the user's choice "Known limitation". The names of deleted files: chief's decision, 2026-12-23 (Q164 (a)); undo words: "wipe the names of deleted files from the vault database at once".
 
 ### Size records rounded to 2 decimals
 
@@ -3095,20 +3098,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** the disk that holds the vault database has some KB free and no more when a backup is finished. The backup fails with
-  `database or disk is full`, and so does every attempt after it, until a person frees about the vault database's own size on that disk
-  (some hundred KB for a few thousand files). No version is lost. 0.56.2 does the same (run on a full tmpfs: at 4 to 8 KiB free on 0.56.2, up to
-  32 KiB on 0.56.3).
+  `database or disk is full`, and so does every attempt after it, until a person frees on that disk some 30 KiB plus up to about 6% of the vault
+  database's size (reasoned: some 5 MiB for one of 800,000 entries, whose database is 84 MiB), and 100 to 200 bytes more for each file that backup
+  added (more with long paths); the next attempt then goes on by itself. No version is lost. 0.56.3 and older releases need at least the vault
+  database's own size there (some hundred KB for a few thousand files, 84 MiB for 800,000 entries).
 - **Why:** the version's change list has its name by then, so the next attempt's scan keeps the version, and that attempt's first comparison
-  lists the vault database anew from the vault, which needs the room, before the prune that could free it. The way to end it is to prune
-  before that listing; that changes the order of the steps of a backup, and round 0.56.3 was at its reviews when this was found.
-- **Revisit when:** the round after 0.56.3 starts, or a job meets it.
+  lists the vault database anew from the vault. SQLite writes nothing without its journal beside the database (21 KiB at 3,000 entries, 105 at
+  800,000), and the database grows by the rows of what the backup added and, where it grew over many backups, by a few percent of its size (run on a
+  full tmpfs: one of 3.6 MiB grown over 20 backups went on with 256 KiB free and not with 192; one of 308 KiB after a backup that added 1,500 files
+  with 256 KiB and not with 128, after 15,000 with 2 MiB and not with 1). A prune before the listing would not
+  end it by itself: the backup that failed had already pruned for its limits (run), so it would have to take a version that Keep N or the size limit keeps.
+- **Revisit when:** its question in round 0.56.4 is answered, or a job meets it.
 
 ### A vault disk with no free block when 0.56.3 first starts stops its jobs until a few KB are free
 
 - **Kind:** known limitation.
 - **What the operator sees:** a vault's disk with no free space at all when 0.56.3 first opens a job's vault database that an older release made: the job's attempts fail with
   `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
-  state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: have some free space there before the first start).
+  state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: keep some space free on the vault's disk).
 - **Why:** 0.56.3 writes two small things into the vault database before its first prune: a column for the room a sparse file's copy takes, and the number of the folder that holds the
   newest version's files. Doing without them until they can be written needs a second form of every statement that names them, about 12 lines, for one moment in a vault's life.
 - **Revisit when:** a job meets it.

@@ -9635,7 +9635,7 @@ def refused_privates(job_vault:str, listing:'VaultListing', refused:list) -> dic
 def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, pool:bool, strays:list = (), *, stray_privates:'dict | None' = None) -> str:
 	'''
 	T-A (spec section 1.1, step 1): the refusal of the version named, which the vault database records as committed and whose folder shows,
-	where no regular file at its change list's own name, list_path (the name its rows give, as the commit gave it), is in the job vault or
+	where no regular file at its change list's own name, list_path (the name its rows give, as the commit gave it, or finish_r_commit()'s walk), is in the job vault or
 	a private folder. Its step keeps the version as it was committed: an empty file at that name, which the scan reads as that version's
 	list (0 rows: history shows of it only what its folders tell). others, the lists of it under another name in private folders
 	(private_change_lists()), each an earlier attempt's, are named to be moved out, keeping them, as the scan removes the private folders
@@ -10327,8 +10327,9 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	current_version, the previous list's rename, the new list's placement. Whether anything changed, so the listing is old: the caller
 	reads it again, and its own rules (the gap line among them) judge what then shows. Where the database names a version above the newest
 	listed one, whatever its number (round 0.56.1, spec section 1.1): with its folder showing, its list is the regular file at the name its
-	rows give (change_list_path() of tree_totals(), the name the commit gave it), or else at the one its files' lengths give, as 0.56.2 and
-	older releases named it (round 0.56.3, spec D9), placed at that name by those steps from the private folder holding it
+	rows give (change_list_path() of tree_totals(), the name the commit gave it; of its walk, measure_version(), where a listing anew has not
+	committed), or else at the one its files' lengths give, as 0.56.2 and older releases named it (round 0.56.3, spec D9), placed at that name
+	by those steps from the private folder holding it
 	(unplaced_change_list()), and where none does, VaultScanError with T-A for the first name (list_not_at_its_name()), the daemon making no list [Q89 (a)];
 	with its folder not showing, VaultScanError with T-B (named_folder_not_shown()). Each refusal names the version's private lists for a
 	person to keep (private_change_lists()) and the other folders with no list that the next scan's count rule would refuse once its step
@@ -10360,8 +10361,10 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 		raise VaultScanError(named_folder_not_shown(job_vault, named, private_change_lists(listing.unfinished, named), listing.orphans, pool,
 			listless_privates=refused_privates(job_vault, listing, listing.orphans)))
 	# the list's name from the rows the commit committed, as the commit named it: a list of the version under another name is an earlier
-	# attempt's, which the private folders' removal takes once the scan reads
-	list_path = change_list_path(folder, *tree_totals(manifest, folder))
+	# attempt's, which the private folders' removal takes once the scan reads. A database whose listing anew has not committed has no row
+	# for it (VaultManifest.rebuild()), where the sum would name a list of 0 bytes: the folder is walked, which counts each file it
+	# holds, one it shares with the next version (a file renamed unchanged) too, so that name can differ from the commit's
+	list_path = change_list_path(folder, *(tree_totals(manifest, folder) if manifest.describes(folder) else measure_version(folder, set())))
 	private = unplaced_change_list(listing.unfinished, os.path.basename(list_path))
 	if private is None:
 		# a commit cut on 0.56.2 or an older release, which names the list by lengths, while the rows it left alone keep the rooms this one
@@ -10948,7 +10951,9 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	no entry of it), is trusted by the comparison, as present and of its kind, and replayed as a modify; one that is not is compared
 	as any other entry. A roll-forward is the first batch of an attempt, the full comparison every start runs, so it is given no
 	entries. delta_generate_backup_entries() is never called on it, as it commits naming the
-	version it compares, and it would name the tree. All of it is in a transaction the commit of the version ends, or a cut rolls back. A
+	version it compares, and it would name the tree. All of it is in a transaction the commit of the version ends, or a cut rolls back, but for
+	the emptying of a manifest listed anew, a commit of its own (VaultManifest.rebuild()): after a cut, a stop or a problem of a pool that
+	manifest has no row and describes no version, and the next roll-forward lists it again. A
 	stop leaves the comparison partial, for the caller to throw away. JobFailure rolls back and goes on up. skip, paused, job_name,
 	reported and changed_since_wall are compare_scopes()'s; pool_guard's pools must have stayed whole.
 	'''
@@ -15058,6 +15063,10 @@ def folder_range_end(folder:str) -> str:
 # never needs a folder sync, which mergerfs ignores
 MANIFEST_JOURNAL_MODE = 'PRAGMA journal_mode = TRUNCATE'
 
+# what VaultManifest.rebuild() adds to the version the database names while its listing anew has not committed: no version folder is called so
+# (is_version_folder_name()), so no folder is described, while the name and its number are still read (recorded_version())
+MANIFEST_LISTING_MARK = ' (being listed anew)'
+
 # the longest database path, links followed, that SQLite opens: its unix file layer takes a path of up to its 512-byte limit less
 # the 8 bytes of -journal, the name of the manifest's rollback journal (MANIFEST_JOURNAL_MODE), so a job vault of up to 474 bytes.
 # measured with SQLite 3.46.1, the one Python 3.13 ships, on 2026-12-06: 504 bytes open, 505 fail. a SQLite built with another
@@ -15238,6 +15247,12 @@ class VaultManifest:
 		self.conn = sqlite3.connect(self.path, isolation_level=None)
 		try:
 			self.conn.execute(MANIFEST_JOURNAL_MODE)
+			# a SQLite built with SECURE_DELETE, as Debian's is, writes zeros over each page a delete frees, the page copied into the journal first:
+			# with that, rebuild()'s emptying needs free space of the database's size even in a commit of its own, and a delete of the rows of 5,000
+			# neighbouring files writes 1.6 MB in place of 0.9 (run, SQLite 3.46.1). FAST wipes only where that writes no page more: the names of
+			# deleted files can stay readable in the file after the versions that held them are pruned, on pages freed whole and on free pages that
+			# still hold old copies of rows (the table's and the dirty rows' index's), until SQLite uses them again
+			self.conn.execute('PRAGMA secure_delete = FAST')
 			# the journal's name on every disk of the vault before any transaction: sqlite's own sync of the folder after it makes
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
@@ -15441,7 +15456,16 @@ class VaultManifest:
 		return self._meta_json('migrated')
 
 	def recorded_version(self) -> 'str | None':
-		'''The name of the version folder these rows describe, the last commit's; None when they describe none.'''
+		'''
+		The name of the version folder the database names, the last commit's; None where it names none. While a listing anew has not
+		committed (rebuild()) it is still the name the database had before it, though no row stands for it (describes()): the scan's
+		refusals and the orphan rule read it.
+		'''
+		value = self._version_value()
+		return value.removesuffix(MANIFEST_LISTING_MARK) if isinstance(value, str) else value
+
+	def _version_value(self):
+		'''The version key's text as stored, its mark of a listing anew that has not committed included; None where there is none.'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
 		return None if row is None else row[0]
 
@@ -15461,7 +15485,8 @@ class VaultManifest:
 		self.conn.execute("DELETE FROM meta WHERE key = 'version'")
 
 	def describes(self, version_path:str) -> bool:
-		return self.recorded_version() == os.path.basename(os.path.normpath(version_path))
+		'''Whether the rows describe version_path: never while a listing anew has not committed, whose mark no folder's name has.'''
+		return self._version_value() == os.path.basename(os.path.normpath(version_path))
 
 	def reset(self, version_path:str):
 		'''Drop every row: the manifest now describes an empty version_path.'''
@@ -15469,8 +15494,23 @@ class VaultManifest:
 		self._set_version(version_path)
 
 	def rebuild(self, version_path:str, tree_path:str = None):
-		'''Track everything under tree_path (version_path by default) as unverified, describing version_path.'''
-		self.reset(version_path)
+		'''
+		Track everything under tree_path (version_path by default) as unverified, describing version_path. The old rows go in a commit of their
+		own first, whatever transaction the caller began (neither caller has written anything in it), and the listing is in the one left open:
+		SQLite copies a page into the journal before it writes over it, but for one that was free when the transaction began, so the journal takes
+		29 KiB at 100,000 entries and 105 at 800,000, where one transaction for both takes 10 and 84 MiB (round 0.56.4, spec E3). The journal is
+		not all the room: the database grows by the rows of what was added, and by about 6% at most where it grew over many backups (run on a tmpfs).
+		A cut between the commits, or a rollback of the listing, leaves no row and the version the database named, marked (MANIFEST_LISTING_MARK):
+		no folder is described (describes()), so the next batch lists anew, while the name and number stay for the scan's refusals of versions a
+		disk of a pool hides (recorded_version()). Nothing is lost with rows that describe another version, or none.
+		'''
+		named = self.recorded_version()
+		self.conn.execute('DELETE FROM entries')
+		if named is not None:
+			self._set_meta('version', f'{named}{MANIFEST_LISTING_MARK}')
+		self.commit()
+		self.begin()
+		self._set_version(version_path)
 		batch = []
 		for _, rel, _ in iter_tree_entries(tree_path or version_path):
 			batch.append((storable_name(rel),))
@@ -15875,8 +15915,8 @@ def read_command_version(job_vault:str) -> 'str | None':
 	command's silence there leaves out no backup cut after its commit whose list or tree the daemon would place, the cut the key tells the
 	commands of (rule (3), cut_backup_problems()); the scan's first step, repair_pool_vault(), runs before any of that and can finish a cut
 	rename, which the key tells nothing of); else the stored
-	text, whatever it says. Any other failure raises its sqlite3.Error or OSError (a
-	lock past the wait, a file that is no database), as a key that could not be read says nothing of a cut.
+	text, without the mark of a listing anew that has not committed, as recorded_version() reads it, whatever else it says. Any other failure
+	raises its sqlite3.Error or OSError (a lock past the wait, a file that is no database), as a key that could not be read says nothing of a cut.
 	'''
 	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	try:
@@ -15893,7 +15933,7 @@ def read_command_version(job_vault:str) -> 'str | None':
 		row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
 	finally:
 		conn.close()
-	return row[0] if row is not None and isinstance(row[0], str) else None
+	return row[0].removesuffix(MANIFEST_LISTING_MARK) if row is not None and isinstance(row[0], str) else None
 
 def same_contents(source_path:str, path:str, unit:int = 1) -> bool:
 	'''
@@ -16593,6 +16633,9 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	With pool_guard, nothing is recorded unless the pools it holds stayed whole: what was read of the vault while a
 	disk of it was out, as a listing of the version that misses that disk's files, is rolled back, and PoolNotReady
 	raised.
+	A manifest that does not describe the latest version is emptied in a commit of its own before it is listed anew
+	(VaultManifest.rebuild()): a cut or a problem of a pool rolls back all but that, and the next comparison lists it
+	again. A stop keeps the listing, committed with what was compared until then.
 	Returns the manifest, opened in the job vault when none is given.
 	'''
 	if manifest is None:

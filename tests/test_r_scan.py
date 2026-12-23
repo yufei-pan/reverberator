@@ -24,6 +24,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
 from tests.harness import create_job, event_entry, list_named_by_lengths, recording_renames, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version, write_rule
+from tests.test_names import contents
 from tests.test_r_readers import needs_root
 from tests.vault_oracle import check_vault, compared, landing, read_view, snapshot_tree, version_number
 from tests.vaults import FORWARD, Link, put_list, version_name, write_version
@@ -2470,6 +2471,62 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 		rv.VAULTS_WITH_VERSIONS.clear()
 	run_backup(job)
 	assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == [] and os.path.isfile(aside)
+
+
+@pytest.mark.parametrize('hidden', ['every_version', 'the_newest_two_of_three', 'the_newest_and_the_named_versions_list'])
+def test_a_listing_anew_that_did_not_commit_keeps_a_pools_refusal_of_hidden_versions(job, fake_pool, root_records, monkeypatch, hidden):
+	# FAILS on 49ea593: a listing anew forgot the version the database named in its first commit, so a disk out of the pool's list at the next
+	# daemon's first look was not refused: current_version went and a second V0 was committed, or a second V1 over V0 (round 0.56.4, spec E3).
+	# The database of the version before the newest put back, as a commit that a full disk refused leaves it; the listing anew stopped twice by a
+	# disk that leaves the pool; then a new daemon with that disk out at its first look, which hides every version, the two newest of three, or the
+	# newest of three and the list of the version the database names: refused as before the listing, nothing written; the disk listed again, the
+	# job goes on and every version reads as it did. [the_newest_and_the_named_versions_list] also FAILS with the refusal's list name summed from
+	# the emptied rows (0 bytes, 0 inodes): the walk gives the name of the list that is out
+	vault = job.job_vault
+	disk, _ = fake_pool.add(job.vault, ['a', 'b'])
+	newest = 1 if hidden == 'every_version' else 2
+	seed_monitor(job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	database = os.path.join(vault, MANIFEST)
+	for number in range(1, newest + 1):
+		with open(database, 'rb') as f:
+			before = f.read()
+		a_change_backed_up(job, expected, number)
+	with open(database, 'wb') as f:
+		f.write(before)
+	named = os.path.basename(folder_of(job, newest - 1))
+	real_rebuild = rv.VaultManifest.rebuild
+	def rebuild(self, *args, **kwargs):
+		real_rebuild(self, *args, **kwargs)
+		fake_pool.drop(disk)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'rebuild', rebuild)
+		for _ in range(2):
+			with pytest.raises(rv.PoolNotReady):
+				run_backup(job)
+			fake_pool.mount(disk)
+	rows, meta = contents(job)
+	# one mark after two listings stopped, and no row
+	assert rows == [] and dict(meta)['version'] == f'{named} (being listed anew)'
+	if hidden == 'every_version':
+		gone = (os.path.basename(folder_of(job, 0)), os.path.basename(folder_of(job, 1)))
+		text = no_version_folder_on_a_pool(vault, named)
+	elif hidden == 'the_newest_two_of_three':
+		gone = (os.path.basename(folder_of(job, 1)), os.path.basename(folder_of(job, 2)))
+		text = folder_not_shown(vault, named, True)
+	else:
+		listed = list_of(job, 1)
+		gone = (os.path.basename(folder_of(job, 2)), listed)
+		text = not_at_its_name(vault, named, listed, True)
+	away = move_out(job, lambda name: name.startswith(gone) or name == 'current_version')
+	refused_at_both_doors(job, text)
+	move_back(job, away)
+	# the next attempt's first batch is a full comparison, which lists the database anew: a batch with entries comes after it
+	put_text(job.monitor, 'c.txt', f'changed in {newest + 1}')
+	expected[newest + 1] = snapshot_tree(job.monitor)
+	run_backup(job)
+	assert check_vault(vault, expected, set()) == []
 
 
 OLDER_FOLDER_CASES = ('on a pool', 'on a pool, a prune meanwhile', 'off a pool')

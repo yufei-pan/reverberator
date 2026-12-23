@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import shutil
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -17,10 +18,10 @@ import pytest
 import reverberator as rv
 from tests.harness import (JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
 	reads_the_file_before, write_rule, write_tree)
-from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
+from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS, ScratchTmpfs
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
 	BACKSLASH_LINE, L1_MTIME_NS, LINK_READ_BACK_LINE, changes, l1_tree, writes_to_the_version)
-from tests.vault_oracle import landing
+from tests.vault_oracle import check_vault, landing, snapshot_tree
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 pytestmark = [
@@ -2137,3 +2138,46 @@ def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
 		assert _row(job, 'n.txt').mode == source.st_mode
 		assert run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1] == v2, 'the retry was not the last'
 		assert warned() == 0
+
+
+# ---- round 0.56.4, spec section E3 (Task 2): a vault disk that is full just as a backup is finished
+
+def free_bytes(path) -> int:
+	found = os.statvfs(path)
+	return found.f_bavail * found.f_frsize
+
+
+def test_a_vault_disk_full_as_a_backup_ends_goes_on_once_64_kib_are_free(tmp_path, poll_fast, monkeypatch):
+	# FAILS: 'database or disk is full' again with 64 KiB free, as the next attempt lists the vault database anew (its version, whose change list
+	# was whole, is kept) in one transaction, whose journal takes about 340 KiB at 3,000 files, the database's size. The vault on a tmpfs of its
+	# own, of 64 MiB; V0 and V1; as V2's change list is written the disk is filled until 4 KiB are free, so the commit after it fails. The filler
+	# cut until 64 KiB are free, the next attempt commits with no new version, and V0, V1 and V2 read as the monitored tree was at each
+	page = 4096
+	with ScratchTmpfs(str(tmp_path / 'disk')) as disk:
+		job = e1_job(str(tmp_path / 'monitored'), disk.folder, 'full')
+		seed_monitor(job, {f'folder-{i // 20:04d}/some-file-{i:06d}.txt': f'{i}\n' for i in range(3000)})
+		expected = {0: snapshot_tree(job.monitor)}
+		run_backup(job)
+		for number in (1, 2):
+			seed_monitor(job, {f'folder-0000/some-file-{number:06d}.txt': f'changed in {number}'})
+			expected[number] = snapshot_tree(job.monitor)
+			if number == 1:
+				run_backup(job)
+		filler = os.path.join(disk.folder, 'filler')
+		real_write = rv.prepare_change_list
+		filled = []
+		def write(*args, **kwargs):
+			with open(filler, 'wb', buffering=0) as f:
+				while free_bytes(disk.folder) > page:
+					f.write(bytes(page))
+			filled.append(free_bytes(disk.folder))
+			return real_write(*args, **kwargs)
+		with monkeypatch.context() as patched, pytest.raises(sqlite3.OperationalError, match='database or disk is full'):
+			patched.setattr(rv, 'prepare_change_list', write)
+			run_backup(job)
+		assert filled == [page]
+		# from what the failed backup left free (12 KiB where it was run, its journal let go)
+		os.truncate(filler, os.path.getsize(filler) - (64 * 1024 - free_bytes(disk.folder)))
+		assert free_bytes(disk.folder) == 64 * 1024
+		assert len(run_backup(job)) == len(expected)
+		assert check_vault(job.job_vault, expected, set()) == []

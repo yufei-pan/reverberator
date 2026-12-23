@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import hashlib
 import json
@@ -14,7 +15,8 @@ from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
 from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
 from tests.test_names import columns, contents, database
 from tests import version_view_ground_truth as view_truth
-from tests.vault_oracle import read_view
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
+from tests.vault_oracle import check_vault, read_view, snapshot_tree
 
 
 @pytest.fixture(autouse=True)
@@ -961,3 +963,109 @@ def test_synchronous_stays_full(job):
 	manifest = rv.VaultManifest(job.job_vault)
 	assert manifest.conn.execute('PRAGMA synchronous').fetchone()[0] >= 2
 	manifest.close()
+
+
+# --- round 0.56.4 (spec E3): the vault database listed anew in little free space ---
+
+class Cut(BaseException):
+	'''A kill at this point of an attempt: nothing after it runs.'''
+
+
+def recorded_100_000(job):
+	'''The rels of 100,000 files, 200 a folder, and a committed manifest holding each with its record: a database of 10.8 MB.'''
+	rels = [f'top{i // 200 % 20:02d}/project-{i // 200:03d}/component-{i // 10:06d}/some-file-name-{i:07d}.txt' for i in range(100_000)]
+	return rels, manifest_of_rows(job, dict.fromkeys(rels, file_row(100)._replace(hash='a' * 16)))
+
+
+@pytest.mark.unit
+def test_a_listing_anew_takes_a_small_journal(job, monkeypatch):
+	# FAILS: 10.4 MiB in one commit. What the vault's disk must have free for a listing anew is its journal, which only grows until its commit, so its
+	# size is read right before each: the emptying's (its free pages' list, where nothing is wiped) and the listing's (pages free since a commit
+	# before are used again uncopied). 64 KiB: about twice the 29,240 bytes measured (SQLite 3.46.1). The tree's walk is a stand-in
+	rels, manifest = recorded_100_000(job)
+	sizes, walked = [], []
+	real_commit = rv.VaultManifest.commit
+	def commit(self, *args):
+		sizes.append(os.path.getsize(self.path + '-journal'))
+		real_commit(self, *args)
+	monkeypatch.setattr(rv.VaultManifest, 'commit', commit)
+	monkeypatch.setattr(rv, 'iter_tree_entries', lambda top: walked.append(top) or ((os.path.join(top, rel), rel, False) for rel in rels))
+	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
+	manifest.begin()
+	manifest.rebuild(version)
+	manifest.commit()
+	assert walked == [version] and manifest.describes(version) and manifest.counts() == (100_000, 0)
+	manifest.close()
+	assert max(sizes) < 64 * 1024, sizes
+
+
+@pytest.mark.unit
+def test_a_large_delete_wipes_no_freed_page(job):
+	# FAILS on a SQLite built with SECURE_DELETE, as Debian's is: the pragma answers 1 and the delete writes 1,607,724 bytes. The rows of 5,000 files
+	# of one run of folders out of 100,000, deleted and committed: 915,020 bytes with no freed page wiped (FAST, which the pragma answers as 2), the same to the byte in five runs each way
+	# (SQLite 3.46.1), as what the thread writes is the journal and the database alone. The bound is between the two
+	rels, manifest = recorded_100_000(job)
+	def written():
+		with open('/proc/thread-self/io') as f:
+			return int(next(line for line in f if line.startswith('wchar:')).split()[1])
+	before = written()
+	manifest.begin()
+	for rel in rels[40_000:45_000]:
+		manifest.discard(rel)
+	manifest.commit()
+	wrote, wipes = written() - before, manifest.conn.execute('PRAGMA secure_delete').fetchone()[0]
+	assert manifest.counts() == (95_000, 0)
+	manifest.close()
+	assert wipes == 2 and wrote < 1_250_000, (wipes, wrote)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['a_comparison', 'a_roll_forward'])
+def test_a_kill_between_the_emptying_and_the_listing_costs_nothing(job, root_records, monkeypatch, how):  # Review Focus 5
+	# FAILS: the database holds V0's rows and names V0 after the kill, as the emptying was rolled back with the listing. V0 and V1 with the vault
+	# database of V0 put back, which the attempt lists anew: from V1, or [a_roll_forward] from the tree of a V2 cut before its commit. Killed as the
+	# listing begins, the database holds no row and names V0 marked as being listed anew, a name no folder has (on 49ea593 none, so the scan's
+	# refusals on a pool had nothing to read), and every version reads as before; the next attempt makes no version of it, or finishes V2
+	# (current_version says that V2 is a cut backup's), with a record in every row. The commands read V0, the mark left off
+	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	path = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	with open(path, 'rb') as f:
+		of_v0 = f.read()
+	seed_monitor(job, {'a/x.txt': 'changed in 1'})
+	expected[1] = snapshot_tree(job.monitor)
+	versions = run_backup(job)
+	def cut(*args, **kwargs):
+		raise Cut()
+	if how == 'a_roll_forward':
+		seed_monitor(job, {'b/y.txt': 'changed in 2'})
+		with monkeypatch.context() as patched, pytest.raises(Cut):
+			patched.setattr(rv, 'prepare_change_list', cut)
+			run_backup(job)
+	with open(path, 'wb') as f:
+		f.write(of_v0)
+	listed = []
+	real_rebuild = rv.VaultManifest.rebuild
+	def rebuild(self, version_path, tree_path=None):
+		listed.append(version_path)
+		# in the listing alone, as the scan walks folders by the same function
+		patched.setattr(rv, 'iter_tree_entries', cut)
+		real_rebuild(self, version_path, tree_path)
+	with monkeypatch.context() as patched, pytest.raises(Cut):
+		patched.setattr(rv.VaultManifest, 'rebuild', rebuild)
+		run_backup(job)
+	rows, meta = contents(job)
+	assert listed == versions[-1:]
+	v0 = os.path.basename(versions[0])
+	assert rows == [] and dict(meta)['version'] == f'{v0} (being listed anew)'
+	assert rv.read_command_version(job.job_vault) == v0
+	# the rows are none, so no folder is described, V0's own among them (as after a V1 removed by hand)
+	with contextlib.closing(rv.VaultManifest(job.job_vault)) as opened:
+		assert opened.recorded_version() == v0 and not opened.describes(versions[0])
+	assert check_vault(job.job_vault, expected, set(), unfinished_tree=how == 'a_roll_forward') == []
+	if how == 'a_roll_forward':
+		expected[2] = snapshot_tree(job.monitor)
+	assert len(run_backup(job)) == len(expected)
+	assert check_vault(job.job_vault, expected, set()) == []
+	assert sorted((row[0], row[1]) for row in contents(job)[0]) == [('a/', 'd'), ('a/x.txt', 'f'), ('b/', 'd'), ('b/y.txt', 'f')]
