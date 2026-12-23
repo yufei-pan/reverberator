@@ -1932,7 +1932,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** a folder restore into a folder on a mergerfs pool reads the pool's list at its start, before
   each 1,000 copies go in place, before each 1,000 folders get their owners, and at its sync, and looks then at the restore's folder's place on each disk the pool
-  lists. It fails at its sync when a disk one of those looks listed has left the pool with the restore's folder on it, and
+  lists. A disk mounted into the pool, or added to it, while a restore runs stops the restore at the next of those looks; run it again.
+  It fails at its sync when a disk one of those looks listed has left the pool with the restore's folder on it, and
   stops at a batch's look, or fails at the sync, when such a disk was unmounted since, or another disk was mounted at it
   or over the restore's folder on it since. A disk added through mergerfs's control file, or mounted at a disk the pool lists (one not mounted at the
   start, or over one that was) or over the restore's folder on one, and taken out or unmounted again between two of those
