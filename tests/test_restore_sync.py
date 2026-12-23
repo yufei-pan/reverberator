@@ -3017,6 +3017,11 @@ def test_a_place_whose_look_answers_eperm_cannot_be_told(job, tmp_path, capsys, 
 	made = at_the_copy(monkeypatch, 1, lambda: failing.append(True))
 	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	if at != 'a_batch_look' and os.geteuid() == 0:
+		# from round 0.56.3 the claim refuses a place that root is not let open (an NFS export that squashes root), before anything is copied
+		assert code == rv.EXIT_COMMAND_FAILED and f'{held}, what {target} is on a disk of its pool, cannot be looked at: not restoring into it' in err, (code, stdout, err)
+		assert not failing and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)), 'a copy was made, or a marker left'
+		return
 	error = OSError(errno.EPERM, os.strerror(errno.EPERM), held)
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {branches["two"]}: {error}'], stdout
 	assert code == rv.EXIT_COMMAND_FAILED, stdout
