@@ -427,7 +427,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   listed disk: a step waits until it answers), and so the job's backup, with the pool's text only once it answers (new in
   0.55.9, which flushes such a disk; chief's decision, 2026-12-09, on the main session's wording from the final review:
   spec Call 3; reasoned from the code, not run). A restore onto a mergerfs pool looks once at each disk that was taken out of
-  the pool's list while mounted, for what it still holds at the restored place (round 0.56.3): one that hangs holds the restore
+  the pool's list while mounted, of the disks in the daemon's record (kernel 6.8 or later, seen listed by this mount), for what it
+  still holds at the restored place (round 0.56.3): one that hangs holds the restore
   up for 30 seconds, each such disk its own 30, once a restore; then the restore says that the disk does not answer, with the
   `umount -l` that detaches it, and goes on, its exit code unchanged (run in the container on a look that does not answer, not
   on a disk that hangs). What that disk holds is then not known.
@@ -755,7 +756,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 167). They judge no refusal of their own, so two states read
+  record (README line 168). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -1452,7 +1453,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 167; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 168; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -2099,7 +2100,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
   mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
-  folder; not one that a user other than root or the daemon's serves and root is refused a look at, as any user can give a mount of their own that type)
+  folder; not one that a user other than root or the daemon's serves and root cannot look at, as any user can give a mount of their own that type)
   makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
   waited for between batches too; an inner pool's wait is made at each batch's start), and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
@@ -2659,7 +2660,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   A folder restore killed (not stopped with Ctrl-C) in one of two moments is not picked up by a run again. Before its marker is
   in place it leaves its folder empty or with one such hidden file; after its marker is gone, a whole copy whose top folder
   still has mode 0700 (on a pool, on one of its disks at least). The run again says that the target already exists, or for a
-  whole job in place that it is not empty; in place below the job's root it moves what is there aside and starts afresh. Each
+  whole job in place that it is not empty (where the root was left empty, it goes on); in place below the job's root it moves what is there aside and starts afresh. Each
   moment is one small file's flush, or a few system calls, long. Remove that file or folder, or set the top folder's mode and
   owner by hand; or restore into another folder. 0.56.2 does the same (run in the container, a kill before each change).
 - **Why:** telling a dead run's leftover from a running copy takes a partial name fixed per target and a lock held through
@@ -3188,7 +3189,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** the folder a restore goes into has a default ACL (`setfacl -d`): its entries are taken on by the files and folders made below it, and stay on them beside the version's own owner and mode, so a user the ACL
-  names keeps rights the version did not give (run in the container, off a pool; on a pool the ACL can be on one disk's folder alone). 0.56.2 does the same. Take the ACL off before the restore: `setfacl -b -k <folder>`.
+  names keeps rights the version did not give (run in the container, off a pool; on a pool the ACL can be on one disk's folder alone). 0.56.2 does the same. Take the default ACL off before the restore: `setfacl -k <folder>` (`-b` would take the folder's own access ACL too), noting it first with `getfacl` where it is to be set again after.
 - **Why:** the restore would have to take the ACL off the folder it fills and off each file's copy; an administrator's own default ACL would then not pass on either, which needs a word first.
 - **Revisit when:** the round after 0.56.3.
 
@@ -3196,7 +3197,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** a job backs nothing up, with the `FAILED: waiting` line for a mergerfs pool inside its monitored folder that root cannot list (`the disks of pool <pool> cannot be listed: <error>`), for as long as a mount of
-  another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root is refused a look at (README line 82); this is what is
+  another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root cannot look at (README line 82); this is what is
   left. Unmount it, or leave its folder out by the job's skip list and restart reverberator.
 - **Why:** the wait, and its end, ask by the mount point alone; asking whose mount it is belongs in one place, with the next round's work.
 - **Revisit when:** the round after 0.56.3.
