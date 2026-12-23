@@ -8789,7 +8789,7 @@ def do_backup(backup_entries:dict,
 					rooms, spared = manifest.look_at_rooms(tree_now)
 					# a row with no record whose look fails (a path past the limit, a folder this daemon cannot search) counts nothing: no number
 					# stands in for the sum, as the one the version was named by can count lengths where the rows hold rooms, and versions that fit
-					# would go. So it can prune too little, by those files, in an attempt that can then make no version: the commit sums the rows
+					# would go. So it can prune too little, by those files, in an attempt that may then make no version: the commit sums the rows
 					# again, without unseen_ok, and raises where one the replay neither replaced nor dropped still cannot be looked at
 					counted = tree_totals(manifest,tree_now,unseen_ok=True)[0] - spared
 					if spared:
