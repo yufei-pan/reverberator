@@ -107,8 +107,14 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140 and Q142 to Q146 were decided on 2026-12-22 (Closed). Neither question below holds 0.56.3.
+Q136 to Q140 and Q142 to Q146 were decided on 2026-12-22 (Closed). None of the questions below holds 0.56.3.
 
+- **Q149 (row P1, round 0.56.3): keep, as a known limitation, that on a ZFS vault a large file replaced within seconds of its backup can count near nothing against the size limit?**
+  What the operator sees: nothing at once: a job with a size limit can keep more than the limit allows. It takes a vault on ZFS (or on ntfs3 mounted with `delalloc`), a file of 1 MiB or more that one backup copies and the next replaces or deletes, and the two within about 5 seconds of each other, before the filesystem has counted the copy's blocks; the older version's size then leaves
+  that file out for good. Reasoned from ZFS's documentation, not run. 0.56.2 counts such a file by its length. Why not fix it: counting a copy that young by its length would delete versions that fit where the file is sparse, which is what this round mends. It touches the goal of the part, which you did not ask for in words: it was met on your own service on 2026-12-21, where you picked
+  "Raise it to 35% now (Recommended)". Revisit when: a vault on ZFS passes its limit. Waits on it: a clause in the approved entry "Size estimates leave out a version's own small blocks" of docs/limitations.md only.
+  - (a) A known limitation (Recommended).
+  - (b) Count a copy younger than 60 seconds by its length, on every filesystem: a sparse file rewritten by backups that close together counts too much in those versions.
 - **Q147 (row P25, the round after 0.56.3): should a restored folder appear at its place only once all of it is there?**
   What the operator sees: today a folder's restore fills the folder at its place from the first file on, and one that stops leaves it there half filled. With (a) the restore works in a hidden folder beside that place and renames it there at the end; until then nothing at the place changes, and with `--in-place` the old folder stays usable until the new one is whole. Run the same restore
   again to go on, or with `--accept` to put in place what there is; to give up, remove the hidden folder. What it costs: a person cannot look at what is restored under its own name before the end; paths are up to 63 bytes longer meanwhile, so an entry within that of the system's limit fails; a restore that an older release left unfinished starts again. What it touches: "easy browse / restore"
