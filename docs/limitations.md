@@ -1932,7 +1932,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   in that time and gone again before the sync is never judged: a file the pool put on that disk is out of the pool's view
   and not synced by the restore, which says done.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
-  search, or at the restore's folder there and refusing that user (a FUSE mount another user made without allow_other),
+  search, or at the restore's folder there and refusing that user (a FUSE mount root made without allow_other; one
+  another user made is refused at the start),
   is told by the mount table alone, which the restore reads at its start and at its sync: one there at the start gets
   the start's warning alone, and the restore says done, exit 0 ("A restore that cannot open its folder's place on a
   pool's disk says done with a warning"); one mounted after the start and still there at the sync fails it; one mounted
@@ -2003,16 +2004,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore (of a folder or a file) into a folder on a mergerfs pool opens, at its start, a
   handle of the restore's folder's place on each of the pool's disks (its nearest existing folder there), to sync what it
   writes through. Where the user running it cannot open that place, and no other of those handles is of its filesystem
-  (the top folder of the disk holding that place shut to that user, mode 000 say; a FUSE mount at the place or on the way to it that refuses them,
-  as one without allow_other refuses every user but the one who mounted it, root included; or, for a user other than
+  (the top folder of the disk holding that place shut to that user, mode 000 say; for a user other than root, a FUSE mount at the place or on the way
+  to it that root made without allow_other, one another user made being refused at the start; or, for a user other than
   root, a disk mounted below a folder on that disk that they cannot search, which the mount table names), the restore
   says so at its start, once for each place it cannot open, and goes on:
   `WARNING <path>: could not sync <place or mount point>: <error>; what was restored there is not known to be on disk`.
   The pool (mergerfs runs as root) can put the restore's copies on that disk, which the restore cannot sync, and it says
   done, exit 0 when nothing else failed. The kernel writes those copies out later on its own (when depends on the
   filesystem and its settings, and is not checked here): a power cut before then can lose them, or on f2fs leave a copy
-  at its full size, all zeros, after a restore that said done. Run by a user who can open that place (root, but for such
-  a FUSE mount), the restore syncs it. So it has been since 0.55.2, which made restores sync what they write. Read from
+  at its full size, all zeros, after a restore that said done. Run by a user who can open that place (root), the
+  restore syncs it. So it has been since 0.55.2, which made restores sync what they write. Read from
   the code (the warning for a disk mounted below such a folder was seen in the test VM).
 - **Why:** the restore cannot open a handle of that disk for its user, and a sync through one opened later, by anyone,
   would not report a write error another sync met first. Failing such a restore instead (exit 1, saying to run it as a
@@ -2073,7 +2074,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
   mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
-  folder) makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
+  folder; not one that a user other than root or the daemon's serves and root is refused a look at, as any user can give a mount of their own that type)
+  makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
   waited for between batches too; an inner pool's wait is made at each batch's start), and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
   it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The
@@ -3029,62 +3031,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the mount at its root" (deferred by chief's decision of 2026-12-15, Q103 (a)), fixed in round 0.56.2 by Q118 (a) (chief's decision,
   2026-12-17); its other residue is a clause of "Vault disks mounted outside fstab" (Q120 (a)).
 
-### restore --in-place does not ask the daemon's record of a pool's disks
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
-  it aside, as the job vault's wait asks it (README line 136), but not the daemon's record of the disks each pool mount has listed
-  (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
-  control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
-  name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
-  the same pool and the daemon's record names that disk (from kernel 6.8, a disk the daemon saw the pool list in this boot), the
-  command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
-  then held private (the vault may be incomplete) and the restore exits 1, as README line 140 says, and a single entry other than a
-  folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
-  about that disk is printed, and that disk changes nothing in the exit: what else refuses the restore or makes it exit 1 is as README
-  lines 136 and 140 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
-  version is held; a backup cut part way, off a pool too).
-- **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
-  disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
-  the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
-  record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every in-place restore
-  of anything but a regular file onto a pool by such a user, the job vault's pool or not; and the daemon writes no record before
-  kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's list by hand while still mounted, and any writer
-  to the pool meets it alike (Task 13's re-review, its step back).
-- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
-
-### restore --in-place of a symlink on a pool asks about its folder
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore `--in-place` of a symlink on a mergerfs pool asks the pool about the link's folder, not the link
-  (README line 136), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
-  (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
-  not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
-  words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
-  moved, exit 1; the reason is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount
-  and the mode set back to RW, run in the test VM for a folder, 2026-12-20), after which the same restore goes on. Both
-  states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
-  pool's tests, not run on a real pool).
-- **Why:** `pool_state()`'s `realpath`, `mergerfs_mount()` and the `statvfs` of the place all follow a link, so a look of the link
-  itself needs a no-follow place look in that shared function, which the job vault's wait and every command's pool warning ask
-  too: more than a few lines, and not for a refusal that costs a remount (Task 14's review).
-- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
-
-### A folder restore into a new folder on a pool whose action policies act on one disk is asked nothing
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore of a folder into a new folder (a destination given, not `--in-place`) on a mergerfs pool whose
-  action policies act on one disk (`category.action` other than all or epall, `func.rename=epmfs`, say) is asked nothing: the job
-  vault's wait would hold for such a pool, and the in-place restore asks it (README line 136), but a restore into a new folder lists the
-  pool's disks and syncs them (README line 134) and asks the pool none of the wait's questions, its action policies among them. Its hand-over gives the restored folder its mode, owner and times by `chmod`, `chown` and the times' call through the
-  pool, which under such a policy may reach one disk's part of the folder only: the restore's private mode 0700 and the copying user's
-  owner may stay on the other disks' parts, and whichever part mergerfs's getattr shows then decides what the restored folder reads as
-  (reasoned from the code, not run). The files and folders restored are whole either way.
-- **Why:** Task 13's design check found it and left it for the final review; nothing is moved aside in a restore into a new folder, so
-  the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
-  question, not a few lines (reasoned, not run).
-- **Revisit when:** the round after 0.56.2 starts.
-
 ### Some refusals of the vault's scan name no step
 
 - **Kind:** deferred.
@@ -3117,3 +3063,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   lists the vault database anew from the vault, which needs the room, before the prune that could free it. The way to end it is to prune
   before that listing; that changes the order of the steps of a backup, and round 0.56.3 was at its reviews when this was found.
 - **Revisit when:** the round after 0.56.3 starts, or a job meets it.
+
+### A restore does not look at a disk fstab names inside the folder it restores
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk `/etc/fstab` names inside the folder a restore writes is not mounted, and a folder or a whole job is
+  restored above it: that disk's part of the files lands in the bare mount point, exit 0, hidden once the disk is mounted, where that disk's
+  own files show (nothing of the vault or of that disk is lost). On a mergerfs pool, so too for such a disk inside the folder's place on a
+  disk of the pool (reasoned from the code, not run; README line 136 names it).
+- **Why:** the look would need the picked version's entries under each such point.
+- **Revisit when:** the round after 0.56.3.

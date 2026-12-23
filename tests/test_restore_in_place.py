@@ -249,6 +249,25 @@ def test_in_place_root_needs_an_empty_root(job, frozen_disk, tmp_path, capsys):
 	assert metadata(f'{job.monitor}/lost+found') == metadata(os.path.join(version_path(job, 0), 'lost+found'))
 
 
+@pytest.mark.parametrize('mode', [0o777, 0o770, 0o702], ids=['open_to_all', 'open_to_its_group', 'open_to_others'])
+def test_in_place_root_takes_no_lost_and_found_others_can_write_in(mode, job, frozen_disk, tmp_path, capsys):
+	# FAILS: restored, exit 0. One who has that folder open changes names in it while the restore writes, however private the root is made
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	write_rule(job)
+	os.remove(f'{job.monitor}/a.txt')
+	found = f'{job.monitor}/lost+found'
+	os.mkdir(found)
+	os.chmod(found, mode)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{job.monitor} is not empty' in err and 'rmdir' in err, (code, stdout, err)
+	assert os.listdir(job.monitor) == ['lost+found'] and not os.listdir(found)
+	# the way out as the text says it
+	os.rmdir(found)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+	assert code == 0 and tree(job.monitor) == {'a.txt': 'a'}, (code, stdout, err)
+
+
 def test_in_place_never_moves_a_vault_aside(job, tmp_path, capsys):
 	seed_monitor(job, {'data/a.txt': 'a', 'b.txt': 'b'})
 	run_backup(job)
@@ -277,8 +296,8 @@ def test_interrupted_restore_picks_up(job, tmp_path, capsys, monkeypatch):
 	# synced its copies on its way out, so the marker no longer says they are not known to be on disk
 	with open(marker, encoding='utf-8') as f:
 		# the restore made the target: its marker says so, for the way out of a recopy that keeps failing
-		assert json.load(f) == {'job': job.job_name, 'path': 'proj', 'version': versions(job)[0].name, 'made': True}
-	assert rv.read_restore_marker(target) == {'job': job.job_name, 'path': 'proj', 'version': versions(job)[0].name, 'made': True}
+		assert json.load(f) == {'job': job.job_name, 'path': 'proj', 'version': versions(job)[0].name, 'made': True, 'disks': []}
+	assert rv.read_restore_marker(target) == {'job': job.job_name, 'path': 'proj', 'version': versions(job)[0].name, 'made': True, 'disks': []}
 	assert stat.S_IMODE(os.lstat(marker).st_mode) == 0o600
 	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	before = inodes(target)
@@ -709,7 +728,7 @@ def test_one_run_of_a_restore_at_a_time(job, tmp_path, capsys, monkeypatch):
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	_, (second_code, second_out, second_err), left = second
 	assert (second_code, second_out) == (rv.EXIT_USAGE, '')
-	assert f'{target}: another run of this restore, or another program, holds a lock on it' in second_err
+	assert f'{target}: another run of this restore, or another program, holds a lock on it (lslocks names the program)' in second_err
 	# it picked nothing up: the first run's marker and private target are as they were
 	assert left == (True, os.geteuid(), 0o700)
 	assert (code, err) == (0, '')
@@ -729,7 +748,7 @@ def test_one_run_of_a_restore_at_a_time(job, tmp_path, capsys, monkeypatch):
 	monkeypatch.setattr(rv, 'write_restore_marker', racing)
 	code, stdout, err = restore(tmp_path, capsys, live, '--in-place', '--version', '0')
 	_, (racing_code, racing_out, racing_err) = during
-	assert (racing_code, racing_out) == (rv.EXIT_USAGE, '') and 'another run of this restore, or another program, holds a lock on it' in racing_err
+	assert (racing_code, racing_out) == (rv.EXIT_USAGE, '') and 'another run of this restore, or another program, holds a lock on it (lslocks names the program)' in racing_err
 	assert (code, err) == (0, '')
 	[aside] = asides(job.monitor, 'proj')
 	assert tree(live) == files and tree(os.path.join(job.monitor, aside))['f00.txt'] == 'edited'

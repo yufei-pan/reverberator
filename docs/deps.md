@@ -18,7 +18,16 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `vault_pool_keeps_paths()`, the action policies judged by `action_policies_reason()`; from round 0.56 `user.mergerfs.link-exdev` and
   `user.mergerfs.rename-exdev` are no longer read). `category.action` gives the policy of each action function (chmod, chown, link,
   removexattr, rename, rmdir, setxattr, truncate, unlink, utimens) once, comma-joined: `epall` by default, `epall,epmfs` after
-  `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name;
+  `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name. From round 0.56.3 a
+  restore reads `user.mergerfs.func.rename` for a folder it moves aside, the one call its move makes (`pool_action_policies_problem()`): 2.42.0
+  gives it its one policy (the VM tests' to read, tests/test_pool_writer.py); where it answers ENODATA, `category.action` is judged in its place;
+- not asked of the pool but made on its disks themselves, from round 0.56.3: a restored folder's extended attributes, mode, times and owner, on each part of
+  it (`claim_parts()`, `hand_over_folders()`), as the pool's own calls go to the parts its action policies pick and answer done. They are the calls
+  `epall`, the default, makes, at the same paths: `<disk>/<the path in the pool>`, a link above the last name followed (2.42.0's source,
+  `fuse_chmod.cpp` and its like, `policy_epall.cpp`), but made on a handle that does not follow the last name; on a disk of mode RO too, which `epall`
+  passes over. The pool's own calls come last, so nothing has to be forgotten: its answer to a change is a new look at the first disk's part
+  (`fuse_lib_setattr()`; the source, not run). It makes a missing folder on a disk with the mode the pool shows (`fs_clonepath.cpp`) and takes a name that is there as that folder, a link too (EEXIST counts as done), so a restore asks the way to its folder on every disk first (`unsafe_folder_on_path()`), by the names the pool lists, where any link refuses it: mergerfs lists real paths but for a disk that was not there when the pool was mounted; and the setgid
+  bit of the folder it is made in;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
   the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and
@@ -29,7 +38,15 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   (run on 2.42.0 under epmfs and pfrd, VM (4)); `category.action` set at runtime to `epall`, the way out of its wait on the
   action policies (run on 2.42.0 in the test VM on 2026-12-16, round 0.56.1's VM test 9: set to `epall` it read back `epall` and the
   wait ended; pool-P1 had set `func.rename` at runtime, which took at once);
-- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
+- printed for the operator to run, never run by us, from round 0.56.3: the branch list's `-` edit of `user.mergerfs.branches`,
+  `-<name>:<name>`, the way out in a restore's refusal (`refuse_hidden_restore()`, `refuse_pool_split()`; the tests take a branch out with it too). It takes out every branch whose path a name matches
+  as an `fnmatch(3)` pattern with no flags (2.42.0's source, `src/branches.cpp` `erase_fnmatch()`; not run on a pool), and `setfattr` decodes
+  the value before that (two backslashes are stored as one: setfattr(1); run, attr 2.5.2): so each name is escaped for both, `[`, `*` and `?`
+  once and a backslash as four, and a name that matches none takes nothing out with no error (`taken_out_way_out()`);
+- relied on, not read, from round 0.56.3: `moveonenospc`, on by default (`pfrd`): a write that fails with ENOSPC or EDQUOT moves its file
+  to a branch the option's policy picks and goes on, its parent folders made there (its docs, config/moveonenospc, and 2.42.0's source,
+  `src/fs_movefile_and_open.cpp`; not run). So the restore refuses a branch with no disk mounted whatever the create policy is;
+- in tests only: the branch list's `+>` (append one) edit of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
 - read on a branch folder, never through the pool, from round 0.56.2: mergerfs's branch marker, the entry `.mergerfs.branch` in the
@@ -140,9 +157,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   category being create, mkdir, mknod and symlink): for `all`, "For mkdir, mknod, and symlink it will apply to all branches. create works
   like ff", and for `epall`, "For mkdir, mknod, and symlink it will apply to all found. create works like epff (but more expensive because
   it doesn't stop after finding a valid branch)". So a folder, a symlink, a FIFO or a device node is on every disk holding its folder
-  under either, and a regular file, which `create` makes, on one: the kinds of entry `pool_splits_move_aside()` asks the pool about,
-  anything but a regular file (it reads no create policy: the move aside stays in the target's own folder; round 0.56.2, spec section 5;
-  read there, not run).
+  under either, and a regular file, which `create` makes, on one. Of these `refuse_pool_split()` asks the pool about a folder alone: a move
+  that takes one disk's copy of a link, a FIFO or a node alone is told where the pool shows the copy left, as the restore does not write over
+  it (a copy on a disk the pool cannot see, gone with its folder or failing its `lstat`, is not seen by this restore, as by any other)
+  (round 0.56.3, spec D4; it reads no create policy, as the move aside stays in the target's own folder: round 0.56.2, spec section 5; the
+  policies read there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - mergerfs lists folder branches as given (V-A1, 2.42.0, the test VM, 2026-12-19): each is held by its disk's mount, not a mount root,

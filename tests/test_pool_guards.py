@@ -1247,7 +1247,7 @@ def test_a_read_only_disk_under_a_marked_folder_is_remounted_at_its_mount_point(
 	# pool's not mounted text. A pool over the marked folder media of two disks, the job's folder on both: disk a read-only, by its mount
 	# (ST_RDONLY of its mount point, which holds the folder) or by the folder's mode RO in the pool's list. Both give the reason that names the
 	# folder and its way out: the remount of a's mount point, or the folder's mode set back to RW. The restore in place prints the same reason in
-	# its frame (pool_splits_move_aside()). A mount-root branch's reason is unchanged (the pins of tests/test_pool_pause.py,
+	# its frame (refuse_pool_split()). A mount-root branch's reason is unchanged (the pins of tests/test_pool_pause.py,
 	# _read_only_reason(), and of tests/test_restore_pool.py, read_only_refusal())
 	from tests.test_restore_pool import refusal
 	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_empty'))
@@ -1263,7 +1263,10 @@ def test_a_read_only_disk_under_a_marked_folder_is_remounted_at_its_mount_point(
 		f"Windows left hibernated is mounted read-only: end the hibernation, or take {branches[0]} out of the pool's list and mount the pool again")
 	reason = f'disk {branches[0]} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable ({way_out})'
 	assert state.problem == reason and state.read_only == (branches[0],)
-	assert rv.pool_splits_move_aside(path) + '\n' == refusal(path, pool, reason)
+	os.mkdir(path)
+	with pytest.raises(rv.CommandError) as refused:
+		rv.refuse_pool_split(path)
+	assert refused.value.message + '\n' == refusal(path, pool, reason)
 	# the stand-ins were reached: the branch's statvfs, or the branch list's modes
 	assert branches[0] in fake_pool.statvfs_reads if how == 'mount' else fake_pool.mode_reads
 

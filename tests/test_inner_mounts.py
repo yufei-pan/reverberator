@@ -9,7 +9,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.conftest import stop_fs_signature_monitor
-from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, tracked_manifest, wait_until
+from tests.harness import committed_versions, event_entry, fstab_escape, on_folder_open, run_backup, seed_monitor, tracked_manifest, wait_until
 from tests.test_r_scan import cut_once_its_list_has_its_name, folder_of, privates, root_records
 from tests.test_restore_lock import _logged_lines as _lines
 
@@ -2599,6 +2599,123 @@ def test_an_inner_mount_of_another_type_is_not_asked(job, fake_pool, poll_fast, 
 		thread.join(timeout=10)
 	assert not thread.is_alive(), 'the backuper did not stop'
 	assert os.path.realpath(job.vault) in asked and usb not in asked
+
+
+def _refuses_looks(monkeypatch, point):
+	'''From now on an lstat of point, or below it, fails with EACCES, as a FUSE mount made without allow_other answers every other user, root too.'''
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if not isinstance(path, int) and (os.fsdecode(path) + '/').startswith(point + '/'):
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+
+
+def _served_as_a_pool(fake_pool, monkeypatch, point, uid, answers=False, number=900) -> str:
+	'''
+	A FUSE mount at point that uid serves, typed fuse.mergerfs as any user can have one typed (fusermount3 -o subtype=mergerfs); its real path.
+	Unless answers, it is made without allow_other: the kernel refuses root a look at it (_refuses_looks()) and at its list of disks.
+	'''
+	point = os.path.realpath(point)
+	os.makedirs(point, exist_ok=True)
+	fake_pool.lines.append((point, f'{number} 22 0:{number} / {fstab_escape(point)} rw,nosuid,nodev - fuse.mergerfs x rw,user_id={uid},group_id={uid}\n',
+		number, number * 10))
+	if not answers:
+		fake_pool.unreadable_pools[point] = errno.EACCES
+		_refuses_looks(monkeypatch, point)
+	fake_pool.write()
+	return point
+
+
+@pytest.mark.unit
+def test_a_mount_another_user_names_mergerfs_holds_no_batch(job, fake_pool, capsys, poll_fast, monkeypatch):
+	# FAILS: the batch waits for it (the disks of pool <m>/alice/m cannot be listed: Permission denied) and makes no version. The monitored folder
+	# is on no pool, and the only mount of the type is a user's own, on a folder of theirs
+	seed_monitor(job, {'top.txt': 'top', 'alice/f': 'f'})
+	mine = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(job.monitor, 'alice', 'm'), 1234)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
+	def waited_for():
+		# the waits for the user's mount alone: the batch also shows a passing one for the vault's disk before its flag is set
+		with control._lock:
+			return [what for _, path, what, _ in control._waits if path == mine]
+	try:
+		wait_until(lambda: committed_versions(job) or waited_for(), timeout=10, message='neither a version nor a wait for the mount')
+		assert committed_versions(job), waited_for()
+		assert control.committed.wait(10)
+	finally:
+		control.fail('test done')
+		thread.join(timeout=10)
+	assert not thread.is_alive(), 'the backuper did not stop'
+	out = capsys.readouterr()
+	assert mine not in out.out + out.err and 'cannot be listed' not in out.out + out.err, out
+
+
+@pytest.mark.unit
+def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_root(tmp_path, monkeypatch):
+	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. Four mounts of the
+	# type inside <m>, two served by uid 1234 (one refuses root a look, as one made without allow_other does; one answers), one by this user and one by root,
+	# and a plain disk: the batch waits for all but the refusing one. No mount but uid 1234's is looked at. With no mount of the type below <m> (one
+	# elsewhere, as a vault's pool), other users' mounts are not read
+	monitor = os.path.realpath(tmp_path / 'm')
+	theirs, answering, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'ours', 'roots', 'usb'))
+	lines = ['22 1 8:1 / / rw - ext4 /dev/sda1 rw']
+	for number, (point, uid) in enumerate(((theirs, 1234), (answering, 1234), (ours, os.geteuid()), (roots, 0)), 30):
+		os.makedirs(point)
+		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}')
+	lines.append(f'40 22 8:17 / {fstab_escape(usb)} rw - xfs /dev/sdb1 rw')
+	table_file = tmp_path / 'mountinfo'
+	table_file.write_text('\n'.join(lines) + '\n')
+	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table_file))
+	_refuses_looks(monkeypatch, theirs)
+	assert rv.batch_inner_pools(rv.read_mount_table(), monitor) == sorted([answering, ours, roots])
+	looked, real = [], os.lstat
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: looked.append(os.fsdecode(path)) or real(path, *args, **kwargs))
+		mounts = {point: (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE) for point in (theirs, answering, ours, roots)}
+		assert rv.pools_among(mounts, {point: point for point in mounts}) == [answering, ours, roots]
+	assert looked == [theirs, answering]
+	read = []
+	monkeypatch.setattr(rv, 'other_users_mounts', lambda: read.append(True) or {})
+	ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
+	pool = (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE)
+	assert rv.batch_inner_pools([('/', ext4), ('/srv/vault', pool), (usb, xfs)], monitor) == [] and read == []
+
+
+@pytest.mark.unit
+def test_a_disk_out_of_another_users_pool_that_answers_root_holds_the_batch(job, fake_pool, capsys, poll_fast, monkeypatch):
+	# FAILS where every pool another user serves is left out: the batch compares the tree with b out and commits on_b.txt deleted. Served with allow_other by
+	# uid 1234, root reads its list, and it is waited for as any other (test_a_disk_out_of_an_inner_pool_holds_the_batch)
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=1234,group_id=1234,allow_other') if point == setup.inner else line, *ids)
+		for point, line, *ids in fake_pool.lines]
+	fake_pool.write()
+	assert rv.other_users_mounts().get(setup.inner) == 1234
+	_held_until_listed_again(setup)
+
+
+@pytest.mark.unit
+def test_a_users_mount_under_a_disk_of_the_monitored_pool_is_asked_where_it_is_mounted(tmp_path, fake_pool, monkeypatch):
+	# FAILS where asked at the path the monitored pool shows it at: the table of others' mounts names where it is mounted, under the disk, so the one that
+	# refuses root would be waited for. The one that answers root is, which shows that both are followed
+	monitor = os.path.realpath(tmp_path / 'm')
+	d1, _ = fake_pool.add(monitor, ['d1', 'd2'])
+	_served_as_a_pool(fake_pool, monkeypatch, os.path.join(d1, 'alice'), 1234)
+	bob = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(d1, 'bob'), 1234, answers=True, number=901)
+	assert rv.batch_inner_pools(rv.read_mount_table(), monitor) == [bob]
+
+
+@pytest.mark.unit
+def test_the_watcher_asks_no_disk_list_of_another_users_mount(tmp_path, fake_pool, monkeypatch):
+	# FAILS: the watcher reads the list of the mount, at its start and at each table: a getxattr that user answers, or never does. The mount is
+	# followed as any other
+	monitor = os.path.realpath(tmp_path / 'm')
+	mine = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(monitor, 'alice', 'm'), 1234)
+	reads = fake_pool.reads
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	assert mine in watcher.inner and watcher.pools == {} and fake_pool.reads == reads
+	assert watcher.follow() == 0 and watcher.pools == {} and fake_pool.reads == reads and watcher.queued() == []
 
 
 @pytest.mark.unit
