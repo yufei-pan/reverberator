@@ -7021,7 +7021,12 @@ def test_each_commit_that_names_a_version_records_the_folder_with_its_files(r_jo
 		assert (meta_rows(r_job)['tree'], number_of(folder_of(r_job, version))) == (number, number)
 		assert (version, os.path.basename(folder_of(r_job, version)), os.path.basename(folder_of(r_job, version - 1))) in reached
 	number_recorded(r_job, None)
-	assert len(run_backup(r_job)) == 3 and meta_rows(r_job)['tree'] == number
+	# the scan before the comparison would write it too (forget_version_whose_files_are_gone()): a stand-in takes its question out, reached
+	asked = []
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'forget_version_whose_files_are_gone', lambda *args: asked.append(args))
+		assert len(run_backup(r_job)) == 3 and meta_rows(r_job)['tree'] == number
+	assert asked
 	manifest = opened_manifest(r_job)
 	manifest.begin()
 	manifest.commit(new_folder(r_job))

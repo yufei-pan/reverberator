@@ -3932,7 +3932,11 @@ def test_a_users_fuse_mount_that_answers_root_eio_is_refused_on_a_real_pool(tmp_
 		open_the_way_to_the_disks(pool)
 		time.sleep(1.5)
 		turned = os.path.join(pool.root, 'turned')
-		daemon = subprocess.Popen([sys.executable, '-c', BAD_ROOT, b, turned], user=65534, group=65534, extra_groups=[], stderr=subprocess.PIPE, text=True)
+		try:
+			daemon = subprocess.Popen([sys.executable, '-c', BAD_ROOT, b, turned], user=65534, group=65534, extra_groups=[], stderr=subprocess.PIPE, text=True)
+		except PermissionError as e:
+			# that user cannot execute this interpreter: Popen raises before there is a process to ask
+			pytest.skip(f'uid 65534 cannot run {sys.executable}: {e}')
 		try:
 			# 10 s: a mount takes milliseconds, and a daemon that cannot start has exited by then
 			wait_until(lambda: daemon.poll() is not None or rv.other_users_mounts().get(b) == 65534, timeout=10)

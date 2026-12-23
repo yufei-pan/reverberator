@@ -2170,16 +2170,29 @@ def test_a_new_folder_goes_on_beside_a_read_only_disk(job, tmp_path, capsys, fak
 
 @pytest.mark.parametrize('refuse', [errno.EROFS, errno.EIO], ids=['read_only', 'failed'])
 @pytest.mark.parametrize('listed', ['first', 'last'])
-def test_a_disk_that_takes_no_change_from_the_copy_on_is_named_for_each_folder_it_holds(listed, refuse, job, tmp_path, capsys, fake_pool, monkeypatch):
+def test_a_disk_that_takes_no_change_from_the_copy_on_is_named_for_each_folder_it_holds(listed, refuse, job, tmp_path, request, capsys, fake_pool, monkeypatch):
 	# FAILS: exit 0 and no word. A disk of the pool takes the folders and turns read-only, or fails, while the files are copied: each folder's warning names its part
-	# there, once, and the other disk's parts are handed over
+	# there, once, and the other disk's parts are handed over. [read_only] a real kernel's handle answers the turn too (fstatvfs()), so the sync before the hand-over
+	# fails the restore: b is on a filesystem of its own, so that each disk has its handle
 	pool, a, b = two_disks_of_modes(job, fake_pool)
+	if refuse == errno.EROFS:
+		moved = os.path.join(request.getfixturevalue('other_filesystem'), 'b')
+		shutil.move(b, moved)
+		listed_disks = fake_pool.pools[pool.pool]
+		listed_disks[listed_disks.index(b)] = b = moved
+		fake_pool.add_mount(moved)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor, refuse=refuse)
 	broken = a if listed == 'first' else b
+	if refuse == errno.EROFS:
+		handles_read_only(monkeypatch, fake_pool, broken)
 	finish_restore_copies = rv.finish_restore_copies
 	monkeypatch.setattr(rv, 'finish_restore_copies', lambda *args: fake_pool.set_read_only(broken) or finish_restore_copies(*args))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	if refuse == errno.EROFS:
+		assert code == rv.EXIT_COMMAND_FAILED and err.count('has turned read-only since the restore began: what was restored may not be on it') == 1, (code, out, err)
+		assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+		return
 	parts = [os.path.join(broken, 'out', rel) for rel in ('proj/sub', 'proj')]
 	assert (code, err.splitlines()) == (0, [f"WARNING {rel}: restored without all of its metadata: [Errno {refuse}] {os.strerror(refuse)}: '{part}'"
 		for rel, part in zip(('proj/sub', 'proj'), parts)]), (code, out, err)
@@ -4595,14 +4608,18 @@ def test_the_claim_beside_a_first_disk_that_keeps_0755_takes_the_part_on_the_sec
 	assert modes(two) == [0o700]
 
 
-def stopped_at_the_first_copy(monkeypatch, before=lambda: None):
-	'''The next restore is stopped by a signal once its first copy was started, before() run first; no later one is, once the returned call is made.'''
+def stopped_at_the_first_copy(monkeypatch, before=lambda: None, below=''):
+	'''
+	The next restore is stopped by a signal once its first copy to a path below below (any, when empty) was started, before() run first; no later one is,
+	once the returned call is made.
+	'''
 	copy, stop = rv.cp_af_copy_path, [True]
-	def copied(*args, **kwargs):
-		if stop:
+	def copied(source, dest, *args, **kwargs):
+		now = stop and dest.startswith(below)
+		if now:
 			before()
-		done = copy(*args, **kwargs)
-		if stop:
+		done = copy(source, dest, *args, **kwargs)
+		if now:
 			stop.clear()
 			rv.RESTORE_STOP.set()
 		return done
@@ -4626,7 +4643,8 @@ def test_a_sound_restore_stopped_goes_on_beside_a_disk_that_keeps_0755(shows, fo
 	def lands():
 		clone(copied_to, place)
 		write_tree(os.path.join(copied_to, place), {'a.txt': 'a-v0'})
-	stopped_at_the_first_copy(monkeypatch, lands)
+	# at the first copy below proj, once the pool has that folder: a listing that gives keep.txt first copies it before proj is made
+	stopped_at_the_first_copy(monkeypatch, lands, os.path.join(pool.pool, place, ''))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, out, err)
 	assert sorted(marker_record(target)['disks']) == sorted([a, b])
