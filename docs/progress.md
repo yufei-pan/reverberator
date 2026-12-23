@@ -99,8 +99,8 @@ systemd's line at 0.56.1's stop, after four days, gave the service's swap peak a
 (none to 330.3 MB before it); swap holds only anonymous or shared memory, so the service's processes held at least that much at some point, the
 daemon or the children it runs (not told apart). On 2026-12-21 the daemon itself went from 36 to 310 MB resident over that
 job's daily comparison (a tree of 789,000 entries) and stayed there; its children hold
-none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime now counts); a sampler runs over the next one
-(2026-12-22, about 17:30 PST). Its memory peak (13.5 GB) counts the page cache and says nothing here.
+none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime now counts); the next one, sampled on 2026-12-22 (602,173 entries,
+where the day before's had 2,522): the daemon alone peaked at 940 MiB (anonymous, resident and swap), about 1.3 KiB an entry, went back to 312 MiB at the commit and to 258 later, 175 before it: so the peak follows the batch, and what is kept grew by 83 to 138 MiB, live or not given back, not told apart. Its memory peak (13.5 GB) counts the page cache and says nothing here.
 Another lead (2026-12-22): the footprint test's daemon keeps some 14 MB more after its burst in about one whole suite of eight (48.6 to 53.0 MB against 35 to 40 alone), on heads far apart; what holds it is not known.
 The readings, word for word: `docs/progress/p8.md`.
 
