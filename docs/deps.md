@@ -10,7 +10,7 @@ entry. The Python packages are pyproject.toml's, with the version the tests ran 
 A union filesystem over several disks (branches), which a vault or a monitored folder can sit on. Run on 2.42.0.
 
 **What we use.** The control file `.mergerfs` at the pool's root, through extended attributes:
-- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`; by a restore onto a pool too: for its questions, once each 1,000 copies are in place, and at its syncs), and `user.mergerfs.branches` beside it at a look of a
+- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`; by a restore onto a pool too: for its questions, before each 1,000 copies go in place, and at its syncs), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
   `RO` or `NC`; run on 2.42.0 (VM (2), on 68ffb80, during round 0.56's design), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
   mode is exactly `RO`); `user.mergerfs.category.create`, where it may keep paths `user.mergerfs.ignorepponrename`, and from
@@ -167,9 +167,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - mergerfs counts a path as there on a disk only where its `lstat` of it there answers (2.42.0's source, `fs_exists.hpp`), and its listing of a folder answers as
   soon as one disk's could be read (`fuse_readdir_cor.cpp`): a copy behind an error, as on a shut-down XFS that is still mounted, is passed over with no word. So from
   round 0.56.3 a restore looks at its target's place on each disk itself, and says what it cannot tell (`warn_left_copies()`; run on the tests' stand-in pool).
-- On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run): each
-  file that a restore renames into place is so removed on a disk that was out as the restore began and is mounted back while it copies (docs/limitations.md, "A pool's
-  disk mounted back while a restore copies loses its files of the restored names").
+- On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run), one that
+  was out as a restore began and is mounted back while it copies too. A link (`fuse_link.cpp`) makes its name on the disks that hold the old one and removes nothing, so a
+  restore puts its copies in place by links from round 0.56.4 (`place_new_entry()`), by a rename only over what an earlier run of it left, or where the link fails.
 - mergerfs lists folder branches as given (V-A1, 2.42.0, the test VM, 2026-12-19): each is held by its disk's mount, not a mount root,
   which is why 0.56.1's check took every folder branch for not mounted. Through the pool (V-A2, the same session and 2026-12-20) the
   marker file shows at the pool's root as an entry of the tree, so a job whose monitored tree holds the pool's root backs it up as a file;
