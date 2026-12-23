@@ -61,7 +61,7 @@ on pools came to its shape). Tasks 1 to 10 and 13 (the final review: ready with 
 - (Done on 2026-12-23: Task 11, the sessions in the test VM, and Task 12, the release gates and the return to 0.56.2: green, but for one test that expected the older behaviour as root, corrected.)
 - The release question to the user, asked as Q155 (2026-12-23); then the look at the live service right before the restart (Q136, Q137), the roll-out and the push.
 
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; the spec of its other parts being written since 2026-12-23, row P8's memory of a large batch first among them): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; Tasks 1 and 2 building, Task 3 waits for Q156): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -76,7 +76,7 @@ the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 
 - A: each file is put in place by a hard link, which replaces nothing, in place of a rename: a pool's disk that is mounted back while a restore copies keeps its files, and a folder of the operator's at a file's name is never removed.
 - B: the look at the pool's disks comes before a batch is put in place, not after it, and stops the restore where a disk has come back or joined: what a run again needs, as it does replace.
 - C: a disk that /etc/fstab names inside the restored folder and that is not mounted is refused where the version holds files there; a whole job about to be refused for space is judged by what its newest version really takes; three printed ways out put right.
-BUILT (15 code lines more; 0 of 72 cases lose a file) and reviewed on 2026-12-23: it may go on to the test VM after one fix round, which runs; that round also refuses a folder's restore in place while another disk is mounted inside it. Next: a real pool in the test VM.
+BUILT (15 code lines more; 0 of 72 cases lose a file) and reviewed on 2026-12-23: its fix round, which also refuses a folder's restore in place while another disk is mounted inside it, was reviewed the same day: not on to the test VM yet. A second, small fix round runs: `--accept` stopped part way hands nothing over, and one rule takes the place of the questions asked of a disk that comes late: one that was not there when the restore began, and is there now, stops it. Next: its re-review, then a real pool in the test VM.
 
 **P27. How the daemon writes its later copies into a version's folders.** Source: a reading of the code around row P26 (2026-12-23), outside its change. State: its design is being written. It touches the same copies as the round after 0.56.3's part E1, item 6; which of the two is built first comes with the design.
 
