@@ -116,6 +116,12 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
   - (a) Yes (Recommended): a clause in "A backup killed part way can stop a job ..." and in the entry on what the size limit counts.
   - (b) Ask the file's size through a handle of its folder: some lines more in the sum of a version, for a state that is rare.
 
+- **Q166 (row P1; 0.56.3's docs and round 0.56.4's part E4). Two folders of one version number, back after a pool's disk was away: may the versions before them read short in rare places, as a known limitation?** You see every backup of that job refused, with the two folders named. From 0.56.4 the line says which one to move out. Mostly every version then reads as before.
+  It does not where the version before leads into both folders (a file was put back as it was before the second was made), or where one of them is a backup cut in the moment between two renames (3 of 47 places run): some files or one folder are then missing from the older versions. The folder moved out still holds what it held.
+  It takes a pool's disk that is missing from the pool's list when the daemon first starts, with that version on it, a backup made meanwhile, and the disk back. Why not fix it: the older versions rest on two folders, and only one can stay. You did not ask for it. None of your vaults is on a pool. Looked at again if it is met. It holds nothing.
+  - (a) Yes (Recommended): a clause of the approved entry on a disk that is out of the pool's list when the daemon first looks; the line itself says that the versions before can read short.
+  - (b) Let both folders stay, and older versions read through either: a design of its own in every reader of a version.
+
 ## Candidates, never agreed
 
 Kept so they are not lost; none is planned until the user picks it.
