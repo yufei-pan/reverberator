@@ -2694,7 +2694,7 @@ def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_roo
 	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. [EIO, ENOTCONN] the one
 	# that refuses root a look waited for, as only a PermissionError left it out: its server can have root's look answer EIO, or it died. Four mounts of the
 	# type inside <m>, two served by uid 1234 (one root cannot look at, as one made without allow_other; one answers), one by this user and one by root,
-	# and a plain disk: the batch waits for all but the refusing one. No mount but uid 1234's is looked at. With no mount of the type below <m> (one
+	# and a plain disk: the batch waits for all but the refusing one. pools_among() looks at no mount but uid 1234's. With no mount of the type below <m> (one
 	# elsewhere, as a vault's pool), other users' mounts are not read
 	monitor = os.path.realpath(tmp_path / 'm')
 	theirs, answering, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'ours', 'roots', 'usb'))

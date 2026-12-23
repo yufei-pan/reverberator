@@ -343,8 +343,8 @@ def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_
 
 
 def test_in_place_onto_a_pool_of_a_folder_wholly_on_one_disk_under_a_one_disk_action_policy_is_refused(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# a pin of behaviour (Task 14's review, tests-restore-pool-2 3, the re-review's O1: on 2086fe7 it fails at the refusal's frame alone, which
-	# that review's commit changed, and passes in behaviour), the case spec section 5 keeps refused though its
+	# a pin of behaviour (Task 14's review, tests-restore-pool-2 3, the re-review's O1: on 2086fe7 it fails at the refusal's text alone, its frame and its
+	# reason (category.action's list then), which later commits changed, and passes in behaviour), the case spec section 5 keeps refused though its
 	# rename would be whole: the folder's parts all sit on disk a, and rename acts on one disk (func.rename=epmfs): which disks hold the folder is
 	# not looked at, so it is refused for that policy, nothing moved; then the policies set to epall, the same restore exits 0 with one folder moved
 	# aside holding all
@@ -370,9 +370,10 @@ def test_in_place_onto_a_pool_of_a_folder_wholly_on_one_disk_under_a_one_disk_ac
 
 def break_pool(how, fake_pool, broken, target, pool, b):
 	'''
-	The pool made one the job vault's wait holds for (disk b of the pool at pool, the one holding part of the folder, or the pool's own reads;
-	broken, a MonkeyPatch the test undoes before the pool is put right): the lines a restore --in-place of target prints for it, the wait's reason in
-	its frame but where the restore's first question refuses it (round 0.56.3), and what puts the pool right again.
+	The pool made one a restore --in-place refuses a folder's move on (disk b of the pool at pool, the one holding part of the folder, or the pool's own reads;
+	broken, a MonkeyPatch the test undoes before the pool is put right): the lines a restore --in-place of target prints for it, and what puts the pool right
+	again. The job vault's wait holds for each state but two, rename's own policy unread (the wait does not read it) and the branch list unread (the look at
+	the way refuses): the wait's reason is printed in its frame, but where the restore's first question refuses it (round 0.56.3).
 	'''
 	if how == 'disk not mounted':
 		fake_pool.drop(b)
@@ -430,9 +431,9 @@ def test_in_place_onto_a_pool_the_job_vault_wait_holds_for_is_refused_before_the
 	# [the others] 4676cfa read only the read-only disks and the action policies it could read, and went on where pool_state() named a problem or
 	# the policies could not be had: the stand-in splits as a pool does with a disk it passes over (or gives nothing of), 0.56.1's "taken
 	# meanwhile" line follows after a move of the other disk's part, and (for a disk not mounted or failed, reasoned, not run) the hidden part
-	# merges with the restored folder when the disk is back. The wait holds in each state, so the restore refuses with the wait's reason in the
-	# frame, before the move: no rename through the pool, every part where it was; then the pool put right, the same restore exits 0, one aside
-	# holding all. From round 0.56.3 [disk not mounted] and [fstab names the folder's place] are refused by the restore's first question, with its texts,
+	# merges with the restored folder when the disk is back. The restore refuses before the move in each state, mostly as the wait holds, with its reason in
+	# the frame (not for rename's own policy unread, nor the branch list): no rename through the pool, every part where it was; then the pool put right, the
+	# same restore exits 0, one aside holding all. From round 0.56.3 [disk not mounted] and [fstab names the folder's place] are refused by the restore's first question, with its texts,
 	# and [fstab cannot be read] before a version is picked, so without that question's line, which the look under the restore lock says; and the
 	# three with a disk the pool cannot use, [f2fs disk failed], [disk cannot be read] and [branch cannot be looked at], end with that question's way out
 	a, b, target = in_place_on_the_pool(job, fake_pool, 'f2fs' if how == 'f2fs disk failed' else 'xfs')
@@ -545,7 +546,7 @@ def test_in_place_of_a_file_on_a_pool_that_would_split_a_folder_asks_the_pool_no
 # ---- round 0.56.3, spec D8: a restore asks first whether its files would land under a mount point whose disk is not mounted, on a pool or off
 # (refuse_hidden_restore()): before a version is picked, after, and under the restore lock. With a listed disk of the pool not mounted 0.56.2 said it
 # was done, its files in the bare mount point, hidden once the disk was back (run in the test VM, 2026-12-21, on default policies). Each refusal
-# here changes nothing, and its way out is walked with the same restore to its end. The stand-in pool has no union: ShownPool makes its view what
+# here changes nothing, and most walk its way out with the same restore to its end. The stand-in pool has no union: ShownPool makes its view what
 # its listed disks hold between them, and what a restore writes lands in the view alone, so which disk a real pool picks is the VM's
 # (tests/test_pool_writer.py)
 
@@ -598,7 +599,7 @@ def stamps(*tops):
 
 class ShownPool:
 	'''
-	A stand-in pool at a folder (by default the monitored one) over branches (FakePool.add()'s, a, b, ... their real paths in disks), whose view is
+	A stand-in pool at the folder at (the monitored one, mostly) over branches (FakePool.add()'s, a, b, ... their real paths in disks), whose view is
 	rebuilt by show(): what the listed branches hold between them, the first listed that holds an entry showing it, as FakePool has no union.
 	'''
 	def __init__(self, fake_pool, at, branches, **kwargs):
@@ -708,7 +709,7 @@ def unfinished_at(job, folder):
 	rv.write_restore_marker(folder, job.job_name, 'proj', v0, made=True, new=True)
 
 
-# each form of a restore onto the pool: the path restored and where it goes, below the pool, and the arguments after it (None: in place)
+# each form of a restore onto the pool: the path restored and where it goes, below the pool, and the arguments after it (None: into a destination, as form_on() gives them)
 FORMS = {
 	'a_destination': ('proj', 'out/proj', None),
 	'a_file': ('proj/a.txt', 'proj/a.txt', IN_PLACE),
@@ -2252,7 +2253,7 @@ def test_a_link_at_a_disks_place_of_a_folder_is_not_followed(at, job, tmp_path, 
 
 @pytest.mark.parametrize('form', ['the_whole_job', 'picked_up', 'a_part_made_while_it_is_copied'])
 def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: refused, and on 0.56.2 b's root stays 0755. The pool's chmod acts on one disk.
+	# FAILS: refused, and on 0.56.2 a's root stays 0755. The pool's chmod acts on one disk.
 	# [the_whole_job] The monitored root was there before the restore, 0755 on both disks: other users could look in there while the job is copied, or put
 	# entries in where the root lets them write. [picked_up] So could they in a part of an unfinished restore's folder that is no longer private.
 	# [a_part_made_while_it_is_copied] The folder is on disk b alone until a copy lands on a, where mergerfs makes it with the mode the pool shows, and is
@@ -2697,7 +2698,8 @@ def test_two_listed_branches_whose_folders_are_gone_are_said_one_line_each(job, 
 def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS, each form: exit 0 with no line. A disk the pool lists answers EIO to every look, as a shut-down XFS that is still mounted does: mergerfs counts a path
 	# as there only where its lstat answers, so a copy there is hidden from the restore, and shows again once the disk is mounted anew. Whether it holds one
-	# cannot be told, which one line says, with the place and the error; the restore goes on, exit 0. [a_link] A link restored over a link, b's own behind EIO
+	# cannot be told, which one line says, with the place and the error. That line refuses nothing, and the restore goes on (exit 0 here, where no sync fails:
+	# a real disk that answers EIO to every look fails the restore's sync, exit 1). [a_link] A link restored over a link, b's own behind EIO
 	pool, a, b = two_disks(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
 	if form == 'a_link':

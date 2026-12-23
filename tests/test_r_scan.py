@@ -7184,14 +7184,13 @@ def test_what_the_scan_leaves_as_it_was(r_job, root_records, fake_pool, capsys, 
 
 @pytest.mark.parametrize('state', ['a_cut_that_deleted_everything', 'numbers_changed_by_hand', 'the_newest_folder_replaced_by_a_copy', 'no_key'])
 def test_a_number_not_found_over_a_whole_version_is_written_anew_with_no_line(r_job, root_records, monkeypatch, capsys, state):
-	# FAILS: [all but no_key] the database holds no number (the first assert). The number recorded is no folder's, or none is, and V2 holds no forward
+	# FAILS: [all] the database holds no number (the first assert). The number recorded is no folder's, or none is, and V2 holds no forward
 	# link, so it is whole: no line, V2 still named, the number of its folder written, and the next backup reads no file of V2 back (hash_file(), a
 	# stand-in that passes every call on: the one file of the vault it reads is the new version's new copy). [a_cut_that_deleted_everything] a batch
 	# that recorded the whole tree in V2, cut: V3, empty, holds the number, and the scan, which removes it as an incomplete version, writes V2's.
 	# [numbers_changed_by_hand] as a mount that numbers anew gives them. [the_newest_folder_replaced_by_a_copy] V2's folder a copy, with a symlink
 	# of the user's whose text is lost: os.readlink() answers ENOENT for it (a stand-in for f2fs, which can keep one after a power cut; asserted
-	# reached), and it is passed over. [no_key] a database of 0.56.2, which records none; FAILS before round 0.56.3's fix at the number after the
-	# scan, none
+	# reached), and it is passed over. [no_key] a database of 0.56.2, which records none.
 	vault = r_job.job_vault
 	os.symlink('c.txt', os.path.join(r_job.monitor, 'link'))
 	expected = two_versions(r_job)
