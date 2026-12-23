@@ -2351,8 +2351,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
     folder), which the scan reads as a cut, as either the vault database or `current_version` names the version before it, and `current_version` does not name that folder (or, for a first backup's lone V0, `current_version` is not
     there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
-    after one, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
-    it (run in the container on the tests' stand-in pool); where it held more (other versions, the vault database), the states under "What
+    after one, two version folders of one number, every attempt refused until one of the two and its change list are moved out of the job vault, keeping
+    them. The one that stays is the one that the version before it leads into: look with `readlink` where a link in that version's folder points; with several numbers doubled, all that go, at once; and where the one that stays has no change list, make an empty one for it, named as the others are (it then reads as far as
+    its backup got). The other one moved out in its place, the job goes on too, but the versions before lose, with no word, all that led into it (run in the container on the tests' stand-in pool, 2026-12-23, a backup cut at 41 places); where it held more (other versions, the vault database), the states under "What
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
     not run. The placement above holds only where the disk comes back before the way
     out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
@@ -3201,6 +3202,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root cannot look at (README line 82); this is what is
   left. Unmount it, or leave its folder out by the job's skip list and restart reverberator.
 - **Why:** the wait, and its end, ask by the mount point alone; asking whose mount it is belongs in one place, with the next round's work.
+- **Revisit when:** the round after 0.56.3.
+
+### A folder restored in place takes a disk that is mounted inside it along
+
+- **Kind:** deferred.
+- **What the operator sees:** `restore --in-place` of a folder with another disk mounted inside it exits 0 and says nothing of that disk. The old folder's move aside takes the mount with it, so the disk is now mounted under `<target>.before-restore-<time>`, and removing that folder with `rm -rf` empties the disk; the version's files for that disk are in a plain folder at its old place,
+  hidden once the disk is mounted there again, as at the next boot (run in a container on a real mount, 2026-12-23). 0.56.2 does the same. Unmount the disk before such a restore, or restore into a folder; after one, unmount it from the folder moved aside before that folder is removed. A whole job in place is refused while anything is mounted inside it, as its folder is not empty.
+- **Why:** found after round 0.56.3's gates. The fix is to refuse before anything is moved, naming the mount.
 - **Revisit when:** the round after 0.56.3.
 
 ### A backup killed between two renames, its new folder then removed by hand, can leave files out
