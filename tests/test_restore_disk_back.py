@@ -493,6 +493,47 @@ def test_a_disk_mounted_back_as_the_folders_get_their_owners_stops_the_hand_over
 
 
 @pytest.mark.unit
+def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_over(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on 51cff91, which goes on with the folders it had met by then. Now the look that finds the disk ends it: nothing is handed over, nothing elsewhere changes,
+	# the marker stays, and --accept again, once what the disk holds there is moved away, gives every folder its own
+	seed_monitor(job, TREE)
+	folders = ('docs', 'sub', 'sub/deep')
+	for folder in folders:
+		os.chmod(os.path.join(job.monitor, 'proj', folder), 0o711)
+	run_backup(job)
+	write_rule(job)
+	elsewhere = elsewhere_of(tmp_path)
+	for folder in folders:
+		os.makedirs(os.path.join(elsewhere, folder))
+		os.chmod(os.path.join(elsewhere, folder), 0o755)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
+	disk = DiskBack(monkeypatch, pool, branch, {'out/proj': ('->', elsewhere)}, False)
+	command = rv.copy_command
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('f03.txt') else command(source, dest))
+		assert restore(tmp_path, capsys, what, *argv)[0] == rv.EXIT_COMMAND_FAILED
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	look, looks = rv.restore_look, []
+
+	def looking(*args):
+		looks.append(True)
+		# at the walk's last folder
+		if len(looks) == 1 + len(folders):
+			disk.back()
+		return look(*args)
+	monkeypatch.setattr(rv, 'restore_look', looking)
+	before, kept, marker = told(elsewhere), told(target), marker_of(target)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert (told(elsewhere), told(target), marker_of(target)) == (before, kept, marker) and len(looks) == 1 + len(folders)
+	assert stdout.startswith('Did not keep ') and failed_lines(stdout) == [joined_line('proj', branch)]
+	disk.real['rename'](os.path.join(branch, 'out', 'proj'), os.path.join(branch, 'moved'))
+	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+	assert (code, failed_lines(stdout)) == (0, []) and told(elsewhere) == before, stdout + err
+	assert {stat.S_IMODE(os.lstat(os.path.join(target, folder)).st_mode) for folder in folders} == {0o711} and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
 def test_a_disk_mounted_back_before_a_files_copy_goes_in_place_stops_its_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
 	# FAILS on 803ae6a: a file's restore had no look before its copy went in place. Now the look stops it: nothing is put there, and the folder off the pool is
 	# not written
@@ -639,6 +680,24 @@ def test_a_copys_own_name_that_cannot_be_removed_is_named(form, job, tmp_path, c
 	warned = [line for line in stdout.splitlines() if line.startswith('WARNING')]
 	assert sorted(line.rsplit(' ', 1)[1] for line in warned) == sorted(os.path.join(out, rel) for rel in left), stdout
 	assert all('restored, but the hidden name it was copied under stays beside it (Operation not permitted): remove ' in line for line in warned)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('kind', ['a.txt', 'link', 'pipe'])
+def test_a_folder_at_a_copys_own_name_stays_with_all_it_holds(kind, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 51cff91. What a restore copies is never a folder, so one at a copy's own name is not the restore's: the copy fails, named, and the folder stays with all it holds
+	every_kind(job)
+	out, command = destination(tmp_path), rv.copy_command
+
+	def copying(source, dest):
+		put(dest, {'mine.txt': 'mine', 'deep/more.txt': 'more'})
+		return command(source, dest)
+	monkeypatch.setattr(rv, 'copy_command', copying)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/{kind}', out, '--version', '0')
+	(line,) = failed_lines(stdout)
+	(name,) = os.listdir(out)
+	assert code == rv.EXIT_COMMAND_FAILED and line.startswith(f'FAILED proj/{kind}: cp: ') and name in line, stdout
+	assert shot(os.path.join(out, name)) == {'mine.txt': 'mine', 'deep': 'folder', 'deep/more.txt': 'more'}
 
 
 def followed_links(monkeypatch, top):

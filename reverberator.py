@@ -18895,8 +18895,12 @@ class TreeWriter:
 		replace_entry(temp, self.path(dest_rel))
 
 	def discard_temp(self, temp:str) -> None:
-		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. Raises OSError.'''
-		remove_entry(temp)
+		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
+		if self.tree is not None:
+			remove_entry(temp)
+			return
+		with contextlib.suppress(FileNotFoundError):
+			os.unlink(temp)
 
 	def remove_now(self, rel:str) -> None:
 		'''Remove what is at rel, a folder with everything in it, now. A link is unlinked, never followed.'''
@@ -21933,7 +21937,7 @@ class RestoreReport:
 		# alone from then on, as a write by the folder's path would put one on the filesystem now at that path. Which one it was is
 		# for the summary's way on alone
 		self.moved = False
-		# set once a look stopped a folder restore's walk (restore_look()): what it did not reach is not there, which --accept would keep
+		# set once a look stopped a restore's walk, or its one file before it went in place (restore_look()): what it did not reach is not there, which --accept would keep
 		# as if it were the whole
 		self.walk_stopped = False
 		# with --accept: kept as it was, and how many folders it handed to their owners
@@ -22051,7 +22055,7 @@ class RestoreReport:
 	def summary(self) -> str:
 		'''What was restored, from which version to where, then each entry restored without all of its metadata and each one not restored.'''
 		if self.accepted and not self.handing_over:
-			# its sync before the hand-over failed, or a look found its folder moved: nothing was handed over, and the marker stays
+			# its sync before the hand-over failed, or a look stopped it: nothing was handed over, and the marker stays
 			head = f'Did not keep {self.target} as it is, restored from V{self.version.number}: gave no folder its own metadata, copied nothing'
 		elif self.accepted and not self.target_handing_over:
 			# a look among the folders found its folder moved, or stopped for a disk of the pool (accept_restore()): the target, handed over last, and its marker stay
@@ -22130,6 +22134,10 @@ class RestoreReport:
 			lines.append(way)
 		elif self.left_private:
 			lines.append(f'Left {self.target} private (mode 0700), as not everything was restored')
+		elif self.walk_stopped:
+			# a file's restore: a look stopped it before its copy went in place (a folder's has a line above)
+			gone = '' if self.moved else ", or that disk is out of the pool's list"
+			lines.append(f'Nothing was restored: once what the FAILED line names is put right{gone}, run the same restore again')
 		if self.accepted and self.vault_incomplete:
 			# --accept keeps what the earlier runs restored, and no hold speaks for it: the walk of those runs may not have met what a disk
 			# out of the vault's view holds, which a run again at the target does not walk for
@@ -23895,9 +23903,9 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	the folder's path, the sync after a look's stop fails so, and the marker, on the claim's filesystem, stays as it was, with no
 	record of the failed sync, which cannot be written there (a restore's own claim marker says "unsynced", this run has none of its
 	own): a later --accept, once the folder is that filesystem's again, syncs before it hands over as this one did, and what was
-	restored before holds, as its own sync was seen to succeed before the marker lost its record. Found before the hand-over, nothing
-	was handed over; stopped among the folders, those handed over keep what they were given, the target, handed over last, keeps its
-	marker, and the summary says to finish it with --accept once the folder is that filesystem's again.
+	restored before holds, as its own sync was seen to succeed before the marker lost its record. A disk of the pool, or its list, stops such a
+	look too. Stopped in the walk, nothing is handed over, whatever the sync finds; stopped among the folders, those handed over keep what they
+	were given, the target, handed over last, keeps its marker, and the summary says to finish it with --accept once the cause is put right.
 	'''
 	report.version, report.rel, report.target, report.accepted = version, rel, target, True
 	report.marker = os.path.join(target, RESTORE_MARKER_NAME)
@@ -23931,9 +23939,10 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				remove_stale_partials(folder, held)
 			except OSError as e:
 				report.warn(entry_rel, f'partial files an earlier run left could not be removed: {e}')
-		# before the first folder it writes in and every RESTORE_COPY_BATCH-th after: found on another filesystem than the claim's, the
-		# folder stops it there (RestoreStopped)
+		# before the first folder it writes in and every RESTORE_COPY_BATCH-th after: found on another filesystem than the claim's, or for a
+		# disk of the pool or its list, the walk stops there (RestoreStopped)
 		look = folder_looks(disks, target, report, rel)
+		stopped = False
 		try:
 			look()
 			clear_partials(target, resolved.path, rel)
@@ -23977,8 +23986,8 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 					continue
 				report.warn(entry_rel, f'{reason or "not one this restore made"}: left as it is')
 		except RestoreStopped:
-			# its folder moved (report.moved): the sync below fails, and nothing more is written by its path
-			pass
+			# a look stopped it: the sync below still judges the disks, and records one that is gone, but a part of the folders is never handed over as the whole
+			stopped = True
 		for entry_rel, error in errors:
 			report.warn(entry_rel, f'unreadable in the vault: {error}; the folders under it keep what the restore gave them')
 		# a 0.55.1 run's copies may still be dirty, and the metadata of folders a run stopped in its hand-over gave them: on
@@ -24006,11 +24015,13 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				# its sync failed already, which fails it and is recorded: the marker's own sync failing too adds no failure, only its line
 				report.cannot_sync(rel, target, e)
 			return
+		if stopped:
+			return
 		try:
 			# its own looks, from its first folder and again just before the target's own step
 			hand_over_folders(folders, report, folder_looks(disks, target, report, rel), parts)
 		except RestoreStopped:
-			# its folder moved: the target, handed over last, keeps its marker for a later --accept, and the sync below fails
+			# a look stopped it, its folder moved or for a disk of the pool or its list: the target, handed over last, keeps its marker for a later --accept
 			pass
 		sync_restore(disks, target, report, rel, after_hand_over=True)
 	finally:

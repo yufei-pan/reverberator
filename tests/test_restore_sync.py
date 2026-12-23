@@ -2411,6 +2411,105 @@ def test_a_branch_whose_disk_was_unmounted_lazily_onto_another_branchs_filesyste
 	assert marker_of(target).get('recopy') == 'sync failed'
 
 
+def failing_once(monkeypatch, name, path):
+	'''The next call of rv.<name> on path or below it fails with EIO once the list returned is given an entry; the calls after answer again.'''
+	failing, real = [], getattr(rv, name)
+
+	def call(where):
+		if failing and isinstance(where, str) and (where + '/').startswith(path + '/'):
+			failing.clear()
+			raise OSError(errno.EIO, os.strerror(errno.EIO), where)
+		return real(where)
+	monkeypatch.setattr(rv, name, call)
+	return failing
+
+
+def folder_modes(top):
+	return {os.path.relpath(at, top): stat.S_IMODE(os.lstat(at).st_mode) for at, _, _ in os.walk(top)}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['the_list_cannot_be_read', 'a_disk_refuses_its_look'])
+def test_accept_whose_walk_a_look_stops_hands_nothing_over_and_accept_again_keeps_it_whole(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, how):
+	# fails on 51cff91 (Kept ..., the target alone given its mode, its marker gone, so no run could finish the others): the pool's list, or a disk's
+	# place, cannot be read at the first look of --accept's walk and can be right after, so the sync after the stop has nothing against it. A walk a look
+	# stopped hands nothing over: the marker and every folder stay as they were, and --accept again gives each folder its own
+	backed_up_more(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	target = unfinished(job, tmp_path, capsys, monkeypatch, out=out)
+	pool, marker, modes = os.path.dirname(out), marker_bytes(target), folder_modes(target)
+	held = os.path.join(branches['two'], 'out', 'proj')
+	if how == 'the_list_cannot_be_read':
+		failing, line = failing_once(monkeypatch, 'read_pool_branches', pool), unlisted_line(pool, OSError(errno.EIO, os.strerror(errno.EIO), pool))
+	else:
+		failing = failing_once(monkeypatch, 'place_identity', branches['two'])
+		line = f'FAILED proj: it cannot be told whether {held} is on the disk {branches["two"]}: {OSError(errno.EIO, os.strerror(errno.EIO), held)}'
+	ran = stopping_at_the_walk(monkeypatch, lambda: failing.append(True))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert ran and not failing and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is, ') and [said for said in stdout.splitlines() if said.startswith('FAILED')] == [line], stdout
+	assert (marker_bytes(target), folder_modes(target)) == (marker, modes)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert (code, err) == (0, ''), stdout
+	assert folder_modes(target) == folder_modes(f'{job.monitor}/proj') != modes and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('when', ['before_the_first_folder', 'among_the_folders'])
+def test_a_pool_whose_disks_cannot_be_listed_at_a_look_of_the_hand_over_stops_it_and_accept_finishes_it(job, tmp_path, capsys, monkeypatch, fake_pool, when):
+	# fails on 803ae6a (says done), whose hand-over read no list: the pool's list cannot be read once, as a restore gives its folders their owners. The look
+	# stops it there and says so, the marker stays, and the way on it prints, followed, ends with each folder given its own
+	backed_up_more(job)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
+	target, pool = os.path.join(out, 'proj'), os.path.dirname(out)
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	failing = failing_once(monkeypatch, 'read_pool_branches', pool)
+	ran = (at_the_hand_over if when == 'before_the_first_folder' else handed_folders)(monkeypatch, lambda: failing.append(True))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and not failing and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unlisted_line(pool, OSError(errno.EIO, os.strerror(errno.EIO), pool))]
+	way = ('1 failed: run the same restore again to retry them, or again with --accept to keep the result as it is.' if when == 'before_the_first_folder' else
+		'Once what the FAILED line names is put right, run the same restore again with --accept to finish it.')
+	assert stdout.splitlines()[-1] == f'{way} {rv.unfinished_note(target)}' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert (code, err) == (0, '') and whole_more(target), stdout
+	assert folder_modes(target) == folder_modes(f'{job.monitor}/proj') and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('way', ['put_right', 'taken_out', 'its_folder_is_back'])
+def test_a_file_whose_restore_a_look_stops_is_told_the_way_on(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, way):
+	# fails on 51cff91, which said no way on: a disk of the pool answers no look at the file's folder from the copy on, or, off a pool, another filesystem is
+	# mounted over that folder. The look stops the restore, with nothing put in place, and each way that the summary names, followed, ends with the file there
+	backed_up(job)
+	moved = way == 'its_folder_is_back'
+	out, branches = (destination(tmp_path), {}) if moved else pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	broken, identity = [], rv.place_identity
+
+	def looking(where):
+		if broken and isinstance(where, str) and where.startswith(broken[0]):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), where)
+		return identity(where)
+	monkeypatch.setattr(rv, 'place_identity', looking)
+	ran = at_the_first_copy(monkeypatch, mounted_over(out, other_filesystem) if moved else lambda: broken.append(branches['two']))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED and len([line for line in stdout.splitlines() if line.startswith('FAILED')]) == 1, stdout
+	right = 'is put right' if moved else "is put right, or that disk is out of the pool's list"
+	assert stdout.splitlines()[-1] == f'Nothing was restored: once what the FAILED line names {right}, run the same restore again', stdout
+	assert [name for name in os.listdir(out) if name != 'proj'] == []
+	if moved:
+		os.unlink(out)
+		os.rename(out + '.under', out)
+	elif way == 'put_right':
+		broken.clear()
+	else:
+		fake_pool.leave(os.path.dirname(out), branches['two'])
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	with open(os.path.join(out, 'a.txt')) as f:
+		assert f.read() == 'a' * 5000
+
+
 # ---- Task 15's fix round 3: a place is told by its identity, (st_dev, the unique mount id) from 6.8 (R30); a branch not there when the
 # claim or a look listed it has none, and is judged as a branch the pool lists since; a place that cannot be looked at says so
 
