@@ -107,19 +107,8 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140 and Q142 to Q146 were decided on 2026-12-22 (Closed). None of the questions below holds 0.56.3.
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22 (Closed). Neither question below holds 0.56.3.
 
-- **Q149 (row P1, round 0.56.3): keep, as a known limitation, that on a ZFS vault a large file replaced within seconds of its backup can count near nothing against the size limit?**
-  What the operator sees: nothing at once: a job with a size limit can keep more than the limit allows. It takes a vault on ZFS (or on ntfs3 mounted with `delalloc`), a file of 1 MiB or more that one backup copies and the next replaces or deletes, and the two within about 5 seconds of each other, before the filesystem has counted the copy's blocks; the older version's size then leaves
-  that file out for good. Reasoned from ZFS's documentation, not run. 0.56.2 counts such a file by its length. Why not fix it: counting a copy that young by its length would delete versions that fit where the file is sparse, which is what this round mends. It touches the goal of the part, which you did not ask for in words: it was met on your own service on 2026-12-21, where you picked
-  "Raise it to 35% now (Recommended)". Revisit when: a vault on ZFS passes its limit. Waits on it: a clause in the approved entry "Size estimates leave out a version's own small blocks" of docs/limitations.md only.
-  - (a) A known limitation (Recommended).
-  - (b) Count a copy younger than 60 seconds by its length, on every filesystem: a sparse file rewritten by backups that close together counts too much in those versions.
-- **Q150 (row P1, round 0.56.3): may the entries of Q140 and Q143 cover one rare state more each than the questions asked?**
-  Q140's entry also covers a disk of the pool that is mounted on a folder of another pool: a restore does not ask that other pool's disks. Q143's also covers a disk that was out as the restore began with nothing to tell it (its bare mount point lies on another mounted disk, and /etc/fstab does not name it): the restore takes it for one it began on, so files it holds at that place are replaced once it is back. What the operator sees, in both: nothing.
-  Found by the last security reviews (run on the stand-in pool, not on a real one); 0.56.2 has both. Why not fix them: the restore's new shape (row P25) ends the second, and the first needs a pool on a pool. You did not ask for either. Revisit when: the round after 0.56.3. Waits on it: those two clauses of docs/limitations.md, which are taken out again if the answer is no.
-  - (a) Yes, both clauses stay (Recommended).
-  - (b) No: take the clauses out, and close the two states in 0.56.3.
 - **Q147 (row P25, the round after 0.56.3): should a restored folder appear at its place only once all of it is there?**
   What the operator sees: today a folder's restore fills the folder at its place from the first file on, and one that stops leaves it there half filled. With (a) the restore works in a hidden folder beside that place and renames it there at the end; until then nothing at the place changes, and with `--in-place` the old folder stays usable until the new one is whole. Run the same restore
   again to go on, or with `--accept` to put in place what there is; to give up, remove the hidden folder. What it costs: a person cannot look at what is restored under its own name before the end; paths are up to 63 bytes longer meanwhile, so an entry within that of the system's limit fails; a restore that an older release left unfinished starts again. What it touches: "easy browse / restore"
