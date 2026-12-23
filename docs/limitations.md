@@ -3191,11 +3191,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A default ACL on the folder restored into stays on what is restored below it
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** the folder a restore goes into has a default ACL (`setfacl -d`): its entries are taken on by the files and folders made below it, and stay on them beside the version's own owner and mode, so a user the ACL
-  names keeps rights the version did not give (run in the container, off a pool; on a pool the ACL can be on one disk's folder alone). 0.56.2 does the same. Take the default ACL off before the restore: `setfacl -k <folder>` (`-b` would take the folder's own access ACL too), noting it first with `getfacl` where it is to be set again after.
-- **Why:** the restore would have to take the ACL off the folder it fills and off each file's copy; an administrator's own default ACL would then not pass on either, which needs a word first.
-- **Revisit when:** the round after 0.56.3.
+  names keeps rights the version did not give (run in the container, off a pool; on a pool the ACL can be on one disk's folder alone). 0.56.2 does the same. Where that is not wanted, take the default ACL off before the restore: `setfacl -k <folder>` (`-b` would take the folder's own access ACL too), noting it first with `getfacl` where it is to be set again after.
+- **Why:** it is what a default ACL is for, and a copy made there with `cp -a` takes the entries on too. Taking it off what is restored would undo one that an administrator set on purpose; on a pool it would also take a look at each restored entry, as a disk's folder can be made while the restore copies.
+- **Revisit when:** someone finds a user with rights that a restore gave through one.
+- **Approved:** chief's decision, 2026-12-23 (Q153 (a)); undo words: "a restore must take a folder's default ACL off what it restores".
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 
