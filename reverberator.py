@@ -10971,7 +10971,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 	A cut between two renames leaves the previous version with nothing at a path whose link was moved to staging (TreeWriter.exchange_in()):
 	each row of that version under a real folder of it, with no entry there, gets its forward link again when the tree holds the entry, which
 	is unchanged, as its record never ended. The folder's time is give_back_folder_times()'s. Of two rows that are one entry there, as names that differ in case alone
-	can be, the one the tree lists says how the link was written. On a pool "no entry there" is an absence, which a
+	can be, the one the tree lists says how the link was written; each folder of the tree asked about is listed once. On a pool "no entry there" is an absence, which a
 	disk that is gone makes true of what it holds: a link written beside that entry stays when the check at the end of the repair then fails the
 	scan, and a restore run by hand while the disk is out follows it to the cut batch's bytes. So the links due are judged first, and
 	guard.require() runs before the first is written: PoolNotReady, with nothing written. A link with no text there (textless_link(), spec 5)
@@ -10983,7 +10983,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 	entry there is version n's, which the forward text reads as, at a link's row and at a row with no record as at any other. A place that a
 	kill, a power cut or a failed write leaves with nothing between the unlink and the write is the same, given the forward text at the next
 	scan. A readlink per link at a row's place. Whether a link was written: the caller flushes the vault then (prepare_roll_forward()).
-	Raises OSError or PoolNotReady.
+	Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	errors = []
 	real = {''}
@@ -10992,6 +10992,8 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 		raise OSError(errno.EIO, f'cannot read {", ".join(rel or previous for rel, _ in errors)} in {previous}')
 	name = os.path.basename(os.path.normpath(tree))
 	due = []
+	# the names of the tree's folders asked about, as nothing here changes the tree
+	listed = {}
 	for row in itertools.chain(manifest.iter_folders(), manifest.iter_files()):
 		rel = row.rstrip('/')
 		if os.path.dirname(rel) not in real:
@@ -10999,8 +11001,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 		place = os.path.join(previous, rel)
 		kind = kind_at(place)
 		# in the tree a folder above it can be the link a cut exchange left there, which leads to itself
-		if ((kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and kind_at(os.path.join(tree, rel)) is not None
-				and listed_in_version(tree, rel)):
+		if (kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and listed_in_version(tree, rel, listed):
 			due.append((rel, kind is not None))
 	if due:
 		guard.require()
@@ -13054,7 +13055,7 @@ def lstat_in_version(path:str) -> os.stat_result:
 
 def look_in_version(call, path:str):
 	'''
-	call(path) (os.lstat or os.scandir) at the tree of a version a backup writes, an entry the step has just seen there (unfold()'s read of
+	call(path) (os.lstat, os.scandir or os.listdir) at the tree of a version a backup writes, or the version before it, an entry the step has just seen there (unfold()'s read of
 	the tree's folder, reached through ensure_real() from record() and from outside it): an absence (ENOENT, ENOTDIR: a hand removed it since) and
 	a path past the limit (ENAMETOOLONG: an entry already past it, or a folder below one, which no attempt can read, spec 1) stay the OSError they
 	were, and what follows is the caller's: record() and pre_record() name it (a JobFailure), the settle's folder_times() logs it and the batch
@@ -13088,10 +13089,11 @@ def look_in_version(call, path:str):
 			raise
 		raise VersionLookError(path, e) from e
 
-def listed_in_version(version_path:str, rel:str) -> bool:
+def listed_in_version(version_path:str, rel:str, listings:dict = None) -> bool:
 	'''
 	Whether the version a backup writes, or the one before it, lists rel under that very spelling, each folder above it too: a look by path does not tell, as a vault's filesystem
 	that takes names that differ in case alone for one finds another name's entry. One listing a part of rel; one that fails is look_in_version()'s to raise.
+	listings, when given, keeps the names of each folder listed, for a caller that asks about many entries and changes none of those folders meanwhile.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13099,9 +13101,12 @@ def listed_in_version(version_path:str, rel:str) -> bool:
 		...     [listed_in_version(folder, rel) for rel in ('Photos/a', 'Photos/', 'photos/a', 'Photos/A')]
 		[True, True, False, False]
 	'''
+	listings = {} if listings is None else listings
 	here = version_path
 	for part in rel.rstrip('/').split('/'):
-		if part not in look_in_version(os.listdir, here):
+		if here not in listings:
+			listings[here] = set(look_in_version(os.listdir, here))
+		if part not in listings[here]:
 			return False
 		here = os.path.join(here, part)
 	return True

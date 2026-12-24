@@ -11,6 +11,7 @@ import stat
 import subprocess
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pytest
 
@@ -465,6 +466,22 @@ def test_a_link_is_taken_for_the_entry_its_folder_lists_and_not_for_any_its_text
 	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
 	for name in texts:
 		assert writer.forwards(name) is None and writer.forwards(name.upper()) in (None, 'caf\u00e9')
+
+
+def test_the_links_given_back_list_each_folder_of_the_tree_once(tmp_path, monkeypatch):
+	# FAILS: each link due listed its folders anew, so a folder of many entries was listed once for every link due in it
+	previous, tree = tmp_path / 'V1--old', tmp_path / 'V2--new'
+	previous.joinpath('d').mkdir(parents=True)
+	tree.joinpath('d').mkdir(parents=True)
+	rows = ['d/a', 'd/b', 'd/c']
+	for rel in rows:
+		tree.joinpath(rel).write_text(rel)
+	listed, real = [], os.listdir
+	monkeypatch.setattr(os, 'listdir', lambda path='.': listed.append(os.fspath(path)) or real(path))
+	manifest = SimpleNamespace(iter_folders=lambda: ['d/'], iter_files=lambda: rows)
+	assert rv.put_back_forward_links(str(previous), str(tree), manifest, SimpleNamespace(require=lambda: None))
+	assert listed == [str(tree), str(tree / 'd')]
+	assert [os.readlink(previous / rel) for rel in rows] == [rv.forward_text(rel, 'V2--new') for rel in rows]
 
 
 @pytest.mark.parametrize('listing', ['of_the_version_before', 'of_the_newest'])

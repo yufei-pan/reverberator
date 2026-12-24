@@ -3887,15 +3887,15 @@ def test_a_look_that_fails_is_no_absence_to_a_forward_link_a_row_gives_back(r_jo
 	# the row not due, and the version before kept holding nothing at d, the batch's delete of d/x.txt in no version; at the version before's
 	# entry it judged it due, which writes the link only where nothing is (os.symlink() fails, EEXIST, on an entry there), as here: that case
 	# pins the rule alone. The scan fails instead (VaultScanError) and the next scan, whose looks work, gives the link back. Fails on 228d584:
-	# the scan does not fail
+	# the scan does not fail. The tree's entry is asked of the listing of the folder holding it, the version before's by an lstat
 	monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
 	before = folder_backed_up(r_job)
 	os.remove(os.path.join(r_job.monitor, 'd', 'x.txt'))
 	previous = cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd/x.txt', None)])
 	tree = tree_of(r_job)
-	path = os.path.join(tree if failing == 'the entry in the tree' else previous, 'd')
+	path, look = (tree, 'listdir') if failing == 'the entry in the tree' else (os.path.join(previous, 'd'), 'lstat')
 	with monkeypatch.context() as patched:
-		failed = looks_fail(patched, 'put_back_forward_links', path)
+		failed = looks_fail(patched, 'put_back_forward_links', path, look=look)
 		with pytest.raises(rv.VaultScanError) as refused:
 			rv.get_vault_info(r_job.job_vault)
 	assert failed and 'Input/output error' in refused.value.reason, failed
