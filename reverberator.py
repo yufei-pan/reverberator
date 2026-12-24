@@ -2569,7 +2569,7 @@ CHANGE_LIST_TEMP_NAME = 'writing' + CONTENT_FILE_EXTENSION_NAME
 # way back takes the marked folders for its own (its prefix matches)
 WHOLE_LIST_FOLDER_PREFIX = CHANGE_LIST_FOLDER_PREFIX + 'w-'
 
-def prepare_change_list(content_file_name:str, rows, pool:bool, private:str = None) -> str:
+def prepare_change_list(content_file_name:str, rows, pool:bool, monitor_path:str, private:str = None) -> str:
 	'''
 	The slow part of writing a change list, before its version's commit point: a list has its name only once whole and fsynced (the folder's flush follows the rename, and makes it durable)
 	[Q105] (spec Q105 (a2)). Its rows are written whole into a private folder of its own in the job vault (mkdtemp(), WHOLE_LIST_FOLDER_PREFIX)
@@ -2600,6 +2600,9 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, private:str = No
 	four copies of what it is given. The whole list and those copies were a large batch's peak in memory (round 0.56.4, spec E1).
 	Only the first part's call may make the file: tsvz takes a look that fails (EIO, ESTALE) for "not there", and would make the list anew
 	without the parts before, so a later part raises FileNotFoundError instead, as any failure of the write.
+	monitor_path: the path the job goes by, which the rows' names lie below. The header's first cell names it and, where a link leads elsewhere from it as the list is
+	written, that too, `path under "/photos", "/disk/photos"`, as the job's row and the links on the way can be changed later (made_under()). Each name is JSON, one
+	line of ASCII whatever it holds, with a < as its number, as tsvz would write a <sep> or <LF> in a name otherwise than given.
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	# [Q105] the marked folder (made by the caller, or here), the temporary name, its fsync, the rename, the folder's flush
@@ -2607,13 +2610,14 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, private:str = No
 		private = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
 	temp_path = os.path.join(private,CHANGE_LIST_TEMP_NAME)
 	list_path = os.path.join(private,os.path.basename(content_file_name))
+	header = ['path under ' + ', '.join(json.dumps(name) for name in dict.fromkeys((monitor_path,real_path(monitor_path)))).replace('<','\\u003c')] + BACKUP_ENTRY_VALUES_HEADER
 	rows = iter(rows)
 	first = True
 	try:
 		while True:
 			part = list(itertools.islice(rows,MANIFEST_BATCH_SIZE))
 			# the first call is made with no rows too, as it writes the header
-			TSVZ.appendLinesTabularFile(temp_path,part,header = ['path']+ BACKUP_ENTRY_VALUES_HEADER,createIfNotExist = first,verifyHeader = True,strict=True,teeLogger=tl,verbose=False)
+			TSVZ.appendLinesTabularFile(temp_path,part,header = header,createIfNotExist = first,verifyHeader = True,strict=True,teeLogger=tl,verbose=False)
 			first = False
 			if len(part) < MANIFEST_BATCH_SIZE:
 				break
@@ -9196,7 +9200,7 @@ def do_backup(backup_entries:dict,
 			# name nowhere is refused, as a missing disk may hide it (T-A), and so is one whose version's folder does not show (T-B): the
 			# daemon never makes a list. on a pool the private folder is flushed on each disk holding it (as sync=on_pool goes to
 			# place_change_list(): no mount table read off a pool)
-			prepared_list = prepare_change_list(content_file_name,(entry_row(path,values) for path,values in itertools.chain(listed,verified)),pool=on_pool,private=private_folder)
+			prepared_list = prepare_change_list(content_file_name,(entry_row(path,values) for path,values in itertools.chain(listed,verified)),pool=on_pool,monitor_path=monitor_path,private=private_folder)
 			# a disk dropped while the list was written: its private folder may be on it
 			pool_guard.require()
 		except JobFailure:
@@ -21492,7 +21496,8 @@ def status_command(args) -> int:
 	print(json.dumps(view) if args.json else status_text(view))
 	return 0
 
-HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'counts', 'files'])
+# made_as: what the entry was called as the version was made, where the job's path of today is none of those its list names (made_under()), else None
+HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'counts', 'files', 'made_as'], defaults=[None])
 
 # what a change list row can record, as a folder's history counts them
 CHANGE_EVENTS = ('create', 'modify', 'attrib', 'move', 'delete')
@@ -21600,20 +21605,33 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	moved_to = follow_moves(own, [(source, path) for path, source in move_rows[:deleted_at]])
 	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied)
 
-def listed_path_changes(job_vault:str, version:KeptVersion, monitor_path:str, path:str, folder:bool, list_files:bool, reading:VaultReading) -> PathChanges:
+def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReading):
 	'''
-	path_changes() of version's change list. A commit renames the list of the version before it, so a list gone is looked for
+	What read answers for the path of version's change list. A commit renames the list of the version before it, so a list gone is looked for
 	again by its version's name; gone while a batch writes, it is looked for once that ended. Gone for good raises FileNotFoundError.
 	'''
 	while True:
 		try:
-			return path_changes(version.change_list, path, folder, list_files, monitor_path)
+			return read(version.change_list)
 		except FileNotFoundError:
 			fresh = next((kept for kept in list_versions(job_vault) if kept.name == version.name), None)
 			if fresh is not None and fresh.change_list != version.change_list:
 				version = fresh
 			elif not wait_for_backup(reading.job, reading.state_dir):
 				raise
+
+def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'list | None':
+	'''
+	The names of the path the job went by as version was made, which the header of its change list gives (prepare_change_list()): first the one the list's rows lie below,
+	version holding each file at its place below it, then, where a link led elsewhere from it, that. [] where the header names none, as a list of a release before 0.56.5; None where it
+	is neither, or the list cannot be read: no command stops for it. Told by the list alone, whatever is at those names today.
+	'''
+	def named(change_list:str) -> 'list | None':
+		with open(change_list, 'rb') as f:
+			cell = f.readline().split(b'\0', 1)[0]
+		return [] if cell == b'path' else json.loads(b'[' + cell.removeprefix(b'path under ') + b']') if cell.startswith(b'path under "/') else None
+	with contextlib.suppress(OSError, ValueError):
+		return of_change_list(named, job_vault, version, reading)
 
 def same_landing(first:Walked, second:Walked) -> bool:
 	'''
@@ -21646,11 +21664,12 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	'''
 	Yield the HistoryRows of file_history() or folder_history(), newest first, each as it is found: the walks tell when the
 	path changed, the change lists what. Each version is walked once, checked against a running batch (read_walked()), as
-	reading says (the command's one read of the vault, vault_reading(), made here with no job when None), and a version's
-	change list is read only when that version or the one below it holds the path. A folder's list is read even when its walk
-	lands where the one below does: an attribute change under Only Sync Attributes is recorded nowhere else.
+	reading says (the command's one read of the vault, vault_reading(), made here with no job when None). A version's change
+	list is opened only when that version or the one below it holds the path: its first line, for the path the job went by
+	then (made_under()), and, but for the oldest version, its rows.
+	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
+	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	'''
-	path = os.path.join(monitor_path, rel) if rel else monitor_path
 	if not versions:
 		return
 	if reading is None:
@@ -21662,27 +21681,30 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		walked = below
 		held = walked.kind != 'missing'
 		size = walked.st.st_size if walked.kind == 'file' and not folder else None
-		if not index:
-			# not a change: what it changed from is no longer kept, so its change list is not read
-			if held:
-				yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
-					[] if folder and list_files else None)
-			continue
-		below = read_walked(job_vault, versions[index - 1].number, rel, reading)
-		held_before = below.kind != 'missing'
+		if index:
+			below = read_walked(job_vault, versions[index - 1].number, rel, reading)
+		held_before = bool(index) and below.kind != 'missing'
 		if not held and not held_before:
 			continue
-		changes = listed_path_changes(job_vault, version, monitor_path, path, folder, list_files, reading)
+		then, *also = made_under(job_vault, version, reading) or [monitor_path]
+		path = os.path.join(then, rel) if rel else then
+		made_as = None if monitor_path in (then, *also) else path
+		if not index:
+			# not a change: what it changed from is no longer kept, so no more of its change list is read
+			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
+				[] if folder and list_files else None, made_as)
+			continue
+		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then), job_vault, version, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault
 			changed = (not held_before or changes.row is not None or (folder and any(changes.counts.values()))
 				or (not folder and not same_landing(walked, below) and not changes.recopied))
 			if changed:
 				event, source = held_event(changes, walked, held_before)
-				yield HistoryRow(version, event, size, source, changes.counts, changes.files)
+				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
 		else:
 			event = 'delete' if changes.moved_to is None else 'moved_away'
-			yield HistoryRow(version, event, None, changes.moved_to, changes.counts, changes.files)
+			yield HistoryRow(version, event, None, changes.moved_to, changes.counts, changes.files, made_as)
 
 def path_kind(job_vault:str, versions:list, rel:str, reading:VaultReading = None) -> str:
 	'''
@@ -21713,7 +21735,8 @@ def file_history(job_vault:str, versions:list, monitor_path:str, rel:str, readin
 	its change list moved the path, or a folder above it, elsewhere), or when its change list has a row for the path
 	(such as an attribute change, which the walks do not show); the row gives the event when it has one, but an attrib row of an
 	entry a move brought there reads as that move (held_event()).
-	The oldest kept version is listed as 'oldest' when it holds the entry. A change list is read once, streamed, and only when the version or the one below holds the entry.
+	The oldest kept version is listed as 'oldest' when it holds the entry. A change list is opened only when the version or the one below holds the entry: for its first
+	line, the path the job went by then, and its rows streamed once, those of the oldest version never (path_history()).
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=False, reading=reading))
 
@@ -21721,8 +21744,9 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	'''
 	The HistoryRows of the folder at rel ('' for the monitored path), newest first: a version is listed when its change
 	list has rows below the folder (counted by event, and each with its path below the folder in files unless
-	list_files is False), or names files outside the monitored path (the counts' 'elsewhere', path_changes(): no paths then), or a row for the folder itself, or when the folder appears or goes in it (as its own row or a
-	move of a folder above it says, else create or delete); the oldest kept version holding it is listed as 'oldest'.
+	list_files is False), or names files outside the path it is read by (the counts' 'elsewhere', path_changes(): no paths then), or a row for
+	the folder itself, or when the folder appears or goes in it (as its own row or a move of a folder above it says, else create or delete); the oldest kept version
+	holding it is listed as 'oldest'. Which lists are opened: path_history().
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
 
@@ -21763,7 +21787,7 @@ def counts_phrase(counts:dict) -> str:
 def format_history_row(row:HistoryRow, kind:str) -> str:
 	'''
 	A version's line in a history: its number and time, then for a file what happened and the size of the copy, for a
-	folder the counts of what changed under it, after what happened to the folder itself if anything did.
+	folder the counts of what changed under it, after what happened to the folder itself if anything did; last, made_as.
 	'''
 	line = f'V{row.version.number}  {show_time(row.version.timestamp)}  '
 	if kind != 'folder':
@@ -21772,6 +21796,7 @@ def format_history_row(row:HistoryRow, kind:str) -> str:
 		line += counts_phrase(row.counts)
 	else:
 		line += history_label(row) + (f'; {counts_phrase(row.counts)}' if any(row.counts.values()) else '')
+	line += '' if row.made_as is None else f'  (as {row.made_as})'
 	# a moved-from or moved-to path is a monitored name
 	return shown(line)
 
@@ -22225,7 +22250,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	for none. A pool's own warning stays its own line, said before this. With job, for a command that holds no lock a batch needs
 	(history), nothing of a cut is said while a batch of job writes (holds its writing lock: backup_is_running(), of state_dir), asked
 	before the look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for a batch's
-	writing lock but at a hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and
+	writing lock but at a hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (of_change_list()) and
 	at an entry that reads missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for
 	a restore holds no writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section
 	11; 0.56.1 asked the backup lock, which such a batch holds, and said nothing). A restore looks under its restore lock
@@ -22376,6 +22401,32 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 			return False
 		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
 	return False
+
+def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
+	'''
+	One line on stderr of a restore of rel from version where the job went by another path as it was made (today's is none of those its list names), as rel was another folder's place then: whose files are restored and,
+	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by a row outside today's.
+	Of a list that cannot be read, or whose first line is damaged, it says that the path cannot be told, and what that means where the row was edited since.
+	'''
+	names, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
+	outside = False
+	if names == []:
+		try:
+			outside = of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not row.path.startswith(within) for row in iter_change_list(change_list)), job_vault, version, reading)
+		except OSError:
+			names = None
+	if names is None:
+		print(shown(f"V{version.number}: its change list does not tell under which path it was made: if the job's path was changed since, what is restored for {typed} may be another folder's"), file=sys.stderr)
+	elif outside:
+		print(shown(f"V{version.number} was made while the job went by another path: what is restored for {typed} may be another folder's"), file=sys.stderr)
+	elif names and rule.mon_path not in names:
+		then = names[0]
+		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
+		if walk_folder(job_vault, version.name, place).kind != 'missing':
+			# a place that begins with a - would be read as an option
+			line += f'; its {typed} is --job {rule.job_name} {shlex.quote("./" + place if place.startswith("-") else place)}'
+			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
+		print(shown(line), file=sys.stderr)
 
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
@@ -25321,7 +25372,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
@@ -25439,6 +25490,8 @@ def restore_command(args) -> int:
 			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
+			if not args.accept:
+				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:

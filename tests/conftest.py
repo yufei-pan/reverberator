@@ -1,3 +1,4 @@
+import ctypes
 import os
 import shutil
 import signal
@@ -78,6 +79,11 @@ def syncfs_stand_in(fd:int) -> int:
 	return 0
 
 
+def with_the_real_syncfs() -> list:
+	'''The loaded modules whose LIBC_SYNCFS is still the C function: reverberator.py, or a second load of it, such as an older release's, with no stand-in set yet.'''
+	return [name for name, module in list(sys.modules.items()) if isinstance(getattr(module, '__dict__', {}).get('LIBC_SYNCFS'), ctypes._CFuncPtr)]
+
+
 @pytest.fixture(autouse=True)
 def restore_runtime_globals(tmp_path):
 	# the isolation below has a monkeypatch of its own: a test's monkeypatch.undo() would otherwise drop it too
@@ -114,6 +120,8 @@ def isolated_runtime(tmp_path, monkeypatch):
 	# nor anything else: a restore syncs its target, and the filesystem under a basetemp can hold live trees. never a real
 	# syncfs: the stand-in is the binding itself, so every function above it runs
 	monkeypatch.setattr(rv, 'LIBC_SYNCFS', syncfs_stand_in)
+	# a second load of the program has the real one until whoever loads it sets the stand-in too: no test runs beside one that does not have it
+	assert not with_the_real_syncfs()
 	# and never reads the host's fstab: a missing file, which a test writes with write_fstab() when it means to
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
 	# a large copy's room is stored only once the copy has been at rest a minute: 0 here, as a test's copies are made moments before the look

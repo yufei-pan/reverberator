@@ -13,7 +13,7 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import a_mode_other_than, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
+from tests.harness import a_mode_other_than, as_an_older_release_wrote, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
 from tests.test_r_scan import (a_prune_cut_after_its_rename, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
@@ -284,7 +284,8 @@ def test_folder_history_boundary(job):
 
 
 def test_a_version_whose_list_names_files_outside_the_jobs_path_is_shown(job):
-	# FAILS: left out of the folder's history, as no row of its list lies below the folder. The job's path is now a folder of the one it had, so its lists hold names of both kinds
+	# FAILS: left out of the folder's history, as no row of its list lies below the folder. The lists are an older release's, which name no path, and the job's is now a folder of the one it had, so
+	# they hold names of both kinds
 	seed_monitor(job, {'sub/a': 'a', 'gone/g': 'g', 'b/z': 'z'})
 	run_backup(job)
 	write(job, 'sub/a', 'a1')
@@ -293,6 +294,7 @@ def test_a_version_whose_list_names_files_outside_the_jobs_path_is_shown(job):
 	write(job, 'new/n', 'n')
 	shutil.rmtree(f'{job.monitor}/gone')
 	backup(job, ('new/', 'create'), ('gone/', 'delete'))
+	as_an_older_release_wrote(*versions(job))
 	now = job._replace(monitor=f'{job.monitor}/b')
 	untold = 'what changed, if anything, cannot be told: its change list names the files under another path'
 	rule = rv.ReverbRule(*rule_row(now))

@@ -92,8 +92,8 @@ def test_a_change_list_in_parts_is_the_one_written_whole(tmp_path, count):
 	rows = [rv.entry_row(f'/m/{i} a\nb\udcfe ', kind) for i, kind in zip(range(count), itertools.cycle(values))]
 	name = f'V1--2021-01-01_00-00-00_-0800--1.00_KiB-1_ino{rv.CONTENT_FILE_EXTENSION_NAME}'
 	whole = tmp_path / f'whole{rv.CONTENT_FILE_EXTENSION_NAME}'
-	TSVZ.appendLinesTabularFile(str(whole), rows, header=['path'] + rv.BACKUP_ENTRY_VALUES_HEADER, createIfNotExist=True, verifyHeader=True, strict=True)
-	written = rv.prepare_change_list(str(tmp_path / name), (row for row in rows), pool=False)
+	TSVZ.appendLinesTabularFile(str(whole), rows, header=['path under "/m"'] + rv.BACKUP_ENTRY_VALUES_HEADER, createIfNotExist=True, verifyHeader=True, strict=True)
+	written = rv.prepare_change_list(str(tmp_path / name), (row for row in rows), pool=False, monitor_path='/m')
 	assert os.path.basename(written) == name
 	with open(written, 'rb') as f:
 		data = f.read()
