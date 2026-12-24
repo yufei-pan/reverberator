@@ -23670,7 +23670,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	vault's view, and a run again at a target handed over is refused (it exists, but for --in-place below the job's root, which moves it aside); a run again once that is fixed goes on,
 	keeping what is there (already_restored()) and copying what this run did not meet, and --accept keeps it as it is. The
 	whole job restored in place is held so too: its monitored path stays 0700, holding the marker, until the run again.
-	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill, a crash or a power cut
+	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill, a crash, a power cut or a disk of the pool that comes back meanwhile
 	(a copy that outlives stop_copies()'s wait, a cp stuck in uninterruptible I/O, was signalled to die and has its temporary name
 	unlinked, so none is expected of it either, and a restore says nothing of it): a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.

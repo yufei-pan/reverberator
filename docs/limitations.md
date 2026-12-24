@@ -3257,10 +3257,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a folder holding two such names (`Makefile` and `makefile`) is restored onto exFAT, FAT or a Windows share, which can hold only one of them. The restore names the second,
   `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both.
   A restore run again, after a stop or a failure, puts the second file over the first with no word: onto such a filesystem, rather than run it again, restore into an empty folder again, or onto a filesystem that tells
-  upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Read from the code, not run on such a filesystem.)
+  upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Run on exFAT and on a Samba share in the test VM, 2026-12-23.)
 - **Why:** a run again replaces what the run before left, and cannot tell that from the other name without listing the folder for each entry it replaces.
 - **Revisit when:** someone meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
+
+### A restore run again fails a file of two folders whose names differ in case alone
+
+- **Kind:** deferred.
+- **What the operator sees:** a folder holding `Sub/x` and `sub/y` is restored onto exFAT or a Windows share, where the two folders become one (the entry above). Stopped part way and run again, the restore can end with `FAILED <path of Sub/x>: [Errno 2] No such file or directory: ...` and exit 1, at each run again, though the line
+  after it says to run it again. Restore that file alone into another folder, or the whole again into an empty one: a first run is not affected. The vault holds it all the while. (Run on exFAT and on a Samba share in the test VM, 2026-12-23; 0.56.3 does the same.)
+- **Why:** a run again first removes what a killed run left half copied in each folder it comes to; at the second name of one folder that takes out the copies this run has not put in place yet. Copies named by the run that makes them would tell the two apart.
+- **Revisit when:** the next round.
 
 ### A failed look at the journal starts it anew
 
