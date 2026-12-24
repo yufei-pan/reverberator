@@ -467,12 +467,6 @@ def test_a_name_the_target_cannot_hold_is_not_there_and_fails_by_its_own_error(c
 	assert refused.value.errno == code and os.path.exists(temp)
 
 
-def no_flagged_rename(*args):
-	'''renameat2() on a filesystem that has not the flag asked for (NFS, sshfs, ntfs-3g).'''
-	ctypes.set_errno(errno.EINVAL)
-	return -1
-
-
 def placed_by(monkeypatch, target, refused=(), comes_at=None):
 	'''
 	The calls that put something at target, in the list returned: 'renameat2', the one that refuses a name taken, 'link' and 'rename', each the real one, or failing with the errno that

@@ -1692,7 +1692,7 @@ def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind,
 		out = os.path.join(at, 'out')
 		target, plain = os.path.join(out, 'a.txt'), os.path.join(at, 'plain')
 		os.mkdir(out)
-		# exFAT refuses the mode, for which cp fails once the copy is made
+		# exFAT and ntfs-3g keep another mode than the one asked for, without a word
 		subprocess.run(['cp', '-a', os.path.join(rv.list_versions(job.job_vault)[0].path, 'a.txt'), plain])
 		called = placed_by(monkeypatch, target)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
@@ -1701,8 +1701,9 @@ def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind,
 			share.remount()
 		assert (code, failed_lines(stdout)) == (0, []) and shot(out) == {'a.txt': 'a'}, stdout + err
 		assert os.lstat(target).st_mode == os.lstat(plain).st_mode
-		# exFAT and ntfs-3g keep no such mode, so the copy may be written there and goes by the link, which exFAT has not; sshfs and NFS have not the rename
-		assert called == {'exfat': ['link', 'rename'], 'ntfs-3g': ['link'], 'sshfs': ['renameat2', 'link'], 'nfs': ['renameat2', 'link']}.get(kind, ['renameat2'])
+		# exFAT and ntfs-3g keep no mode 0444, so the copy may be written there and goes by the link, which exFAT has not; NFS and an older sshfs have not the rename, a newer sshfs has
+		asked = {'exfat': [['link', 'rename']], 'ntfs-3g': [['link']], 'sshfs': [['renameat2', 'link'], ['renameat2']], 'nfs': [['renameat2', 'link']]}.get(kind, [['renameat2']])
+		assert called in asked
 		if share is not None:
 			# read-only (1), and not hidden (2)
 			attributes = int.from_bytes(os.getxattr(target, 'user.cifs.dosattrib')[:4], 'little')

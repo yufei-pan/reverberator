@@ -22635,7 +22635,7 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True, flagged:bool
 	for a copy that nobody may write, restored alone off a pool, as a share's client that removes the second name of a read-only file makes the file writable, and by this rename the
 	copy has one name all the while. A share's client asks its server to replace all the same (read from the kernel's source), so there the refusal is this machine's knowledge alone,
 	which can lack a name made on the server meanwhile (one that differs in case alone, while a program here lists the folder: run in the test VM). The server itself refuses a link to a
-	name taken, so every other copy goes by the link. Any failure of that rename but a name taken leads on to the link: a filesystem without the flag (NFS, sshfs, ntfs-3g), a
+	name taken, so every other copy restored alone goes by the link. Any failure of that rename but a name taken leads on to the link: a filesystem without the flag (NFS, an older sshfs, ntfs-3g), a
 	folder that lets names be made and none removed. With link, as a hard link of temp_path itself
 	(a symlink too), which leaves temp_path for the caller to remove, answering True; where the link fails for any other cause than a
 	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there raises
