@@ -80,7 +80,7 @@ The round after 0.56.4 (0.56.5 proposed), rows P28 to P31. Source: the deferred 
 
 **P28. On a vault that does not tell upper case from lower, no version loses anything through a second name.** Graver than its entry said (run in the test VM, 2026-12-24): a rename that changes the case alone, or a new folder `sub` beside `Sub`, can take the first out of every version, older ones too. Two steps: A, older versions never lose anything: BUILDING on `r0566`; B, the second of two such names is left out with its line, as the user picked for what a vault cannot hold ("Accept: leave it out, warn (Recommended)", 2026-11-09; Q179 (a), chief's decision, 2026-12-24): next, once A, P29 and P31 are merged.
 
-**P29. History and restore after a change of a job's path.** Each version is read by the path its job went by then; a restore says whose files it hands out, where today it hands out another folder's with no word. State: BUILDING on `r0566b`.
+**P29. History and restore after a change of a job's path.** Each version is read by the path its job went by then; a restore says whose files it hands out, where today it hands out another folder's with no word. State: a first build (`r0566b`) guessed the path from the files and is dropped after its reviews; BUILDING anew on `r0566f`: each version writes down the path its job went by (Q183).
 
 **P30. A restore run again onto a filesystem that takes `Sub` and `sub` for one folder; a read-only file restored alone onto a Windows share.** State: MERGED on `r0566` (2026-12-24), reviewed twice; its tests on real filesystems wait for the test VM. Q180, Q182.
 
@@ -114,7 +114,7 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
 - (a) Roll out now (Recommended).
 - (b) With the host's next reboot: one restart fewer, the push a day later.
 
-The round after 0.56.4 again: three from its reviews. None holds the build.
+The round after 0.56.4 again: four from its reviews. None holds the build.
 
 **Q180. An accepted limit gets a clause: two folders whose names differ in case alone, restored onto a filesystem that takes them for one, become one folder "with the files of both".** They do, and with the owner and mode of the one met first (run in the container on a stand-in; 0.56.3 and 0.56.4 the same). The entry (approved 2026-12-23) does not say that. Their words: "easy browse / restore" (2026-11-04).
 - (a) Add "and the owner and mode of one of them" (Recommended).
@@ -127,6 +127,10 @@ The round after 0.56.4 again: three from its reviews. None holds the build.
 **Q182. A read-only file restored alone onto a Windows share can, in two rare moments, replace a file that another machine made there while it copied, with no line: a known limitation?** One whose name differs in case alone, where a program here lists the folder just as the copy ends; or any name made in the few milliseconds of the last step itself (read in the kernel's source; the outcome run on a stand-in). 0.56.4 leaves that file and says so, but there every read-only file restored alone comes out hidden and writable (run in the test VM). Every other file goes as in 0.56.4. The entry this round mends was a deferred one ("Fixes round (Recommended)", 2026-11-14).
 - (a) Yes (Recommended).
 - (b) Leave the fault as it is in 0.56.4: hidden and writable, and nothing is ever replaced; its way out is a restore of the folder the file lies in.
+
+**Q183. Q174 anew, as its ground was wrong: a restore of a version made before 0.56.5, while the job went by another path, can still hand out another folder's files with no word. A known limitation?** Q174 said "1 or 2 in 2,000 versions", by a rule that guessed the path from the files; the reviews broke that rule (an oldest version that is kept alone was told wrong up to one time in three), so it is not built. In its place each version made from 0.56.5 on writes down the path its job went by, and is told right every time (23,806 checks, none wrong). Versions made before that hold nothing of the kind: they stay as 0.56.4 shows them, with one line more where a name in their list lies outside today's path, and go by themselves as a job's versions are pruned. Looked at again if somebody meets it. Their words: "easy browse / restore" and "simpler and smarter is better".
+- (a) Yes (Recommended): exact for every version from now on, nothing guessed.
+- (b) Guess for the older versions too, by a better rule: right in all but 7 of 5,615 while every version is kept, wrong for one in ten where two are kept; some 25 lines, slower on long vaults, and wrong at times for a job whose path never changed while a disk of its pool is out.
 
 ## Candidates, never agreed
 
