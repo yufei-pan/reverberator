@@ -3324,3 +3324,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
   file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further.
 - **Revisit when:** the next round.
+
+### Each comparison of the whole tree reads the folders of the newest version from the vault
+
+- **Kind:** deferred.
+- **What the operator sees:** from 0.56.4 a job looks at what the newest version's folder holds before each comparison of the whole tree, at the full comparison interval too, where 0.56.3 left the vault's disk alone. With the folders in memory it is a second at most; read
+  from the disk, 100,000 folders took 7 to 8.5 s of a start of 42 to 44 s (run in the test VM, 2026-12-24, one f2fs disk). On a hard disk a very large tree can take minutes (reasoned, not run).
+- **Why:** the look finds what a cut backup, a pool's disk or a hand took out of the newest version, and a start needs it. At the interval, off a pool, only a hand inside the vault can have changed anything since. Asked once for each time the vault database is opened, it would
+  leave the disk alone there; files taken out by hand while the daemon runs would then be told at its next start.
+- **Revisit when:** the next round.
