@@ -3184,7 +3184,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A job whose monitored folder is replaced by a link backs up what the link leads to
 
 - **Kind:** known limitation.
-- **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to (but for one that brings the path into the job's own vault, or to a folder that holds it, which it waits out), a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
+- **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to (but for one whose real path is the job's own vault, in it or above it, which it waits out), a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
   pointed elsewhere. The next version shows the old files as deleted (the older versions keep them). A running daemon logs `The monitored folder <path> is no longer the folder its watch was set on (another device and inode): watching the folder at that path once it is ready`, or
   `Watch root disappeared for <path>; waiting for filesystem recovery`. A start writes the path that a link leads to into the job's row where no other user can change that link (`Warning: Rule <job> has dirty Path Monitoring. Changing to <path>`), and backs up that path from then on. Where another user can, the row keeps the path as
   you wrote it, and each start logs `Warning: Rule <job> has Path Monitoring <path>, where the link <link> is another user's, or lies in a folder another user can change: the job goes by what it leads to, now <folder>`. Write a job's path without `..`: one with it, behind such a link, is backed up from where the link led as the daemon started, but no command finds the job. Without it, the path in the row is then the job's path: its change lists
@@ -3196,6 +3196,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the daemon cannot tell which of the two folders you mean: a path given through a link on purpose reads just the same in the row.
 - **Revisit when:** a job meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q158 (a)); undo words: "a turned link on a job's path must stop the job".
+
+### The vault put in the place of the folder it backs up is not always seen
+
+- **Kind:** known limitation.
+- **What the operator sees:** the monitored folder is lost, and the job's folder in the vault is put in its place, to have the files back at once: by a link to it, which the job sees and waits out; by a link to its place on one disk of the vault's mergerfs pool, or, off a pool, by `mount --bind`, which it does not see. It then backs the vault up
+  into itself: the vault grows, and with Keep N versions or a size limit the versions that held the folder are pruned for the new ones. Never put the vault in the folder's place: restore the folder. Where it was done, stop the daemon at once, take the link or the mount away, restore the folder from the last version made before it (`--version N`), and
+  start the daemon again. A Monitoring File System Signature in the row, as `auto` fills it in at the first start, holds the job back where the vault is on another filesystem than the folder was. (Run on a real mergerfs pool in the test VM, 2026-12-24, the link to one disk; a bind mount of the pool's folder waited there. The bind mount off a pool is
+  reasoned, not run. 0.56.3 does the same by its code.)
+- **Why:** the job goes by the real paths, and these have another one.
+- **Revisit when:** someone meets it.
+- **Approved:** chief's decision, 2026-12-23 (Q168 (a)); undo words: "catch a vault mounted over its own folder".
 
 ### A job whose own folder in the vault is a link into the folder it backs up waits, also where its skip list leaves that place out
 
@@ -3307,6 +3318,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** the disk of a mergerfs pool that holds the restore's marker is full to the last block: exit 1, `its marker could not be
   rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there, and the same restore run again copies everything
   again. (Run in the test VM.)
-- **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs keeps `minfreespace`
-  (4 GB by default) free on a disk it creates a file on.
+- **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
+  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further.
 - **Revisit when:** the next round.
