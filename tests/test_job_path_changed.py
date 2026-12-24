@@ -227,6 +227,23 @@ def test_a_path_changed_twice(job, tmp_path, capsys):
 			assert (code, err) == (0, whose_files(number, other, now, command_for(job, other, now)) if number in numbers else ''), out
 
 
+def test_a_list_is_opened_only_for_a_version_that_may_give_a_line(job, monkeypatch):
+	# FAILS on a first draft of round 0.56.5: the path of every version was read, of those that hold nothing of the path too. V2 makes the file late and V3 removes it
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	for number in range(1, 5):
+		write(job, 'a', 'a' + ', longer' * number)
+		if number == 2:
+			write(job, 'late', 'l')
+		elif number == 3:
+			os.remove(f'{job.monitor}/late')
+		run_backup(job)
+	asked, real = [], rv.made_under
+	monkeypatch.setattr(rv, 'made_under', lambda job_vault, version, reading: asked.append(version.number) or real(job_vault, version, reading))
+	assert [(row.version.number, row.event) for row in rv.file_history(job.job_vault, versions(job), job.monitor, 'late')] == [(3, 'delete'), (2, 'create')]
+	assert asked == [3, 2]
+
+
 # ---- restore
 
 @pytest.mark.parametrize('pick', ['version', 'at'])

@@ -21621,10 +21621,11 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	'''
 	Yield the HistoryRows of file_history() or folder_history(), newest first, each as it is found: the walks tell when the
 	path changed, the change lists what. Each version is walked once, checked against a running batch (read_walked()), as
-	reading says (the command's one read of the vault, vault_reading(), made here with no job when None), and a version's
-	change list is read only when that version or the one below it holds the path. A folder's list is read even when its walk
-	lands where the one below does: an attribute change under Only Sync Attributes is recorded nowhere else.
-	Each list is read by the path its header names (made_under(), the first of the names it gives), or, where it names none, by monitor_path, today's.
+	reading says (the command's one read of the vault, vault_reading(), made here with no job when None). A version's change
+	list is opened only when that version or the one below it holds the path: its first line, for the path the job went by
+	then (made_under()), where either does, and its rows where the one below does too or did, never of the oldest version.
+	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
+	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	'''
 	if not versions:
 		return
@@ -21633,22 +21634,22 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	below = read_walked(job_vault, versions[-1].number, rel, reading)
 	for index in range(len(versions) - 1, -1, -1):
 		version = versions[index]
-		then, *also = made_under(job_vault, version, reading) or [monitor_path]
-		path = os.path.join(then, rel) if rel else then
-		made_as = None if monitor_path in (then, *also) else path
 		# walking down, the entry of the version below is the next one's own
 		walked = below
 		held = walked.kind != 'missing'
 		size = walked.st.st_size if walked.kind == 'file' and not folder else None
+		if index:
+			below = read_walked(job_vault, versions[index - 1].number, rel, reading)
+		held_before = bool(index) and below.kind != 'missing'
+		if not held and not held_before:
+			continue
+		then, *also = made_under(job_vault, version, reading) or [monitor_path]
+		path = os.path.join(then, rel) if rel else then
+		made_as = None if monitor_path in (then, *also) else path
 		if not index:
 			# not a change: what it changed from is no longer kept, so no more of its change list is read
-			if held:
-				yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
-					[] if folder and list_files else None, made_as)
-			continue
-		below = read_walked(job_vault, versions[index - 1].number, rel, reading)
-		held_before = below.kind != 'missing'
-		if not held and not held_before:
+			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
+				[] if folder and list_files else None, made_as)
 			continue
 		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then), job_vault, version, reading)
 		if held:
@@ -21691,7 +21692,8 @@ def file_history(job_vault:str, versions:list, monitor_path:str, rel:str, readin
 	its change list moved the path, or a folder above it, elsewhere), or when its change list has a row for the path
 	(such as an attribute change, which the walks do not show); the row gives the event when it has one, but an attrib row of an
 	entry a move brought there reads as that move (held_event()).
-	The oldest kept version is listed as 'oldest' when it holds the entry. A change list is read once, streamed, and only when the version or the one below holds the entry.
+	The oldest kept version is listed as 'oldest' when it holds the entry. A change list is opened only when the version or the one below holds the entry: for its first
+	line, the path the job went by then, and its rows streamed once, those of the oldest version never (path_history()).
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=False, reading=reading))
 
@@ -21699,8 +21701,9 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	'''
 	The HistoryRows of the folder at rel ('' for the monitored path), newest first: a version is listed when its change
 	list has rows below the folder (counted by event, and each with its path below the folder in files unless
-	list_files is False), or names files outside the monitored path (the counts' 'elsewhere', path_changes(): no paths then), or a row for the folder itself, or when the folder appears or goes in it (as its own row or a
-	move of a folder above it says, else create or delete); the oldest kept version holding it is listed as 'oldest'.
+	list_files is False), or names files outside the path it is read by (the counts' 'elsewhere', path_changes(): no paths then), or a row for
+	the folder itself, or when the folder appears or goes in it (as its own row or a move of a folder above it says, else create or delete); the oldest kept version
+	holding it is listed as 'oldest'. Which lists are opened: path_history().
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
 
