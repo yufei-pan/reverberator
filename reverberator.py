@@ -15480,8 +15480,8 @@ class VaultManifest:
 		# the state of the mergerfs pool the vault is on in the step's guard (PoolGuard.state_of()), None off one, whose WARNING of a loss names a disk out of the
 		# pool's list too (hold_to_folder()). Set beside time_unit
 		self.pool = None
-		# the number (st_dev) of the filesystem the newest version's folder was on as these rows were last held against it (hold_to_folder()), None where they were
-		# not, or a folder could not be read. A rollback leaves it, as one after a look ends the attempt, and each attempt opens the database anew
+		# the number (st_dev) of the database's own filesystem (disk, _open()) once these rows were held against the newest version's folder on it (hold_to_folder()), None until then, and
+		# after a look whose folder was on another, or that could not read a folder or tell a name. A rollback leaves it, as one after a look ends the attempt, and each attempt opens the database anew
 		self.held = None
 		try:
 			try:
@@ -15520,6 +15520,8 @@ class VaultManifest:
 			# deleted files can stay readable in the file after the versions that held them are pruned, on pages freed whole and on free pages that
 			# still hold old copies of rows (the table's and the dirty rows' index's), until SQLite uses them again
 			self.conn.execute('PRAGMA secure_delete = FAST')
+			# the database's own filesystem, taken as it is opened: a look counts only there (hold_to_folder())
+			self.disk = os.stat(self.path).st_dev
 			# the journal's name on every disk of the vault before any transaction: sqlite's own sync of the folder after it makes
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
@@ -15733,10 +15735,10 @@ class VaultManifest:
 	def hold_to_folder(self, folder:str) -> list:
 		'''
 		Asked before each comparison of the whole tree, and each roll-forward, trusts these rows over folder, the one that holds the files of the version they
-		describe, or the tree of a cut batch it was handed over to. Off a pool one look stands for every later call over this connection: while the folder's filesystem
-		stays, nothing but a hand inside the vault takes anything out of it unseen, and another filesystem in its place has another number (st_dev, held), as the
-		database, open on this one, keeps it alive. On a pool, whose disks can come and go behind one number, each call looks, and so does the one after a look that
-		could not read a folder.
+		describe, or the tree of a cut batch it was handed over to. Off a pool one look stands for every later call over this connection while the folder stays on the filesystem
+		the database was opened on: there nothing but a hand inside the vault takes anything out of it unseen, and the database, open on that one, keeps it alive, so no other has its number
+		(st_dev, disk). A folder on another, as after the vault's disk was replaced, is looked at by each call until the database is opened anew, as nothing keeps that one's number from a third.
+		On a pool, whose disks can come and go behind one number, each call looks, and so does the one after a look that could not read a folder or tell a name.
 		The look: the rows and the folder's entries are gone through side by side, both in the order of the stored paths, by one walk that opens no file
 		(version_entries()) and, where they agree, writes nothing. A row stays, with its record, where its entry is
 		listed; one whose place holds a forward link goes, and so does one whose entry is gone, so the comparison finds the entry new and the next backup copies
@@ -15810,7 +15812,7 @@ class VaultManifest:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
 		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there))
-		self.held = None if errors else disk
+		self.held = None if errors or True in there or disk != self.disk else disk
 		said, known = [], [path for path, kind in gone if kind is not None]
 		if known:
 			moved, one = ', '.join(sorted(into - {''})), len(known) == 1
@@ -16981,7 +16983,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	disk of it was out, as a listing of the version that misses that disk's files, is rolled back, and PoolNotReady
 	raised.
 	At a comparison of the whole tree (no scope_rel), the rows of a manifest that describes the latest version are held against that version's folder first
-	(VaultManifest.hold_to_folder(), which off a pool looks once for each open of the database), in the same transaction: what is gone from the version is found new here, and one WARNING says so once the guard has passed. A comparison of a scope asks nothing.
+	(VaultManifest.hold_to_folder(), which off a pool looks no more once a look over this open of the database counted), in the same transaction: what is gone from the version is found new here, and one WARNING says so once the guard has passed. A comparison of a scope asks nothing.
 	A manifest that does not describe the latest version is emptied in a commit of its own before it is listed anew
 	(VaultManifest.rebuild()): a cut or a problem of a pool rolls back all but that, and the next comparison lists it
 	again. A stop keeps the listing, committed with what was compared until then.

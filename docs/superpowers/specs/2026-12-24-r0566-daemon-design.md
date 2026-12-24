@@ -94,22 +94,22 @@ On A, a door missed here costs the second name or the newest version, never an o
 **What the operator sees:** the deferred entry of that name, at each Full Comparison Interval (off by default): with nothing changed 0.56.3 lists no folder of the vault, 0.56.4 all of them (run), 7 to 8.5 s for 100,000 from a cold disk (run in the VM).
 **Cause:** `delta_generate_backup_entries()` (:17002) asks `hold_to_folder()` (:15731) each time.
 
-**Change,** 5 lines, all in `VaultManifest`: `held`, the number (`st_dev`) of the filesystem that the version's folder was on at the last look; None at the open and after a look that could not read a folder. `rollback()` needs nothing: after a look it ends the attempt. Off a pool `hold_to_folder()` looks no further where that number is the folder's now. A roll-forward (:11193), an attempt's first batch, always looks.
+**Change,** 7 lines, all in `VaultManifest`: the number (`st_dev`) of the database's own filesystem, taken once, at the open; `held`, that number once a look was made over that filesystem, None at the open and after a look whose folder was on another, that could not read a folder, or that could not tell a name asked for by itself. `rollback()` needs nothing: after a look it ends the attempt. Off a pool `hold_to_folder()` looks no further where `held` is the folder's number now, so after the vault's disk was replaced every comparison looks until the database is opened anew, as in 0.56.4. A roll-forward (:11193), an attempt's first batch, always looks.
 
 | What took entries out of the newest version | Told by 0.56.4 | After the change |
 |---|---|---|
 | A cut backup, its folder then gone | at the attempt's first comparison | the same: each attempt opens the database anew |
-| The vault's disk, off a pool, went and came back, or another is in its place, while the daemon runs | at the next comparison | the same: that is another filesystem, with another number |
+| The vault's disk, off a pool, went and came back, or another is in its place, while the daemon runs | at the next comparison | the same: that is another filesystem than the database's, with another number, and each comparison looks until the database is opened anew |
 | A disk of the vault's pool went, came or was mounted again | at once: the job drops the database and begins again (:7646) | the same |
 | The same on a kernel before 6.8, where it does not show | at the next comparison | the same: on a pool each comparison looks |
 | A hand or a program inside the vault, off a pool | at the next comparison | at the next start, or after a failed attempt (Q175) |
 
-**The second row** is the user's own layout. A flag alone could miss it (read): the job waits while the disk is away and goes on once its signature is back, the database still open on the old one, and only a write to it that fails would end the attempt. The number does not: while that file is open its filesystem lives, so no other has its number (reasoned; VM, 3).
+**The second row** is the user's own layout. A flag alone could miss it (read): the job waits while the disk is away and goes on once its signature is back, the database still open on the old one, and only a write to it that fails would end the attempt. The number does not: while that file is open its filesystem lives, so no other has its number (reasoned; VM, 3). The number that counts is the database's, not the last look's: nothing keeps a second filesystem alive, so its number can come back with a third.
 
 **What it saves:** the listing of every folder of the newest version, for one lstat. **What not:** a comparison that finds nothing still records its time (`record_matched()`), one commit, so the disk is not left alone; and a start looks as today.
 **Run** on the change: each point of the test; of four test files one id turns.
 
-**Test** (container, tests/test_r_scan.py, by `walks_counted()`): two comparisons on one open database walk the version once off a pool, twice on the stand-in pool; again after an unreadable folder, and with the folder's `st_dev` stood in as another. Fails today at the first. `test_files_gone_from_inside_the_newest_version_are_told_and_copied_again[off_a_pool-at_the_next_comparison_of_the_same_attempt]` turns: nothing is said there, the next start says it.
+**Test** (container, tests/test_r_scan.py, by `walks_counted()`): two comparisons on one open database walk the version once off a pool, twice on the stand-in pool; again after an unreadable folder, after one name that answers EIO, and at each comparison with the folder's `st_dev` stood in as another. Fails today at the first. `test_files_gone_from_inside_the_newest_version_are_told_and_copied_again[off_a_pool-at_the_next_comparison_of_the_same_attempt]` turns: nothing is said there, the next start says it.
 **Docs:** README line 91: the look comes "before the first comparison of the whole tree after each start and each failed attempt, again where another filesystem is mounted in the vault's place, and on a mergerfs pool before each one"; a file put in by hand is taken out "by the first comparison after the next start". The entry becomes Q175's: the versions made until that start lack the file.
 
 ## D5. On a CIFS vault, files moved out of the newest version stay missing with no line

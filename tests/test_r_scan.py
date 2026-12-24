@@ -8013,10 +8013,39 @@ def test_after_a_look_that_failed_the_next_comparison_of_the_attempt_looks_again
 	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == []
 
 
+def test_a_name_the_look_could_not_ask_is_asked_again_at_the_next_comparison(r_job, root_records, monkeypatch, capsys):
+	# FAILS where the look counts as made though it told nothing of one name: that row stays with no line, nothing asks it again while the job runs, and each later version lacks the file. b/ and c.txt
+	# removed from V0, and c.txt answers EIO once to the lstat that asks it by name (a stand-in, reached): b/ is told and copied into V1, whose c.txt is not there either; the next comparison looks
+	# again and tells it, and the one after it looks no more
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	# (files older than a comparison looks back: one that is not is looked at in the vault, and found missing, look or none)
+	the_next_second()
+	run_backup(r_job)
+	newest, reached = folder_of(r_job, 0), []
+	compared, manifest = compared_over_one_database(r_job, capsys)
+	walks = walks_counted(monkeypatch)
+	shutil.rmtree(os.path.join(newest, 'b'))
+	os.remove(os.path.join(newest, 'c.txt'))
+	failing = os.path.join(newest, 'c.txt')
+	with monkeypatch.context() as patched:
+		only_while_comparing(patched, lstat=failing_look(os.lstat, failing, reached, lambda: not reached))
+		assert compared() == [gone_from(r_job.job_vault, os.path.basename(newest), 2, 'b/')] and reached == [failing]
+	made = folder_of(r_job, 1)
+	assert compared() == [gone_from(r_job.job_vault, os.path.basename(made), 1, 'c.txt')] and walks == [newest, made]
+	assert compared() == [] and walks == [newest, made]
+	# the ground truth's lines: V1's list counts c.txt, whose row the look could not judge stayed
+	assert not view_truth.ENABLED or (view_truth.WRONG and all(line.startswith(f'{os.path.basename(made)}: its list should be ') for line in view_truth.WRONG)), view_truth.WRONG
+	view_truth.WRONG.clear()
+	manifest.close()
+	assert kept_versions_wrong(r_job, {2: snapshot_tree(r_job.monitor)}) == []
+
+
 def test_another_filesystem_in_the_place_of_the_one_looked_at_is_looked_at(r_job, root_records, monkeypatch, capsys):
 	# FAILS where a flag, and not the filesystem's number, says that the look was made: the vault's disk, off a pool, went and another is in its place, itself found again or a copy with files missing,
 	# while the job runs on over the database it has open. The version's folders on a filesystem of another number (a stand-in: os.lstat()'s st_dev): what is missing there is told, once,
-	# and the next version is whole; back on the first number they are looked at again
+	# and the next version is whole. FAILS where another filesystem is looked at once: the database, open on the first, keeps that one alive alone, so the second's number can come back with a third
+	# that took its place. So each comparison looks while the folders are on another; back on the first number they are looked at once more
 	class OnAnother:
 		def __init__(self, st):
 			self.st, self.st_dev = st, st.st_dev + 1
@@ -8036,8 +8065,8 @@ def test_another_filesystem_in_the_place_of_the_one_looked_at_is_looked_at(r_job
 		patched.setattr(os, 'lstat', lstat)
 		assert compared() == [gone_from(r_job.job_vault, os.path.basename(newest), 3, 'b/')] and walks == [newest] * 2
 		made = folder_of(r_job, 3)
-		assert compared() == [] and walks == [newest] * 2
-	assert compared() == [] and compared() == [] and walks == [newest] * 2 + [made]
+		assert compared() == [] and compared() == [] and walks == [newest] * 2 + [made] * 2
+	assert compared() == [] and compared() == [] and walks == [newest] * 2 + [made] * 3
 	manifest.close()
 	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == []
 
