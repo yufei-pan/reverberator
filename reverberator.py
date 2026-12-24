@@ -5706,7 +5706,7 @@ def start_pool_record() -> None:
 # pool is None when the mount table cannot be read (problem says so): which pool holds the path is not known.
 PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded', 'left', 'read_only'], defaults=(False, (), ()))
 
-def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> 'PoolState | None':
+def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'PoolBranches' = None, vault:bool = False) -> 'PoolState | None':
 	'''
 	The state of the mergerfs pool holding path: its branches' mount ids, and what is wrong (pool_problem()'s texts).
 	None when path is on no mergerfs mount; no branch list is read then. A branch is on a mounted disk where something is mounted
@@ -5837,7 +5837,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 		try:
 			fstab = fstab_mount_points(mount_table)
 		except OSError as e:
-			fstab, unread = [], fstab_unreadable(e)
+			fstab, unread = {}, fstab_unreadable(e)
 	inner = [point for point in fstab if any(point.startswith(branch.rstrip('/') + '/') for branch, _ in ids)]
 	if inner:
 		if rel is None:
@@ -5848,8 +5848,11 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 				nested.append(missing)
 	problems = []
 	# a nested one says fstab names it, as the reason of a disk off a pool does (vault_disk_problem()): a plain folder under a
-	# branch is not otherwise a disk
-	for disks, named in ((unmounted, ''), (nested, f' ({FSTAB_PATH} names it)')):
+	# branch is not otherwise a disk. One it names by a link is said on its own, with that name
+	out = {'': unmounted}
+	for point in nested:
+		out.setdefault(f' ({fstab_names_it(point, fstab)})', []).append(point)
+	for named, disks in out.items():
 		if len(disks) == 1:
 			problems.append(f'disk {disks[0]} of pool {pool} is not mounted{named}')
 		elif disks:
@@ -5865,7 +5868,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	problems.extend(failed)
 	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded, tuple(left), tuple(read_only))
 
-def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> 'str | None':
+def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:dict = None, record:'PoolBranches' = None, vault:bool = False) -> 'str | None':
 	'''
 	What is wrong now with the mergerfs pool holding path, None when nothing is or path is on no pool. A disk the pool's
 	mount listed and lists no more, taken out through mergerfs's control file while still mounted, is pool_state()'s problem
@@ -5880,7 +5883,7 @@ def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fs
 	'''
 	return pool_look(path, since, mount_table, fstab, record=record, vault=vault)[1]
 
-def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> tuple:
+def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:dict = None, record:'PoolBranches' = None, vault:bool = False) -> tuple:
 	'''
 	(state, problem): pool_state() of one look at the pool holding path, and pool_problem()'s answer for it (the arguments are
 	pool_problem()'s). A caller that goes on over the pool's disks when there is no problem, a flush, takes them from that state,
@@ -5934,9 +5937,9 @@ def parse_fstab(content:bytes) -> list:
 			mount_points.append(os.path.normpath('/' + mount_point.lstrip('/')))
 	return mount_points
 
-def fstab_mount_points(mount_table:list) -> list:
+def fstab_mount_points(mount_table:list) -> dict:
 	'''
-	The mount points FSTAB_PATH names now, resolved as the mount table lists them; [] when there is no such file, which
+	{each mount point FSTAB_PATH names now, resolved as the mount table lists it: its name there}, in the file's order; {} when there is no such file, which
 	names none. Raises the OSError of a read that failed otherwise (EIO, EISDIR): that is no answer, and a disk the file
 	names would count as there. One the table lists is resolved already, so no mounted filesystem is asked (a hung one
 	would block, an automount fire).
@@ -5945,9 +5948,16 @@ def fstab_mount_points(mount_table:list) -> list:
 		with open(FSTAB_PATH, 'rb') as f:
 			points = parse_fstab(f.read())
 	except FileNotFoundError:
-		return []
+		return {}
 	mounted = {point for point, _ in mount_table}
-	return [point if point in mounted else real_path(point) for point in points]
+	names = [(point if point in mounted else real_path(point), point) for point in points]
+	# the file's order, which a restore's refusal goes by; of several names of one place, the place itself where the file has it
+	return {**dict(names), **{place: name for place, name in names if name == place}}
+
+def fstab_names_it(point:str, fstab:dict) -> str:
+	'''How a line saying that point, one of fstab (fstab_mount_points()), is not mounted says FSTAB_PATH names it: with the name the file has, where a link of that name leads there; shown() here, as log_text() keeps a line break.'''
+	name = fstab[point]
+	return f'{FSTAB_PATH} names it' if name == point else f'{FSTAB_PATH} names it as {shown(name)}, which leads there by a link'
 
 def mount_table_unreadable(e:OSError) -> str:
 	'''What a wait says while the mount table cannot be read.'''
@@ -5961,7 +5971,7 @@ def fstab_unreadable(e:OSError) -> str:
 # waits share one (wait_for_path(table=)), and its PoolGuard keeps the points
 Look = namedtuple('Look', ['mount_table', 'fstab'])
 
-def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None, vault:bool = False) -> 'str | None':
+def vault_disk_problem(path:str, mount_table:list = None, fstab:dict = None, vault:bool = False) -> 'str | None':
 	'''
 	Why the disk holding the vault path is not there, None when it is. It is not there when the longest fstab mount
 	point at or above the path is not mounted (a bare folder left under it is not that disk, and neither is anything
@@ -5984,14 +5994,14 @@ def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None, vau
 			return fstab_unreadable(e)
 	return fstab_disk_problem(path, mount_table, fstab) or pool_problem(path, mount_table=mount_table, fstab=fstab, vault=vault) or plain_disk_problem(path, mount_table)
 
-def fstab_disk_problem(path:str, mount_table:list, fstab:list) -> 'str | None':
+def fstab_disk_problem(path:str, mount_table:list, fstab:dict) -> 'str | None':
 	'''
 	vault_disk_problem()'s first rule (a restore asks its own of these points, refuse_hidden_restore()): the longest of fstab (FSTAB_PATH's mount
 	points, fstab_mount_points()) at or above path, resolved, that mount_table has no mount at (unmounted_fstab_point()), said as the job
 	vault's wait says it; None where it is mounted, or fstab names none above path.
 	'''
 	missing = unmounted_fstab_point(real_path(path), mount_table, fstab)
-	return None if missing is None else f'{missing} is not mounted ({FSTAB_PATH} names it)'
+	return None if missing is None else f'{missing} is not mounted ({fstab_names_it(missing, fstab)})'
 
 def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	'''
@@ -6193,7 +6203,7 @@ def pool_action_policies_problem(pool:str, function:str = None) -> 'str | None':
 		return f'{asked} of pool {pool} cannot be read: {e.strerror or e}'
 	return action_policies_reason(pool, policy, function)
 
-def unmounted_fstab_point(real:str, mount_table:list, points:list) -> 'str | None':
+def unmounted_fstab_point(real:str, mount_table:list, points:'dict | list') -> 'str | None':
 	'''
 	The longest of points (fstab mount points, fstab_mount_points()) at or above real (a resolved path) when mount_table
 	has no mount there: the disk fstab names for it is not mounted. None when it is mounted, or none is above real.
@@ -6211,7 +6221,7 @@ def unmounted_fstab_point(real:str, mount_table:list, points:list) -> 'str | Non
 			return longest
 	return None
 
-def bare_fstab_point(place:str, table:list, fstab:list) -> 'str | None':
+def bare_fstab_point(place:str, table:list, fstab:'dict | list') -> 'str | None':
 	'''
 	The mount point of fstab (its points, fstab_mount_points()) whose filesystem is not mounted and under which what a restore writes at place (a
 	restore's target, or its place on a disk of a pool) would land, hidden once it is: unmounted_fstab_point()'s, and None where table has a
@@ -6265,7 +6275,7 @@ class PoolGuard:
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	'''
-	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:list = None, vault:'str | None' = None):
+	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
 		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
@@ -24904,7 +24914,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 	try:
 		fstab = fstab_mount_points(table)
 	except OSError as e:
-		fstab = []
+		fstab = {}
 		if say:
 			print(shown(f'Warning: {FSTAB_PATH} cannot be read ({e.strerror or e}), so whether a disk it names is missing cannot be told'), file=sys.stderr)
 	at = at or target
@@ -24947,7 +24957,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 		# inside is refused (refuse_pool_split()), and a destination needs a folder there that must not be there yet; a run that picks an unfinished restore up
 		# would replace what the disk itself holds under the same names, so mounting it is no way out there either
 		way = f'restore into a folder elsewhere, or {gone}, and run the restore again' if fills else f'mount it (or {gone}) and run the restore again, or restore into a folder elsewhere'
-		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored in it would be hidden once it is. '
+		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({fstab_names_it(point, fstab)}), so what is restored in it would be hidden once it is. '
 			f'This run changed nothing: {way}', EXIT_COMMAND_FAILED)
 
 def refuse_pool_split(target:str) -> None:
@@ -25011,7 +25021,7 @@ def refuse_pool_split(target:str) -> None:
 	except OSError as e:
 		reason = fstab_unreadable(e)
 	# no fstab point: refuse_hidden_restore() has judged each
-	state = pool_state(target, table, [], vault=True)
+	state = pool_state(target, table, {}, vault=True)
 	points = {point for point, _ in table}
 	places = pool_places(real, state) if real != pool else []
 	mounted = [place for place in places if place in points]

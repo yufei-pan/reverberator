@@ -6,13 +6,14 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, wait_until, write_fstab
+from tests.harness import committed_versions, seed_monitor, wait_for_committed_count, wait_until, write_fstab
 
 pytestmark = pytest.mark.unit
 
 
-def not_mounted(mount_point):
-	return f'{mount_point} is not mounted ({rv.FSTAB_PATH} names it)'
+def not_mounted(mount_point, name=None):
+	'''What a wait says of mount_point: fstab names it as it is, or, given name, as that, a link leading there.'''
+	return f'{mount_point} is not mounted ({rv.FSTAB_PATH} names it{"" if name is None else f" as {name}, which leads there by a link"})'
 
 
 def test_parse_fstab_reads_field_two_decoded_and_absolute():
@@ -258,7 +259,7 @@ def test_an_fstab_mount_point_under_a_symlinked_folder_is_checked_by_its_real_pa
 	real_vaults = str(tmp_path / 'real' / 'vaults')
 	write_fstab(str(tmp_path / 'link' / 'vaults'))
 	for vault in (tmp_path / 'link' / 'vaults' / 'v', tmp_path / 'real' / 'vaults' / 'v'):
-		assert rv.vault_disk_problem(str(vault)) == not_mounted(real_vaults)
+		assert rv.vault_disk_problem(str(vault)) == not_mounted(real_vaults, tmp_path / 'link' / 'vaults')
 	fake_pool.add_mount(real_vaults)
 	for vault in (tmp_path / 'link' / 'vaults' / 'v', tmp_path / 'real' / 'vaults' / 'v'):
 		assert rv.vault_disk_problem(str(vault)) is None
@@ -269,11 +270,91 @@ def test_an_fstab_mount_point_that_is_a_symlink_is_checked_by_its_real_path(tmp_
 	os.symlink(tmp_path / 'disk', tmp_path / 'vaults')
 	disk = str(tmp_path / 'disk')
 	write_fstab(str(tmp_path / 'vaults'))
-	assert rv.vault_disk_problem(str(tmp_path / 'vaults' / 'v')) == not_mounted(disk)
-	assert rv.vault_disk_problem(str(tmp_path / 'disk' / 'v')) == not_mounted(disk)
+	assert rv.vault_disk_problem(str(tmp_path / 'vaults' / 'v')) == not_mounted(disk, tmp_path / 'vaults')
+	assert rv.vault_disk_problem(str(tmp_path / 'disk' / 'v')) == not_mounted(disk, tmp_path / 'vaults')
 	fake_pool.add_mount(disk)
 	assert rv.vault_disk_problem(str(tmp_path / 'vaults' / 'v')) is None
 	assert rv.vault_disk_problem(str(tmp_path / 'disk' / 'v')) is None
+
+
+def test_the_name_that_is_the_mount_point_itself_is_the_one_given(tmp_path, fake_pool):
+	# pin: today's words, whichever line comes first: whoever looks for the mount point in fstab finds it there
+	disk, link = str(tmp_path / 'disk'), str(tmp_path / 'link')
+	os.symlink(disk, link)
+	for named in ((link, disk), (disk, link)):
+		write_fstab(*named)
+		for vault in (disk, link):
+			assert rv.vault_disk_problem(os.path.join(vault, 'v')) == not_mounted(disk), named
+
+
+def test_a_disk_under_a_pools_disk_is_said_by_the_name_fstab_has(tmp_path, fake_pool):
+	# FAILS on 0.56.4: (/etc/fstab names it), where fstab has the link's name alone. Of two such disks out, the one fstab names by a link is said on its own
+	pool = str(tmp_path / 'pool')
+	a, b = (os.path.join(branch, 'v') for branch in fake_pool.add(pool, ['a', 'b']))
+	path, pool, link = os.path.join(pool, 'v'), os.path.realpath(pool), str(tmp_path / 'link')
+	os.symlink(b, link)
+	by_link = f'disk {b} of pool {pool} is not mounted ({rv.FSTAB_PATH} names it as {link}, which leads there by a link)'
+	write_fstab(link)
+	assert rv.vault_disk_problem(path) == by_link
+	write_fstab(link, a)
+	assert rv.vault_disk_problem(path) == f'disk {a} of pool {pool} is not mounted ({rv.FSTAB_PATH} names it); {by_link}'
+	# as before where fstab names both as they are
+	write_fstab(b, a)
+	assert rv.vault_disk_problem(path) == f'disks {a}, {b} of pool {pool} are not mounted ({rv.FSTAB_PATH} names it)'
+
+
+def test_a_name_in_fstab_with_a_line_break_or_a_terminals_codes_is_escaped_in_the_line(tmp_path, fake_pool, capsys):
+	# FAILS on 0.56.4, which does not give the name. A log line of a failed attempt keeps a line break as one (log_text()), so the name is escaped before it
+	disk = str(tmp_path / 'disk')
+	os.symlink(disk, tmp_path / 'a\nlink\x1b[31m')
+	write_fstab(str(tmp_path / 'a\nlink\x1b[31m'))
+	problem = rv.vault_disk_problem(os.path.join(disk, 'v'))
+	assert problem == not_mounted(disk, f'{tmp_path}/a\\x0alink\\x1b[31m')
+	rv.backuperTeeLogToTl('job', f'Job failed: {problem}', error=True)
+	out = capsys.readouterr()
+	assert [line for line in (out.out + out.err).splitlines() if 'link' in line and problem in line], (out.out, out.err)
+
+
+@pytest.mark.parametrize('names', ['the_place', 'a_link', 'below_a_link', 'a_link_then_the_place', 'a_link_to_a_folder_not_there'])
+@pytest.mark.parametrize('which', ['vault', 'monitored'])
+def test_a_start_waits_for_a_disk_by_whatever_name_fstab_has(which, names, job, fake_pool, poll_fast, capsys, monkeypatch):
+	# pin: each start waited on 0.56.4 too, and makes nothing until the disk is mounted, then backs up
+	seed_monitor(job, {'a.txt': 'a'})
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	disk = job.vault if which == 'vault' else job.monitor
+	link, above = os.path.join(job.root, 'link'), os.path.join(job.root, 'above')
+	os.symlink(disk, link)
+	os.symlink(job.root, above)
+	if names == 'a_link_to_a_folder_not_there':
+		os.rename(disk, disk + '.held')
+	write_fstab(*{'the_place': (disk,), 'below_a_link': (os.path.join(above, os.path.basename(disk)),), 'a_link_then_the_place': (link, disk)}.get(names, (link,)))
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	ready = threading.Event()
+	ready.set()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor,
+		job.vault, 'N/A', threading.Event(), ready), kwargs=dict(job=control), daemon=True)
+	thread.start()
+	printed = ''
+	def alerted() -> bool:
+		nonlocal printed
+		out = capsys.readouterr()
+		printed += out.out + out.err
+		return f'reverberator job {job.job_name} FAILED: waiting 0 min for {disk}: {disk} is not mounted (' in printed
+	try:
+		wait_until(lambda: alerted() or control.committed.is_set() or control.failure is not None, timeout=10, message='the job neither waited nor backed up')
+		time.sleep(0.3)
+		assert thread.is_alive() and control.failure is None and not control.committed.is_set() and committed_versions(job) == []
+		assert [(path, reason.startswith(f'{disk} is not mounted (')) for _, path, reason, _ in control._waits] == [(disk, True)]
+		if names == 'a_link_to_a_folder_not_there':
+			assert not os.path.lexists(disk)
+			os.rename(disk + '.held', disk)
+		fake_pool.add_mount(disk)
+		wait_for_committed_count(job, 1)
+	finally:
+		control.fail('test done')
+		thread.join(timeout=5)
+	assert not thread.is_alive()
 
 
 def test_an_fstab_escape_above_octal_377_is_masked_to_a_byte():

@@ -556,9 +556,14 @@ PROJ_V0 = {'a.txt': 'a-v0', 'sub/': None, 'sub/b.txt': 'b-v0', 'link': ('->', V0
 IN_PLACE = ('--in-place', '--version', '0')
 
 
-def hidden_text(target, point):
-	'''The line a restore to target is refused with where nothing is mounted at point, which fstab names.'''
-	return (f'Not restoring to {target}: {point} is not mounted ({rv.FSTAB_PATH} names it), so what is restored in it would be hidden once it is. This run '
+def by_link(name):
+	'''What the bracket of such a line says after "names it" where fstab names the point by name, a link that leads there; nothing for None.'''
+	return '' if name is None else f' as {name}, which leads there by a link'
+
+
+def hidden_text(target, point, name=None):
+	'''The line a restore to target is refused with where nothing is mounted at point, which fstab names, or, given name, names by a link of that name.'''
+	return (f'Not restoring to {target}: {point} is not mounted ({rv.FSTAB_PATH} names it{by_link(name)}), so what is restored in it would be hidden once it is. This run '
 		f'changed nothing: mount it (or take its line out of {rv.FSTAB_PATH}, if that disk is gone for good) and run the restore again, or restore '
 		'into a folder elsewhere\n')
 
@@ -849,9 +854,9 @@ def test_a_disk_mounted_by_hand_below_an_unmounted_point_takes_the_restore(where
 	assert tree(os.path.join(dest, 'proj')) == PROJ_V0
 
 
-def inside_text(target, point):
-	'''The line a restore to target is refused with where nothing is mounted at point, which fstab names inside what is restored.'''
-	return (f'Not restoring to {target}: {point} is not mounted ({rv.FSTAB_PATH} names it), so what is restored in it would be hidden once it is. This run '
+def inside_text(target, point, name=None):
+	'''The line a restore to target is refused with where nothing is mounted at point, which fstab names inside what is restored; name as hidden_text() takes it.'''
+	return (f'Not restoring to {target}: {point} is not mounted ({rv.FSTAB_PATH} names it{by_link(name)}), so what is restored in it would be hidden once it is. This run '
 		f'changed nothing: restore into a folder elsewhere, or take its line out of {rv.FSTAB_PATH}, if that disk is gone for good, and run the restore again\n')
 
 
@@ -913,6 +918,43 @@ def test_a_disk_fstab_names_inside_what_is_restored_is_refused_where_the_version
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
 	assert code == 0, (code, out, err)
 	assert_restored(form, target)
+
+
+@pytest.mark.parametrize('where', ['off_a_pool', 'below_a_disk_of_the_pool'])
+def test_a_restore_refused_for_a_disk_not_mounted_gives_the_name_fstab_has(where, job, tmp_path, capsys, fake_pool):
+	# FAILS on 0.56.4: (/etc/fstab names it), where fstab has the link's name alone, so its line to take out is not found. fstab names a point at or above the
+	# target, or above its place on a disk of the pool, by a link that leads there; its line taken out, the same restore exits 0
+	if where == 'off_a_pool':
+		v0_of(job)
+		point = os.path.join(os.path.realpath(tmp_path), 'mnt', 'usb')
+		os.makedirs(point)
+		unchanged, dest = (point,), point
+	else:
+		pool, a, b = two_disks(job, fake_pool)
+		point, unchanged, dest = os.path.join(b, 'out'), (pool.pool, a, b), os.path.join(pool.pool, 'out')
+	link = str(tmp_path / 'link')
+	os.symlink(point, link)
+	argv = (os.path.join(job.monitor, 'proj'), dest, '--version', '0')
+	write_fstab(link)
+	refused(job, tmp_path, capsys, hidden_text(os.path.join(dest, 'proj'), point, link), unchanged, *argv)
+	write_fstab()
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', os.path.join(dest, 'proj'))
+
+
+@pytest.mark.parametrize('first', ['the_place', 'a_link'])
+def test_of_two_disks_inside_what_is_restored_the_first_fstab_names_is_said(first, job, tmp_path, capsys, fake_pool):
+	# FAILS on 0.56.4: [a_link] (/etc/fstab names it), where fstab has the link's name alone; [the_place] pin: the file's order decides, whatever leads where
+	v0_of(job, {**V0_TREE, 'proj/more/c.txt': 'c-v0'})
+	dest = tmp_path / 'dest'
+	dest.mkdir()
+	target, link = os.path.join(os.path.realpath(dest), 'proj'), str(tmp_path / 'link')
+	place, led_to = os.path.join(target, 'more'), os.path.join(target, 'sub')
+	os.symlink(led_to, link)
+	write_fstab(*((place, link) if first == 'the_place' else (link, place)))
+	refused(job, tmp_path, capsys, inside_text(target, place) if first == 'the_place' else inside_text(target, led_to, link), (str(dest),),
+		os.path.join(job.monitor, 'proj'), str(dest), '--version', '0')
 
 
 @pytest.mark.parametrize('case', ['the_version_holds_nothing_there', 'the_version_holds_the_folder_empty', 'the_disk_is_mounted', 'accept'])
