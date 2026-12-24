@@ -15900,6 +15900,9 @@ class VaultManifest:
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
 		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids, gets
 		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
+		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row: the row
+		of the name that is not listed goes, with all below it, and is no loss (that name is left out from then on, with its line: VaultNames.second_name()). The other row loses its record, as the
+		entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
 		Entries go in many ways: a cut backup's folder that held files of the version is gone, emptied or out of sight, a disk of the pool that held a part of it
 		is out of the pool's list or another one in its place, a cut between two renames took an entry with it, a person removed them.
 		The caller holds the transaction and commits it, and on a pool asks its guard before that, as a disk gone during the walk cuts the view short. A stop
@@ -15950,20 +15953,29 @@ class VaultManifest:
 		missed += filter(None, (row, *rows))
 		# what the filesystem finds by a row's name though it does not list it; the rows that go; the last folder that went, below which nothing is asked, as a
 		# link in its place would answer
-		there, gone, lost = set(), [], '/'
+		there, gone, lost, second = set(), [], '/', False
+		# {a name of theirs, casefolded: the listed row whose name differs from it in case alone, None where there is none}
+		twins = {path.rstrip('/').casefold(): None for path, _, _ in missed} if self.folds else {}
+		if twins:
+			lacking = {path for path, _, _ in missed}
+			twins.update((folded, path) for (path,) in self.conn.execute('SELECT path FROM entries') if (folded := path.rstrip('/').casefold()) in twins and path not in lacking)
 		for path, kind, _ in missed:
 			if not GREEN_LIGHT.is_set():
 				return []
 			below = path.startswith(lost)
 			found = not below and path not in new and at(path)
-			if found is True or found and found[0] == path.endswith('/'):
+			if not below:
+				second = found not in (True, False) and twins.get(path.rstrip('/').casefold()) is not None
+			if found is True or found and found[0] == path.endswith('/') and not second:
 				there.add(found)
 				continue
-			gone.append((path, kind))
+			gone.append((path, None if second else kind))
 			if path.endswith('/') and not below:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
 		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there))
+		if twins:
+			self.set_records([(stored_name(path), None) for path in twins.values() if path is not None])
 		self.held = None if errors or True in there or disk != self.disk else disk
 		said, known = [], [path for path, kind in gone if kind is not None]
 		if known:

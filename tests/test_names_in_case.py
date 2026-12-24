@@ -680,6 +680,59 @@ def test_a_name_gone_by_a_comparison_of_scanned_folders_frees_the_other(job, mon
 	vault.right()
 
 
+def test_a_monitored_folder_that_cannot_be_listed_costs_no_older_version(job, monkeypatch, mode):
+	# pins what is left where nothing tells that a name is the second of two: it goes over the other in the newest version, no older one changes, and the next start puts it right
+	vault = Vault(job, monkeypatch, mode, {'d/Makefile': 'M', 'k': 'k'})
+	vault.write({'d/makefile': 'mm'})
+	failed, real = [], os.scandir
+	def scandir(path='.'):
+		if path == os.path.join(job.monitor, 'd/'):
+			failed.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	vault.two = True
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'scandir', scandir)
+		vault.backup(('create', 'd/makefile'))
+	assert failed and vault.newest() == {'d/Makefile': 'mm', 'k': 'k'}
+	vault.two = False
+	vault.backup(out={'d/makefile': 'd/Makefile'})
+
+
+@pytest.mark.parametrize('beside', ['nothing', 'a_loss'])
+@pytest.mark.parametrize('pair', PAIRS)
+def test_the_first_start_on_a_vault_of_an_older_release_puts_the_newest_version_right(job, monkeypatch, mode, pair, beside):
+	# FAILS: both names had a row, so neither was ever left out, and the entry they shared kept the contents of the one written last. No line counts the second one's rows as gone; a file that is gone is counted alone
+	first, second = planted('Name', PAIRS[pair][0])[0], planted('name', PAIRS[pair][1])
+	vault = Vault(job, monkeypatch, mode, {**first, 'k': 'k', 'l': 'l'})
+	vault.write(second[0])
+	with vault.older_release():
+		vault.backup(('create', second[1]))
+	manifest = rv.VaultManifest(job.job_vault)
+	assert manifest.tracks('Name') and manifest.tracks('name')
+	manifest.close()
+	newest = os.path.join(job.job_vault, vault.versions()[-1])
+	# of a folder and a file or a link the one that came last is there, under its own name
+	held, = {'Name', 'name'} & set(os.listdir(newest))
+	lost = f'1 entry of {vault.versions()[-1]}, k the first, is gone from {job.job_vault}: '
+	if beside == 'a_loss':
+		os.unlink(os.path.join(newest, 'k'))
+		vault.first.clear()
+	vault.lines.clear()
+	vault.two = True
+	vault.backup()
+	assert [line[:len(lost)] for line in vault.lines if ' gone from ' in line] == ([lost] if beside == 'a_loss' else [])
+	vault.out, vault.two = {({'Name', 'name'} - {held}).pop(): held}, False
+	assert vault.told() == vault.out
+	vault.right()
+	made = vault.versions()
+	vault.backup()
+	assert vault.versions() == made
+	held += '/' if stat.S_ISDIR(os.lstat(os.path.join(job.monitor, held)).st_mode) else ''
+	vault.remove(held)
+	vault.backup(('delete', held), out={})
+
+
 def test_two_names_an_older_release_told_apart_stay_on_a_vault_that_tells_them_apart(job, monkeypatch, mode):
 	# pins that a name with a row asks nothing: straße and strasse are two names to this server, and both were held before the second of two such names was left out
 	vault = Vault(job, monkeypatch, mode, {'stra\u00dfe/k': 'k', 'k': 'k'}, one_name=by_lower_case)
