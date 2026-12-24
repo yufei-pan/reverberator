@@ -19146,7 +19146,8 @@ class TreeWriter:
 		error in place of the plain line, nothing renamed (reached only where a vault refuses a name a version holds for its length: no such
 		vault is known); and EINVAL stands for every other class, where ntfs-3g answers EILSEQ for a name whose bytes are not UTF-8, so the
 		plain line gives Invalid argument there. The previous version keeps its link, where the
-		second rename and its undo would both be refused and leave it without that folder. No held is asked: off a pool held passes the backslash
+		second rename and its undo would both be refused and leave it without that folder. It is asked of a name that the version holds (held), which the rule of two names that are one
+		to the vault (VaultNames.second_name()) then lets through, as the last name alone says nothing of the folder it is in: off a pool held passes the backslash
 		step alone (round 0.56.1, spec §3 [Q98]), and on a vault that step judges (ntfs3) no name holding a backslash comes here, as the previous
 		version's link to it reads back slashed there, so record() finds no forward link of its text (forwards()) and exchanges nothing in. On
 		a pool no rule is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
@@ -21043,6 +21044,7 @@ def walk_version(job_vault:str, number:int, rel:str) -> Walked:
 	- a real folder: on to the next part;
 	- a link whose text is exactly the forward link of the path so far (forward_name()): the whole path again from the root of
 	  the next version, as that may forward a folder above it. So on any layout, as a vault whose manifest was lost has them;
+	- the forward link of another name, found there by a vault that takes the two for one (forward_of_another_name()): the same, under that name;
 	- any other link: the entry if it is the last part, else the path is missing, as nothing of a version lies behind a user's link.
 	A forward link leading nowhere reads as missing, as a version removed by hand leaves it.
 	'''
@@ -25534,7 +25536,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()). One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
