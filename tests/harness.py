@@ -325,7 +325,7 @@ def content_file_path(version_dir: str) -> str:
 
 def write_change_list(path: str, monitor: str, rows) -> str:
 	'''
-	A change list at path as do_backup() writes one: each row (rel, event, source rel or None), a folder's rels ending
+	A change list at path as a release before 0.56.5 wrote one, its header naming no path: each row (rel, event, source rel or None), a folder's rels ending
 	with /, made absolute under monitor.
 	'''
 	lines = [rv.entry_row(os.path.join(monitor, rel), rv.BackupEntryValues(

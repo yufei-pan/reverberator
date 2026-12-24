@@ -1787,7 +1787,8 @@ UNDER_ANOTHER_PATH = 'what changed, if anything, cannot be told: its change list
 def test_history_and_the_picker_show_every_version_whatever_path_its_records_name(names, lists, tmp_path, capsys, monkeypatch):
 	# FAILS: a folder's history showed the oldest copy alone, and the picker took it unasked (where_its_link_led, as an older daemon wrote it, showed its counts). The change lists name the files by the path
 	# the daemon went by: the row's, where another user can turn a link on it; another one, where the job's path was another as the version was made: a version is then shown all the same
-	# of_this_release: FAILS on 0.56.4, which says of every folder that what changed cannot be told. Each list names that path, and the line says it, but where a link of one's own leads from it to the job's
+	# of_this_release: FAILS on 0.56.4 but for the_path_in_the_row, as 0.56.4 cannot tell what changed where the lists name the files under another path. A list of this release names that path, and where a link led from it, and
+	# the line says the path of then where today's is neither
 	top = os.path.realpath(tmp_path)
 	os.makedirs(f'{top}/shared')
 	os.chmod(f'{top}/shared', 0o777)

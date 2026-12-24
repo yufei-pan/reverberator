@@ -3,7 +3,6 @@ A job whose path was edited. A version holds places below the job's path, and it
 in the versions made before the edit than in those made after it. Each change list names, in its header, the path its job went by: history reads the version by it
 and says which it was, and a restore says whose files it hands out. A list of a release before 0.56.5 names none, and is read as that release read it.
 '''
-import contextlib
 import errno
 import importlib.util
 import json
@@ -207,6 +206,23 @@ def test_a_version_that_changed_the_other_folder_alone_is_told_from_one_that_cha
 	then = f'  (as {old.monitor}/sub)'
 	assert (code, err) == (0, '')
 	assert told(out) == {2: (f'attributes changed; {changed}', []), **({1: (changed + then, [])} if change == 'up' else {}), 0: ('oldest kept copy' + then, [])}
+
+
+def test_a_delete_and_a_move_in_a_version_made_by_another_path(job, tmp_path, capsys):
+	# FAILS on 0.56.4: each V1 line says that what changed cannot be told. V1, made by the old path, deletes one file of its sub and renames another, and each of those lines ends with the name of then
+	old, new = (on(job, rel) for rel in CHANGES['beside'])
+	seed_monitor(old, {'sub/gone': 'g', 'sub/moved': 'm'})
+	seed_monitor(new, {'sub/a': 'a'})
+	run_backup(old)
+	os.remove(f'{old.monitor}/sub/gone')
+	os.rename(f'{old.monitor}/sub/moved', f'{old.monitor}/sub/there')
+	attempt_events(old, [(False, 'delete', 'sub/gone', None), (False, 'move', 'sub/there', 'sub/moved')], keep_n_versions=0)
+	run_backup(new)
+	write_rule(new)
+	for name, said in (('gone', 'deleted'), ('moved', f'moved to {old.monitor}/sub/there')):
+		then = f'  (as {old.monitor}/sub/{name})'
+		code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub/{name}')
+		assert (code, err, told(out)) == (0, '', {1: (said + then, []), 0: (f'oldest kept copy  {rv.show_size(1)}{then}', [])})
 
 
 def test_a_path_changed_twice(job, tmp_path, capsys):
@@ -569,11 +585,12 @@ def test_history_reads_the_lists_of_an_older_release_as_that_release_did(change,
 @pytest.mark.parametrize('rows, said', [
 	([('sub/a', 'modify', None)], True),
 	([('data/sub/a', 'modify', None), ('sub/a', 'modify', None)], True),
-	([('data/sub/a', 'modify', None)], False),
+	([('data/sub/a', 'modify', None), ('data/', 'attrib', None)], False),
 	([('data2/a', 'modify', None)], True),
 	([], False)], ids=['outside', 'one_of_two_outside', 'inside', 'a_name_that_begins_like_todays_path', 'no_row'])
 def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tmp_path, capsys, monkeypatch):
-	# FAILS on 0.56.4: no line. The path was the top folder and is data in it. Where every name of the list lies inside today's path nothing tells (docs/limitations.md)
+	# FAILS on 0.56.4 where a line is said; inside and no_row are pins. The path was the top folder and is data in it. Where every name of the list lies inside today's path nothing tells (docs/limitations.md).
+	# inside holds the job's own row too, which names the path itself with a slash after it
 	now = on(job, 'data')
 	write_committed_version(job, 0, {'sub/a': 'high', 'data/sub/a': 'low'}, '2021-01-01_00-00-00_-0800', rows=rows)
 	write_rule(now)
@@ -675,9 +692,7 @@ def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, rel
 		if raised and by == 'events':
 			attempt_events(job, raised, only_sync_attributes=bool(seed % 2), keep_n_versions=0)
 		elif raised:
-			# changes that undo each other leave nothing to commit
-			with contextlib.suppress(AssertionError):
-				run_backup(job, only_sync_attributes=bool(seed % 2))
+			run_backup(job, only_sync_attributes=bool(seed % 2))
 	kept = versions(job)
 	assert len(kept) > 5
 	as_an_older_release_wrote(*{'new': (), 'both': kept[:len(kept) // 2], 'old': kept}[lists])
@@ -806,9 +821,12 @@ def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing
 	assert ours == theirs and ours[0][0] == 0
 
 
-def test_a_list_renamed_while_a_version_is_picked_is_found(job, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('lists', ['of_this_release', 'of_an_older_one'])
+def test_a_list_renamed_while_a_version_is_picked_is_found(lists, job, tmp_path, capsys, monkeypatch):
 	# FAILS on 0.56.4: no line. A commit renames the list of the version before it, and the picker can stand open meanwhile
 	old, new = by_two_paths(job, 'down')
+	if lists == 'of_an_older_one':
+		as_an_older_release_wrote(*versions(job))
 	version = versions(job)[1]
 	class Slow(Terminal):
 		def readline(self):
@@ -818,4 +836,5 @@ def test_a_list_renamed_while_a_version_is_picked_is_found(job, tmp_path, capsys
 	mine = destination(tmp_path)
 	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine)
 	assert code == 0 and tree(f'{mine}/sub')['a'] == 'old 1, longer' and not os.path.exists(version.change_list), out + err
-	assert err.endswith(whose_files(1, old, new, f'--job {job.job_name} data/sub'))
+	older = f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n"
+	assert err.endswith(whose_files(1, old, new, f'--job {job.job_name} data/sub') if lists == 'of_this_release' else older), err
