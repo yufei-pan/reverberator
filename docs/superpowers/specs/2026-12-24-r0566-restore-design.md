@@ -16,7 +16,7 @@ What the user runs: four jobs, every vault an f2fs disk mounted alone; two monit
 
 | Part | Bucket | What changes | Lines, with comments |
 |---|---|---|---|
-| R1 | Fix now; a rest accepted (Q183) | Each change list names the path its job went by: `history` reads the version by it, `restore` says whose files it hands out | 60 in, 16 out (built) |
+| R1 | Fix now; a rest accepted (Q183) | Each change list names the path its job went by: `history` reads the version by it, `restore` says whose files it hands out | 81 in, 28 out (built) |
 | R2 | Fix now | A run again leaves its own waiting copies alone | 15 in, 20 out |
 | R3 | Fix now; a rest to accept (Q172) | A read-only file restored alone off a pool goes in place by a rename that refuses a taken name; every other file as before | 18 in, 9 out |
 | R4 | Not built; a known limitation (Q173) | Nothing | - |
