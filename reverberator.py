@@ -16,6 +16,7 @@ from collections import OrderedDict
 import os
 import threading
 import functools
+import gc
 import itertools
 import sys
 import signal
@@ -1561,6 +1562,10 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 			job_log(job.job_name, f'RECOVERED after {failures} failed attempts')
 		if not GREEN_LIGHT.is_set():
 			break
+		# the failed attempt's threads have ended: what they held goes back now, as the next attempt is up to JOB_RETRY_MAX_SECONDS away,
+		# and a stopped job has none
+		gc.collect()
+		trim_heap()
 		failure = job.failure
 		if failure.permanent:
 			job_log(job.shown_name, f'STOPPED: {failure.reason}')
@@ -2198,10 +2203,21 @@ def trim_heap() -> None:
 
 def release_idle_memory(manifest:'VaultManifest') -> None:
 	'''
-	A job just committed and goes idle: sqlite gives back the page cache of its manifest's connection (PRAGMA shrink_memory,
-	about 2 MB a connection; the next comparison reads it again from the OS page cache), unless a transaction is open, then glibc
-	gives back what it freed (trim_heap()).
+	A job goes idle, with all of its last batch let go: where much was written since it last did, Python collects (gc.collect()); sqlite gives
+	back the page cache of its manifest's connection (PRAGMA shrink_memory, about 2 MB a connection; the next comparison reads it again from
+	the OS page cache), unless a transaction is open; then glibc gives back what it freed (trim_heap()).
+	Python gives memory back by the MiB, once nothing in that MiB is used, and it keeps some 6,000 freed tuples for their next use, which
+	lie all over what a batch took. A full collection empties those lists: Python's arenas go from about 45 MiB to 38 after a first version of
+	30,000 files (run, median of 9). It also frees a batch's books, which copy_path() and copy_untracked_folder(), nested in
+	do_reverb_backup() and naming each other, hold until then. At 40,000 files the whole release takes 4 to 11 ms of CPU with it and 1 to 3
+	without (run), so it runs only once the manifest's connection wrote MANIFEST_BATCH_SIZE rows since the last (collected_at), in one batch or
+	added up over many. Rows, not the entries the backuper held of a batch: those are none for a first version or a roll-forward and one for a
+	folder moved in. A comparison of a whole tree writes its paths to a table of the connection, so a large job collects after each.
 	'''
+	# abs(): the count is a C int, which past its highest value goes on from its lowest
+	if manifest is not None and abs(manifest.conn.total_changes - manifest.collected_at) >= MANIFEST_BATCH_SIZE:
+		gc.collect()
+		manifest.collected_at = manifest.conn.total_changes
 	if manifest is not None and not manifest.in_transaction:
 		manifest.conn.execute('PRAGMA shrink_memory')
 	trim_heap()
@@ -7579,7 +7595,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					# done, as a full comparison finding no differences is
 					if job is not None:
 						job.mark_committed()
-						release_idle_memory(manifest)
 			else:
 				# do_backup compares the whole tree for an empty batch, and only what its events touched for a batch whose
 				# events collapsed to no entry
@@ -7618,7 +7633,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					last_full_comparison = time.monotonic()
 				if job is not None:
 					job.mark_committed()
-					release_idle_memory(manifest)
 			# what this batch could not read joins the set, after a comparison of scans alone too, so a retried folder that read at its
 			# look and failed again in its scan keeps its key; a full comparison's is the set from now on
 			if full_comparison:
@@ -7628,8 +7642,12 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			backupEntries.clear()
 			scan_folders = []
 			scan_files = []
-			touched = None
+			touched = to_process_temp = None
 			full_comparison = False
+			# once a batch ( one that comes here committed or matched the vault, as every other way out leaves the loop ), after all of it is let go:
+			# Python gives back no MiB in which one object of it still lies
+			if job is not None:
+				release_idle_memory(manifest)
 			# a batch whose events collapsed to no entry is backed up too, as what they touched can differ from the vault
 			while not backupEntries and not full_comparison and not scan_folders and touched is None and running():
 				while running() and not to_process_flag.is_set() and not comparison_due():
@@ -15320,6 +15338,8 @@ class VaultManifest:
 	def _open(self):
 		# transactions are explicit: a backup's changes commit together with the version they describe
 		self.conn = sqlite3.connect(self.path, isolation_level=None)
+		# what conn.total_changes read at the last collection ( release_idle_memory() )
+		self.collected_at = 0
 		try:
 			self.conn.execute(MANIFEST_JOURNAL_MODE)
 			# a SQLite built with SECURE_DELETE, as Debian's is, writes zeros over each page a delete frees, the page copied into the journal first:
@@ -16518,6 +16538,8 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
+	# this comparison's paths go with it: left for the next one to delete, they would count for the batch after this one (release_idle_memory())
+	manifest.clear_seen()
 	if paths or len(subtrees) != 1:
 		count = len(subtrees) + len(paths)
 		compared_what = f' in {count} touched scope{"" if count == 1 else "s"}'

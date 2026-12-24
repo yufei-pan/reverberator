@@ -1,17 +1,24 @@
 '''
 What a large batch holds in memory (round 0.56.4, spec E1): one record for each kind of change a comparison finds, the change list given to
-tsvz a part at a time, and the replay noting only the entries it did not apply. A part is MANIFEST_BATCH_SIZE, 10,000 rows, lowered to PART here.
+tsvz a part at a time, the replay noting only the entries it did not apply, and nothing of the batch held once the job idles. A part is
+MANIFEST_BATCH_SIZE, 10,000 rows, lowered to PART here.
 '''
+import contextlib
 import errno
+import gc
 import itertools
 import os
 import shutil
+import threading
+import time
+import types
 from collections import OrderedDict
 import pytest
 import TSVZ
 import reverberator as rv
-from tests.harness import change_list_of, committed_versions, event_entry, latest_version, long_rel, put_long, run_backup, seed_monitor
-from tests.test_r_scan import root_records
+from tests.harness import change_list_of, committed_versions, event_entry, latest_version, long_rel, put_long, run_backup, seed_monitor, wait_until, write_tree
+from tests.test_jobs import IdleFlag, a_changed_file
+from tests.test_r_scan import Cut, root_records
 
 pytestmark = pytest.mark.unit
 
@@ -155,3 +162,172 @@ def test_an_entry_the_replay_did_not_apply_has_no_row_of_its_own(job, root_recor
 		f.write('more')
 	versions = run_backup(job, OrderedDict([event_entry(job, *event), event_entry(job, 'y', 'modify')]))
 	assert [(os.path.relpath(row.path, job.monitor), row.event) for row in rv.iter_change_list(change_list_of(versions[-1]))] == [*expected, ('y', 'modify')]
+
+
+@contextlib.contextmanager
+def a_running_backuper(job):
+	'''
+	The job's backuper on a thread, past its first batch (a full comparison) and waiting for the next. Yields hand_over(events): a batch of the
+	ChangeEvents in the list events, which it empties, given to the backuper; it returns once the backuper waits again.
+	'''
+	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control), daemon=True)
+	def waits():
+		wait_until(lambda: flag.idle.is_set() or control.failure is not None, timeout=30, message='the backuper never waited for a batch')
+		assert control.failure is None, control.failure
+	def hand_over(events):
+		with lock:
+			queue.read_wall_ns = time.time_ns()
+			while events:
+				# never by a name of this frame, which would hold the last one
+				queue.append(events.pop(0))
+		flag.set()
+		# the flag goes with the take, and the backuper waits on it again only once the batch is over
+		wait_until(lambda: not flag.is_set(), message='the backuper never took the batch')
+		flag.idle.clear()
+		waits()
+	thread.start()
+	try:
+		waits()
+		yield hand_over
+	finally:
+		control.fail('test done')
+		thread.join(timeout=5)
+		assert not thread.is_alive()
+
+
+def left_of_a_batch(path):
+	'''
+	The type of each object Python still holds of a batch's file or folder at path: events, scopes and the values of a move that name it, and
+	dicts of entries, whose keys are paths under the monitored folder.
+	'''
+	name = os.path.basename(path)
+	return [type(found).__name__ for found in gc.get_objects()
+		if isinstance(found, (rv.ChangeEvent, rv.TouchedScopes, rv.BackupEntryValues)) and name in repr(found)
+			or isinstance(found, dict) and any(isinstance(key, str) and key.startswith(path) for key in list(found))]
+
+
+@pytest.mark.parametrize('batch', ['events', 'a_scanned_folder'])
+def test_at_the_trim_nothing_of_the_batch_is_alive(job, root_records, monkeypatch, batch):
+	# FAILS on the base: the trim runs while backuper() holds the batch's events, and, of a batch of events, the scopes they touched.
+	# What a full collection leaves at each call of release_idle_memory() is looked through for the batch's file. One call for V0, one for the batch
+	seed_monitor(job, {'d/a': 'a'})
+	name = f'only-in-this-batch-{batch}'
+	path = os.path.join(job.monitor, 'd', name)
+	held = []
+	def release(manifest):
+		gc.collect()
+		held.append(left_of_a_batch(path))
+	monkeypatch.setattr(rv, 'release_idle_memory', release)
+	with a_running_backuper(job) as hand_over:
+		if batch == 'events':
+			os.rename(os.path.join(job.monitor, 'd', 'a'), path)
+			hand_over([rv.ChangeEvent(time.monotonic(), False, 'move', path, os.path.join(job.monitor, 'd', 'a')),
+				rv.ChangeEvent(time.monotonic(), False, 'attrib', path, None)])
+		else:
+			# the folder's name is what its event holds
+			os.mkdir(path)
+			seed_monitor(job, {f'd/{name}/{i}': 'x' for i in range(5)})
+			hand_over([rv.ChangeEvent(time.monotonic(), True, 'scan', path, None)])
+	assert len(committed_versions(job)) == 2
+	assert held == [[], []]
+
+
+@pytest.mark.parametrize('batch, collections', [('a_first_version', [1]), ('one_folder_moved_in', [0, 1]), ('a_roll_forward', [1]), ('a_small_batch', [1, 0]),
+	('a_small_batch_after_a_comparison', [1, 0])])
+def test_a_collection_follows_what_a_batch_wrote(job, root_records, monkeypatch, batch, collections):
+	# FAILS on the base: none runs, after any batch.
+	# The collections after each batch of the backuper, its first included: one where the vault database took a part of rows (PART) since the last,
+	# however few entries the backuper held: none for a first version or a roll-forward, one for a folder moved in. None after one file, also after
+	# a comparison of the whole tree (the start's, over a version), whose table of paths is
+	# emptied as it ends: emptied by the next comparison, those rows count for the batch of one file, which then collects
+	collected = []
+	monkeypatch.setattr(rv, 'gc', types.SimpleNamespace(collect=lambda: collected.append(True)), raising=False)
+	files = {f'd/f{i:03d}': 'x' for i in range(3 * PART)}
+	seed_monitor(job, {'first': 'f'} if batch == 'one_folder_moved_in' else files)
+	if batch == 'a_roll_forward':
+		run_backup(job)
+		for name in files:
+			os.chmod(os.path.join(job.monitor, name), 0o600)
+		def cut(*args, **kwargs):
+			raise Cut
+		with monkeypatch.context() as patched:
+			# killed as its change list is written: the version's tree is done, its commit is not
+			patched.setattr(rv, 'prepare_change_list', cut)
+			with pytest.raises(Cut):
+				run_backup(job)
+		assert len(committed_versions(job)) == 1
+	elif batch == 'a_small_batch_after_a_comparison':
+		run_backup(job)
+	counts = []
+	with a_running_backuper(job) as hand_over:
+		counts.append(len(collected))
+		if batch == 'one_folder_moved_in':
+			write_tree(os.path.join(job.root, 'away'), files)
+			os.rename(os.path.join(job.root, 'away'), os.path.join(job.monitor, 'in'))
+			hand_over([rv.ChangeEvent(time.monotonic(), True, 'create', os.path.join(job.monitor, 'in'), None)])
+			counts.append(len(collected) - counts[0])
+		elif batch.startswith('a_small_batch'):
+			hand_over([a_changed_file(job, 'd/f000')])
+			counts.append(len(collected) - counts[0])
+	assert counts == collections
+	assert len(committed_versions(job)) == (1 if batch == 'a_first_version' else 2)
+
+
+def test_a_row_count_past_its_highest_still_collects(monkeypatch):
+	# FAILS on the base: no collection runs. And on the difference alone: the count is a C int, which went from 2,147,000,000 to -2,145,967,296
+	# (run, SQLite 3.46.1), and none would run for another 2**32 rows. A full comparison of 800,000 entries each hour gets there in two months
+	collected = []
+	monkeypatch.setattr(rv, 'gc', types.SimpleNamespace(collect=lambda: collected.append(True)), raising=False)
+	conn = types.SimpleNamespace(total_changes=-2145967296, execute=lambda statement: None)
+	manifest = types.SimpleNamespace(conn=conn, collected_at=2147000000, in_transaction=False)
+	rv.release_idle_memory(manifest)
+	assert collected == [True] and manifest.collected_at == conn.total_changes
+
+
+@pytest.mark.parametrize('second_attempt', ['stops_the_job', 'ends_well'])
+def test_a_failed_attempt_gives_back_what_it_held(job, root_records, monkeypatch, second_attempt):
+	# FAILS on the base: run_job() gives nothing back while it waits up to an hour for the next attempt, or for good once the job is stopped.
+	# V0, then a new file: each attempt's first batch copies it. The first attempt raises as its change list is written and is retried; the
+	# second raises there too, for good, or commits and the daemon stops. After each failed one, its thread joined, one collection and one trim,
+	# with nothing of the batch alive. After the batch that commits, the release after a batch alone: none of run_job()'s on the way out
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'only-in-this-batch': 'x'})
+	path = os.path.join(job.monitor, 'only-in-this-batch')
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
+	failures = [lambda: OSError(errno.ENOSPC, 'No space left on device')]
+	if second_attempt == 'stops_the_job':
+		failures.append(lambda: rv.JobFailure('made to stop', permanent=True))
+	real = rv.prepare_change_list
+	def prepare_change_list(*args, **kwargs):
+		if failures:
+			raise failures.pop(0)()
+		return real(*args, **kwargs)
+	threads, calls, result = [], [], []
+	monkeypatch.setattr(rv, 'prepare_change_list', prepare_change_list)
+	monkeypatch.setattr(rv, 'release_idle_memory', lambda manifest: calls.append('batch'))
+	monkeypatch.setattr(rv, 'gc', types.SimpleNamespace(collect=lambda: (gc.collect(), calls.append('collect'))))
+	monkeypatch.setattr(rv, 'trim_heap', lambda: calls.append(('trim', [thread.is_alive() for thread in threads], left_of_a_batch(path))))
+	def start_attempt(control, attempt):
+		threads.append(threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault,
+			'N/A', threading.Event()), kwargs=dict(job=control), daemon=True))
+		threads[-1].start()
+		# an attempt's other thread, which ends a while after the attempt was given up: the release waits for it too
+		threads.append(threading.Thread(target=lambda: (wait_until(lambda: not control.running.is_set(), timeout=30), time.sleep(0.3)), daemon=True))
+		threads[-1].start()
+		return threads[-2:]
+	runner = threading.Thread(target=lambda: result.append(rv.run_job(rv.JobControl(job.job_name), start_attempt)), daemon=True)
+	runner.start()
+	after_the_first = ['collect', ('trim', [False, False], [])]
+	if second_attempt == 'stops_the_job':
+		expected, ended = [*after_the_first, 'collect', ('trim', [False] * 4, [])], ['stopped']
+	else:
+		expected, ended = [*after_the_first, 'batch'], ['exit']
+		wait_until(lambda: 'batch' in calls or not runner.is_alive(), timeout=30, message='the second attempt never committed')
+		rv.GREEN_LIGHT.clear()
+	runner.join(timeout=30)
+	assert result == ended
+	assert calls == expected
+	assert len(committed_versions(job)) == (1 if second_attempt == 'stops_the_job' else 2)

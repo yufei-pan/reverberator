@@ -1,18 +1,15 @@
 '''
-The footprint gate (spec section 6, the user's pick of 2026-11-13, "Trim, shrink, 2 arenas (Recommended)"): the daemon, run as a
-process of its own over a small tree, gives back what glibc's allocators freed once it starts and once each backup commits
-(malloc_trim(0), with sqlite's shrink_memory), under MALLOC_ARENA_MAX=2 as its unit sets. The compile of the 17,000-line script at
-every start is about 29 MB of garbage whatever the tree's size, so a small tree catches a daemon that keeps it. That gate measures
-after a restart's backup, which leaves about 2 MB for the trim after each commit to give back: it passes without that trim. The
-second (round 0.55.6's spec section 11, D15) measures after a burst of batches, and its run with that trim stubbed out shows it
-fails when the trim is lost through the start's commit (V0), in the measured process: the 14 MB or so that commit leaves is what tells.
-It bounds the growth of each later batch only coarsely (more than about 280 kB a batch from the highest trimmed run, about 430 kB from
-the lowest: 5.5 to 8.4 MB over its 20), and cannot tell a trim lost only after the later commits: the burst's batches (100 files) free about 2 MB each, and what one freed the next reuses, so a
-daemon that keeps its trim after V0 and loses it after every later commit ends inside the trimmed runs' spread (11 MB over the runs of round 0.55.9's final wave). A unit pin
-counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed. Another unit pin bounds what a command the daemon runs
-costs while it runs: the wakeups of the thread multiCMD watches it from, counted from WAKE_FROM_SECONDS of the command's age (45 s) and so
-bounding the thread only from that age (multiCMD 1.80 steps faster in a command's first seconds), not at every age (round 0.56's spec
-section 21; the final review, t23 O5).
+The footprint gate (the user's pick of 2026-11-13, "Trim, shrink, 2 arenas (Recommended)"): the daemon, run as a process of its own over a small
+tree with the environment its unit sets, gives back what it freed once it starts (trim_heap()) and once a batch (release_idle_memory(): a full
+collection after a large one, sqlite's shrink_memory, malloc_trim(0)). The compile of the script at every start is about 29 MB of garbage
+whatever the tree's size, so a small tree catches a daemon that keeps it.
+Three gates measure an idle daemon. After a restart that finds nothing changed: it tells a daemon that trims nowhere, and passes where only the
+start's trim is lost (the first batch's release trims too) or only the release after a batch. After a burst of small batches, whose run with
+that release stubbed out shows that the gate tells it lost: what V0 leaves is most of what tells, so it passes where V0's batch releases and
+no later one does. After one large delete. A unit pin counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed.
+Another unit pin bounds what a command the daemon runs costs while it runs: the wakeups of the thread multiCMD watches it from, counted from
+WAKE_FROM_SECONDS of the command's age (45 s) and so bounding the thread only from that age (multiCMD 1.80 steps faster in a command's first
+seconds), not at every age (round 0.56's spec section 21; the final review, t23 O5).
 '''
 import json
 import os
@@ -29,9 +26,11 @@ from tests.test_jobs import IdleFlag, a_changed_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# the footprint report's gate (section 6): one job of 3,000 folders and 19,843 files, a restart, then idle. Plain 0.55.4: [heap]
-# 34.0 MB and RssAnon + VmSwap 57 to 60 MB; trimmed: 5.8 and 25 to 29 MB, 10.3 MB of [heap] with MALLOC_ARENA_MAX=2. The bounds
-# sit 11 MB above the highest fixed figure and 17 below the lowest plain one
+# The bounds of the three gates, measured on round 0.56.4 in the container (uid 65534, three to eight tests at a time, the host at loads of 27 to
+# 131), base and change in turn: kB of RssAnon + VmSwap, IDLE_SECONDS after the last batch. "Before" is the code before that round's one
+# release a batch, "stubbed" the round's own with release_idle_memory() a no-op.
+# A restart that finds nothing changed: 22,532 to 22,980, before 22,452 to 22,900, with no malloc_trim() at all 61,376 to 62,604 (ten runs
+# each); its [heap] 6,168, 6,176 and 42,948. The bounds are those of 0.55.5, far from either side
 HEAP_LIMIT_KB = 15 * 1024
 ANON_LIMIT_KB = 40 * 1024
 FOLDERS = 3000
@@ -47,21 +46,13 @@ WAVE_FILES = 100
 # a wave's batch: the 1 s snapshot delay and the backup of 100 files, 1.11 s on a quiet host and up to 1.52 s at a load of 85 in
 # the measurement's container; generous for a loaded host
 WAVE_SECONDS = 60
-# its bound, measured on round 0.55.6 (Task 16, Docker, uid 65534, six runs each way, at loads of 5 to 85): after the burst and
-# IDLE_SECONDS, RssAnon + VmSwap 34,912 to 37,928 kB with the trim after each commit, 49,180 to 52,128 kB with it stubbed out.
-# [heap] is left out: 5,556 to 5,960 kB trimmed, 15,704 to 18,628 stubbed in five runs of six, but 6,440 in the sixth, whose freed memory
-# sat outside [heap] (its anon was the others'). Round 0.55.9's final wave measured again, since the bound of 42.5 MiB (43,520 kB), halfway
-# between those, failed three whole-suite runs (44,208, 44,956 and 46,288 kB) and passed isolated ones: alone, one test process at a time at
-# loads of 7 to 30, 35,012 to 39,944 kB trimmed in ten runs (5 base, 5 branch, the same figures on both) and 49,664 to 56,044 stubbed; in
-# the whole suite at `-n auto`, as the daemon's start and the 20 batches meet the other tests' load, 38,636, 44,208 and 37,052 kB trimmed in
-# three runs of the wave (besides the two earlier failures above) and 50,236 to 55,364 stubbed in those three. So the trimmed figure spreads 11,376 kB
-# (11.1 MiB) over all the runs, the widest under load, and the stubbed one stays 2,892 kB (2.8 MiB) above the highest trimmed (46,288 kB; the lowest
-# stubbed is 49,180). 47,616 kB (46.5 MiB) sits between those two, 1,328 kB (1.3 MiB) over the highest trimmed figure seen and 1,564 kB (1.5 MiB)
-# under the lowest stubbed, a little nearer the trimmed one: a judgement from those figures (five whole-suite runs under load, three of them above
-# the old bound), not a measure of the worst load, so a heavier one can fail the trimmed case again. A lost trim costs 9,720 kB (9.5 MiB) or more where trimmed and stubbed ran alike: the
-# isolated runs' lowest stubbed figure less their highest trimmed one, and 10,604 kB at the least in a whole-suite run's own pair (44,208 and
-# 54,812 kB); across the whole spread under load the margin is the 2,892 kB above
-BURST_ANON_LIMIT_KB = 47616
+# 28,940 to 36,064 (twenty runs); before 38,884 to 51,968 (twenty-one); with no collection 39,004 to 48,872 (seven); stubbed 51,316 to 61,904 (ten).
+# The bound lies between the first two, 1.8 MB over the one and 1.0 under the other. [heap] is left out: 6,180 to 6,720, stubbed 7,056 to 7,892
+BURST_ANON_LIMIT_KB = 37 * 1024
+# the gate after a large delete, the tree's FILES files gone while the daemon was down, so one batch of the restart: 29,464 to 34,968 (twenty
+# runs); stubbed 39,524 to 48,648 (twenty). The bound lies halfway, 2.1 MB from the nearer. Before it was 35,292 to 41,272 (twenty-one), and
+# with no collection 33,848 to 38,888 (ten): fifteen and eight of them are over the bound, so this gate tells those two part of the time
+DELETE_ANON_LIMIT_KB = 36 * 1024 + 512
 # the multiCMD the daemon runs on wakes a running command's thread at most this often a second once the command has run a while (round
 # 0.56's spec section 21): 1.51 about 590 times a second for as long as the command runs (587 to 598 in each of a `sleep`'s first 50
 # seconds); 1.80 waits a 600th of the command's age between its looks past its first second, at most 0.1 s, so 15 a second from 40 s
@@ -97,8 +88,9 @@ def last_success(state_dir, job_name):
 
 
 def daemon_env(tmp_path, env):
-	'''The child's environment as the unit's: MALLOC_ARENA_MAX=2, and reverberator.py compiled at its start.'''
-	env['MALLOC_ARENA_MAX'] = '2'
+	'''The child's environment as the unit's: the Environment= lines of reverberator.service, and reverberator.py compiled at its start.'''
+	with open(os.path.join(os.path.dirname(HERE), 'reverberator.service'), encoding='utf-8') as f:
+		env.update(line.strip().removeprefix('Environment=').split('=', 1) for line in f if line.startswith('Environment='))
 	# the unit starts reverberator.py as a script, compiled at every start: about 29 MB of garbage to give back. The tests' daemon
 	# imports it (daemon_without_syncfs.py, footprint_child.py), and an import reads a cached .pyc when a valid one stands beside it
 	# (any import of reverberator by a pytest run, or by hand, writes one): no compile, no garbage, and the gate passes with no trim at
@@ -186,7 +178,7 @@ def test_every_commit_of_a_job_gives_back_what_it_freed(job, poll_fast, monkeypa
 	# pin: counts the calls of release_idle_memory() the backuper makes, one for each commit of a job (V0, and two batches that each
 	# change a file) and one for a batch that commits no version (a scan of a folder that matches the vault: no batch of the burst
 	# gate takes that path). The burst gate below cannot tell a trim lost only after the later commits (a probe that kept the first
-	# call's ended inside the trimmed runs' range). Each call is recorded with the versions committed when it is made, so a call moved
+	# call's stayed under its bound). Each call is recorded with the versions committed when it is made, so a call moved
 	# before its commit shows, and with the manifest it is given, which must be one (a None would skip sqlite's shrink)
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b', 'd/c.txt': 'c'})
 	calls = []
@@ -231,24 +223,33 @@ def test_every_commit_of_a_job_gives_back_what_it_freed(job, poll_fast, monkeypa
 		assert not thread.is_alive()
 
 
-@pytest.mark.process
-def test_an_idle_daemon_gives_back_what_its_start_and_its_backup_freed(tmp_path, run_reverberator, process_env):
-	# fails on 2c47969 ([heap] about 34 MB): nothing gave back the compile's garbage or the comparison's
-	job = create_job(str(tmp_path))
-	make_tree(job.monitor)
+def idle_after_a_restart(tmp_path, run_reverberator, process_env, job, while_down=lambda files: None):
+	'''
+	A start over make_tree()'s tree that makes V0, stopped, and while_down(the tree's files); then the daemon started again, past its first
+	batch (the scan and the full comparison of the whole tree) and IDLE_SECONDS. Returns that daemon.
+	'''
+	files = make_tree(job.monitor)
 	rule = write_rule(job, min_snapshot='1')
 	state_dir = process_env['REVERB_STATE_DIR']
 	daemon_env(tmp_path, process_env)
-	# the first start makes V0; the measured one is a restart, as the report's: the scan and the full comparison of the whole tree
 	first = run_reverberator(rule)
 	wait_until(lambda: last_success(state_dir, job.job_name) is not None, timeout=START_SECONDS, message='the first start committed no backup')
 	first.send_signal(signal.SIGTERM)
 	first.wait(timeout=60)
+	while_down(files)
 	started = time.time()
 	daemon = run_reverberator(rule)
 	wait_until(lambda: (last_success(state_dir, job.job_name) or 0) >= started, timeout=START_SECONDS, message='the restart committed no backup')
 	time.sleep(IDLE_SECONDS)
 	assert daemon.poll() is None
+	return daemon
+
+
+@pytest.mark.process
+def test_an_idle_daemon_gives_back_what_its_start_and_its_backup_freed(tmp_path, run_reverberator, process_env):
+	# fails on 2c47969 ([heap] about 34 MB): nothing gave back the compile's garbage or the comparison's
+	job = create_job(str(tmp_path))
+	daemon = idle_after_a_restart(tmp_path, run_reverberator, process_env, job)
 	heap, anon = heap_kb(daemon.pid), anon_kb(daemon.pid)
 	measured = f'[heap] {heap} kB, RssAnon + VmSwap {anon} kB'
 	assert heap <= HEAP_LIMIT_KB, measured
@@ -257,13 +258,28 @@ def test_an_idle_daemon_gives_back_what_its_start_and_its_backup_freed(tmp_path,
 
 
 @pytest.mark.process
+def test_an_idle_daemon_after_a_large_delete_gives_back_what_it_held(tmp_path, run_reverberator, process_env):
+	# FAILS with release_idle_memory() stubbed out, each time, and on the base in 15 runs of 21 (DELETE_ANON_LIMIT_KB says why the bound is not
+	# lower): it trimmed with the comparison's 20,000 entries still in backuper()'s hands, and never collected
+	job = create_job(str(tmp_path))
+	def delete_all(files):
+		for path in files:
+			os.remove(path)
+	daemon = idle_after_a_restart(tmp_path, run_reverberator, process_env, job, delete_all)
+	# the restart's batch, and no other
+	assert len(committed_versions(job)) == 2
+	anon = anon_kb(daemon.pid)
+	assert anon <= DELETE_ANON_LIMIT_KB, f'[heap] {heap_kb(daemon.pid)} kB, RssAnon + VmSwap {anon} kB'
+	stop_and_clear(daemon, job)
+
+
+@pytest.mark.process
 @pytest.mark.parametrize('trim', ['after_each_commit', 'stubbed'])
 def test_an_idle_daemon_after_a_burst_gives_back_what_its_commits_freed(tmp_path, run_reverberator, process_env, trim):
 	# 'stubbed' must break the bound, so the gate can tell a missing trim: footprint_child.py makes release_idle_memory() a no-op.
-	# What it tells: a trim lost through the start's commit (V0), in the measured process. The daemon whose release_idle_memory() loses
-	# its trim_heap() fails 'after_each_commit' (RssAnon + VmSwap 52,244 kB) and passes the start gate. What it cannot tell: a trim lost
-	# only after the later commits (a probe that kept the first call's, ended at 37,052 kB, inside the trimmed range), or sqlite's
-	# shrink alone (about 2 MB, inside the runs' spread); test_every_commit_of_a_job_gives_back_what_it_freed counts the calls
+	# FAILS on the base, 'after_each_commit': 38,884 to 51,968 kB, as it trims with the batch still held and never collects.
+	# What it cannot tell: a release lost only after the later batches (a probe that kept the first call's ended at 34,660 to 37,596 kB, seven
+	# runs), or sqlite's shrink alone (about 2 MB); test_every_commit_of_a_job_gives_back_what_it_freed counts the calls
 	job = create_job(str(tmp_path))
 	files = make_tree(job.monitor)
 	rule = write_rule(job, min_snapshot='1')
