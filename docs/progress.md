@@ -57,7 +57,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their "Revisit when". Behind it: a deferral is planned work; the
 user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.3 LIVE (2026-12-23, Q155 (a), the user's answer; its record `docs/progress/r0563.md`: each part with its commits, the gates, the roll-out), pushed the same day at a1f4707. Next: the round after it.
 
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its questions, Q156 to Q166, decided that day (Closed); Tasks 1 to 4 and 6 merged there, Task 5 with its last part (Q167 (a)), Task 7 and Task 8 built and in review, with them the fix of a stop that a start could lose; 9 to 12 to come): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
+For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its questions, Q156 to Q166, decided that day (Closed); Tasks 1 to 4 and 6 to 8 merged there, with them the fix of a stop that a start could lose and a thirteenth task: a job whose lost folder became a link into its own vault waits, where it backed the vault up into itself; Task 5 with its last part (Q167 (a)) in its last pass; 9 to 12 to come): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
 first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -89,7 +89,7 @@ job's daily comparison (a tree of 789,000 entries) and stayed there; its childre
 none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime now counts); the next one, sampled on 2026-12-22 (602,173 entries,
 where the day before's had 2,522): the daemon alone peaked at 940 MiB (anonymous, resident and swap), about 1.3 KiB an entry, went back to 312 MiB at the commit and to 258 later, 175 before it: so the peak follows the batch, and what is kept grew by 83 to 138 MiB, live or not given back, not told apart. Its memory peak (13.5 GB) counts the page cache and says nothing here.
 Read at 38 hours' uptime on 2026-12-23, idle: 263.5 MB anonymous (13.1 resident, 250.5 in swap), flat for the 13.7 hours since that batch, peak 1,059 MB; no child process in the service. That batch was 717,857 rows, 587,671 of them deletes (folders with many
-files removed). So the cause is the batch, and the answer the round after 0.56.3's part E1: its first part and its one release after a batch are merged on branch `r0565` (a delete holds 1,031 bytes an entry before it, 626 after; run), its copies in parts are in review (a first version of 300,000 files peaks at 65 MiB in place of 473; run).
+files removed). So the cause is the batch, and the answer the round after 0.56.3's part E1: its first part and its one release after a batch are merged on branch `r0565` (a delete holds 1,031 bytes an entry before it, 626 after; run), its copies in parts too (a first version of 300,000 files peaks at 65 MiB in place of 473; run).
 0.56.3's daemon runs since 2026-12-23 13:43:33 PST: the count of days starts anew there (housekeepd reads it on 2026-12-25).
 Another lead (2026-12-22): the footprint test's daemon keeps some 14 MB more after its burst in about one whole suite of eight (48.6 to 53.0 MB against 35 to 40 alone), on heads far apart; what holds it is not known.
 The readings, word for word: `docs/progress/p8.md`.
@@ -100,7 +100,9 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
 
 Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, and Q167 and Q168 decided that day too (all Closed).
 
-None is open.
+**Q169 (round 0.56.4). One rare set-up that 0.56.3 backs up waits from 0.56.4 on: written down as a limit, or let through?** A job no longer backs its vault up into itself: it waits where the folder it backs up is, holds or lies in its own folder in the vault. That takes in one set-up that worked: the job's folder in the vault (`<Vault Path>/<job>`) is a link to a place INSIDE the folder it backs up, and the job's skip list leaves that place out. Such a job now backs nothing up and says so (after 15 minutes, then each hour) until its folder in the vault is moved out and the link points there. None of the live rows is so (looked at 2026-12-23). What waits on it: the entry in `docs/limitations.md`, not the release; README and the commit say it already.
+- (a) A known limitation (Recommended): the question is asked before the skip list is read, and without the pattern the same set-up fills the vault with itself (0.56.3: 3,108 entries in 14 s).
+- (b) Let it through: the wait reads the skip list too, some ten lines more in the one place every job passes.
 
 ## Candidates, never agreed
 
