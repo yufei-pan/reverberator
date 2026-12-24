@@ -8789,6 +8789,23 @@ def test_the_walk_of_a_version_goes_in_the_order_of_its_rows(tmp_path):
 	assert set(walked) == set(rows) and walked == sorted(walked, key=lambda rel: rv.storable_name(rel).encode())
 
 
+def test_a_stop_while_the_names_not_listed_are_asked_keeps_every_row(tmp_path, monkeypatch):
+	# FAILS on a draft of round 0.56.4: every name the listing lacked was still asked and its row dropped, through a stop, and a pool's looks can take longer than a stop is given.
+	# Three rows whose entries are gone, and a stop given as the first is asked
+	asked, real = [], os.lstat
+	def lstat(path, *args, **kwargs):
+		if os.path.basename(str(path)).startswith('gone'):
+			asked.append(path)
+			rv.GREEN_LIGHT.clear()
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	try:
+		said, after, found = held_by_hand(tmp_path, {'kept': 'k'}, ['gone-1', 'gone-2', 'gone-3', 'kept'])
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert len(asked) == 1 and said == [] and after == found
+
+
 def test_a_name_the_pool_shows_a_while_after_its_disk_went_is_gone(tmp_path, monkeypatch):
 	# FAILS where the kernel's own answer is taken: the kernel keeps a FUSE filesystem's names for the time that gives (mergerfs's cache.entry, 1 s by default), so an lstat can show one whose disk
 	# went, though the pool lists it no more, and the row would stay (a stand-in: an os.lstat() that finds it still)

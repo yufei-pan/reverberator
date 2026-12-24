@@ -15743,7 +15743,7 @@ class VaultManifest:
 		Entries go in many ways: a cut backup's folder that held files of the version is gone, emptied or out of sight, a disk of the pool that held a part of it
 		is out of the pool's list or another one in its place, a cut between two renames took an entry with it, a person removed them.
 		The caller holds the transaction and commits it, and on a pool asks its guard before that, as a disk gone during the walk cuts the view short. A stop
-		ends the walk, and the rows stay as they are. Returns the lines to say then: what is gone, but for a row with no record, which says nothing of the vault
+		ends the walk, and the looks by name after it, and the rows stay as they are. Returns the lines to say then: what is gone, but for a row with no record, which says nothing of the vault
 		yet (the one a forward link was given here, before the folder it leads into came back); and that a folder could not be read.
 		'''
 		name, job_vault = os.path.basename(folder), os.path.dirname(folder)
@@ -15788,6 +15788,8 @@ class VaultManifest:
 		# link in its place would answer
 		there, gone, lost = set(), [], '/'
 		for path, kind, _ in missed:
+			if not GREEN_LIGHT.is_set():
+				return []
 			below = path.startswith(lost)
 			found = not below and path not in new and at(path)
 			if found is True or found and found[0] == path.endswith('/'):
