@@ -3007,6 +3007,28 @@ def test_a_folder_moved_between_two_renames_is_not_lost_where_its_disk_is_back_b
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('what', ['links', 'files'])
+def test_a_staged_link_whose_readlink_fails_stops_the_scan(r_job, monkeypatch, what):
+	# a look that fails says nothing of the staged link, the only record of the folder where the database is lost: the scan refuses, and the next one gives the link back
+	from tests.test_r_scan import links_listed_as
+	monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	before = folder_backed_up(r_job)
+	os.remove(os.path.join(r_job.monitor, 'd', 'x.txt'))
+	previous = cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd/x.txt', None)])
+	tree = tree_of(r_job)
+	text = rv.forward_text('d', os.path.basename(tree))
+	staging = rv.staging_path(r_job.job_vault)
+	link = next(os.path.join(staging, name) for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name)))
+	lose_the_manifest(r_job)
+	with monkeypatch.context() as patched:
+		links_listed_as(what, patched, r_job.job_vault)
+		failed = looks_fail(patched, 'put_back_staged_links', link, look='readlink')
+		with pytest.raises(rv.VaultScanError):
+			rv.get_vault_info(r_job.job_vault)
+	assert failed == [link] and staged_link_texts(r_job) == [text]
+	rv.get_vault_info(r_job.job_vault)
+	assert os.readlink(os.path.join(previous, 'd')) == text
+
 def test_a_cut_between_two_renames_on_a_vault_that_lists_links_as_files_puts_the_staged_link_back(r_job, monkeypatch):
 	# FAILS on 0.56.4: the version before keeps nothing at d, and the folder's files are in no version, with no line. On a CIFS vault, which takes two renames and lists its links as files
 	# (links_listed_as(), for the scan, reached), a batch that removes d moves the version before's link to d to staging, is cut before d is in its place, and the vault database is lost. The

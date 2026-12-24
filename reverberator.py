@@ -18506,13 +18506,19 @@ def is_skeleton(path:str) -> bool:
 	name = os.path.basename(os.path.normpath(path))
 	with os.scandir(path) as entries:
 		for entry in entries:
-			if not entry.is_symlink():
-				return False
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
-				# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT
+				# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT. A share whose server is just
+				# coming back says so of any entry: what is not listed as a link is none here, as a tree taken for a skeleton is removed
+				if not entry.is_symlink():
+					return False
 				continue
+			except OSError as e:
+				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
+				if e.errno != errno.EINVAL:
+					raise
+				return False
 			if text != forward_text(entry.name, name):
 				return False
 	return True

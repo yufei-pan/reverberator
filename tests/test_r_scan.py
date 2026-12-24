@@ -9276,6 +9276,16 @@ def test_is_skeleton(tmp_path):
 	assert not rv.is_skeleton(str(path))
 
 
+def test_is_skeleton_knows_one_on_a_vault_that_lists_links_as_files(tmp_path, monkeypatch):
+	# FAILS on 0.56.4: a hand-over cut while its links were written is taken for a tree there and finished, so the new version is a second copy of everything, with no line
+	path = tmp_path / f'V3--{STAMP}'
+	path.mkdir()
+	os.symlink(rv.forward_text('a', path.name), path / 'a')
+	links_listed_as('files', monkeypatch, str(tmp_path))
+	assert rv.is_skeleton(str(path))
+	(path / 'file').write_text('x')
+	assert not rv.is_skeleton(str(path))
+
 def test_is_skeleton_passes_a_link_with_no_text(tmp_path, monkeypatch):
 	# no system call makes one: f2fs keeps it when a checkpoint falls inside symlink(2), and lstat works where readlink says ENOENT
 	path = tmp_path / f'V3--{STAMP}'
@@ -9303,6 +9313,16 @@ def test_is_skeleton_passes_a_link_with_no_text(tmp_path, monkeypatch):
 	with pytest.raises(OSError) as refused:
 		rv.is_skeleton(str(path))
 	assert refused.value.errno == errno.EIO
+
+
+def test_a_tree_whose_entries_cannot_be_found_for_a_moment_is_no_skeleton(tmp_path, monkeypatch):
+	# a share's server that is just coming back answers ENOENT for what is there. A skeleton is removed, and with a tree taken for one goes what no older version holds
+	path = tmp_path / f'V3--{STAMP}'
+	(path / 'sub').mkdir(parents=True)
+	def readlink(link, *args, **kwargs):
+		raise FileNotFoundError(errno.ENOENT, 'not for now')
+	monkeypatch.setattr(rv.os, 'readlink', readlink)
+	assert not rv.is_skeleton(str(path))
 
 
 def test_give_back_folder_times_returns_the_recorded_paths_and_writes_only_what_differs(r_job, monkeypatch):
