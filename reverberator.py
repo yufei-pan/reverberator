@@ -13084,6 +13084,24 @@ def look_in_version(call, path:str):
 			raise
 		raise VersionLookError(path, e) from e
 
+def listed_in_version(version_path:str, rel:str) -> bool:
+	'''
+	Whether the version a backup writes, or the one before it, lists rel under that very spelling, each folder above it too: a look by path does not tell, as a vault's filesystem
+	that takes names that differ in case alone for one finds another name's entry. One listing a part of rel; one that fails is look_in_version()'s to raise.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.makedirs(os.path.join(folder, 'Photos', 'a'))
+		...     [listed_in_version(folder, rel) for rel in ('Photos/a', 'Photos/', 'photos/a', 'Photos/A')]
+		[True, True, False, False]
+	'''
+	here = version_path
+	for part in rel.rstrip('/').split('/'):
+		if part not in look_in_version(os.listdir, here):
+			return False
+		here = os.path.join(here, part)
+	return True
+
 class NotARealFolder(OSError):
 	'''What a backup would write or remove in a version lies behind a link there (see real_folders_to()).'''
 
@@ -16788,6 +16806,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 	each subtree of scopes. Returns (removed, missing), as rels (a folder's ending with /):
 	- removed: each entry there that no row tracks, as a failed rename's copy fallback can leave one, is removed. A link
 	  is removed as a link, never followed, and a folder that holds tracked entries is looked into instead.
+	  A subtree that no folder lists under its own name (listed_in_version()) loses nothing: the vault's filesystem found another
+	  name's folder there, one that differs in case alone, and what is in it is that name's.
 	- missing: the tracked rels at or under each subtree that have no entry of their kind there.
 	A tracked rel whose place lies behind a link or a file of the version (a folder above it, or for a folder its own
 	entry, is not a real folder) cannot be held there: its row is dropped and it is counted as removed, never as missing,
@@ -16817,6 +16837,7 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 		found = set()
 		unlisted = []
 		folders = []
+		kept = len(doomed)
 		if not scope:
 			folders.append((version_path, ''))
 		else:
@@ -16862,6 +16883,9 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				continue
 			for path, name, is_dir in sorted(entries, key=lambda entry: entry[1]):
 				folders.extend(sweep_entry(manifest, version_path, path, folder_rel + name + ('/' if is_dir else ''), is_dir, found, doomed))
+		if scope and len(doomed) > kept and not listed_in_version(version_path, scope):
+			# another name's folder
+			del doomed[kept:]
 		walked.append((scope, found, unlisted))
 	if doomed and before_removal is not None:
 		before_removal([rel for _, rel in doomed])
@@ -18776,14 +18800,32 @@ class TreeWriter:
 		# a look that fails raises its OSError, as the writes in staging around it do (mkdir, symlink, rename in unfold() and exchange_in())
 		return staged_name(self.staging)
 
-	def forwards(self, rel:str) -> bool:
-		'''Whether the previous version's entry at rel, whose folders are real, is a forward link: by its exact text, and nothing looser.'''
+	def forwards(self, rel:str) -> 'str | None':
+		'''
+		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text and
+		nothing looser. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
+		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
+		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
+		where no folder of that version lists rel and both are one entry: by their letters (a client of a share can number an entry anew under each name), else by their inode (each filesystem
+		has a rule of its own: ext4 passes over a character that shows nothing).
+		'''
 		try:
-			return os.readlink(self.kept_path(rel)) == forward_text(rel, self.tree_name)
+			text = os.readlink(self.kept_path(rel))
 		except OSError as e:
 			if e.errno in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
-				return False
+				return None
 			raise VersionLookError(self.kept_path(rel), e) from e
+		if text == forward_text(rel, self.tree_name):
+			return rel
+		named = staged_forward_rel(text, self.tree_name)
+		if named is None or listed_in_version(self.previous, rel):
+			return None
+		if unicodedata.normalize('NFD', named.casefold()) == unicodedata.normalize('NFD', rel.casefold()):
+			return named
+		place, found = self.kept_path(named), self.kept_path(rel)
+		if kind_in_version(place) is not None and os.path.samestat(lstat_in_version(place), lstat_in_version(found)):
+			return named
+		return None
 
 	def give_back_times(self, folder:str) -> None:
 		'''The real folder of the previous version, in which something just changed, as its version had it.'''
@@ -18867,7 +18909,11 @@ class TreeWriter:
 			here = f'{here}/{part}' if here else part
 			if here in self.saved:
 				continue
-			if self.forwards(here):
+			named = self.forwards(here)
+			if named not in (None, here):
+				# another name's folder: made real under that name, it is a real folder here too
+				self.ensure_real(named)
+			if named == here:
 				if self.held_in_tree(here) != 'd':
 					return False
 				self.unfold(here)
@@ -19161,7 +19207,11 @@ class TreeWriter:
 				# a walk from a folder above must not read it: through mergerfs a lstat of a folder an rm is removing can answer EBADF
 				if here in self.removing or not self.ensure_real(parent):
 					continue
-				if self.forwards(here):
+				named = self.forwards(here)
+				if named not in (None, here):
+					# another name's entry: recorded under that name
+					pending.append(named)
+				elif named:
 					kind, tree_path = self.held_in_tree(here), self.path(here)
 					if kind is None:
 						continue
