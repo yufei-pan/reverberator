@@ -1513,7 +1513,7 @@ COPY_STOP_GRACE_SECONDS = 2
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk of the pool that was not there or not
 # listed at the claim, or a place of one that was and that is unmounted or replaced since, still so at that look, or cannot be
 # looked at now, stops it there, for one statx of the folder per batch and on a pool one getxattr and two statx (the place and its branch) per place
-# recorded. A file's restore looks so before its one copy goes in place. A folder restore looks so at the end of its walk too, and once more where no hand-over follows a sync that went through (not after a stop, nor in a recopy held for a vault that may be incomplete). Its hand-over, and
+# recorded. A file's restore looks so before its one copy goes in place. A folder restore looks so at the end of its walk too, and once more where no hand-over follows a sync that went through (not after a stop, nor where the marker could not be written again, nor in a recopy held for a vault that may be incomplete). Its hand-over, and
 # --accept, look the same way before the first folder they write in, once per that many after, and a hand-over again just before the target's own step (folder_looks())
 RESTORE_COPY_BATCH = 1000
 # copies a restore runs at once unless --threads says otherwise: enough to keep a disk busy, not so many that the
@@ -15743,7 +15743,7 @@ class VaultManifest:
 		Entries go in many ways: a cut backup's folder that held files of the version is gone, emptied or out of sight, a disk of the pool that held a part of it
 		is out of the pool's list or another one in its place, a cut between two renames took an entry with it, a person removed them.
 		The caller holds the transaction and commits it, and on a pool asks its guard before that, as a disk gone during the walk cuts the view short. A stop
-		ends the walk, and the looks by name after it, and the rows stay as they are. Returns the lines to say then: what is gone, but for a row with no record, which says nothing of the vault
+		ends the walk, and the looks by name for what it lacks, and the rows stay as they are. Returns the lines to say then: what is gone, but for a row with no record, which says nothing of the vault
 		yet (the one a forward link was given here, before the folder it leads into came back); and that a folder could not be read.
 		'''
 		name, job_vault = os.path.basename(folder), os.path.dirname(folder)
@@ -23707,7 +23707,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	again, and each branch the claim listed and found there (disks.held, disks.found) is asked, by its name, for its place: a disk that was not there, or not
 	listed, at the claim is asked nothing, as a look that finds it stops the restore, with no copy put in place and no folder handed over after it (restore_look(): before
 	each batch and at the end of a folder's walk, before the first folder handed over, once each RESTORE_COPY_BATCH of them after, and before the target's own step, or,
-	where no hand-over follows, once after a folder restore's sync that went through, but in a recopy held for the vault); what it holds is asked by a run again's claim (claim_parts()). One rule judges a
+	where no hand-over follows, once after a folder restore's sync that went through, but after a stop and in a recopy held for the vault); what it holds is asked by a run again's claim (claim_parts()). One rule judges a
 	place (place_replaced(), each look's too): it, or its branch, not reached through the filesystem and mount the claim found there (place_identity(), st_dev and from
 	6.8 the unique mount id; a branch gone since counts), its disk was unmounted since (lazily: its mount point, bare, shows the folder made under it or not, on the
 	filesystem under it, which can be one another branch's handle is of; or mounted again at the same point, which keeps its st_dev and hides what the pool put in
