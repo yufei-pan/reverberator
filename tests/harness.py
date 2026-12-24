@@ -367,7 +367,7 @@ def write_committed_version(job: JobPaths, version: int, tree: dict,
 		write_change_list(content, job.monitor if monitor is None else monitor, rows)
 	else:
 		with open(content, 'w', encoding='utf-8') as f:
-			f.write('path\tiso_time\tevent\tsource_path\n')
+			f.write('path\0iso_time\0event\0source_path\n')
 	if current:
 		link = os.path.join(job.job_vault, 'current_version')
 		if os.path.lexists(link):

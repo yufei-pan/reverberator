@@ -751,7 +751,7 @@ def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, t
 	assert 0 not in numbers and {1, 4} <= set(numbers)
 	# the record of the top folder's attributes is read as root alone
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
-	assert paths_named(job) == [names if number < 2 else None for number in numbers]
+	assert paths_named(job) == [names if number < 2 else [] for number in numbers]
 	# 0.56.4 reads every list by where a link leads, so through one it cannot tell of V1 what this release can
 	if by == 'its_folder':
 		assert ask(rv)[0] == ask(release_0564)[0]
@@ -759,51 +759,56 @@ def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, t
 
 # ---- a list that is damaged, gone or not to be read
 
+def unsaid(number, typed):
+	'''The line a restore says of version number, for the path typed, where its change list does not tell under which path it was made.'''
+	return f"V{number}: its change list does not tell under which path it was made: what is restored for {typed} may be another folder's\n"
+
+
 PATH = b'path under "%s"'
-# {what became of the list: (what it holds in place of its first line and the rest, whether the path is still told)}
+# {what became of the list: (what it holds in place of its first line and the rest, what its first line then gives: the path's name, that of an older release's list, which names none, or neither)}
 DAMAGES = {
-	'an_older_releases_header': (lambda path, rest: b'path' + COLUMNS + rest, False),
-	'cut_inside_the_words': (lambda path, rest: b'path un', False),
-	'cut_inside_the_name': (lambda path, rest: (PATH % path)[:-5], False),
-	'cut_right_after_the_name': (lambda path, rest: PATH % path, True),
-	'zeros_from_inside_the_name_on': (lambda path, rest: (PATH % path)[:-5] + bytes(4096), False),
-	'zeros_from_the_name_on': (lambda path, rest: PATH % path + bytes(4096), True),
-	'zeros_alone': (lambda path, rest: bytes(4096), False),
-	'empty': (lambda path, rest: b'', False),
-	'line_ends_of_two_bytes': (lambda path, rest: (PATH % path + COLUMNS + rest).replace(b'\n', b'\r\n'), True),
-	'no_quotes': (lambda path, rest: b'path under ' + path + COLUMNS + rest, False),
-	'not_utf_8': (lambda path, rest: PATH % (path + b'\xff') + COLUMNS + rest, False),
-	'a_number': (lambda path, rest: b'path under 5' + COLUMNS + rest, False),
-	'null': (lambda path, rest: b'path under null' + COLUMNS + rest, False),
-	'an_object': (lambda path, rest: b'path under {"a": 1}' + COLUMNS + rest, False),
-	'an_array': (lambda path, rest: b'path under ["x"]' + COLUMNS + rest, False),
-	'no_name': (lambda path, rest: b'path under ""' + COLUMNS + rest, False),
-	'a_relative_path': (lambda path, rest: b'path under "srv"' + COLUMNS + rest, False),
-	'more_after_the_name': (lambda path, rest: PATH % path + b' x' + COLUMNS + rest, False),
+	'an_older_releases_header': (lambda path, rest: b'path' + COLUMNS + rest, 'older'),
+	'cut_inside_the_words': (lambda path, rest: b'path un', 'neither'),
+	'cut_inside_the_name': (lambda path, rest: (PATH % path)[:-5], 'neither'),
+	'cut_right_after_the_name': (lambda path, rest: PATH % path, 'named'),
+	'zeros_from_inside_the_name_on': (lambda path, rest: (PATH % path)[:-5] + bytes(4096), 'neither'),
+	'zeros_from_the_name_on': (lambda path, rest: PATH % path + bytes(4096), 'named'),
+	'zeros_alone': (lambda path, rest: bytes(4096), 'neither'),
+	'empty': (lambda path, rest: b'', 'neither'),
+	'line_ends_of_two_bytes': (lambda path, rest: (PATH % path + COLUMNS + rest).replace(b'\n', b'\r\n'), 'named'),
+	'no_quotes': (lambda path, rest: b'path under ' + path + COLUMNS + rest, 'neither'),
+	'not_utf_8': (lambda path, rest: PATH % (path + b'\xff') + COLUMNS + rest, 'neither'),
+	'a_number': (lambda path, rest: b'path under 5' + COLUMNS + rest, 'neither'),
+	'null': (lambda path, rest: b'path under null' + COLUMNS + rest, 'neither'),
+	'an_object': (lambda path, rest: b'path under {"a": 1}' + COLUMNS + rest, 'neither'),
+	'an_array': (lambda path, rest: b'path under ["x"]' + COLUMNS + rest, 'neither'),
+	'no_name': (lambda path, rest: b'path under ""' + COLUMNS + rest, 'neither'),
+	'a_relative_path': (lambda path, rest: b'path under "srv"' + COLUMNS + rest, 'neither'),
+	'more_after_the_name': (lambda path, rest: PATH % path + b' x' + COLUMNS + rest, 'neither'),
 }
 
 
 @pytest.mark.parametrize('damage', DAMAGES)
 def test_a_damaged_header_stops_no_command(damage, job, tmp_path, capsys):
-	# FAILS on 0.56.4 where the path is still told. Else the list is read as an older release's: V1's row lies outside today's path
+	# FAILS on 0.56.4 where the path is still named, and where neither: a restore then says it cannot be told. History reads such a list as an older release's: V1's row lies outside today's path
 	old, new = by_two_paths(job, 'beside')
-	written, still_told = DAMAGES[damage]
+	written, gives = DAMAGES[damage]
 	relist(versions(job)[1].change_list, lambda first, rest: written(os.fsencode(old.monitor), rest))
 	rows = list(rv.iter_change_list(versions(job)[1].change_list))
-	assert paths_named(job) == [[old.monitor], [old.monitor] if still_told else None, [new.monitor], [new.monitor]]
+	assert paths_named(job) == [[old.monitor], {'named': [old.monitor], 'older': [], 'neither': None}[gives], [new.monitor], [new.monitor]]
 	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub', '--files')
 	assert (code, err) == (0, '')
 	changed = {'told': ('0 created, 1 modified, 0 deleted' + f'  (as {old.monitor}/sub)', ['modify a']), 'untold': (UNTOLD, [])}
-	assert told(out).get(1) == (changed['told' if still_told else 'untold'] if rows else None)
+	assert told(out).get(1) == (changed['told' if gives == 'named' else 'untold'] if rows else None)
 	mine = destination(tmp_path)
 	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', '1')
-	said = whose_files(1, old, new) if still_told else f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n" if rows else ''
+	said = {'named': whose_files(1, old, new), 'older': f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n" if rows else '', 'neither': unsaid(1, f'{new.monitor}/sub')}[gives]
 	assert (code, err, tree(f'{mine}/sub')) == (0, said, {'a': 'old 1, longer', 'of_old': 'o'}), out
 
 
 @pytest.mark.parametrize('failing', [0, 1])
 def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing, release_0564, job, tmp_path, capsys, monkeypatch):
-	# pin: the oldest version's list, which 0.56.4 never opened, and one whose rows a history needs
+	# FAILS on 0.56.4: no line at the restore. The oldest version's list, which 0.56.4 never opened, and one whose rows a history needs. No exit code changes
 	old, new = by_two_paths(job, 'down')
 	lost = versions(job)[failing].change_list
 	def opened(path, *args, **kwargs):
@@ -818,7 +823,8 @@ def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing
 	if not failing:
 		assert told(out)[0] == ('oldest kept copy', [])
 	ours, theirs = (restored_by(module, new, tmp_path, capsys, f'{new.monitor}/sub', '--version', str(failing)) for module in (rv, release_0564))
-	assert ours == theirs and ours[0][0] == 0
+	(code, out, err), left = theirs
+	assert ours == ((code, out, unsaid(failing, f'{new.monitor}/sub') + err), left) and code == 0
 
 
 @pytest.mark.parametrize('lists', ['of_this_release', 'of_an_older_one'])

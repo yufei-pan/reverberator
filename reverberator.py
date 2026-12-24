@@ -21580,13 +21580,13 @@ def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReadin
 def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'list | None':
 	'''
 	The names of the path the job went by as version was made, which the header of its change list gives (prepare_change_list()): first the one the list's rows lie below,
-	version holding each file at its place below it, then, where a link led elsewhere from it, that. None where the header gives none, as in a list of a release before 0.56.5,
-	or is damaged or cannot be read: no command stops for it. Told by the list alone, whatever is at those names today.
+	version holding each file at its place below it, then, where a link led elsewhere from it, that. [] where the header names none, as a list of a release before 0.56.5; None where it
+	is neither, or the list cannot be read: no command stops for it. Told by the list alone, whatever is at those names today.
 	'''
 	def named(change_list:str) -> 'list | None':
 		with open(change_list, 'rb') as f:
 			cell = f.readline().split(b'\0', 1)[0]
-		return json.loads(b'[' + cell.removeprefix(b'path under ') + b']') if cell.startswith(b'path under "/') else None
+		return [] if cell == b'path' else json.loads(b'[' + cell.removeprefix(b'path under ') + b']') if cell.startswith(b'path under "/') else None
 	with contextlib.suppress(OSError, ValueError):
 		return of_change_list(named, job_vault, version, reading)
 
@@ -22363,9 +22363,12 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 	'''
 	One line on stderr of a restore of rel from version where the job went by another path as it was made (today's is none of those its list names), as rel was another folder's place then: whose files are restored and,
 	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by its first row outside today's path, and by the links of today alone.
+	Of a list that cannot be read, or whose first line is damaged, it says that the path cannot be told.
 	'''
 	names, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
 	if names is None:
+		print(shown(f"V{version.number}: its change list does not tell under which path it was made: what is restored for {typed} may be another folder's"), file=sys.stderr)
+	elif not names:
 		with contextlib.suppress(OSError):
 			within = os.path.join(rule.mon_path, '')
 			outside = of_change_list(lambda change_list: next((row.path for row in iter_change_list(change_list) if not row.path.startswith(within)), None), job_vault, version, reading)

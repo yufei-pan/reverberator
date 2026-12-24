@@ -40,11 +40,12 @@ An idle daemon and a batch pay nothing.
    `V1 was made while the job went by /srv: restoring its /srv/sub; its /srv/data/sub is --job J data/sub`
    The second half only where the version holds that place; `./` before a place that begins with `-`; with `--in-place` it ends `, into a folder (in place that would go to /srv/data/data/sub)`, as no command puts that place of the version at `/srv/data/sub`. No line with `--accept`, which copies nothing. The restore goes on with the place typed: whoever moved the files into `/srv/data` before the edit wants `sub`, and nothing tells which.
    Of a list that names no path: `V1 was made while the job went by another path: what is restored for /srv/data/sub may be another folder's`, where a row of it lies outside today's path.
+   Of a list that cannot be read, or whose first line gives neither a path nor the header of an older release (damaged, or an empty file made by hand as a refusal's step has it): `V1: its change list does not tell under which path it was made: what is restored for /srv/data/sub may be another folder's`, on every restore of that version, the path changed or not; no exit code changes.
 4. **Another path:** the path of today is none of the names the header gives, compared as text (label and line alike); no command looks at what is at the former path. So a daemon started before the disk of a link was there makes no other path of it, its lists naming the link and where it led; and after the data was moved to another disk and a link left in its place, label and line are said of files that are the same folder's (a true line that need not be). As first built the links of today were asked: no line once a link was left at the old path to the new folder, and each command looked at the former path.
 
 **Out:** the guess, its first rows, its walks; a row of version 0's own.
 
-**With the path never changed no word differs** from 0.56.4's: random jobs, with new lists, old ones and both in one vault (run).
+**With the path never changed no word differs** from 0.56.4's, but for the line of a damaged list above: random jobs, with new lists, old ones and both in one vault (run).
 
 **Where it is wrong:** versions made before 0.56.5 (Q183). A path changed after the first backup by this release was told right in all of 23,806 looks (run, on the draft of the header).
 
