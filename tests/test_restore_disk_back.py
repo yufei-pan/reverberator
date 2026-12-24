@@ -10,17 +10,20 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import time
 
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, write_fstab, write_rule, write_tree
-from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
+from tests.harness import run_backup, seed_monitor, wait_until, write_fstab, write_rule, write_tree
+from tests.scratch_images import LoopImage, missing, needs_ext4, nfs_mount, nfs_serves, SambaShare, SCRATCH, ScratchTmpfs, SFTP_SERVER, sshfs_mount
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
-from tests.test_restore import another_users, turned_reason
+from tests.test_privileged import E1_PROBE_FILESYSTEMS, loop_filesystem
+from tests.test_restore import a_file_to_restore_alone, another_users, placed_by, turned_reason
 from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
 # fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
@@ -734,14 +737,30 @@ def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a
 	assert code == 0 and same_entries(target, held), stdout
 
 
+def disks_not_listed(monkeypatch):
+	'''The disks holding a restore's folder cannot be listed as it opens the handles its syncs go through, so nothing tells whether it is on a pool.'''
+	vault_disks = rv.vault_disks
+
+	def listing(path, roots=False):
+		if roots:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return vault_disks(path)
+	monkeypatch.setattr(rv, 'vault_disks', listing)
+
+
 @pytest.mark.unit
-@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool', 'disks_that_cannot_be_listed'])
 def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS [off_a_pool]: a draft of round 0.56.4 links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
-	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed
+	# can write in, a look and a rename do: nothing is replaced, no hard link is made, no name removed, and no rename with a flag asked, for a file that nobody may write either: that one
+	# is for a file restored alone. [disks_that_cannot_be_listed] FAILS too: by a rename, though the folder may be on a pool
 	held = every_kind(job)
+	os.chmod(os.path.join(held, 'b.txt'), 0o444)
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
+	if where == 'disks_that_cannot_be_listed':
+		disks_not_listed(monkeypatch)
 	linked, removed = [], []
+	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', lambda *args: pytest.fail('a rename with a flag'))
 	link = os.link
 
 	def linking(src, dst, **kwargs):
@@ -758,9 +777,34 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 	for name in ('remove', 'unlink'):
 		monkeypatch.setattr(os, name, removing(getattr(os, name)))
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == 0 and same_entries(os.path.join(out, 'proj'), held), stdout
-	assert sorted(linked) == (['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe'] if where == 'on_a_pool' else [])
+	# in place, and not known to be on disk where the disks cannot be listed: the marker stays
+	assert (code == rv.EXIT_COMMAND_FAILED and marker_of(os.path.join(out, 'proj')) if where == 'disks_that_cannot_be_listed' else code == 0 and same_entries(os.path.join(out, 'proj'), held)), stdout
+	assert sorted(linked) == (['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe'] if where != 'off_a_pool' else [])
 	assert len(removed) == len(linked)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('where', ['on_a_pool', 'a_folder_that_cannot_be_opened', 'disks_that_cannot_be_listed'])
+def test_a_file_alone_goes_in_place_by_a_link_where_its_folder_is_or_may_be_on_a_pool(where, job, tmp_path, capsys, monkeypatch, fake_pool):
+	# pin (0.56.4 links every file restored alone): a rename through a pool takes the name off every other disk, so none is tried before the link where nothing tells that the folder is off one,
+	# for a file that nobody may write either, which off a pool goes by a rename
+	out = a_file_to_restore_alone(job, tmp_path, 0o444)[0]
+	if where == 'on_a_pool':
+		out = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})[0]
+	open_ = os.open
+
+	def opening(path, flags, *args, **kwargs):
+		if where == 'a_folder_that_cannot_be_opened' and os.fspath(path) == out and flags & os.O_DIRECTORY:
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return open_(path, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	if where == 'disks_that_cannot_be_listed':
+		disks_not_listed(monkeypatch)
+	called = placed_by(monkeypatch, os.path.join(out, 'a.txt'))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	assert called == ['link'] and shot(out) == {'a.txt': 'a'}, stdout
+	# in place, and not known to be on disk where the disks cannot be listed
+	assert code == (rv.EXIT_COMMAND_FAILED if where == 'disks_that_cannot_be_listed' else 0), stdout
 
 
 @pytest.mark.unit
@@ -939,13 +983,78 @@ def test_a_whole_jobs_first_run_in_place_clears_no_partial_copies(job, tmp_path,
 	shutil.rmtree(job.monitor)
 	os.mkdir(job.monitor)
 	cleared, copy = [], rv.copy_command
-	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, held, call=rv.remove_stale_partials: (cleared.append(os.path.relpath(folder, job.monitor)), call(folder, held)))
+	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, *rest, call=rv.remove_stale_partials: (cleared.append(os.path.relpath(folder, job.monitor)), call(folder, *rest)))
 	with monkeypatch.context() as patched:
 		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('/y') else copy(source, dest))
 		code, stdout, _ = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and len(failed_lines(stdout)) == 1 and cleared == [], stdout
 	assert restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')[0] == 0
 	assert {'.', 'proj/Sub', 'proj/sub'} <= set(cleared)
+
+
+@pytest.mark.unit
+def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(job, tmp_path, capsys, monkeypatch):
+	# FAILS: at each run again FAILED proj/Sub/x: [Errno 2] (or proj/sub/y, by the order the vault lists them in). Where the target does not tell upper case from lower, Sub and sub are
+	# one folder, stood in for by a link at the second name to the first: the second look at it took out the copy of the first that waited to go in place. An older run's copy goes still
+	seed_monitor(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target, other = os.path.join(out, 'proj'), {'Sub': 'sub', 'sub': 'Sub'}
+	make, meta, waited, older = rv.make_restore_folder, rv.restore_folder_meta, [], []
+
+	def making(dest):
+		first = os.path.join(target, other.get(os.path.basename(dest), 'none'))
+		if not os.path.isdir(first) or os.path.islink(first):
+			return make(dest)
+		if not os.path.lexists(dest):
+			os.symlink(os.path.basename(first), dest)
+		if again:
+			wait_until(lambda: partials(target), message='no copy waits')
+			waited.extend(partials(target))
+			# planted now, for the second look at the one folder to take, beside the copy that waits
+			older.append(rv.partial_copy_path(os.path.join(first, 'x')))
+			put(first, {os.path.basename(older[0]): 'half'})
+		return None
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	# the hand-over follows no link
+	monkeypatch.setattr(rv, 'restore_folder_meta', lambda source, dest, **kwargs: meta(source, os.path.realpath(dest), **kwargs))
+	again = False
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
+	again = True
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert len(waited) == 1 and os.path.basename(waited[0]) != os.path.basename(older[0])
+	assert shot(os.path.realpath(os.path.join(target, 'Sub'))) == {'x': 'x', 'y': 'y'}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('command', ['a_run_again', 'accept'])
+def test_an_older_runs_copy_that_cannot_be_removed_is_a_warning(command, job, tmp_path, capsys, monkeypatch):
+	# pin: 0.56.4 warns alike, for the target and for a folder in it, and goes on to its end
+	every_kind(job)
+	out, copy = destination(tmp_path), rv.copy_command
+	target = os.path.join(out, 'proj')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('b.txt') else copy(source, dest))
+		assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
+	older = [rv.partial_copy_path(os.path.join(folder, 'x')) for folder in (target, os.path.join(target, 'sub'))]
+	for path in older:
+		put(os.path.dirname(path), {os.path.basename(path): 'half'})
+	unlink = os.unlink
+
+	def refused(path, *args, **kwargs):
+		if path in older:
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return unlink(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'unlink', refused)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if command == 'accept' else []))
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert {line for line in stdout.splitlines() if 'an earlier run left' in line} == {
+		f"WARNING {rel}: partial files an earlier run left could not be removed: [Errno {errno.EPERM}] {os.strerror(errno.EPERM)}: '{path}'" for rel, path in zip(('proj', 'proj/sub'), older)}
+	assert sorted(partials(target)) == sorted(os.path.relpath(path, target) for path in older)
 
 
 @pytest.mark.unit
@@ -1483,3 +1592,163 @@ def test_every_disk_that_holds_the_marker_gets_its_record(job, tmp_path, capsys,
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED, stdout
 	assert {name: marker_of(os.path.join(place, 'out', 'proj')).get('recopy') for name, place in branches.items()} == {'one': 'sync failed', 'two': 'sync failed'}
+
+
+# other filesystems (the test VM): root, and a new one of each on a loop image, or served by this machine from an ext4 on one (SERVED, with what each takes)
+
+SERVED = {'share': ('smbd', 'mount.cifs'), 'sshfs': ('sshfs', 'fusermount3', SFTP_SERVER), 'nfs': ('mount.nfs', 'exportfs')}
+
+
+@contextlib.contextmanager
+def a_new_filesystem(kind, folder):
+	'''(where a new filesystem is mounted in folder, its SambaShare or None): kind of E1_PROBE_FILESYSTEMS or of SERVED. A skip names what this machine lacks.'''
+	mkfs, fstype, size, options = E1_PROBE_FILESYSTEMS['ext4' if kind in SERVED else kind]
+	lacking = missing('mount', 'umount', mkfs[0], *(['mount.ntfs-3g'] if kind == 'ntfs-3g' else SERVED.get(kind, ())), scratch=kind == 'share')
+	if kind == 'nfs' and not nfs_serves():
+		lacking.append('a running NFS server')
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	# without that umask everything on NTFS shows as open to all, and a restore into it is refused
+	with loop_filesystem(folder, kind, mkfs, fstype, size, 'umask=022' if kind.startswith('ntfs') else options) as at:
+		mounted = os.path.join(folder, 'mounted')
+		if kind == 'share':
+			with SambaShare(at, mounted) as share:
+				yield mounted, share
+		elif kind in SERVED:
+			with (sshfs_mount if kind == 'sshfs' else nfs_mount)(at, mounted):
+				yield mounted, None
+		else:
+			if kind == 'ntfs3':
+				# it shows its top folder open to all whatever the umask
+				os.chmod(at, 0o755)
+			yield at, None
+
+
+def cut_at_its_first_copy(cut, tmp_path, capsys, *argv):
+	'''A restore in a child that gets the signal cut once its first copy is made; how the child ended.'''
+	pid = os.fork()
+	if not pid:
+		code, copy = 99, rv.cp_af_copy_path
+
+		def copying(*args, **kwargs):
+			done = copy(*args, **kwargs)
+			rv.cp_af_copy_path = copy
+			# queued, not made: signalled once its cp has ended, the child leaves what a cut run leaves, and no cp of its goes on
+			wait_until(lambda: done.returncode is not None, message='the first copy goes on')
+			os.kill(os.getpid(), cut)
+			return done
+		try:
+			rv.cp_af_copy_path = copying
+			code = restore(tmp_path, capsys, *argv)[0]
+		finally:
+			os._exit(code)
+	return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('cut', ['SIGINT', 'SIGKILL'])
+@pytest.mark.parametrize('kind', ['exfat', 'share'])
+def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_folders_are_one(kind, cut, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: FAILED proj/Sub/x: [Errno 2] ... (or proj/sub/y), exit 1. The run again is held at the second name of the one folder until the copy made at the first name waits there
+	seed_monitor(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
+	run_backup(job)
+	write_rule(job)
+	make, met = rv.make_restore_folder, []
+
+	def making(dest):
+		reason = make(dest)
+		if os.path.basename(dest) in ('Sub', 'sub'):
+			met.append(dest)
+			if len(met) == 2:
+				wait_until(lambda: partials(dest), message='no copy waits')
+		return reason
+	wrong = []
+	with a_new_filesystem(kind, tmp_path) as (at, _):
+		for turn in range(8):
+			out = os.path.join(at, f'out{turn}')
+			os.mkdir(out)
+			argv = f'{job.monitor}/proj', out, '--version', '0'
+			assert cut_at_its_first_copy(getattr(signal, cut), tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED if cut == 'SIGINT' else -signal.SIGKILL)
+			# a killed run leaves its copy, for the run again to take
+			assert cut == 'SIGINT' or partials(out)
+			met.clear()
+			with monkeypatch.context() as patched:
+				patched.setattr(rv, 'make_restore_folder', making)
+				code, stdout, err = restore(tmp_path, capsys, *argv)
+			# no copy left half made, nor the marker
+			holds = {rel.casefold(): what for rel, what in shot(out).items()}
+			if (len(met), code, holds) != (2, 0, {'proj': 'folder', 'proj/sub': 'folder', 'proj/sub/x': 'x', 'proj/sub/y': 'y'}):
+				wrong.append((turn, len(met), code, holds, stdout, err))
+	assert wrong == []
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('kind', ['share', 'ext4', 'xfs', 'f2fs', 'exfat', 'ntfs3', 'ntfs-3g', 'sshfs', 'nfs'])
+def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4 [share]: 0755 and hidden. On each other it leaves the mode it did, that of a copy that never had a second name. The rename is asked only where the copy keeps a mode that
+	# nobody may write, and only a filesystem that has not that rename comes to the link after it
+	a_file_to_restore_alone(job, tmp_path, 0o444)
+	with a_new_filesystem(kind, tmp_path) as (at, share):
+		out = os.path.join(at, 'out')
+		target, plain = os.path.join(out, 'a.txt'), os.path.join(at, 'plain')
+		os.mkdir(out)
+		# exFAT and ntfs-3g keep another mode than the one asked for, without a word
+		subprocess.run(['cp', '-a', os.path.join(rv.list_versions(job.job_vault)[0].path, 'a.txt'), plain])
+		called = placed_by(monkeypatch, target)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		if share is not None:
+			# what the server holds, not what its client was told
+			share.remount()
+		assert (code, failed_lines(stdout)) == (0, []) and shot(out) == {'a.txt': 'a'}, stdout + err
+		assert os.lstat(target).st_mode == os.lstat(plain).st_mode
+		# exFAT and ntfs-3g keep no mode 0444, so the copy may be written there and goes by the link, which exFAT has not; NFS and an older sshfs have not the rename, a newer sshfs has
+		asked = {'exfat': [['link', 'rename']], 'ntfs-3g': [['link']], 'sshfs': [['renameat2', 'link'], ['renameat2']], 'nfs': [['renameat2', 'link']]}.get(kind, [['renameat2']])
+		assert called in asked
+		if share is not None:
+			# read-only (1), and not hidden (2)
+			attributes = int.from_bytes(os.getxattr(target, 'user.cifs.dosattrib')[:4], 'little')
+			assert (stat.S_IMODE(os.lstat(target).st_mode), attributes & 3) == (0o555, 1)
+
+
+@pytest.mark.privileged
+def test_a_name_in_another_case_made_on_the_server_once_the_copy_is_made_is_left_or_replaced(job, tmp_path, capsys, monkeypatch):
+	# what a share does with a name this machine does not know of, printed for the gate's log: another machine makes A.TXT once the copy is made, and the folder is then listed here, after
+	# which a recent kernel takes a.txt for missing while it holds that listing, and asks the server to replace. The other file is left and named, or replaced by the restored one; never
+	# a mix of the two, and no hidden copy stays
+	a_file_to_restore_alone(job, tmp_path, 0o444)
+	with a_new_filesystem('share', tmp_path) as (at, share):
+		out, copy = os.path.join(at, 'out'), rv.cp_af_copy_path
+		os.mkdir(out)
+
+		def copying(*args, **kwargs):
+			done = copy(*args, **kwargs)
+			wait_until(lambda: done.returncode is not None, message='the copy goes on')
+			with open(os.path.join(share.backing, 'out', 'A.TXT'), 'w', encoding='utf-8') as f:
+				f.write('mine')
+			os.listdir(out)
+			return done
+		monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+		called = placed_by(monkeypatch, os.path.join(out, 'a.txt'))
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		share.remount()
+		print('A.TXT made on the server once the copy was made:', code, shot(out), file=sys.__stdout__, flush=True)
+		holds = sorted((rel.casefold(), what) for rel, what in shot(out).items())
+		assert called[:1] == ['renameat2'] and (code, holds) in ((rv.EXIT_COMMAND_FAILED, [('a.txt', 'mine')]), (0, [('a.txt', 'a')])), stdout + err
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@needs_ext4
+def test_a_read_only_file_restored_alone_onto_a_real_pool_goes_in_place_by_a_link(job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
+	# pin (0.56.4 alike): no rename, which would take the name off every other disk, and one name in the end, on one disk
+	a_file_to_restore_alone(job, tmp_path, 0o444)
+	at = str(tmp_path / 'pool')
+	with a_real_pool_of_folders(at, 'pfrd', False, off_the_root) as (_, branches):
+		out = os.path.join(at, 'out')
+		target = os.path.join(out, 'a.txt')
+		os.mkdir(out)
+		called = placed_by(monkeypatch, target)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		assert (code, failed_lines(stdout), called) == (0, [], ['link']), stdout + err
+		assert [files for files in map(files_at, branches) if files] == [{'out/a.txt': 'a'}]
+		assert stat.S_IMODE(os.lstat(target).st_mode) == 0o444

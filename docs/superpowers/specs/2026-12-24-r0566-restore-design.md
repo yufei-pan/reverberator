@@ -18,7 +18,7 @@ What the user runs: four jobs, every vault an f2fs disk mounted alone; two monit
 |---|---|---|---|
 | R1 | Fix now; a rest to accept (Q174) | `history` reads each version by the path of its time, `restore` says whose files it hands out | 65 in, 28 out |
 | R2 | Fix now | A run again leaves its own waiting copies alone | 15 in, 20 out |
-| R3 | Fix now; a rest to accept (Q172) | A file restored alone off a pool goes in place by a rename that refuses a taken name | 18 in, 9 out |
+| R3 | Fix now; a rest to accept (Q172) | A read-only file restored alone off a pool goes in place by a rename that refuses a taken name; every other file as before | 18 in, 9 out |
 | R4 | Not built; a known limitation (Q173) | Nothing | - |
 
 An idle daemon and a batch pay nothing; a first backup writes one row more.
@@ -81,20 +81,17 @@ An idle daemon and a batch pay nothing; a first backup writes one row more.
 
 **Cause.** A file restored alone goes in place by a hard link, and the copy's own name is removed after (:22749, :22759). The server refuses to remove a read-only name; the client takes the attribute off, hides the name and removes it, and both names are one file.
 
-**Change.** Off a pool a file restored alone goes in place by the first of these that works:
-1. a look, then `renameat2()` with `RENAME_NOREPLACE`, which refuses a name taken since the look. The file has one name all the while. A share has this call, so it never comes to the link;
-2. where that answers EINVAL, ENOSYS or ENOTSUP (sshfs and ntfs-3g, run in the VM; NFS, from memory): the hard link, as today;
-3. where the link fails too: a look and a plain rename, as today.
+**Change.** Off a pool a file restored alone whose copy nobody may write (no write bit in its mode) goes in place by `renameat2()` with `RENAME_NOREPLACE`, which refuses a name taken, with no look before it: the file has one name all the while. Any failure of it but a name taken leads on to the hard link, as today (EINVAL on sshfs, run in the VM, and on NFS, from memory; EPERM in a folder that lets names be made and none removed), and where the link fails too to a look and a plain rename, as today. Every other file alone goes by the hard link, as in 0.56.4: only the read-only file comes out wrong by it, and a share's client asks its server to replace on a rename, with the flag too, but not on a link (read from the kernel's source). So there the rename's refusal is this machine's knowledge alone, and the link's is the server's own. exFAT and ntfs-3g keep no mode 0444, so no rename is asked there.
 
-**Run in the VM** (Samba over ext4): a 0444 file alone comes out 755 and hidden with 0.56.3 and 0.56.4, 555 and read-only with the change, as a folder's restore leaves it with all three. A name made on the server during the copy is left and named.
+**Run in the VM** (Samba over ext4): a 0444 file alone comes out 755 and hidden with 0.56.3 and 0.56.4, and 555 and read-only by the rename, as a folder's restore leaves it with all three.
 
-On a pool the link stays first, as a rename there takes the name off every other disk; so too where the target's folder could not be opened, and nothing tells whether it is on a pool (`disks` is None at :23988). `place_new_entry()` (:22631) gets one argument, set for a file alone off a pool; `rename_exchange()` and `exchanged()` take the flag as one.
+On a pool the link stays first, as a rename there takes the name off every other disk; so too where the target's folder could not be opened, and nothing tells whether it is on a pool (`disks` is None at :23988). `place_new_entry()` (:22631) gets one argument, set for a read-only file alone off a pool; `rename_exchange()` takes the flag as one.
 
 **A folder's restore stays as it is,** a look and a plain rename a file off a pool. No other user can make a name in that folder (0700), so the flag would gain nothing, for a failed call a file where a filesystem lacks it, or a first refusal to remember.
 
-**What it leaves:** Q172. And on a share the flag does not refuse every taken name, where the link did (run in the VM: names that differ in case alone, while another program lists the folder), so the look does the work: a file that another machine makes between the two calls may be replaced (not run). Not an issue: nobody would meet that moment.
+**What it leaves:** Q172. And for a read-only file alone onto a share, the rename does not refuse every taken name, as the link does (run in the VM, a folder's restore: names that differ in case alone, while a program here lists the folder), and a look before it would be answered from the same listing: the call to confirm on R3.
 
-**Test** (container, tests/test_restore.py): a removal stood in for as the share makes it: a 0444 file alone keeps its mode (fails today, run). The flag, the link and neither, each with and without a file that comes after the look, which the first two leave and name. Two tests turn: test_restore_disk_back.py:686 (the flag refused first) and test_restore.py:479 (its stand-in takes the argument).
+**Test** (container, tests/test_restore.py): a removal stood in for as the share makes it: a 0444 file alone keeps its mode (fails today, run). The rename, the link and neither for a 0444 file, each with and without a file that comes right before the call, which the first two leave and name; a file that may be written, a symlink and a FIFO go by the link; a rename refused with EPERM goes on to the link and ends with 0.56.4's warning. One test turns: test_restore.py:479 (its stand-in takes the argument).
 **Docs:** the entry becomes Q172's; the comments that name the link follow.
 
 ## R4. No room for the marker's last state: not built
@@ -113,8 +110,8 @@ No design check is left. R2 and R3 get a security review, as they remove and pla
 ## For the test VM (as root), on the built code
 
 1. **R2, exFAT and a Samba share:** `Sub/x`, `sub/y`, a restore stopped (SIGINT) at its first copy, then one killed (SIGKILL) there, each run again, eight times. ce526b2 fails `Sub/x` in some; the change: exit 0, both files right, no `.reverberator-partial` left.
-2. **R3, one 0444 file alone** on the share again, 555; on ext4, XFS, f2fs, exFAT, ntfs3, ntfs-3g, sshfs and NFS, the mode 0.56.4 leaves there: exit 0, `strace` shows one `renameat2`, and a `link` only where that was refused. On a real pool: `link` and `unlink`, as today.
-3. **R3, a share, the moment left:** the restore held between the look and the rename, the name made on the server then. Only the words above hang on it.
+2. **R3, one 0444 file alone** on the share again, 555; on ext4, XFS, f2fs, exFAT, ntfs3, ntfs-3g, sshfs and NFS, the mode 0.56.4 leaves there: exit 0, one `renameat2` where the copy keeps that mode (not on exFAT or ntfs-3g), and a `link` only where none was asked or it was refused. On a real pool: `link` and `unlink`, as today.
+3. **R3, a share, a name this machine does not know of:** once the copy is made, the name in another case made on the server and the folder listed here. The call to confirm on R3 stays whatever it prints.
 4. **R1, cold:** 300 versions on f2fs, the caches dropped: `history` of one file and `restore --version` of the oldest, against ce526b2. Over 10 ms a version (3 s here, a wait one notices): back to the design.
 5. **R1, a vault on a share mounted `noserverino`,** where any entry can count as another one (reasoned): the path unchanged, no label; moved up and down, the right ones.
 
@@ -137,5 +134,5 @@ No design check is left. R2 and R3 get a security review, as they remove and pla
 - R1: a restore of a version made under another path says so and goes on with the place typed.
 - R1: after a change of path a folder's history lists only the versions that changed it (0.56.4: each it cannot tell); lines can end with `(as <path>)`.
 - R1 **[added]**: a first version's change list holds one row, the monitored folder's own.
-- R3: on a share a file that another machine makes between the look and the rename may be replaced.
+- R3: a read-only file restored alone onto an SMB share can replace, with no line, a file that another machine made there while it copied: one whose name differs in case alone, if a program here lists the folder just as the copy ends, or any name in the moment of the rename itself. 0.56.4 left that file and said so, but there every such restore came out hidden and writable.
 - R4 is not built.

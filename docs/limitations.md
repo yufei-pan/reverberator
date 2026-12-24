@@ -3248,22 +3248,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** someone meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
 
-### A restore run again fails a file of two folders whose names differ in case alone
+### A read-only file restored onto a mergerfs pool with a Windows share among its disks comes out hidden and writable
 
 - **Kind:** deferred.
-- **What the operator sees:** a folder holding `Sub/x` and `sub/y` is restored onto exFAT or a Windows share, where the two folders become one (the entry above). Stopped part way and run again, the restore can end with `FAILED <path of Sub/x>: [Errno 2] No such file or directory: ...` and exit 1, at each run again, though the line
-  after it says to run it again. Restore that file alone into another folder, or the whole again into an empty one: a first run is not affected. The vault holds it all the while. (Run on exFAT and on a Samba share in the test VM, 2026-12-23; 0.56.3 does the same.)
-- **Why:** a run again first removes what a killed run left half copied in each folder it comes to; at the second name of one folder that takes out the copies this run has not put in place yet. Copies named by the run that makes them would tell the two apart.
-- **Revisit when:** the next round.
-
-### A read-only file restored alone onto a Windows share comes out hidden and writable
-
-- **Kind:** deferred.
-- **What the operator sees:** `restore <file> <folder>` of one file that nobody may write (mode 0444, as git's objects have), into a folder on an SMB share: its contents are right, but the file is hidden and no longer read-only, exit 0, with no line. Restored with the folder it lies in, it keeps its mode. (Run on a Samba share in the test VM,
-  2026-12-24; 0.56.3 does the same by its code, not run.) Way out: restore its folder, or set the attributes on the share.
-- **Why:** a file restored alone goes in place by a hard link, as others may write in the folder, and its hidden copy's name is removed after. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the hidden one and removes it then; both names are one file, which keeps the change (read from the client's
-  and Samba's source).
-- **Revisit when:** the next round.
+- **What the operator sees:** a file that nobody may write (mode 0444, as git's objects have), restored alone or with its folder onto a mergerfs pool, lands on a disk of the pool that is an SMB share: its contents are right, but it is hidden and no longer
+  read-only there, exit 0, with no line. (Run on a pool with a Samba share in the test VM, 2026-12-24; in 0.56.3 only a file restored alone meets it: read, not run.) Way out: restore into a folder off that pool, on the share itself too, where the file keeps its mode; or set the attributes on the share.
+- **Why:** on a pool a copy goes in place by a hard link, and its hidden name is removed after, as a rename there takes the name off every other disk, and so the files of a disk that comes back while the restore runs. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the
+  hidden one and removes it then; both names are one file, which keeps the change (read from the client's and Samba's source). Making each read-only copy writable before its link, and read-only again after it, would be two more calls for each such file on every pool. Off a pool such a file restored alone, and no other, goes in place by a rename that refuses a taken name, so that it has one name all the while; a share's client asks its server to replace all the same, so there the refusal is this machine's knowledge alone.
+- **Revisit when:** the next round, once the question whether it stays so is answered (Q172).
 
 ### A failed look at the journal starts it anew
 

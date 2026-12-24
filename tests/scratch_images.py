@@ -9,6 +9,8 @@ import os
 import random
 import re
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import tempfile
@@ -426,3 +428,144 @@ class ScratchTmpfs:
 	def __exit__(self, *_) -> None:
 		if self.source is not None:
 			self.unmount()
+
+
+# how long a server that a test starts may take to answer its first mount, or to end: Samba took about 2 s in the test VM
+SERVER_SECONDS = 20
+
+
+class SambaShare:
+	'''
+	The folder backing shared by an smbd of this test's own, on a free port of the loopback, what it writes under REVERB_SCRATCH and every user root to it, and
+	mounted at mount_point by the kernel's client (root only). remount() gives a client that remembers nothing. The end takes the mount and the server away.
+	'''
+	def __init__(self, backing: str, mount_point: str):
+		self.backing, self.mount_point = os.path.realpath(backing), mount_point
+		self.server, self.mounted = None, False
+
+	def mount(self) -> None:
+		deadline = time.monotonic() + SERVER_SECONDS
+		while True:
+			mounted = subprocess.run(['mount', '-t', 'cifs', '-o', f'guest,vers=3.1.1,mfsymlinks,port={self.port}', '//127.0.0.1/share', self.mount_point], capture_output=True, text=True)
+			if mounted.returncode == 0:
+				self.mounted = True
+				return
+			if time.monotonic() > deadline or self.server.poll() is not None:
+				with open(self.log, errors='replace') as f:
+					raise OSError(f'{self.backing} cannot be mounted as a share: {mounted.stderr}\n{f.read()[-2000:]}')
+			time.sleep(0.2)
+
+	def remount(self) -> None:
+		subprocess.run(['umount', self.mount_point], check=True)
+		self.mounted = False
+		self.mount()
+
+	def __enter__(self) -> 'SambaShare':
+		os.makedirs(SCRATCH, exist_ok=True)
+		os.makedirs(self.mount_point, exist_ok=True)
+		# a short path: the server's sockets are below it
+		self.work = tempfile.mkdtemp(prefix='smb-', dir=SCRATCH)
+		self.log, settings = os.path.join(self.work, 'log'), os.path.join(self.work, 'smb.conf')
+		try:
+			with socket.create_server(('127.0.0.1', 0)) as free:
+				self.port = free.getsockname()[1]
+			lines = ['[global]', 'server role = standalone server', 'security = user', 'map to guest = Bad User', 'interfaces = lo', 'bind interfaces only = yes',
+				f'smb ports = {self.port}', 'disable spoolss = yes', 'load printers = no', f'log file = {self.log}']
+			for name in ('pid directory', 'lock directory', 'state directory', 'cache directory', 'private dir', 'ncalrpc dir'):
+				folder = os.path.join(self.work, name.split()[0])
+				os.mkdir(folder, 0o755)
+				lines.append(f'{name} = {folder}')
+			with open(settings, 'w', encoding='utf-8') as f:
+				f.write('\n'.join([*lines, '[share]', f'path = {self.backing}', 'guest ok = yes', 'read only = no', 'force user = root']) + '\n')
+			with open(self.log, 'a') as log:
+				# it ends with its stdin, so with this process at the latest; a session of its own holds what it forks for each client
+				self.server = subprocess.Popen(['smbd', '-F', '--no-process-group', f'--configfile={settings}'], stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+			self.mount()
+		except BaseException:
+			self.__exit__()
+			raise
+		return self
+
+	def __exit__(self, *_) -> None:
+		try:
+			# not os.path.ismount(), whose lstat fails once the server has died, and answers False
+			if self.mounted:
+				subprocess.run(['umount', '-l', self.mount_point], check=True)
+		finally:
+			if self.server is not None:
+				with contextlib.suppress(ProcessLookupError):
+					os.killpg(self.server.pid, signal.SIGTERM)
+				self.server.stdin.close()
+				try:
+					self.server.wait(SERVER_SECONDS)
+				except subprocess.TimeoutExpired:
+					os.killpg(self.server.pid, signal.SIGKILL)
+					self.server.wait()
+				# what it forked for each client stands in the shared folder too, and can end later than it does: gone, or killed, before the folder's disk is unmounted
+				kill_at = time.monotonic() + SERVER_SECONDS
+				with contextlib.suppress(ProcessLookupError):
+					while time.monotonic() < kill_at + SERVER_SECONDS:
+						os.killpg(self.server.pid, 0 if time.monotonic() < kill_at else signal.SIGKILL)
+						time.sleep(0.05)
+			shutil.rmtree(self.work)
+
+
+SFTP_SERVER = '/usr/lib/openssh/sftp-server'
+
+
+@contextlib.contextmanager
+def sshfs_mount(served: str, mount_point: str):
+	'''The folder served mounted at mount_point by sshfs, over an sftp-server of its own that two pipes join to it, with no ssh and no login (root only).'''
+	os.makedirs(mount_point, exist_ok=True)
+	(to_client, by_server), (to_server, by_client) = os.pipe(), os.pipe()
+	programs, mounted = [], False
+	try:
+		try:
+			programs.append(subprocess.Popen([SFTP_SERVER, '-e'], stdin=to_server, stdout=by_server, stderr=subprocess.DEVNULL))
+			programs.append(subprocess.Popen(['sshfs', f':{served}', mount_point, '-f', '-o', 'passive'], stdin=to_client, stdout=by_client))
+		finally:
+			for fd in (to_client, by_server, to_server, by_client):
+				os.close(fd)
+		deadline = time.monotonic() + SERVER_SECONDS
+		while not os.path.ismount(mount_point):
+			assert time.monotonic() < deadline and programs[-1].poll() is None, f'sshfs did not mount {served}'
+			time.sleep(0.1)
+		mounted = True
+		yield
+	finally:
+		# not os.path.ismount() again: it answers False once sshfs or its server has died, and the mount would stay
+		if mounted:
+			subprocess.run(['fusermount3', '-u', '-z', mount_point], check=True)
+		for program in reversed(programs):
+			try:
+				program.wait(SERVER_SECONDS)
+			except subprocess.TimeoutExpired:
+				program.kill()
+				program.wait()
+
+
+def nfs_serves() -> bool:
+	'''Whether this machine's NFS server runs.'''
+	try:
+		with open('/proc/fs/nfsd/threads', encoding='ascii') as f:
+			return int(f.read()) > 0
+	except OSError:
+		return False
+
+
+@contextlib.contextmanager
+def nfs_mount(served: str, mount_point: str):
+	'''The folder served exported to this machine alone by its NFS server, which runs (nfs_serves()), and mounted at mount_point (root only).'''
+	os.makedirs(mount_point, exist_ok=True)
+	export = f'127.0.0.1:{os.path.realpath(served)}'
+	subprocess.run(['exportfs', '-o', 'rw,no_root_squash,no_subtree_check', export], check=True)
+	try:
+		subprocess.run(['mount', '-t', 'nfs', '-o', 'vers=4.2', export, mount_point], check=True)
+		try:
+			yield
+		finally:
+			subprocess.run(['umount', mount_point], check=True)
+	finally:
+		subprocess.run(['exportfs', '-u', export], check=True)
+		# the server lets go of what it held open there, for the umount of its disk
+		subprocess.run(['exportfs', '-f'], check=True)
