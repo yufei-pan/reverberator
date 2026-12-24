@@ -4,11 +4,14 @@ else lives there. Keep REVERB_SCRATCH private; a tmpfs folder such as /dev/shm/r
 '''
 import contextlib
 import fcntl
+import glob
 import itertools
 import os
 import random
 import re
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import tempfile
@@ -388,6 +391,71 @@ class FailingDisk:
 					os.rmdir(self.tmp)
 
 
+# the kernel module whose disk is in memory and can be pulled and found again, and how long its disk may take to come, or the module to go
+SCSI_DEBUG = '/sys/bus/pseudo/drivers/scsi_debug'
+SCSI_SECONDS = 30
+
+
+class PulledDisk:
+	'''
+	An f2fs on the disk of scsi_debug, which this test loads (root only), mounted at mount_point. pull() has the kernel drop the disk under its mount, as one pulled from its bay, which leaves the
+	mount dead; find() has it look again, and the disk is back as another device with the same data, for mount() to put at mount_point, which may be set anew. pull() writes out what the filesystem
+	holds first, as an idle disk's has long been, and touches a disk below scsi_debug alone, checked by its number to be the one mounted there. The end takes the mounts and the module away.
+	'''
+	def __init__(self, mount_point: str):
+		self.mount_point = os.path.realpath(mount_point)
+		self.device = None
+
+	def found(self) -> str:
+		deadline = time.monotonic() + SCSI_SECONDS
+		while True:
+			names = [name for blocks in glob.glob(f'{SCSI_DEBUG}/adapter*/host*/target*/*/block') for name in os.listdir(blocks)]
+			assert len(names) < 2, names
+			if names and os.path.exists(os.path.join('/dev', names[0])):
+				return os.path.join('/dev', names[0])
+			assert time.monotonic() < deadline, 'no disk of scsi_debug'
+			time.sleep(0.1)
+
+	def mount(self) -> None:
+		subprocess.run(['mount', '-t', 'f2fs', '-o', MOUNT_OPTIONS['f2fs'], self.device, self.mount_point], check=True)
+
+	def pull(self) -> None:
+		if self.found() != self.device or os.stat(self.mount_point).st_dev != os.stat(self.device).st_rdev:
+			raise NotOurLoopImage(f'{self.mount_point} is not on the disk of scsi_debug this test made')
+		subprocess.run(['sync', '-f', self.mount_point], check=True)
+		with open(f'/sys/block/{os.path.basename(self.device)}/device/delete', 'w', encoding='ascii') as f:
+			f.write('1')
+		self.device = None
+
+	def find(self) -> None:
+		[host] = glob.glob(f'{SCSI_DEBUG}/adapter*/host*')
+		with open(f'/sys/class/scsi_host/{os.path.basename(host)}/scan', 'w', encoding='ascii') as f:
+			f.write('- - -')
+		self.device = self.found()
+
+	def __enter__(self) -> 'PulledDisk':
+		if os.path.isdir(SCSI_DEBUG):
+			raise NotOurLoopImage('scsi_debug is loaded already, by another than this test')
+		subprocess.run(['modprobe', 'scsi_debug', 'dev_size_mb=64'], check=True)
+		try:
+			self.device = self.found()
+			subprocess.run([*MKFS['f2fs'], self.device], check=True, stdout=subprocess.DEVNULL)
+			self.mount()
+		except BaseException:
+			self.__exit__()
+			raise
+		return self
+
+	def __exit__(self, *_) -> None:
+		while os.path.ismount(self.mount_point):
+			subprocess.run(['umount', '-l', self.mount_point], check=True)
+		deadline = time.monotonic() + SCSI_SECONDS
+		# it goes once the last filesystem on its disk is let go
+		while subprocess.run(['modprobe', '-r', 'scsi_debug'], stderr=subprocess.DEVNULL).returncode:
+			assert time.monotonic() < deadline, 'scsi_debug stays loaded'
+			time.sleep(1)
+
+
 # the tmpfs mounts of this process are named reverb-test-<pid>-<n>
 TMPFS_NAMES = itertools.count(1)
 
@@ -426,3 +494,74 @@ class ScratchTmpfs:
 	def __exit__(self, *_) -> None:
 		if self.source is not None:
 			self.unmount()
+
+
+# how long a server that a test starts may take to answer its first mount, or to end: Samba took about 2 s in the test VM
+SERVER_SECONDS = 20
+
+
+class SambaShare:
+	'''
+	The folder backing shared by an smbd of this test's own, on a free port of the loopback, what it writes under REVERB_SCRATCH and every user root to it, and
+	mounted at mount_point by the kernel's client (root only). remount() gives a client that remembers nothing. The end takes the mount and the server away.
+	'''
+	def __init__(self, backing: str, mount_point: str):
+		self.backing, self.mount_point = os.path.realpath(backing), mount_point
+		self.server = None
+
+	def mount(self) -> None:
+		deadline = time.monotonic() + SERVER_SECONDS
+		while True:
+			mounted = subprocess.run(['mount', '-t', 'cifs', '-o', f'guest,vers=3.1.1,mfsymlinks,port={self.port}', '//127.0.0.1/share', self.mount_point], capture_output=True, text=True)
+			if mounted.returncode == 0:
+				return
+			if time.monotonic() > deadline or self.server.poll() is not None:
+				with open(self.log, errors='replace') as f:
+					raise OSError(f'{self.backing} cannot be mounted as a share: {mounted.stderr}\n{f.read()[-2000:]}')
+			time.sleep(0.2)
+
+	def remount(self) -> None:
+		subprocess.run(['umount', self.mount_point], check=True)
+		self.mount()
+
+	def __enter__(self) -> 'SambaShare':
+		os.makedirs(SCRATCH, exist_ok=True)
+		os.makedirs(self.mount_point, exist_ok=True)
+		# a short path: the server's sockets are below it
+		self.work = tempfile.mkdtemp(prefix='smb-', dir=SCRATCH)
+		self.log, settings = os.path.join(self.work, 'log'), os.path.join(self.work, 'smb.conf')
+		try:
+			with socket.create_server(('127.0.0.1', 0)) as free:
+				self.port = free.getsockname()[1]
+			lines = ['[global]', 'server role = standalone server', 'security = user', 'map to guest = Bad User', 'interfaces = lo', 'bind interfaces only = yes',
+				f'smb ports = {self.port}', 'disable spoolss = yes', 'load printers = no', f'log file = {self.log}']
+			for name in ('pid directory', 'lock directory', 'state directory', 'cache directory', 'private dir', 'ncalrpc dir'):
+				folder = os.path.join(self.work, name.split()[0])
+				os.mkdir(folder, 0o755)
+				lines.append(f'{name} = {folder}')
+			with open(settings, 'w', encoding='utf-8') as f:
+				f.write('\n'.join([*lines, '[share]', f'path = {self.backing}', 'guest ok = yes', 'read only = no', 'force user = root']) + '\n')
+			with open(self.log, 'a') as log:
+				# it ends with its stdin, so with this process at the latest; a session of its own holds what it forks for each client
+				self.server = subprocess.Popen(['smbd', '-F', '--no-process-group', f'--configfile={settings}'], stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+			self.mount()
+		except BaseException:
+			self.__exit__()
+			raise
+		return self
+
+	def __exit__(self, *_) -> None:
+		try:
+			if os.path.ismount(self.mount_point):
+				subprocess.run(['umount', '-l', self.mount_point], check=True)
+		finally:
+			if self.server is not None:
+				with contextlib.suppress(ProcessLookupError):
+					os.killpg(self.server.pid, signal.SIGTERM)
+				self.server.stdin.close()
+				try:
+					self.server.wait(SERVER_SECONDS)
+				except subprocess.TimeoutExpired:
+					os.killpg(self.server.pid, signal.SIGKILL)
+					self.server.wait()
+			shutil.rmtree(self.work)
