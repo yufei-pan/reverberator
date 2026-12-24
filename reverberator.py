@@ -1839,7 +1839,12 @@ def run_daemon():
 		supervisors.append(supervisor)
 		tl.teeok(log_text(f'Started job {job_name} watching {monitor_path}:{monitor_path_signature} into vault {vault_path}:{vault_path_signature}'))
 	for supervisor in supervisors:
-		supervisor.join()
+		# a wait with an end: the kernel can give a signal to any thread, and Python then only notes it for this one, whose handler runs
+		# when this wait returns (the same for one that comes just before the wait begins). With no end a stop could be lost until
+		# another signal came. POLL_WAIT_SECONDS (3 s, as the daemon's other loops) is the most that adds to such a stop, far under
+		# the 90 s systemd waits before it kills
+		while supervisor.is_alive():
+			supervisor.join(POLL_WAIT_SECONDS)
 	if 'crashed' in results:
 		raise RuntimeError(f'a job supervisor crashed: {results}')
 	if not GREEN_LIGHT.is_set():

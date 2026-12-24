@@ -1,3 +1,4 @@
+import ctypes
 import os
 import signal
 import time
@@ -161,6 +162,21 @@ def test_sigterm_exits_0(job, run_reverberator):
 	wait_for_committed_count(job, 1, timeout=10)
 	proc.send_signal(signal.SIGTERM)
 	assert proc.wait(timeout=10) == 0
+
+
+def test_a_stop_the_kernel_gives_another_thread_is_acted_on(job, run_reverberator):
+	# a signal sent to the daemon can be taken by any of its threads, and Python runs its handler in the main thread, which is
+	# waiting for the jobs: here the oldest other thread gets it, so the main thread's wait has to end by itself
+	seed_monitor(job, {'a.txt': 'a'})
+	write_rule(job)
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	other = min(int(tid) for tid in os.listdir(f'/proc/{proc.pid}/task') if int(tid) != proc.pid)
+	assert ctypes.CDLL(None).tgkill(proc.pid, other, signal.SIGTERM) == 0
+	assert proc.wait(timeout=30) == 0
+	for drain in proc._drain_threads:
+		drain.join(timeout=5)
+	assert 'Ctrl C caught, cleanning up' in ''.join(proc._out_buf + proc._err_buf)
 
 
 def test_job_waits_for_a_monitored_path_that_appears_later(job, run_reverberator):
