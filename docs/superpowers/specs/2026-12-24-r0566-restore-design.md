@@ -16,7 +16,7 @@ What the user runs: four jobs, every vault an f2fs disk mounted alone; two monit
 
 | Part | Bucket | What changes | Lines, with comments |
 |---|---|---|---|
-| R1 | Fix now; a rest accepted (Q183) | Each change list names the path its job went by: `history` reads the version by it, `restore` says whose files it hands out | 77 in, 28 out (built) |
+| R1 | Fix now; a rest accepted (Q183) | Each change list names the path its job went by: `history` reads the version by it, `restore` says whose files it hands out | 81 in, 28 out (built) |
 | R2 | Fix now | A run again leaves its own waiting copies alone | 15 in, 20 out |
 | R3 | Fix now; a rest to accept (Q172) | A read-only file restored alone off a pool goes in place by a rename that refuses a taken name; every other file as before | 18 in, 9 out |
 | R4 | Not built; a known limitation (Q173) | Nothing | - |
@@ -40,7 +40,7 @@ An idle daemon and a batch pay nothing.
    `V1 was made while the job went by /srv: restoring its /srv/sub; its /srv/data/sub is --job J data/sub`
    The second half only where the version holds that place; `./` before a place that begins with `-`; with `--in-place` it ends `, into a folder (in place that would go to /srv/data/data/sub)`, as no command puts that place of the version at `/srv/data/sub`. No line with `--accept`, which copies nothing. The restore goes on with the place typed: whoever moved the files into `/srv/data` before the edit wants `sub`, and nothing tells which.
    Of a list that names no path: `V1 was made while the job went by another path: what is restored for /srv/data/sub may be another folder's`, where a row of it lies outside today's path.
-   Of a list that cannot be read, or whose first line gives neither a path nor the header of an older release (damaged, or an empty file made by hand as a refusal's step has it): `V1: its change list does not tell under which path it was made: what is restored for /srv/data/sub may be another folder's`, on every restore of that version, the path changed or not; no exit code changes.
+   Of a list that cannot be read, or whose first line gives neither a path nor the header of an older release (damaged, or an empty file made by hand as a refusal's step has it): `V1: its change list does not tell under which path it was made: if the job's path was changed since, what is restored for /srv/data/sub may be another folder's`, on every restore of that version, the path changed or not; no exit code changes.
 4. **Another path:** the path of today is none of the names the header gives, compared as text (label and line alike); no command looks at what is at the former path. So a daemon started before the disk of a link was there makes no other path of it, its lists naming the link and where it led; and after the data was moved to another disk and a link left in its place, label and line are said of files that are the same folder's (a true line that need not be). As first built the links of today were asked: no line once a link was left at the old path to the new folder, and each command looked at the former path.
 
 **Out:** the guess, its first rows, its walks; a row of version 0's own.

@@ -209,7 +209,7 @@ def test_a_version_that_changed_the_other_folder_alone_is_told_from_one_that_cha
 
 
 def test_a_delete_and_a_move_in_a_version_made_by_another_path(job, tmp_path, capsys):
-	# FAILS on 0.56.4: each V1 line says that what changed cannot be told. V1, made by the old path, deletes one file of its sub and renames another, and each of those lines ends with the name of then
+	# FAILS on 0.56.4: both V1 lines say `deleted`, the renamed file's too. V1, made by the old path, deletes one file of its sub and renames another, and each of those lines ends with the name of then
 	old, new = (on(job, rel) for rel in CHANGES['beside'])
 	seed_monitor(old, {'sub/gone': 'g', 'sub/moved': 'm'})
 	seed_monitor(new, {'sub/a': 'a'})
@@ -607,11 +607,10 @@ def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tm
 	assert (code, err) == (0, ''), out
 
 
-@pytest.mark.parametrize('link', ['ones_own', 'not_ones_own'])
-def test_data_moved_with_a_link_left_in_its_place(link, job, tmp_path, capsys):
-	# FAILS on 0.56.4: no line of this release's lists. The job's data was moved, a link left at its path and the row turned to where the data is now, as the daemon does itself at its next start where the
-	# link is one's own. This release's lists name the path of then, which is true. An older release's say that the path was another one, which is as true
-	shared, old, new = on(job, 'shared'), on(job, 'shared/data'), on(job, 'disk')
+def test_data_moved_with_a_link_left_in_its_place(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line of this release's lists. The job's data was moved, a link left at its path and the row turned to where the data is now, as the daemon does itself at its next start.
+	# This release's lists name the path of then, which is true. An older release's say that the path was another one, which is as true
+	old, new = on(job, 'shared/data'), on(job, 'disk')
 	seed_monitor(old, {'sub/a': 'a'})
 	run_backup(old)
 	write(old, 'sub/a', 'a, longer')
@@ -619,7 +618,6 @@ def test_data_moved_with_a_link_left_in_its_place(link, job, tmp_path, capsys):
 	run_backup(old)
 	os.rename(old.monitor, new.monitor)
 	os.symlink(new.monitor, old.monitor)
-	os.chmod(shared.monitor, 0o777 if link == 'not_ones_own' else 0o755)
 	write_rule(new)
 	older = f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n"
 	for lists, line in (('this_release', whose_files(1, old, new)), ('older', older)):
@@ -752,16 +750,14 @@ def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, t
 	# the record of the top folder's attributes is read as root alone
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
 	assert paths_named(job) == [names if number < 2 else [] for number in numbers]
-	# 0.56.4 reads every list by where a link leads, so through one it cannot tell of V1 what this release can
-	if by == 'its_folder':
-		assert ask(rv)[0] == ask(release_0564)[0]
+	assert ask(rv)[0] == ask(release_0564)[0]
 
 
 # ---- a list that is damaged, gone or not to be read
 
 def unsaid(number, typed):
 	'''The line a restore says of version number, for the path typed, where its change list does not tell under which path it was made.'''
-	return f"V{number}: its change list does not tell under which path it was made: what is restored for {typed} may be another folder's\n"
+	return f"V{number}: its change list does not tell under which path it was made: if the job's path was changed since, what is restored for {typed} may be another folder's\n"
 
 
 PATH = b'path under "%s"'
@@ -825,6 +821,21 @@ def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing
 	ours, theirs = (restored_by(module, new, tmp_path, capsys, f'{new.monitor}/sub', '--version', str(failing)) for module in (rv, release_0564))
 	(code, out, err), left = theirs
 	assert ours == ((code, out, unsaid(failing, f'{new.monitor}/sub') + err), left) and code == 0
+
+
+def test_an_older_releases_list_whose_rows_cannot_be_read_is_said_so(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: no line. Its first line reads, and names no path; the disk fails before a row outside today's path is met
+	old, new = by_two_paths(job, 'down')
+	as_an_older_release_wrote(*versions(job))
+	lost, rows = versions(job)[1].change_list, rv.iter_change_list
+	def failing(change_list):
+		if change_list == lost:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), change_list)
+		return rows(change_list)
+	monkeypatch.setattr(rv, 'iter_change_list', failing)
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', '1')
+	assert (code, err) == (0, unsaid(1, f'{new.monitor}/sub')) and tree(f'{mine}/sub')['a'] == 'old 1, longer', out
 
 
 @pytest.mark.parametrize('lists', ['of_this_release', 'of_an_older_one'])
