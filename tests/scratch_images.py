@@ -499,3 +499,62 @@ class SambaShare:
 					os.killpg(self.server.pid, signal.SIGKILL)
 					self.server.wait()
 			shutil.rmtree(self.work)
+
+
+SFTP_SERVER = '/usr/lib/openssh/sftp-server'
+
+
+@contextlib.contextmanager
+def sshfs_mount(served: str, mount_point: str):
+	'''The folder served mounted at mount_point by sshfs, over an sftp-server of its own that two pipes join to it, with no ssh and no login (root only).'''
+	os.makedirs(mount_point, exist_ok=True)
+	(to_client, by_server), (to_server, by_client) = os.pipe(), os.pipe()
+	programs = []
+	try:
+		try:
+			programs.append(subprocess.Popen([SFTP_SERVER, '-e'], stdin=to_server, stdout=by_server, stderr=subprocess.DEVNULL))
+			programs.append(subprocess.Popen(['sshfs', f':{served}', mount_point, '-f', '-o', 'passive'], stdin=to_client, stdout=by_client))
+		finally:
+			for fd in (to_client, by_server, to_server, by_client):
+				os.close(fd)
+		deadline = time.monotonic() + SERVER_SECONDS
+		while not os.path.ismount(mount_point):
+			assert time.monotonic() < deadline and programs[-1].poll() is None, f'sshfs did not mount {served}'
+			time.sleep(0.1)
+		yield
+	finally:
+		if os.path.ismount(mount_point):
+			subprocess.run(['fusermount3', '-u', '-z', mount_point], check=True)
+		for program in reversed(programs):
+			try:
+				program.wait(SERVER_SECONDS)
+			except subprocess.TimeoutExpired:
+				program.kill()
+				program.wait()
+
+
+def nfs_serves() -> bool:
+	'''Whether this machine's NFS server runs.'''
+	try:
+		with open('/proc/fs/nfsd/threads', encoding='ascii') as f:
+			return int(f.read()) > 0
+	except OSError:
+		return False
+
+
+@contextlib.contextmanager
+def nfs_mount(served: str, mount_point: str):
+	'''The folder served exported to this machine alone by its NFS server, which runs (nfs_serves()), and mounted at mount_point (root only).'''
+	os.makedirs(mount_point, exist_ok=True)
+	export = f'127.0.0.1:{os.path.realpath(served)}'
+	subprocess.run(['exportfs', '-o', 'rw,no_root_squash,no_subtree_check,insecure', export], check=True)
+	try:
+		subprocess.run(['mount', '-t', 'nfs', '-o', 'vers=4.2', export, mount_point], check=True)
+		try:
+			yield
+		finally:
+			subprocess.run(['umount', mount_point], check=True)
+	finally:
+		subprocess.run(['exportfs', '-u', export], check=True)
+		# the server lets go of what it held open there, for the umount of its disk
+		subprocess.run(['exportfs', '-f'], check=True)

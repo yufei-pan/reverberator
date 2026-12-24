@@ -13,16 +13,17 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import time
 
 import pytest
 
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, wait_until, write_fstab, write_rule, write_tree
-from tests.scratch_images import LoopImage, missing, needs_ext4, SambaShare, SCRATCH, ScratchTmpfs
+from tests.scratch_images import LoopImage, missing, needs_ext4, nfs_mount, nfs_serves, SambaShare, SCRATCH, ScratchTmpfs, SFTP_SERVER, sshfs_mount
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
 from tests.test_privileged import E1_PROBE_FILESYSTEMS, loop_filesystem
-from tests.test_restore import another_users, turned_reason
+from tests.test_restore import a_file_to_restore_alone, another_users, no_flagged_rename, placed_by, turned_reason
 from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
 # fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
@@ -688,7 +689,8 @@ def same_entries(target, held):
 def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS for ENOSYS, EINVAL, EIO, EMLINK and EACCES: 0.56.3 fails a restored file with the link's own error (FAILED ...: Function not implemented, on sshfs
 	# or rclone), so it can never be restored there; for EPERM and EOPNOTSUPP at the folder, which it put in place by a rename and asked no link for. Now a link
-	# is asked for a file restored alone, and for each entry of a folder restored onto a pool, and whatever a link fails with, a look and a rename take its place
+	# is asked for a file restored alone, where the rename that refuses a name taken is not there, and for each entry of a folder restored onto a pool, and whatever a link fails
+	# with, a look and a rename take its place
 	held = every_kind(job)
 	asked = []
 
@@ -696,6 +698,7 @@ def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, 
 		asked.append(os.path.basename(dst))
 		raise OSError(getattr(errno, code), os.strerror(getattr(errno, code)), dst)
 	monkeypatch.setattr(os, 'link', link)
+	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', no_flagged_rename)
 	for name in ('a.txt', 'link', 'pipe'):
 		alone = tmp_path / f'alone-{name}'
 		alone.mkdir()
@@ -736,13 +739,26 @@ def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a
 	assert code == 0 and same_entries(target, held), stdout
 
 
+def disks_not_listed(monkeypatch):
+	'''The disks holding a restore's folder cannot be listed as it opens the handles its syncs go through, so nothing tells whether it is on a pool.'''
+	vault_disks = rv.vault_disks
+
+	def listing(path, roots=False):
+		if roots:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return vault_disks(path)
+	monkeypatch.setattr(rv, 'vault_disks', listing)
+
+
 @pytest.mark.unit
-@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool', 'disks_that_cannot_be_listed'])
 def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS [off_a_pool]: a draft of round 0.56.4 links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
-	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed
+	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed. [disks_that_cannot_be_listed] FAILS too: by a rename, though the folder may be on a pool
 	held = every_kind(job)
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
+	if where == 'disks_that_cannot_be_listed':
+		disks_not_listed(monkeypatch)
 	linked, removed = [], []
 	link = os.link
 
@@ -760,9 +776,33 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 	for name in ('remove', 'unlink'):
 		monkeypatch.setattr(os, name, removing(getattr(os, name)))
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == 0 and same_entries(os.path.join(out, 'proj'), held), stdout
-	assert sorted(linked) == (['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe'] if where == 'on_a_pool' else [])
+	# in place, and not known to be on disk where the disks cannot be listed: the marker stays
+	assert (code == rv.EXIT_COMMAND_FAILED and marker_of(os.path.join(out, 'proj')) if where == 'disks_that_cannot_be_listed' else code == 0 and same_entries(os.path.join(out, 'proj'), held)), stdout
+	assert sorted(linked) == (['a.txt', 'b.txt', 'c.txt', 'link', 'link', 'pipe'] if where != 'off_a_pool' else [])
 	assert len(removed) == len(linked)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('where', ['on_a_pool', 'a_folder_that_cannot_be_opened', 'disks_that_cannot_be_listed'])
+def test_a_file_alone_goes_in_place_by_a_link_where_its_folder_is_or_may_be_on_a_pool(where, job, tmp_path, capsys, monkeypatch, fake_pool):
+	# pin (0.56.4 links every file restored alone): a rename through a pool takes the name off every other disk, so none is tried before the link where nothing tells that the folder is off one
+	out = a_file_to_restore_alone(job, tmp_path)[0]
+	if where == 'on_a_pool':
+		out = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})[0]
+	open_ = os.open
+
+	def opening(path, flags, *args, **kwargs):
+		if where == 'a_folder_that_cannot_be_opened' and os.fspath(path) == out and flags & os.O_DIRECTORY:
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return open_(path, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	if where == 'disks_that_cannot_be_listed':
+		disks_not_listed(monkeypatch)
+	called = placed_by(monkeypatch, os.path.join(out, 'a.txt'))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	assert called == ['link'] and shot(out) == {'a.txt': 'a'}, stdout
+	# in place, and not known to be on disk where the disks cannot be listed
+	assert code == (rv.EXIT_COMMAND_FAILED if where == 'disks_that_cannot_be_listed' else 0), stdout
 
 
 @pytest.mark.unit
@@ -1551,21 +1591,34 @@ def test_every_disk_that_holds_the_marker_gets_its_record(job, tmp_path, capsys,
 	assert {name: marker_of(os.path.join(place, 'out', 'proj')).get('recopy') for name, place in branches.items()} == {'one': 'sync failed', 'two': 'sync failed'}
 
 
-# other filesystems (the test VM): root, a new one of each on a loop image, and a Samba share
+# other filesystems (the test VM): root, and a new one of each on a loop image, or served by this machine from an ext4 on one (SERVED, with what each takes)
+
+SERVED = {'share': ('smbd', 'mount.cifs'), 'sshfs': ('sshfs', 'fusermount3', SFTP_SERVER), 'nfs': ('mount.nfs', 'exportfs')}
+
 
 @contextlib.contextmanager
 def a_new_filesystem(kind, folder):
-	'''(where a new filesystem is mounted in folder, what mounts it anew): kind of E1_PROBE_FILESYSTEMS, or 'share', a Samba share of an ext4. A skip names what this machine lacks.'''
-	mkfs, *rest = E1_PROBE_FILESYSTEMS['ext4' if kind == 'share' else kind]
-	lacking = missing('mount', 'umount', mkfs[0], *(('smbd', 'mount.cifs') if kind == 'share' else ()), scratch=kind == 'share')
+	'''(where a new filesystem is mounted in folder, its SambaShare or None): kind of E1_PROBE_FILESYSTEMS or of SERVED. A skip names what this machine lacks.'''
+	mkfs, fstype, size, options = E1_PROBE_FILESYSTEMS['ext4' if kind in SERVED else kind]
+	lacking = missing('mount', 'umount', mkfs[0], *(['mount.ntfs-3g'] if kind == 'ntfs-3g' else SERVED.get(kind, ())), scratch=kind == 'share')
+	if kind == 'nfs' and not nfs_serves():
+		lacking.append('a running NFS server')
 	if lacking:
 		pytest.skip(f'needs {", ".join(lacking)}')
-	with loop_filesystem(folder, kind, mkfs, *rest) as at:
-		if kind != 'share':
+	# without that umask everything on NTFS shows as open to all, and a restore into it is refused
+	with loop_filesystem(folder, kind, mkfs, fstype, size, 'umask=022' if kind.startswith('ntfs') else options) as at:
+		mounted = os.path.join(folder, 'mounted')
+		if kind == 'share':
+			with SambaShare(at, mounted) as share:
+				yield mounted, share
+		elif kind in SERVED:
+			with (sshfs_mount if kind == 'sshfs' else nfs_mount)(at, mounted):
+				yield mounted, None
+		else:
+			if kind == 'ntfs3':
+				# it shows its top folder open to all whatever the umask
+				os.chmod(at, 0o755)
 			yield at, None
-			return
-		with SambaShare(at, os.path.join(folder, 'mounted')) as share:
-			yield share.mount_point, share.remount
 
 
 def cut_at_its_first_copy(cut, tmp_path, capsys, *argv):
@@ -1617,3 +1670,67 @@ def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_fo
 			if (code, holds) != (0, {'proj': 'folder', 'proj/sub': 'folder', 'proj/sub/x': 'x', 'proj/sub/y': 'y'}):
 				wrong.append((turn, code, holds, stdout, err))
 	assert wrong == []
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('kind', ['share', 'ext4', 'xfs', 'f2fs', 'exfat', 'ntfs3', 'ntfs-3g', 'sshfs', 'nfs'])
+def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4 [share]: 0755 and hidden. On each other it leaves the mode it did, that of a copy that never had a second name; and only a filesystem that has not the rename that
+	# refuses a name taken comes to the link
+	a_file_to_restore_alone(job, tmp_path, 0o444)
+	with a_new_filesystem(kind, tmp_path) as (at, share):
+		out = os.path.join(at, 'out')
+		target, plain = os.path.join(out, 'a.txt'), os.path.join(at, 'plain')
+		os.mkdir(out)
+		# exFAT refuses the mode, for which cp fails once the copy is made
+		subprocess.run(['cp', '-a', os.path.join(rv.list_versions(job.job_vault)[0].path, 'a.txt'), plain])
+		called = placed_by(monkeypatch, target)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		if share is not None:
+			# what the server holds, not what its client was told
+			share.remount()
+		assert (code, failed_lines(stdout)) == (0, []) and shot(out) == {'a.txt': 'a'}, stdout + err
+		assert os.lstat(target).st_mode == os.lstat(plain).st_mode
+		assert called == (['renameat2', 'link'] if kind in ('ntfs-3g', 'sshfs', 'nfs') else ['renameat2'])
+		if share is not None:
+			# read-only (1), and not hidden (2)
+			attributes = int.from_bytes(os.getxattr(target, 'user.cifs.dosattrib')[:4], 'little')
+			assert (stat.S_IMODE(os.lstat(target).st_mode), attributes & 3) == (0o555, 1)
+
+
+@pytest.mark.privileged
+def test_a_file_made_on_the_server_between_the_look_and_the_rename_is_left_or_replaced(job, tmp_path, capsys, monkeypatch):
+	# what a share does in the moment left, printed for the gate's log: the file another machine makes there then is left and named, or replaced by the restored one; never a mix of the
+	# two, and no hidden copy stays
+	a_file_to_restore_alone(job, tmp_path)
+	with a_new_filesystem('share', tmp_path) as (at, share):
+		out, renameat2 = os.path.join(at, 'out'), rv.LIBC_RENAMEAT2
+		os.mkdir(out)
+
+		def renaming(*args):
+			with open(os.path.join(share.backing, 'out', 'a.txt'), 'w', encoding='utf-8') as f:
+				f.write('mine')
+			return renameat2(*args)
+		monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', renaming)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		share.remount()
+		print('a file made on the server between the look and the rename:', code, shot(out), file=sys.__stdout__, flush=True)
+		assert (code, shot(out)) in ((rv.EXIT_COMMAND_FAILED, {'a.txt': 'mine'}), (0, {'a.txt': 'a'})), stdout + err
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@needs_ext4
+def test_a_read_only_file_restored_alone_onto_a_real_pool_goes_in_place_by_a_link(job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
+	# pin (0.56.4 alike): no rename, which would take the name off every other disk, and one name in the end, on one disk
+	a_file_to_restore_alone(job, tmp_path, 0o444)
+	at = str(tmp_path / 'pool')
+	with a_real_pool_of_folders(at, 'pfrd', False, off_the_root) as (_, branches):
+		out = os.path.join(at, 'out')
+		target = os.path.join(out, 'a.txt')
+		os.mkdir(out)
+		called = placed_by(monkeypatch, target)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		assert (code, failed_lines(stdout), called) == (0, [], ['link']), stdout + err
+		assert [files for files in map(files_at, branches) if files] == [{'out/a.txt': 'a'}]
+		assert (stat.S_IMODE(os.lstat(target).st_mode), os.lstat(target).st_nlink) == (0o444, 1)

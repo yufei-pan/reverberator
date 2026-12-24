@@ -18323,10 +18323,11 @@ STAGING_NAME = '.reverberator_staging'
 CONVERSION_LEFTOVERS = ('old', 'm', 'n')
 # in staging, on two renames: a hand-over's skeleton, skel-<the version it will stand for>
 SKELETON_PREFIX = 'skel-'
-# renameat2(2): the folder a relative path starts from, and the flag that swaps two names in one call
+# renameat2(2): the folder a relative path starts from, the flag that refuses a name taken, and the one that swaps two names in one call
 AT_FDCWD = -100
+RENAME_NOREPLACE = 1
 RENAME_EXCHANGE = 2
-# what a filesystem with no RENAME_EXCHANGE answers it with
+# what a filesystem that has not the flag asked for answers it with
 NO_EXCHANGE_ERRNOS = frozenset({errno.EINVAL, errno.ENOSYS, errno.ENOTSUP})
 LIBC_RENAMEAT2 = ctypes.CDLL(None, use_errno=True).renameat2
 LIBC_RENAMEAT2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
@@ -18344,10 +18345,10 @@ def link_or_copy(source:str, dest:str) -> bool:
 			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed')
 		return False
 
-def rename_exchange(a:str, b:str) -> None:
+def rename_exchange(a:str, b:str, flag:int = RENAME_EXCHANGE) -> None:
 	'''
 	Swap the entries at a and b in one call, so nothing can see either name empty. Both must exist. Raises OSError, EINVAL
-	or ENOSYS on a filesystem that has no such call.
+	or ENOSYS on a filesystem that has no such call. With flag RENAME_NOREPLACE rename a to b instead, FileExistsError where b is there.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -18355,14 +18356,14 @@ def rename_exchange(a:str, b:str) -> None:
 		...     os.mkdir(a); os.symlink('text', b); rename_exchange(a, b); os.readlink(a), os.path.isdir(b)
 		('text', True)
 	'''
-	if LIBC_RENAMEAT2(AT_FDCWD, os.fsencode(a), AT_FDCWD, os.fsencode(b), RENAME_EXCHANGE) != 0:
+	if LIBC_RENAMEAT2(AT_FDCWD, os.fsencode(a), AT_FDCWD, os.fsencode(b), flag) != 0:
 		code = ctypes.get_errno()
 		raise OSError(code, os.strerror(code), a, None, b)
 
-def exchanged(a:str, b:str) -> bool:
-	'''rename_exchange(a, b), True: or False, with nothing changed, on a filesystem that has no such call (NFS, older ZFS, exfat, a FUSE filesystem). Any other OSError is raised.'''
+def exchanged(a:str, b:str, *flag) -> bool:
+	'''rename_exchange(a, b, *flag), True: or False, with nothing changed, on a filesystem that has not that flag (for the swap NFS, older ZFS, exfat, a FUSE filesystem). Any other OSError is raised.'''
 	try:
-		rename_exchange(a, b)
+		rename_exchange(a, b, *flag)
 		return True
 	except OSError as e:
 		if e.errno not in NO_EXCHANGE_ERRNOS:
@@ -22628,9 +22629,11 @@ class RestoreReport:
 		# the paths, details and cp's messages can quote monitored names
 		return '\n'.join(shown(line) for line in lines)
 
-def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
+def place_new_entry(temp_path:str, dest_path:str, link:bool = True, flagged:bool = False) -> bool:
 	'''
-	Put temp_path at dest_path only while nothing is there, never replacing what is. With link, as a hard link of temp_path itself
+	Put temp_path at dest_path only while nothing is there, never replacing what is. With flagged, first by a rename that refuses a name taken (RENAME_NOREPLACE), answering False,
+	where the filesystem has that flag (exchanged()): the copy has one name all the while, as a share's client that removes the second name of a read-only file makes the file writable.
+	A look comes before it: a share does not refuse every name taken (some that differ in case alone; run in the test VM). With link, as a hard link of temp_path itself
 	(a symlink too), which leaves temp_path for the caller to remove, answering True; where the link fails for any other cause than a
 	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there raises
 	its own OSError, as a rename would replace what it could not look at, but for a name the filesystem cannot hold (there_now()), whose rename fails by its own
@@ -22639,6 +22642,13 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 	not (read from the source of 2.42.0). In a restore's own private folder off a pool no other user can make a name, so a look and a
 	rename do there.
 	'''
+	def look():
+		if there_now(dest_path, raising=True):
+			raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
+	if flagged:
+		look()
+		if exchanged(temp_path, dest_path, RENAME_NOREPLACE):
+			return False
 	if link:
 		try:
 			os.link(temp_path, dest_path, follow_symlinks=False)
@@ -22647,10 +22657,9 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 			raise
 		except OSError:
 			# filesystems without hard links answer by many errnos, and a disk that fails gives the rename its own error too. the name could
-			# still be taken between the look and the rename, which only a link rules out
+			# still be taken between the look and the rename, which only the flag or a link rules out
 			pass
-	if there_now(dest_path, raising=True):
-		raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
+	look()
 	os.rename(temp_path, dest_path)
 	return False
 
@@ -22698,8 +22707,9 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
 	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place only while
 	nothing is there (place_new_entry()): a name found taken is left as it is, a failure of that entry. By a hard link, whose failing otherwise than as a name taken leaves a look and a
-	rename, which leaves a window, where pooled (the target is on a mergerfs pool) and for the report's target itself, a file or symlink in a folder anyone may write in; inside a folder
-	target off a pool by a look and a rename alone. Where a link was made the copy's own name goes by an unlink, and a warning names it where that fails. For the report's target its line
+	rename, which leaves a window, where pooled (the target is on a mergerfs pool, or nothing tells that it is not); for the report's target itself off a pool, a file or symlink in a folder
+	anyone may write in, by a rename that refuses a name taken, and where the filesystem has none by that link; inside a folder target off a pool by a look and a rename alone.
+	Where a link was made the copy's own name goes by an unlink, and a warning names it where that fails. For the report's target its line
 	says to run the restore again where a restore in place moved something aside (report.aside), which moves that aside too; inside a folder target, where no other user can write (mode
 	0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run resumed, claim_parts()'s fchmod), no run again fixes it. again: this
 	run picked up what an earlier run of the restore left, and a copy takes the place of a file or a link found there, never of a folder.
@@ -22744,9 +22754,10 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 			if succeeded:
 				try:
 					try:
-						# by a link where the target is on a mergerfs pool (pooled), as a rename through it deletes the name on every other disk, one
-						# mounted back meanwhile too, or in a folder anyone may write in; in the restore's own folder off a pool a look and a rename do
-						linked = place_new_entry(copy.temp_path, copy.dest_path, pooled or copy.dest_path == report.target)
+						# by a link where the target is on a mergerfs pool (pooled), as a rename through it deletes the name on every other disk, one mounted back meanwhile
+						# too; a file alone off a pool, in a folder anyone may write in, by the rename that refuses a name taken; in the restore's own folder off a pool a look and a rename do
+						alone = copy.dest_path == report.target
+						linked = place_new_entry(copy.temp_path, copy.dest_path, pooled or alone, alone and not pooled)
 					except FileExistsError:
 						if not again:
 							raise
@@ -23990,7 +24001,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				# none of these goes in place, and no copy starts after them; the sync goes through the claim's handles as ever
 				report.walk_stopped = True
 				discard_copies(pending)
-		finish_restore_copies(pending, report, marked, disks is not None and disks.pool is not None)
+		# a folder that could not be opened, or whose disks could not be listed, may be on a pool
+		finish_restore_copies(pending, report, marked, disks is None or disks.pool is not None or isinstance(disks.handles, OSError))
 		# the executor keeps every task it ran, which for a whole job would add up
 		mcae.cleanup(timeout=0)
 
@@ -24752,15 +24764,15 @@ def move_target_aside(target:str):
 	folder another run of the restore is filling, just made and not marked yet, is not: a CommandError says so. What a mergerfs pool holding a folder
 	could do to its move is asked before (refuse_pool_split()).
 	Nothing looks at the old name between the move and the restore's next step, which does not write over a name that shows at the target
-	where it puts the entry by a mkdir or a hard link (not by the rename after a look that stands in for a hard link, below),
+	where it puts the entry by a mkdir, a rename that refuses a name taken or a hard link (not by the rename after a look that stands in for them, below),
 	whatever kept it there (another program making it meanwhile, a disk turned read-only in the moment between the look and the move, a disk
 	that refused the rename by its own error, or another disk's copy of a symlink, a FIFO or a device node, which a create policy of all or epall
 	puts on every disk holding its folder): a folder's mkdir says it was taken meanwhile, right after what was there was moved aside to the
-	aside, and to run the restore again; anything else has no mkdir, and its copy is put in place by place_new_entry(), a hard link, which finds the
+	aside, and to run the restore again; anything else has no mkdir, and its copy is put in place by place_new_entry(), which finds the
 	name taken, so that entry fails with "appeared while restoring; left untouched; run the restore again to move that aside too" (read from
 	restore_entry() and finish_restore_copies()). The run again moves what shows aside under a name that does not show: a folder once its pool is
 	asked again (refuse_pool_split()), a link, a FIFO or a node, the next copy, unasked; where a read-only disk holds it, it ends at that disk's own
-	error until the disk is writable. Where the filesystem has no hard links
+	error until the disk is writable. Where the filesystem has neither that rename nor hard links
 	that function's fallback is a rename after a look, which leaves a window for another program making the name in it (as it did before).
 	Inside the folder this restore made, by its own mkdir with mode 0700, no other user can put a name, and a name taken there fails its entry
 	(finish_restore_copies()).
