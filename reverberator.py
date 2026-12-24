@@ -22362,12 +22362,16 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
 	'''
 	One line on stderr of a restore of rel from version where the job went by another path as it was made (today's is none of those its list names), as rel was another folder's place then: whose files are restored and,
-	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by a row outside today's.
+	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by its first row outside today's path, and by the links of today alone.
 	'''
 	names, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
 	if names is None:
 		with contextlib.suppress(OSError):
-			if of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not row.path.startswith(within) for row in iter_change_list(change_list)), job_vault, version, reading):
+			within = os.path.join(rule.mon_path, '')
+			outside = of_change_list(lambda change_list: next((row.path for row in iter_change_list(change_list) if not row.path.startswith(within)), None), job_vault, version, reading)
+			# not where a link of one's own leads from that name's folder into today's path, as after the data was moved and a link left in its place
+			led, refused = resolve_through_own_links(os.path.dirname(outside)) if outside is not None else (within, None)
+			if refused or not os.path.join(led, '').startswith(within):
 				print(shown(f"V{version.number} was made while the job went by another path: what is restored for {typed} may be another folder's"), file=sys.stderr)
 	elif rule.mon_path not in names:
 		then = names[0]
