@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -510,3 +511,17 @@ def test_a_blank_answer_of_df_is_no_signature(tmp_path, monkeypatch):
 	# FAILS on a draft of round 0.56.4: a filesystem whose source is blank raised IndexError
 	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', '']))
 	assert rv.get_fs_signatures(str(tmp_path)) == []
+
+
+@pytest.mark.parametrize('there', [False, True], ids=['new', 'there_already'])
+def test_a_new_log_folder_is_for_the_daemons_user_alone(there, tmp_path):
+	# the log names every file that is backed up. FAILS on a draft of round 0.56.4 [new]: the folder took the umask's mode (755 here). One that is there keeps its mode
+	folder = tmp_path / 'logs' / 'reverberator_log'
+	if there:
+		os.makedirs(folder)
+		os.chmod(folder, 0o755)
+	subprocess.run([sys.executable, reverberator_script(), '-ld', str(tmp_path / 'logs'), '--drop_sample_reverb_rule_file', str(tmp_path / 'rule.tsv')],
+		check=True, capture_output=True, timeout=30, preexec_fn=lambda: os.umask(0o022))
+	assert stat.S_IMODE(os.stat(folder).st_mode) == (0o755 if there else 0o700)
+	# and the log is written in it
+	assert list(folder.rglob('*.log*'))

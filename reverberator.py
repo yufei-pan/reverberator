@@ -1784,6 +1784,10 @@ def run_daemon():
 	args, argString = get_args()
 	# the compile of this file and the parse are garbage now: about 29 MB glibc would keep
 	trim_heap()
+	if not args.no_log:
+		# the log names every file that is backed up, so its folder is made for the daemon's user alone, as a job's vault is; one that is there keeps its mode
+		with contextlib.suppress(OSError):
+			os.makedirs(os.path.join(args.log_dir, f'{args.program_name}_log'), 0o700, exist_ok=True)
 	tl = LockedLogger(Tee_Logger.teeLogger(systemLogFileDir=args.log_dir, programName=args.program_name, compressLogAfterMonths=0, deleteLogAfterYears=args.log_delete_years, suppressPrintout=args.quiet, noLog=args.no_log,callerStackDepth=4,in_place_compression='xz'))
 	tl.teeprint(log_text(argString))
 	if args.verbose:
