@@ -22,8 +22,13 @@ BY_TWO_PATHS = ('rename', 'replace', 'link', 'symlink')
 
 
 def by_case(name: str) -> str:
-	'''What two names must share to be one: Samba's rule.'''
+	'''What two names must share to be one, by casefold(), under which ß and ss are one name too.'''
 	return name.casefold()
+
+
+def by_lower_case(name: str) -> str:
+	'''A Samba server's rule: letters lowered one to one, so narrower than casefold(), and ß and ss are two names.'''
+	return name.lower()
 
 
 def by_case_and_accents(name: str) -> str:

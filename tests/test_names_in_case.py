@@ -19,7 +19,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
-from tests.folding import MODES, by_case, by_case_and_accents, Folding
+from tests.folding import MODES, by_case, by_case_and_accents, by_lower_case, Folding
 
 pytestmark = pytest.mark.unit
 
@@ -389,6 +389,25 @@ def the_monitored_folder_folds_too(vault):
 	vault.right()
 
 
+@state(tree={'Photos/a': 'a', 'readme': 'r', 'stra\u00dfe/k': 'k', 'strasse/k': 'other', 'k': 'k'}, one_name=by_lower_case)
+def renamed_in_case_on_a_vault_with_a_narrower_rule(vault):
+	# a server's table is narrower than casefold(): straße and strasse are two names there, each kept, and a change of case in one takes nothing from the other
+	vault.move('Photos', 'photos')
+	vault.backup(('move', 'photos/', 'Photos/'))
+	vault.right()
+	vault.move('readme', 'README')
+	vault.backup(('move', 'README', 'readme'))
+	vault.right()
+	vault.move('stra\u00dfe', 'STRA\u00dfE')
+	vault.backup(('move', 'STRA\u00dfE/', 'stra\u00dfe/'))
+	vault.right()
+	vault.move('strasse', 'STRASSE')
+	vault.backup(('move', 'STRASSE/', 'strasse/'))
+	vault.right()
+	vault.backup()
+	vault.right()
+
+
 @pytest.mark.parametrize('only_sync_attributes', [False, True], ids=['attributes_copied', 'only_sync_attributes'])
 @pytest.mark.parametrize('name', STATES)
 def test_a_version_holds_what_it_held_whatever_becomes_of_names_that_differ_in_case_alone(job, monkeypatch, mode, name, only_sync_attributes):
@@ -466,6 +485,32 @@ def test_a_link_is_taken_for_the_entry_its_folder_lists_and_not_for_any_its_text
 	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
 	for name in texts:
 		assert writer.forwards(name) is None and writer.forwards(name.upper()) in (None, 'caf\u00e9')
+
+
+def test_two_links_that_name_each_other_lead_nowhere_on_a_vault_with_a_narrower_rule(tmp_path, monkeypatch):
+	# pins that another name is believed only where the folder lists it: straße7 and strasse7, one name to casefold(), are two to this server, whose folder lists neither,
+	# only the two links that name them
+	writer, previous, _ = a_writer(tmp_path, {})
+	previous.joinpath('STRASSE7').symlink_to(rv.forward_text('stra\u00dfe7', 'V2--new'))
+	previous.joinpath('STRA\u00dfE7').symlink_to(rv.forward_text('strasse7', 'V2--new'))
+	Folding(monkeypatch, str(tmp_path / 'vault'), 'share', by_lower_case)
+	assert writer.forwards('strasse7') is writer.forwards('stra\u00dfe7') is None
+	# where a share's client numbers an entry anew under each name
+	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
+	assert writer.forwards('strasse7') is writer.forwards('stra\u00dfe7') is None
+
+
+def test_the_sweep_forgets_only_what_it_found_in_another_names_folder(tmp_path, monkeypatch):
+	# pins that what one touched folder found in another name's folder is all that is kept: what no row tracks in another touched folder of the batch still goes
+	version = tmp_path / 'vault' / 'job' / 'V1--new'
+	for rel in ('Dir/left', 'Sub/k'):
+		version.joinpath(rel).parent.mkdir(parents=True, exist_ok=True)
+		version.joinpath(rel).write_text(rel)
+	Folding(monkeypatch, str(tmp_path / 'vault'), 'casefold')
+	rows = ['Dir/', 'Sub/', 'Sub/k']
+	manifest = SimpleNamespace(lookup=lambda rel: True if rel in rows else None, iter_under=lambda folder: (rel for rel in rows if rel != folder and rel.startswith(folder)))
+	assert rv.sweep_version_folder(manifest, str(version), rv.TouchedScopes(['Dir/', 'sub/'], [])) == (['Dir/left'], [])
+	assert os.listdir(version / 'Dir') == [] and os.listdir(version / 'Sub') == ['k']
 
 
 def test_the_links_given_back_list_each_folder_of_the_tree_once(tmp_path, monkeypatch):
