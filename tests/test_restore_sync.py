@@ -606,11 +606,11 @@ def test_a_disk_that_joined_the_pool_leaves_no_record_of_a_failed_sync_after_acc
 		joined = []
 		remove_stale_partials = rv.remove_stale_partials
 
-		def joining(folder, held):
+		def joining(folder, *rest):
 			# once accept holds the target: its handles are open
 			if not joined:
 				joined.append(a_disk_joins(fake_pool, tmp_path, other_filesystem))
-			return remove_stale_partials(folder, held)
+			return remove_stale_partials(folder, *rest)
 		monkeypatch.setattr(rv, 'remove_stale_partials', joining)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 		assert code == rv.EXIT_COMMAND_FAILED
@@ -2139,7 +2139,7 @@ def cleared_folders(monkeypatch):
 	'''The folders whose partial files a run looks for (remove_stale_partials()), in the list returned.'''
 	cleared = []
 	remove_stale_partials = rv.remove_stale_partials
-	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, held: cleared.append(folder) or remove_stale_partials(folder, held))
+	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, *rest: cleared.append(folder) or remove_stale_partials(folder, *rest))
 	return cleared
 
 

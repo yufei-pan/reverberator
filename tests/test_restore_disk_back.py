@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import time
@@ -17,9 +18,10 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, write_fstab, write_rule, write_tree
-from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
+from tests.harness import run_backup, seed_monitor, wait_until, write_fstab, write_rule, write_tree
+from tests.scratch_images import LoopImage, missing, needs_ext4, SambaShare, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
+from tests.test_privileged import E1_PROBE_FILESYSTEMS, loop_filesystem
 from tests.test_restore import another_users, turned_reason
 from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
@@ -939,13 +941,77 @@ def test_a_whole_jobs_first_run_in_place_clears_no_partial_copies(job, tmp_path,
 	shutil.rmtree(job.monitor)
 	os.mkdir(job.monitor)
 	cleared, copy = [], rv.copy_command
-	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, held, call=rv.remove_stale_partials: (cleared.append(os.path.relpath(folder, job.monitor)), call(folder, held)))
+	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, *rest, call=rv.remove_stale_partials: (cleared.append(os.path.relpath(folder, job.monitor)), call(folder, *rest)))
 	with monkeypatch.context() as patched:
 		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('/y') else copy(source, dest))
 		code, stdout, _ = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and len(failed_lines(stdout)) == 1 and cleared == [], stdout
 	assert restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')[0] == 0
 	assert {'.', 'proj/Sub', 'proj/sub'} <= set(cleared)
+
+
+@pytest.mark.unit
+def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(job, tmp_path, capsys, monkeypatch):
+	# FAILS: at each run again FAILED proj/Sub/x: [Errno 2] (or proj/sub/y, by the order the vault lists them in). Where the target does not tell upper case from lower, Sub and sub are
+	# one folder, stood in for by a link at the second name to the first: the second look at it took out the copy of the first that waited to go in place. An older run's copy goes still
+	seed_monitor(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target, other = os.path.join(out, 'proj'), {'Sub': 'sub', 'sub': 'Sub'}
+	make, meta, waited = rv.make_restore_folder, rv.restore_folder_meta, []
+
+	def making(dest):
+		first = os.path.join(target, other.get(os.path.basename(dest), 'none'))
+		if not os.path.isdir(first) or os.path.islink(first):
+			return make(dest)
+		if not os.path.lexists(dest):
+			os.symlink(os.path.basename(first), dest)
+		if again:
+			wait_until(lambda: partials(target), message='no copy waits')
+			waited.extend(partials(target))
+		return None
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	# the hand-over follows no link
+	monkeypatch.setattr(rv, 'restore_folder_meta', lambda source, dest, **kwargs: meta(source, os.path.realpath(dest), **kwargs))
+	again = False
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
+	older = rv.partial_copy_path(os.path.join(target, 'Sub', 'x'))
+	put(os.path.dirname(older), {os.path.basename(older): 'half'})
+	again = True
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert len(waited) == 1 and os.path.basename(waited[0]) != os.path.basename(older)
+	assert shot(os.path.realpath(os.path.join(target, 'Sub'))) == {'x': 'x', 'y': 'y'}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('command', ['a_run_again', 'accept'])
+def test_an_older_runs_copy_that_cannot_be_removed_is_a_warning(command, job, tmp_path, capsys, monkeypatch):
+	# pin: 0.56.4 warns alike, for the target and for a folder in it, and goes on to its end
+	every_kind(job)
+	out, copy = destination(tmp_path), rv.copy_command
+	target = os.path.join(out, 'proj')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('b.txt') else copy(source, dest))
+		assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
+	older = [rv.partial_copy_path(os.path.join(folder, 'x')) for folder in (target, os.path.join(target, 'sub'))]
+	for path in older:
+		put(os.path.dirname(path), {os.path.basename(path): 'half'})
+	unlink = os.unlink
+
+	def refused(path, *args, **kwargs):
+		if path in older:
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return unlink(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'unlink', refused)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if command == 'accept' else []))
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert {line for line in stdout.splitlines() if 'an earlier run left' in line} == {
+		f"WARNING {rel}: partial files an earlier run left could not be removed: [Errno {errno.EPERM}] {os.strerror(errno.EPERM)}: '{path}'" for rel, path in zip(('proj', 'proj/sub'), older)}
+	assert sorted(partials(target)) == sorted(os.path.relpath(path, target) for path in older)
 
 
 @pytest.mark.unit
@@ -1483,3 +1549,71 @@ def test_every_disk_that_holds_the_marker_gets_its_record(job, tmp_path, capsys,
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED, stdout
 	assert {name: marker_of(os.path.join(place, 'out', 'proj')).get('recopy') for name, place in branches.items()} == {'one': 'sync failed', 'two': 'sync failed'}
+
+
+# other filesystems (the test VM): root, a new one of each on a loop image, and a Samba share
+
+@contextlib.contextmanager
+def a_new_filesystem(kind, folder):
+	'''(where a new filesystem is mounted in folder, what mounts it anew): kind of E1_PROBE_FILESYSTEMS, or 'share', a Samba share of an ext4. A skip names what this machine lacks.'''
+	mkfs, *rest = E1_PROBE_FILESYSTEMS['ext4' if kind == 'share' else kind]
+	lacking = missing('mount', 'umount', mkfs[0], *(('smbd', 'mount.cifs') if kind == 'share' else ()), scratch=kind == 'share')
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(folder, kind, mkfs, *rest) as at:
+		if kind != 'share':
+			yield at, None
+			return
+		with SambaShare(at, os.path.join(folder, 'mounted')) as share:
+			yield share.mount_point, share.remount
+
+
+def cut_at_its_first_copy(cut, tmp_path, capsys, *argv):
+	'''A restore in a child that gets the signal cut once its first copy has begun; how the child ended, once no copy of its is left.'''
+	pid = os.fork()
+	if not pid:
+		code, copy = 99, rv.cp_af_copy_path
+
+		def copying(*args, **kwargs):
+			done = copy(*args, **kwargs)
+			rv.cp_af_copy_path = copy
+			os.kill(os.getpid(), cut)
+			return done
+		try:
+			os.setpgid(0, 0)
+			rv.cp_af_copy_path = copying
+			code = restore(tmp_path, capsys, *argv)[0]
+		finally:
+			os._exit(code)
+	ended = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+	def group_gone():
+		try:
+			os.killpg(pid, 0)
+		except ProcessLookupError:
+			return True
+	wait_until(group_gone, message='a copy of the child goes on')
+	return ended
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('cut', ['SIGINT', 'SIGKILL'])
+@pytest.mark.parametrize('kind', ['exfat', 'share'])
+def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_folders_are_one(kind, cut, job, tmp_path, capsys):
+	# FAILS on 0.56.4 in some of the eight, as the copy that waits may not be there yet as the run again comes to the second name: FAILED proj/Sub/x: [Errno 2] ..., exit 1
+	seed_monitor(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
+	run_backup(job)
+	write_rule(job)
+	wrong = []
+	with a_new_filesystem(kind, tmp_path) as (at, _):
+		for turn in range(8):
+			out = os.path.join(at, f'out{turn}')
+			os.mkdir(out)
+			argv = f'{job.monitor}/proj', out, '--version', '0'
+			assert cut_at_its_first_copy(getattr(signal, cut), tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED if cut == 'SIGINT' else -signal.SIGKILL)
+			code, stdout, err = restore(tmp_path, capsys, *argv)
+			# no copy left half made, nor the marker
+			holds = {rel.casefold(): what for rel, what in shot(out).items()}
+			if (code, holds) != (0, {'proj': 'folder', 'proj/sub': 'folder', 'proj/sub/x': 'x', 'proj/sub/y': 'y'}):
+				wrong.append((turn, code, holds, stdout, err))
+	assert wrong == []

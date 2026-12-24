@@ -23137,16 +23137,21 @@ def already_restored(source:str, dest:str) -> bool:
 		return False
 	return stat.S_ISREG(held.st_mode)
 
-def remove_stale_partials(folder:str, held:str) -> None:
+def remove_stale_partials(folder:str, held:str, report:RestoreReport, rel:str, pending:list = ()) -> None:
 	'''
 	Remove from folder, one of a restore's output folders, the partial files an earlier run killed while copying left:
 	the names partial_copy_path() gives, that are not folders and that held, the vault folder it restores, does not
-	hold too. Nothing is followed.
+	hold too. Those of pending, this run's own copies not yet in place, stay: where the target does not tell upper case from lower, two folders of the
+	version can be one there, and the run comes to the second with the first one's copies waiting in it. Nothing is followed. An error is a warning of rel.
 	'''
-	with os.scandir(folder) as entries:
-		for entry in entries:
-			if PARTIAL_COPY_NAME.fullmatch(entry.name) and not entry.is_dir(follow_symlinks=False) and not os.path.lexists(os.path.join(held, entry.name)):
-				os.unlink(entry.path)
+	try:
+		with os.scandir(folder) as entries:
+			for entry in entries:
+				if (PARTIAL_COPY_NAME.fullmatch(entry.name) and not entry.is_dir(follow_symlinks=False) and not os.path.lexists(os.path.join(held, entry.name))
+						and all(os.path.basename(copy.temp_path) != entry.name for copy in pending)):
+					os.unlink(entry.path)
+	except OSError as e:
+		report.warn(rel, f'partial files an earlier run left could not be removed: {e}')
 
 def lock_restore_target(fd:int, target:str):
 	'''
@@ -24000,12 +24005,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			# on a vault missing a disk a run again may find it
 			report.fail(entry_rel, reason, rerun=resolved.kind not in RESTORE_FINAL_KINDS)
 
-	def clear_partials(folder:str, held:str, entry_rel:str):
-		try:
-			remove_stale_partials(folder, held)
-		except OSError as e:
-			report.warn(entry_rel, f'partial files an earlier run left could not be removed: {e}')
-
 	try:
 		if threading.current_thread() is threading.main_thread():
 			# only the main thread can set them, and only it gets them. one ignored at the start stays ignored, as nohup
@@ -24076,10 +24075,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				report.fail(rel, f'cannot write its marker and make it durable: {e}')
 				report.left_private = True
 				return
-			# what an earlier run left is there only for a run again: on a filesystem that does not tell upper case from lower, two folders whose names differ so are
-			# one, and a first run into a job's empty folder would take out its own copies that wait there
+			# what an earlier run left is there only for a run again: a first run, into a job's empty folder too, has nothing to look for
 			if marked:
-				clear_partials(target, resolved.path, rel)
+				remove_stale_partials(target, resolved.path, report, rel)
 			for entry_rel, walked in walk:
 				below = entry_rel[len(rel):].lstrip('/')
 				dest = os.path.join(target, below)
@@ -24100,7 +24098,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							refused.add(entry_rel)
 						else:
 							if marked:
-								clear_partials(dest, walked.path, entry_rel)
+								remove_stale_partials(dest, walked.path, report, entry_rel, pending)
 							report.restored += 1
 							folders.append((walked.path, dest, entry_rel))
 					else:
@@ -24331,19 +24329,13 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		if resolved.kind != 'folder':
 			raise CommandError(f'Cannot keep {target} as it is: V{version.number} holds no folder there now ({restore_failure(resolved, version) or resolved.kind})', EXIT_COMMAND_FAILED)
 		folders = [(resolved.path, target, rel)]
-
-		def clear_partials(folder:str, held:str, entry_rel:str):
-			try:
-				remove_stale_partials(folder, held)
-			except OSError as e:
-				report.warn(entry_rel, f'partial files an earlier run left could not be removed: {e}')
 		# before the first folder it writes in and every RESTORE_COPY_BATCH-th after: found on another filesystem than the claim's, or for a
 		# disk of the pool or its list, the walk stops there (RestoreStopped)
 		look = folder_looks(disks, target, report, rel)
 		stopped = False
 		try:
 			look()
-			clear_partials(target, resolved.path, rel)
+			remove_stale_partials(target, resolved.path, report, rel)
 			for entry_rel, walked in walk:
 				if walked.kind != 'folder':
 					continue
@@ -24364,7 +24356,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				reason = folder_refusal(st)
 				if reason is None and os.path.basename(below) != RESTORE_MARKER_NAME:
 					look()
-					clear_partials(dest, walked.path, entry_rel)
+					remove_stale_partials(dest, walked.path, report, entry_rel)
 					folders.append((walked.path, dest, entry_rel))
 					continue
 				refused.add(entry_rel)
