@@ -610,7 +610,7 @@ def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tm
 @pytest.mark.parametrize('link', ['ones_own', 'not_ones_own'])
 def test_data_moved_with_a_link_left_in_its_place(link, job, tmp_path, capsys):
 	# FAILS on 0.56.4: no line of this release's lists. The job's data was moved, a link left at its path and the row turned to where the data is now, as the daemon does itself at its next start where the
-	# link is one's own. This release's lists name the path of then, which is true. An older release's say nothing, as a link of one's own leads from their folder into today's path, and only such a link
+	# link is one's own. This release's lists name the path of then, which is true. An older release's say that the path was another one, which is as true
 	shared, old, new = on(job, 'shared'), on(job, 'shared/data'), on(job, 'disk')
 	seed_monitor(old, {'sub/a': 'a'})
 	run_backup(old)
@@ -621,7 +621,7 @@ def test_data_moved_with_a_link_left_in_its_place(link, job, tmp_path, capsys):
 	os.symlink(new.monitor, old.monitor)
 	os.chmod(shared.monitor, 0o777 if link == 'not_ones_own' else 0o755)
 	write_rule(new)
-	older = '' if link == 'ones_own' else f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n"
+	older = f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n"
 	for lists, line in (('this_release', whose_files(1, old, new)), ('older', older)):
 		if lists == 'older':
 			as_an_older_release_wrote(*versions(job))
