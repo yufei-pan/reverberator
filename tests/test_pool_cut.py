@@ -45,12 +45,13 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import HANG_SECONDS, note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kernel_wait_of, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
-from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
+from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
+from tests.scratch_images import flush_scratch, LoopImage, MOUNT_OPTIONS, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
-from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import (a_change_backed_up, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest, folder_of, folder_of_its_list_not_shown,
-	kept_versions_wrong, list_of, no_database_on_a_pool, not_at_its_name, not_vouched, two_versions, untouched, walked_name, zero_list)
+from tests.test_pool_writer import backuper_on, EPMFS_OPTIONS, exdev_pool, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
+from tests.test_r_scan import (a_change_backed_up, a_daemons_start, batches_ended, Cut, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, done_as_printed,
+	empty_manifest, folder_of, folder_of_its_list_not_shown, gone_from, kept_versions_wrong, list_of, no_database_on_a_pool, not_at_its_name,
+	not_vouched, privates, the_next_second, told, two_folders_of, two_versions, untouched, walked_name, walks_counted, zero_list)
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -2877,3 +2878,227 @@ def test_a_whole_list_whose_folder_is_on_a_disk_out_at_the_first_look_is_kept_an
 		# rows, which still describe V2)
 		run_backup(job)
 		assert check_vault(vault, expected, set()) == []
+
+
+# --- the newest version's folder, with a part on each disk of a real pool, as each comparison of the whole tree looks at it (round 0.56.4) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_whole_newest_version_with_a_part_on_each_disk_of_a_pool_is_no_loss(monkeypatch, capsys):
+	# pin: a healthy vault on a pool says nothing and copies nothing at any start. What the container's stand-in cannot show: the look goes through a real mergerfs pool, which lists a
+	# folder of two disks as one, with the disks in either order. V0 and V1 with b out of the pool's list, so all is on a; V2 with a set to take no new
+	# entry (NC), so what that backup writes, its new part of V2's folder among it, is on b. Then V3 cut before its list is written: the next start rolls it forward, with no line of a loss
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = (os.path.realpath(branch) for branch in rv.read_pool_branches(job.vault))
+		def parts(folder):
+			places = {disk: os.path.join(disk, job.job_name, os.path.basename(folder)) for disk in (a, b)}
+			return [disk for disk, place in places.items() if os.path.lexists(place)]
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode(f'{a}=RW'))
+		assert rv.read_pool_branches(job.vault) == [a]
+		expected = two_versions(job)
+		assert parts(folder_of(job, 1)) == [a]
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode(f'{a}=NC:{b}=RW'))
+		a_change_backed_up(job, expected, 2)
+		newest = folder_of(job, 2)
+		assert parts(newest) == [a, b]
+		walks = walks_counted(monkeypatch)
+		assert a_daemons_start(job, capsys) == [] and walks == [newest]
+		gc.collect()
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{b}:{a}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		assert a_daemons_start(job, capsys) == [] and walks == [newest] * 2 and folder_of(job, 2) == newest
+		put_text(job.monitor, 'a/x.txt', 'changed in 3')
+		expected[3] = snapshot_tree(job.monitor)
+		def cut(*args, **kwargs):
+			raise Cut()
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'prepare_change_list', cut)
+			with pytest.raises(Cut):
+				run_backup(job)
+		tree = folder_of(job, 3)
+		assert parts(tree) == [a, b]
+		# (its private folder, where the cut left one, goes with a line)
+		assert not [line for line in a_daemons_start(job, capsys) if ' gone from ' in line] and walks == [newest] * 3 + [tree]
+		assert check_vault(vault, expected, set()) == [] and a_daemons_start(job, capsys) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_cut_backups_folder_on_a_disk_out_at_the_first_look_is_copied_again(monkeypatch, capsys):
+	# FAILS on the base: no line tells the loss, and V3 and V4 lack b/, b/y.txt and c.txt. The state of
+	# tests/test_r_scan.py::test_of_two_folders_a_cut_backups_hidden_on_a_pool_with_its_database_shown on a real mergerfs pool of two f2fs disks: V0 to V2,
+	# and V3 cut as its list is written, with b out of the pool's list, so all is on a; V3's folder copied to b and removed from a, the pool mounted again
+	# over both, and b taken out of its list (a daemon's first look: no record holds b). One WARNING, and V3 and V4, made meanwhile, are the tree; b listed
+	# again: the two folders numbered 3 are refused with the step that keeps the cut one, which done leaves V0 to V2 whole, and the next backup is the tree
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(job.vault)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		expected = cut_in_its_lists_write(job)
+		del expected[3]
+		newest, cut_one = (os.path.basename(folder_of(job, number)) for number in (2, 3))
+		[private] = privates(job)
+		on_a, on_b = os.path.join(a, job.job_name), os.path.join(b, job.job_name)
+		os.mkdir(on_b)
+		shutil.copystat(on_a, on_b)
+		subprocess.run(['cp', '-a', os.path.join(on_a, cut_one), on_b], check=True)
+		shutil.rmtree(os.path.join(on_a, cut_one))
+		gc.collect()
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(job.vault) == [a] and cut_one not in os.listdir(vault)
+		rv.VAULTS_WITH_VERSIONS.clear()
+		the_next_second()
+		capsys.readouterr()
+		for number in (3, 4):
+			put_text(job.monitor, f'new {number}.txt', 'new')
+			expected[number] = snapshot_tree(job.monitor)
+			run_backup(job)
+		assert told(capsys.readouterr().out) == [f'Removing unfinished change list: {os.path.join(vault, private)}', gone_from(vault, newest, 3, 'b/', cut_one, pooled=True)]
+		assert kept_versions_wrong(job, {number: expected[number] for number in (3, 4)}) == []
+		later, its_list = os.path.basename(folder_of(job, 3)), list_of(job, 3)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		wait_until(lambda: cut_one in os.listdir(vault), timeout=10, message='the pool does not show what b holds')
+		rv.VAULTS_WITH_VERSIONS.clear()
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == two_folders_of(vault, '3', [(cut_one, later)], [later, its_list], empty=cut_one, pooled=True)
+		done_as_printed(job, refused.value.reason)
+		assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3, 4]
+		del expected[3]
+		assert kept_versions_wrong(job, expected) == []
+		put_text(job.monitor, 'c.txt', 'changed in 5')
+		expected = {5: snapshot_tree(job.monitor)}
+		run_backup(job)
+		# the ground truth's line of that backup: the cut V3 has the empty list the step gave it, which counts nothing it holds
+		assert all(line.startswith(f'{cut_one}: its list should be ') for line in view_truth.WRONG), view_truth.WRONG
+		view_truth.WRONG.clear()
+		assert kept_versions_wrong(job, expected) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_files_of_a_sound_version_on_a_disk_out_at_the_first_look_are_copied_again(monkeypatch, capsys):
+	# FAILS on the base: no line, and V3 and V4 lack big/1, big/2 and c/. The state of tests/test_r_scan.py::test_files_of_a_whole_version_on_a_disk_out_are_copied_again
+	# on a real mergerfs pool of two f2fs disks: V0 to V2 made with b out of the pool's list, so all is on a; a part of V2's folder, with big/1, big/2 and c/ in
+	# it, moved to b by hand; the pool mounted again over both, and a start, which finds V2 whole; then mounted again and b taken out
+	# of its list (a daemon's first look: no record holds b). One WARNING, and V3 and V4, made meanwhile, are the tree; b listed again: V0 to V2 read
+	# what they held, and the next backup is the tree
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = map(os.path.realpath, rv.read_pool_branches(job.vault))
+		def mounted_again():
+			gc.collect()
+			subprocess.run(['fusermount3', '-u', job.vault], check=True)
+			subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		seed_monitor(job, {f'big/{number}': f'big {number}' for number in range(5)} | {'c/1': 'c1', 'top.txt': 'top'})
+		the_next_second()
+		expected = {}
+		for number in range(3):
+			put_text(job.monitor, 'top.txt', f'top {number}')
+			expected[number] = snapshot_tree(job.monitor)
+			run_backup(job)
+		newest = os.path.basename(folder_of(job, 2))
+		on_a, on_b = (os.path.join(disk, job.job_name, newest) for disk in (a, b))
+		os.makedirs(os.path.join(on_b, 'big'))
+		for rel in ('big/1', 'big/2', 'c'):
+			subprocess.run(['cp', '-a', os.path.join(on_a, rel), os.path.join(on_b, rel)], check=True)
+		for rel in ('big', '', '..'):
+			shutil.copystat(os.path.join(on_a, rel), os.path.join(on_b, rel))
+		for rel in ('big/1', 'big/2', 'c/1'):
+			os.remove(os.path.join(on_a, rel))
+		os.rmdir(os.path.join(on_a, 'c'))
+		for rel in ('big', ''):
+			shutil.copystat(os.path.join(on_b, rel), os.path.join(on_a, rel))
+		mounted_again()
+		assert a_daemons_start(job, capsys) == [] and os.path.basename(folder_of(job, 2)) == newest
+		mounted_again()
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert [os.path.realpath(branch) for branch in rv.read_pool_branches(job.vault)] == [a] and not os.path.lexists(os.path.join(vault, newest, 'c'))
+		the_next_second()
+		for number in (3, 4):
+			put_text(job.monitor, f'new {number}.txt', 'new')
+			expected[number] = snapshot_tree(job.monitor)
+			assert a_daemons_start(job, capsys) == ([gone_from(vault, newest, 4, 'big/1', pooled=True)] if number == 3 else [])
+		assert kept_versions_wrong(job, {number: expected[number] for number in (3, 4)}) == []
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		wait_until(lambda: os.path.lexists(os.path.join(vault, newest, 'c')), timeout=10, message='the pool does not show what b holds')
+		assert kept_versions_wrong(job, expected) == []
+		put_text(job.monitor, 'top.txt', 'top 5')
+		expected[5] = snapshot_tree(job.monitor)
+		assert a_daemons_start(job, capsys) == [] and kept_versions_wrong(job, expected) == []
+		# the ground truth's line of that start: V2's list was named again as V3 was made, without what was out of sight then
+		assert all(line.startswith(f'{newest}: its list should be ') for line in view_truth.WRONG), view_truth.WRONG
+		view_truth.WRONG.clear()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('how', ['the_pool_mounted_again_without_it', 'a_copy_in_its_place'])
+def test_a_running_job_on_a_real_pool_looks_again_once_a_disk_went_or_is_another_one(monkeypatch, capsys, poll_fast, how):
+	# FAILS where a running job asks which disks show a part of V0 alone, or the folders' numbers, which a copy on a fresh disk can have too [a_copy_in_its_place], as its twins in the
+	# container do: no line, and V1 lacks b/y.txt, as each version after it. What the container's stand-in cannot show, which gives its own mount ids: the kernel's, over a
+	# mount of a real mergerfs pool that a running job's open database keeps busy (so the old mount goes lazily), and over another disk mounted at a branch. V0 made with b out of the
+	# pool's list, b/y.txt of it then moved to b by hand; the job started, and once its first comparison is committed the pool mounted again without b, or b unmounted and a copy of
+	# it, which lacks b/y.txt, mounted at its place. The next batch, one of events, tells the loss and V1 is the tree, read while the copy is mounted, as the pool puts what
+	# that batch writes on either disk
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with exdev_pool() as pool, LoopImage(os.path.join(pool.root, 'c'), 256) as third:
+		job = create_job(pool.root)
+		vault, (a, b) = job.job_vault, map(os.path.realpath, pool.branches)
+		os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches', os.fsencode('-' + b))
+		seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+		run_backup(job)
+		newest = os.path.basename(folder_of(job, 0))
+		on_a, on_b = (os.path.join(disk, job.job_name, newest) for disk in (a, b))
+		os.makedirs(os.path.join(on_b, 'b'))
+		subprocess.run(['cp', '-a', os.path.join(on_a, 'b/y.txt'), os.path.join(on_b, 'b/y.txt')], check=True)
+		for rel in ('b', '', '..'):
+			shutil.copystat(os.path.join(on_a, rel), os.path.join(on_b, rel))
+		os.remove(os.path.join(on_a, 'b/y.txt'))
+		for rel in ('b', ''):
+			shutil.copystat(os.path.join(on_b, rel), os.path.join(on_a, rel))
+		gc.collect()
+		pool.unmount()
+		pool.mount(MERGERFS_OPTIONS)
+		ended = batches_ended(monkeypatch)
+		try:
+			run = backuper_on(job)
+			try:
+				wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+				time.sleep(1)
+				capsys.readouterr()
+				if how == 'the_pool_mounted_again_without_it':
+					pool.unmount()
+					pool.mount(MERGERFS_OPTIONS, [pool.branches[0]])
+				else:
+					subprocess.run(['cp', '-a', os.path.join(b, '.'), third.mount_point], check=True)
+					os.remove(os.path.join(third.mount_point, job.job_name, newest, 'b/y.txt'))
+					subprocess.run(['umount', third.mount_point], check=True)
+					subprocess.run(['umount', '-l', b], check=True)
+					subprocess.run(['mount', '-t', 'f2fs', '-o', MOUNT_OPTIONS['f2fs'], third.device, b], check=True)
+				wait_until(lambda: not os.path.lexists(os.path.join(vault, newest, 'b/y.txt')), timeout=10, message='the pool still shows what b held')
+				put_text(job.monitor, 'c.txt', 'changed in 1')
+				run.queue((False, 'modify', 'c.txt', None))
+				wait_for_committed_count(job, 2, timeout=60)
+				time.sleep(1)
+			finally:
+				run.stop()
+			assert [line for line in told(capsys.readouterr().out) if ' gone from ' in line] == [gone_from(vault, newest, 1, 'b/y.txt', pooled=True)]
+			assert kept_versions_wrong(job, {1: snapshot_tree(job.monitor)}) == []
+		finally:
+			if how == 'a_copy_in_its_place' and os.path.ismount(b):
+				# the copy's image goes before the pool's disks do
+				gc.collect()
+				subprocess.run(['umount', '-l', b], check=True)

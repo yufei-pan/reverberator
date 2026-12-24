@@ -128,9 +128,9 @@ def kept_in_staging(text: str, folder_name: str) -> bool:
 def kept_staging_link(path: str, folder_name: str) -> bool:
 	'''
 	Whether path, in staging, is a link the scan keeps while the version folder folder_name is a cut batch's tree: one that
-	kept_in_staging() accepts by its text, or one whose text cannot be read, which the daemon keeps too (empty_staging(): any
-	readlink error but EINVAL, an f2fs link whose text missed the checkpoint answers ENOENT) while an orphan stands, and removes at
-	the first scan with none. The check cannot tell which of the two states it reads, so it passes such a link over, as it does one
+	kept_in_staging() accepts by its text, or one whose text cannot be read: the daemon keeps one that a failed look hides from it (empty_staging(): any
+	readlink error but EINVAL), and removes one with no text (an f2fs link whose text missed the checkpoint answers ENOENT) at its next scan, which a
+	check can come before. The check cannot tell which of the states it reads, so it passes such a link over, as it does one
 	whose text is the forward form.
 	'''
 	if not os.path.islink(path):
@@ -625,9 +625,10 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	daemon makes both, the job vault's for its owner alone, and a version's root is recorded in its attribute instead). The newest version is the real
 	tree and holds no daemon link, except a user's own link whose text has that form, which the
 	monitored tree holds with that text (expected for the newest version). Staging holds nothing but links a cut left there naming the
-	newest version folder (kept_in_staging()), and a link whose text cannot be read, which the daemon keeps while an orphan stands
-	(kept_staging_link()). That is accepted whatever the state: the folder is a cut tree until its commit, which the scan keeps the
-	link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot say it did.
+	newest version folder (kept_in_staging()), and a link whose text cannot be read (kept_staging_link(): the daemon keeps one that a failed look
+	hides from it, and removes one with no text at its next scan). That is accepted whatever the state: the folder is a cut tree until its commit,
+	which the scan keeps the link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot
+	say it did.
 	A version's link whose text cannot be read is read as a user's link holding the error (link_text()), which no expected view
 	equals: a line names its path. A change list with no version folder is wrong, but on a mergerfs pool (on_mergerfs(), the real mount
 	table, so not a test's fake pool) one numbered below the oldest version folder, which the daemon keeps there.

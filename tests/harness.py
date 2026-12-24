@@ -239,13 +239,12 @@ def mark_unchecked_by_hand(job: JobPaths, rels=None) -> None:
 def as_0_56_2_left_it(job: JobPaths) -> None:
 	'''
 	The vault as 0.56.2 leaves it after a commit, no batch at work and its database closed: no column room in the database, which that
-	release does not make, no key tree, which it does not write, and the newest version's list at the name its files' lengths give.
+	release does not make, and the newest version's list at the name its files' lengths give.
 	'''
 	conn = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None)
 	try:
 		if any(column[1] == 'room' for column in conn.execute('PRAGMA table_info(entries)')):
 			conn.execute('ALTER TABLE entries DROP COLUMN room')
-		conn.execute("DELETE FROM meta WHERE key = 'tree'")
 	finally:
 		conn.close()
 	newest = committed_versions(job)[-1]

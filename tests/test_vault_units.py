@@ -2969,6 +2969,44 @@ class CutAfterThePutBack(BaseException):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('after', ['the_scan', 'two_scans', 'the_comparison'])
+def test_a_folder_moved_between_two_renames_is_not_lost_where_its_disk_is_back_before_the_next_backup(r_job, fake_pool, monkeypatch, capsys, after):
+	# FAILS on the base: no line tells the loss [the_comparison], or V0 lacks d for good, with no line, as the scan emptied staging [the_scan, two_scans]. V1, on the stand-in pool, cut between the two renames
+	# that record d in V0, its folder on a disk out of the pool's list at the daemon's first look; the disk listed again before a second V1 is made: right
+	# after that scan, after a second one (another start, or an attempt that made no version), or once a comparison had held V0's rows against it without the
+	# folder, which tells the loss. V0's link to d is in staging, and then no row of the vault database says that V0 held it any more, so staging keeps that link
+	# until a version has the number of the folder it names, and the roll-forward gives it back by its text: V0 reads as it did, and V1 is the tree. The link
+	# goes at the next scan
+	from tests.test_r_scan import a_start_ends_before_its_version, gone_from
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	before = folder_backed_up(r_job)
+	os.remove(os.path.join(r_job.monitor, 'd', 'x.txt'))
+	previous = cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd/x.txt', None)])
+	tree = tree_of(r_job)
+	out = os.path.join(r_job.root, 'on the disk out')
+	os.rename(tree, out)
+	if after == 'the_comparison':
+		assert a_start_ends_before_its_version(r_job, monkeypatch, capsys) == [
+			gone_from(r_job.job_vault, os.path.basename(previous), 4, 'd/', os.path.basename(tree), pooled=True)]
+	else:
+		for _ in range(2 if after == 'two_scans' else 1):
+			rv.VAULTS_WITH_VERSIONS.clear()
+			rv.get_vault_info(r_job.job_vault)
+	assert staged_link_texts(r_job) == [rv.forward_text('d', os.path.basename(tree))]
+	os.rename(out, tree)
+	roll_forward(r_job)
+	# the ground truth's lines of that batch: V0 reads d again, which it did not as the batch began
+	assert not view_truth.ENABLED or [line.partition(': read None before the batch, ')[0] for line in view_truth.WRONG] == [
+		f'{os.path.basename(previous)}:{rel!r}' for rel in ('d', 'd/x.txt', 'd/y.txt')], view_truth.WRONG
+	view_truth.WRONG.clear()
+	assert committed_versions(r_job) == [previous, tree]
+	assert timeless_at(read_view(r_job.job_vault, os.path.basename(previous)), ['']) == timeless_at(before, [''])
+	assert contents_of(tree) == contents_of(r_job.monitor)
+	rv.get_vault_info(r_job.job_vault)
+	assert staged_link_texts(r_job) == []
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('rel', ['d', 'p/d'])
 def test_a_cut_between_two_renames_over_a_lost_manifest_puts_the_staged_link_back(r_job, monkeypatch, rel):
 	# case 3 of spec section 6, fails on 102cf04 (and on 0.55.4): on a vault with no RENAME_EXCHANGE a batch that deletes <rel>/x.txt makes rel real
@@ -3019,7 +3057,7 @@ def test_a_cut_between_two_renames_over_a_lost_manifest_puts_the_staged_link_bac
 @pytest.mark.parametrize('manifest', ['lost', 'kept'])
 def test_a_link_a_cut_left_in_staging_stays_until_the_scan_after_the_commit(r_job, monkeypatch, manifest):
 	# the link a cut between the two renames of exchange_in() left in staging is the entry's only record over a lost manifest: the scan keeps it
-	# there (empty_staging() with the orphan's name), whatever it judged, until a scan finds no orphan by its tree's name. The roll-forward
+	# there (empty_staging()), whatever it judged, until a version has the number of the folder it names. The roll-forward
 	# commits the tree under that name after its flush of every vault disk (flush_copies()), so the link given back is on the disk before its
 	# staged copy goes: the link is still in staging once the roll-forward committed, and the scan after the commit removes it. With the
 	# manifest kept the rows give the link back, and the staged one is kept the same way. Fails on 46ae3f2: the first scan empties staging
@@ -3106,7 +3144,7 @@ def a_link_probe_with_its_text_lost(r_job, monkeypatch):
 	(link_refused_by_vault()) a cut left, whose readlink answers ENOENT from the returned context's patch on: an f2fs link whose text missed the
 	checkpoint (is_skeleton() reads it so). Returns (version before, tree, the probe's path, the function that starts the stand-in). A stand-in
 	for any link left so at the top of staging while a tree stands, a record's copy of a link where hard links are refused: a probe left so
-	goes earlier, as link_refused_by_vault() runs only in a batch with no tree, and the next scan, finding none, empties staging.
+	goes earlier, as link_refused_by_vault() runs only in a batch with no tree.
 	'''
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
@@ -3140,21 +3178,20 @@ def test_a_staged_link_without_its_text_is_passed_over_by_the_put_back(r_job, mo
 
 
 @pytest.mark.unit
-def test_a_link_probe_with_its_text_lost_does_not_fail_the_scan_over_a_lost_manifest(r_job, monkeypatch):
+def test_a_link_probe_with_its_text_lost_does_not_fail_the_scan_over_a_lost_manifest(r_job, monkeypatch, capsys):
 	# the scan over a lost manifest read every link in staging to give back what a cut left, and a probe with no text failed it at every scan
 	# (VaultScanError) until it was removed by hand. Fails on eedbabd: the scan fails. The put-back passes over a link it cannot read
-	# (readlink's ENOENT), and empty_staging() keeps it while the orphan stands, as any link it cannot read (since the fix wave's FW6: on a
-	# pool ENOENT is also a disk that is out), with its line; the first scan with no orphan, after the roll-forward's commit, removes it
+	# (readlink's ENOENT), and empty_staging() removes it at once with no line, though the cut batch's tree stands: its lstat says link, so it is there and
+	# records nothing (from round 0.56.4; until then it stayed as long as the tree did, with a line at each scan, as one that a disk out of a pool hides)
 	previous, tree, probe, lose_text = a_link_probe_with_its_text_lost(r_job, monkeypatch)
 	lose_the_manifest(r_job)
+	capsys.readouterr()
 	with monkeypatch.context() as patched:
 		lose_text(patched)
 		rv.get_vault_info(r_job.job_vault)
-		assert os.path.lexists(probe)
+		assert not os.path.lexists(probe) and probe not in capsys.readouterr().out
 		roll_forward(r_job)
 		assert contents_of(committed_versions(r_job)[-1]) == contents_of(r_job.monitor)
-		rv.get_vault_info(r_job.job_vault)
-	assert not os.path.lexists(probe)
 
 
 def textless_at(patched, path):
@@ -3421,30 +3458,56 @@ def test_a_readlink_that_fails_at_a_disks_link_beside_a_real_entry_removes_nothi
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('answer', [errno.EIO, errno.ENOENT], ids=['EIO', 'ENOENT'])
+@pytest.mark.parametrize('answer', ['EIO', 'a_disk_out', 'no_text'])
 def test_empty_staging_keeps_a_link_it_cannot_read(r_job, monkeypatch, capsys, answer):
-	# keep_for names the orphan whose forward links stay. A link whose readlink fails with anything but "no link" (EINVAL) may be one of them,
-	# the entry's only record over a lost manifest: it stays, with one "Cannot read" line, for the next scan. ENOENT too (fails before the fix
-	# wave's FW6, the final review's s10 (1): it was removed, as an f2fs link whose text missed the checkpoint, which records nothing): on a
-	# pool a disk that is out answers ENOENT for a name the listing showed, and the link kept there is removed if the disk is back before the
-	# removal. A link with no text stays only while the orphan stands. A link of the tree's own stays by its text (the control). Fails with
-	# the EIO branch gone (`continue`): the link is removed
+	# a link whose readlink fails with anything but "no link" (EINVAL) may be one that leads into a cut batch's tree, the entry's only record over a lost
+	# manifest: it stays, with one "Cannot read" line, for the next scan. ENOENT too (fails before the fix wave's FW6, the final review's s10 (1): it was
+	# removed) where its lstat answers the same: on a pool a disk that is out answers so for a name the listing showed, and the link kept there would go if the
+	# disk is back before the removal. [no_text] a link whose lstat still says link, as f2fs keeps one whose text missed the checkpoint, records nothing and goes,
+	# with no line. A link into a folder numbered above the newest version stays by its text (the control). Fails with the branch gone (`continue`): the
+	# link is removed
 	staging = rv.staging_path(r_job.job_vault)
 	os.makedirs(staging)
 	tree_name = 'V3--2021-01-01_00-00-00_-0800'
 	os.symlink(rv.forward_text('d', tree_name), os.path.join(staging, 'own'))
-	os.symlink(rv.forward_text('e', tree_name), os.path.join(staging, 'unreadable'))
-	real = os.readlink
-	def readlink(path, *args, **kwargs):
-		if os.path.basename(os.fspath(path)) == 'unreadable':
-			raise OSError(answer, os.strerror(answer), os.fspath(path))
-		return real(path, *args, **kwargs)
-	monkeypatch.setattr(rv.os, 'readlink', readlink)
+	unreadable = os.path.join(staging, 'unreadable')
+	os.symlink(rv.forward_text('e', tree_name), unreadable)
+	error = errno.EIO if answer == 'EIO' else errno.ENOENT
+	def failing(real):
+		def look(path, *args, **kwargs):
+			if os.fspath(path) == unreadable:
+				raise OSError(error, os.strerror(error), unreadable)
+			return real(path, *args, **kwargs)
+		return look
 	capsys.readouterr()
-	rv.empty_staging(r_job.job_vault, tree_name)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'readlink', failing(os.readlink))
+		if answer != 'no_text':
+			patched.setattr(os, 'lstat', failing(os.lstat))
+		rv.empty_staging(r_job.job_vault, 2)
 	out = capsys.readouterr().out
-	cannot = [line for line in out.splitlines() if f'Cannot read {os.path.join(staging, "unreadable")} for now' in line]
-	assert sorted(os.listdir(staging)) == ['own', 'unreadable'] and len(cannot) == 1, out
+	cannot = [line for line in out.splitlines() if f'Cannot read {unreadable} for now' in line]
+	assert (sorted(os.listdir(staging)), len(cannot)) == ((['own'], 0) if answer == 'no_text' else (['own', 'unreadable'], 1)), out
+
+
+@pytest.mark.unit
+def test_staging_keeps_a_link_as_long_as_the_folder_it_names_is_no_version(r_job):
+	# FAILS on the base: only links into the one folder its caller names stay. A link a cut left in staging, of the forward form to a version folder, stays while
+	# no version has that folder's number: V3's and V4's after V2, whether such a folder shows or not. It goes once one has (V3's after V3), with a link of
+	# that form to a version kept, one to a folder that is no version folder, one in another
+	# form, and one with no version folder in its text; and with no newest version every one goes
+	staging = rv.staging_path(r_job.job_vault)
+	os.makedirs(staging)
+	stamp = '2021-01-01_00-00-00_-0800'
+	texts = {f'V{number}': rv.forward_text('d/e', f'V{number}--{stamp}') for number in (2, 3, 4)}
+	texts |= {'no stamp': rv.forward_text('d', 'V9--x'), 'form': f'../V9--{stamp}/d/e', 'user': 'text.txt'}
+	def left(newest):
+		for name, text in texts.items():
+			if not os.path.lexists(os.path.join(staging, name)):
+				os.symlink(text, os.path.join(staging, name))
+		rv.empty_staging(r_job.job_vault, newest, False)
+		return sorted(os.listdir(staging))
+	assert left(2) == ['V3', 'V4'] and left(3) == ['V4'] and left(4) == [] and left(None) == []
 
 
 @pytest.mark.unit
@@ -3476,8 +3539,8 @@ def test_the_vault_oracle_takes_only_a_link_naming_the_newest_folder_in_staging(
 @pytest.mark.parametrize('answer', [errno.EIO, errno.ENOENT], ids=['EIO', 'ENOENT'])
 def test_the_vault_oracle_passes_over_a_link_in_staging_it_cannot_read(r_job, monkeypatch, answer):
 	# fails before the residual round's O2 (the fix wave's re-review): check_vault() readlink()ed every link in staging with no try, and
-	# the daemon keeps a link whose text it cannot read (empty_staging(): any readlink error but EINVAL, an f2fs link whose text missed
-	# the checkpoint answers ENOENT) while an orphan stands, so a power-loss run could raise there. It is passed over, as a link whose text
+	# the daemon keeps a link whose text it cannot read (empty_staging(): any readlink error but EINVAL), and one an f2fs checkpoint missed the text of (ENOENT)
+	# is there until its next scan, so a power-loss run could raise there. It is passed over, as a link whose text
 	# is the forward form is; one that reads and is not is still left in staging (the control; the test above has the folder)
 	base(r_job)
 	staging = rv.staging_path(r_job.job_vault)
@@ -3585,7 +3648,7 @@ def test_a_users_link_in_staging_naming_another_versions_folder_is_not_put_back(
 	# the cut batch made, says a link is the batch's own. And one naming the tree's folder at a name the tree does not hold, which would lead
 	# nowhere. The scan leaves every committed version reading what it read before (by the oracle, read here as the scan runs outside a batch,
 	# which the ground truth does not watch). Its last line is the rule of what staging keeps, which it changed: the links naming other
-	# versions' folders go, the one naming the tree's stays while the tree does (empty_staging()); 46ae3f2 emptied staging
+	# versions' folders go, the one naming the tree's stays until a version has its number (empty_staging()); 46ae3f2 emptied staging
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
 	backup_events(r_job, [(False, 'modify', 'small.txt', None)], **KEPT)

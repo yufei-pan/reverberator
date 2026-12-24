@@ -2712,8 +2712,8 @@ def test_the_walks_count_nothing_of_an_entry_past_the_limit(job):
 
 
 def test_a_scan_says_nothing_of_entries_past_the_limit_in_a_vault_copied_to_a_longer_path(job, monkeypatch, capsys):
-	# FAILS on b704acb: a copy of the vault gives the newest version's folder another number than the database holds, so the scan walks it for a
-	# forward link. The walk lists the folder past the limit by its path: a WARNING that it cannot be read, which says to move the vault database out
+	# FAILS on b704acb: a WARNING that a folder cannot be read, as the walk of the newest version lists the folder past the limit by its path; and where the look at that version takes
+	# an entry that no call reaches for one that is gone: a WARNING that counts it. Its rows stay as they are, and no version is made
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	os.mkdir(os.path.join(folder, 'e' * 100))
@@ -2724,16 +2724,17 @@ def test_a_scan_says_nothing_of_entries_past_the_limit_in_a_vault_copied_to_a_lo
 	# by relative paths, as cp takes no path past the limit
 	subprocess.run(['cp', '-a', 'vault', os.path.basename(longer)], cwd=job.root, check=True)
 	job = job._replace(vault=longer, job_vault=os.path.join(longer, job.job_name))
-	newest = committed_versions(job)[-1]
-	capsys.readouterr()
-	run_backup(job)
-	assert 'cannot be read' not in capsys.readouterr().out
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		# the walk met no forward link, so the number is written anew
-		assert manifest.tree_folder() == str(os.lstat(newest).st_ino)
-	finally:
+	made, rows = committed_versions(job), []
+	for _ in range(2):
+		manifest = rv.VaultManifest(job.job_vault)
+		rows.append(manifest.conn.execute('SELECT path, kind, size, mtime_ns, hash, link FROM entries ORDER BY path').fetchall())
 		manifest.close()
+		if len(rows) == 1:
+			capsys.readouterr()
+			assert run_backup(job) == made
+			out = capsys.readouterr().out
+			assert 'cannot be read' not in out and ' gone from ' not in out
+	assert rows[0] == rows[1]
 
 
 def past_limit_entry(job, monkeypatch, kind):

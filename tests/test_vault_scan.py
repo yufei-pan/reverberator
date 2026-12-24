@@ -16,9 +16,9 @@ import reverberator as rv
 from tests.crash_batches import OPTIONS, put_text
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_first_backup_after_its_commit, cut_in_its_lists_write, empty_manifest,
+from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_first_backup_after_its_commit, cut_in_its_lists_write, done_as_printed, empty_manifest,
 	folder_not_shown, folder_of, kept_versions_wrong, list_of, new_folder, no_change_list, no_version_folder_on_a_pool, not_at_its_name, not_vouched,
-	opened_manifest, privates, refused_at_both_doors, refused_once_over_its_open, root_records, two_versions, v4_cut_beside_v3_removed, zero_list)
+	opened_manifest, privates, refused_at_both_doors, refused_once_over_its_open, root_records, scanned, told, two_versions, v4_cut_beside_v3_removed, zero_list)
 from tests.vault_oracle import check_vault, snapshot_tree
 
 pytestmark = pytest.mark.unit
@@ -757,6 +757,236 @@ def test_a_refusal_where_no_version_folder_shows_comes_with_the_kept_entry_named
 	refused_at_both_doors(job, no_version_folder_on_a_pool(vault, named, privates=[private]) if pooled
 		else folder_not_shown(vault, named, False, private=[private], listless=[]))
 	assert keeping_lines(capsys) == [f'Keeping {name}~: {KEPT_ODD}'] * 4
+
+
+# how every step of a refusal of the scan ends
+GOES_ON = ', and the next attempt goes on, or names what is next'
+# what the refusal of a link with a version folder's name tells the person to do
+LINKED_STEP = ("if it leads to that version's folder, moved elsewhere, put the folder back in its place; "
+	'if not, move it out of the job vault, keeping it')
+REFUSED_STATES = ['a_list_renamed', 'the_oldest_list_renamed', 'notes_and_no_list_after_the_newest', 'a_folder_in_a_lists_place',
+	'a_folder_and_its_list_renamed', 'a_link', 'a_folder_with_a_lists_name', 'two_lists', 'three_lists', 'a_list_over_a_file']
+
+
+@pytest.mark.parametrize('state', REFUSED_STATES)
+def test_a_refusals_step_leads_on_with_every_version(tmp_path, root_records, state):
+	# FAILS (each): the refusal ended without a step (a_link: at "but is a link", and so on) [a_link, two_lists, three_lists: the step's words
+	# changed in round 0.56.4's fix round]. V0 to V3, then one state made by hand that the
+	# scan's listing refuses: the reason word for word, twice at both doors with nothing changed; its step done as printed (done_as_printed();
+	# [a_folder_and_its_list_renamed] both given back their names); the next backup, a whole comparison as a start's is, commits with no second
+	# refusal, and every version reads as before ([a_list_over_a_file] V0's folder is gone before the refusal, so V1 on). [a_list_renamed,
+	# the_oldest_list_renamed] moved out in place of its name given back, that list would have the next refusals take V2, V1 and V0 out too.
+	# [notes_...] V4 is a backup cut after its hand-over, with a user's file named after it: the file out, the cut is finished as V4
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 3)
+	folders = {number: os.path.basename(folder_of(job, number)) for number in expected}
+	lists = {number: list_of(job, number) for number in expected}
+	def in_vault(name):
+		return os.path.join(vault, name)
+	def unread(entry, folder):
+		return f'{entry} in {vault} is named after the folder {folder}, but cannot be read as its change list (a regular file named after it and its record); '
+	names_back = {}
+	if state in ('a_list_renamed', 'the_oldest_list_renamed'):
+		number, end = (2, '~') if state == 'a_list_renamed' else (0, '.bak')
+		entry = lists[number] + end
+		os.rename(in_vault(lists[number]), in_vault(entry))
+		text = f'{entry} in {vault} is named after {folders[number]}, which has no change list, but is not read as one; give it its name back, {lists[number]}'
+	elif state == 'notes_and_no_list_after_the_newest':
+		manifest = opened_manifest(job)
+		tree = os.path.basename(rv.hand_over(vault, folder_of(job, 3), new_folder(job, 4), manifest).tree)
+		manifest.close()
+		entry = f'{tree}--notes.txt'
+		open(in_vault(entry), 'x').close()
+		text = unread(entry, tree) + "if it is that version's change list under another name, give it its name back; if not, move it out of the job vault, keeping it"
+	elif state == 'a_folder_in_a_lists_place':
+		shutil.move(in_vault(lists[1]), str(tmp_path))
+		os.mkdir(in_vault(lists[1]))
+		text = unread(lists[1], folders[1]) + (f'move it out of the job vault, keeping it, and make an empty file of that name (history then shows of {folders[1]} '
+			'only what the version folders tell)')
+	elif state == 'a_folder_and_its_list_renamed':
+		odd, entry = folders[0] + 'x', lists[0].replace(folders[0], folders[0] + 'x')
+		names_back = {odd: folders[0], entry: lists[0]}
+		for now, before in names_back.items():
+			os.rename(in_vault(before), in_vault(now))
+		text = unread(entry, odd) + (f"if that folder is a version's under another name, give it and {entry} their names back; if not, move {entry} out of the "
+			'job vault, keeping it')
+	elif state == 'a_link':
+		link = os.path.basename(new_folder(job, 9))
+		os.symlink(folders[3], in_vault(link))
+		text = f"{link} in {vault} has a version folder's name but is a link; {LINKED_STEP}"
+	elif state == 'a_folder_with_a_lists_name':
+		entry = os.path.basename(rv.change_list_path(new_folder(job, 7), 1, 1))
+		os.mkdir(in_vault(entry))
+		text = f"{entry} in {vault} has a change list's name but is no regular file; move it out of the job vault, keeping it"
+	elif state in ('two_lists', 'three_lists'):
+		# V1's own list holds its rows and stays [two_lists, three_lists]: the others, made empty by hand, go, one of them sorting before it
+		others = [os.path.basename(rv.change_list_path(folder_of(job, 1), size, 0)) for size in ((9 << 40,) if state == 'two_lists' else (0, 9 << 40))]
+		for name in others:
+			open(in_vault(name), 'x').close()
+		named = sorted([lists[1], *others])
+		assert named.index(lists[1]) == len(others) - 1 and os.path.getsize(in_vault(lists[1]))
+		text = f'the version folder {folders[1]} in {vault} has {len(named)} change lists: {", ".join(named)}; ' + (
+			"leave the one that holds the version's rows and move " + ('the other out of the job vault, keeping it' if state == 'two_lists'
+			else 'the others out of the job vault, keeping them'))
+	else:
+		shutil.move(folder_of(job, 0), str(tmp_path))
+		open(in_vault(folders[0]), 'x').close()
+		del expected[0]
+		text = f'{lists[0]} records {folders[0]}, which is in {vault} but was not listed as a folder; move both out of the job vault, keeping them'
+	refused_at_both_doors(job, text + GOES_ON)
+	for now, before in names_back.items():
+		os.rename(in_vault(now), in_vault(before))
+	if not names_back:
+		done_as_printed(job, text + GOES_ON)
+	put_text(job.monitor, 'b/y.txt', 'changed after')
+	expected[4] = snapshot_tree(job.monitor)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	run_backup(job)
+	assert [entry.number for entry in rv.list_versions(vault)] == sorted(expected)
+	assert kept_versions_wrong(job, expected) == []
+
+
+@pytest.mark.parametrize('entry', ['a_copy', 'notes', 'a_folder'])
+def test_an_editors_copy_of_a_list_stops_nothing(tmp_path, root_records, capsys, entry):
+	# FAILS (each): refused, '<entry> in <vault> is named after the folder <V2>, but cannot be read as its change list'. V0 to V3, and beside V2's
+	# own list an editor's copy of it (its name and ~), a user's notes named after V2, or a folder of a list's name of V2: the scan lists every
+	# version, with one WARNING that names the entry and V2 and no ERROR; the next backup commits, every version is exact and the entry stays
+	job = create_job(str(tmp_path))
+	expected = versions_to(job, 3)
+	v2 = os.path.basename(folder_of(job, 2))
+	name = {'a_copy': list_of(job, 2) + '~', 'notes': f'{v2}--notes.txt', 'a_folder': os.path.basename(rv.change_list_path(folder_of(job, 2), 0, 0))}[entry]
+	path = os.path.join(job.job_vault, name)
+	os.mkdir(path) if entry == 'a_folder' else open(path, 'x').close()
+	info, said = scanned(job, capsys)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and said == [f'Keeping {name}: it is not read, as {v2} has its own change list']
+	put_text(job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(job.monitor)
+	run_backup(job)
+	out = capsys.readouterr().out
+	assert not [line for line in out.splitlines() if line.startswith('[ERROR] ')], out
+	assert kept_versions_wrong(job, expected) == [] and os.path.lexists(path)
+
+
+def test_an_editors_copy_outlives_its_version(tmp_path, root_records, capsys):
+	# FAILS: the first backup is refused, '... cannot be read as its change list' (on round 0.56.4's first commit of this work, the last scan's line
+	# about the copy is an ERROR). V0 to V3 and an editor's copy of V3's list, the newest's, then three backups that keep two versions: each commits
+	# (the first renames V3's own list to the size it then measures), the second prunes V3, its own list with it, and the copy stays, stopping
+	# neither that prune nor the backup and the scan after it, which says once, at WARNING, that it keeps it
+	job = create_job(str(tmp_path))
+	expected = versions_to(job, 3)
+	v3, own = os.path.basename(folder_of(job, 3)), list_of(job, 3)
+	shutil.copyfile(os.path.join(job.job_vault, own), os.path.join(job.job_vault, own + '~'))
+	renamed_lists = []
+	for number in (4, 5, 6):
+		put_text(job.monitor, 'c.txt', f'changed in {number}')
+		expected[number] = snapshot_tree(job.monitor)
+		run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]), keep_n_versions=2)
+		renamed_lists.append(sorted(name for name in os.listdir(job.job_vault) if rv.change_list_names(name, v3)))
+	assert own not in renamed_lists[0] and [len(names) for names in renamed_lists] == [1, 0, 0]
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [5, 6]
+	lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith(('[WARNING] ', '[ERROR] '))]
+	assert len(lines) == 1 and lines[0].startswith('[WARNING] ') and lines[0].endswith(f'Keeping {own}~: {KEPT_ODD}'), lines
+	assert kept_versions_wrong(job, {number: expected[number] for number in (5, 6)}) == []
+	assert [name for name in os.listdir(job.job_vault) if name.startswith(v3)] == [own + '~']
+
+
+@pytest.mark.parametrize('way', ['both_moved_out', 'given_its_name_back'])
+def test_the_count_rules_step_names_the_list_too(tmp_path, root_records, capsys, way):
+	# FAILS (each): the step does not say to give the list its name back (round 0.56.4's first commit of this work), and before that it named no
+	# list at all, which, followed, had the next attempt remove V0's list as one a cut prune leaves. V0 to V3, V0's list renamed by hand for another
+	# timestamp: refused by the count rule, the kept list named at ERROR. [both_moved_out] the list, named before the folder as a retry between the
+	# two moves would remove it with the folder gone, and V0's folder moved out: the next backup commits V4 with no refusal and removes nothing,
+	# and V1 to V4 read right. [given_its_name_back] the way said first: the next backup commits, and V0 to V4 read right
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 3)
+	v0, name = os.path.basename(folder_of(job, 0)), list_of(job, 0)
+	other = other_stamp(name)
+	os.rename(os.path.join(vault, name), os.path.join(vault, other))
+	capsys.readouterr()
+	refused_at_both_doors(job, f'{v0} in {vault} has no change list, and only one, at the number after the newest version, can be a backup cut off (if '
+		f"{other} is {v0}'s change list under another name, give it its name back; if it is still refused once every disk of the vault is there, move "
+		f'{other}, named as a change list of its number, and what is wrong out of the job vault, keeping them{GOES_ON})')
+	kept = [line for line in capsys.readouterr().out.splitlines() if f'Keeping {other}: {KEPT_BESIDE}' in line]
+	assert kept and all(line.startswith('[ERROR] ') for line in kept), kept
+	if way == 'given_its_name_back':
+		os.rename(os.path.join(vault, other), os.path.join(vault, name))
+	else:
+		for moved in (other, v0):
+			shutil.move(os.path.join(vault, moved), str(tmp_path))
+		del expected[0]
+	put_text(job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(job.monitor)
+	folders = {entry for entry in os.listdir(vault) if rv.is_version_folder_name(entry)}
+	capsys.readouterr()
+	run_backup(job)
+	assert told(capsys.readouterr().out) == []
+	assert folders < set(os.listdir(vault)) and os.path.isfile(tmp_path / other if way == 'both_moved_out' else os.path.join(vault, list_of(job, 0)))
+	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('way', ['all_moved_out', 'given_their_names_back'])
+def test_the_count_rules_step_names_each_of_two_lists(tmp_path, root_records, capsys, way):
+	# pin: V0 to V3, V0's list and V1's renamed by hand for another timestamp: the count rule's step names both lists and whose each would be; with one of
+	# them named alone, the next attempt would remove the other once its folder is out. [all_moved_out] what the step moves out, all of it: the next
+	# backup commits V4 with no refusal and removes nothing, and V2 to V4 read right. [given_their_names_back] so do V0 to V4
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 3)
+	folders, names = [os.path.basename(folder_of(job, number)) for number in (0, 1)], [list_of(job, number) for number in (0, 1)]
+	others = [other_stamp(name) for name in names]
+	for name, other in zip(names, others):
+		os.rename(os.path.join(vault, name), os.path.join(vault, other))
+	refused_at_both_doors(job, f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if '
+		f"{others[0]} is {folders[0]}'s change list, or {others[1]} is {folders[1]}'s change list under another name, give it its name back; if it is still refused "
+		f'once every disk of the vault is there, move {", ".join(others)}, named as change lists of their numbers, and what is wrong out of the job vault, keeping them{GOES_ON})')
+	if way == 'given_their_names_back':
+		for name, other in zip(names, others):
+			os.rename(os.path.join(vault, other), os.path.join(vault, name))
+	else:
+		for moved in (*others, *folders):
+			shutil.move(os.path.join(vault, moved), str(tmp_path))
+		del expected[0], expected[1]
+	put_text(job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(job.monitor)
+	capsys.readouterr()
+	run_backup(job)
+	assert told(capsys.readouterr().out) == []
+	assert all(os.path.isfile(tmp_path / other) for other in others) == (way == 'all_moved_out')
+	assert check_vault(vault, expected, set()) == []
+
+
+def test_a_moved_version_linked_back_is_put_back(tmp_path, root_records):
+	# FAILS: the step only says to move the link out. V0 to V3, V0's and V1's folders moved elsewhere and linked back under their names: each attempt
+	# names one of the two links, nothing changed; the first way done as printed, the folder put back in its place, and once both are the next
+	# backup commits and every version reads as before (moved out instead, V0's list would be removed by the next attempt, as one a cut prune leaves)
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 3)
+	elsewhere = tmp_path / 'elsewhere'
+	elsewhere.mkdir()
+	names = [os.path.basename(folder_of(job, number)) for number in (0, 1)]
+	for name in names:
+		shutil.move(os.path.join(vault, name), elsewhere / name)
+		os.symlink(elsewhere / name, os.path.join(vault, name))
+	texts = {name: f"{name} in {vault} has a version folder's name but is a link; {LINKED_STEP}{GOES_ON}" for name in names}
+	while texts:
+		rv.VAULTS_WITH_VERSIONS.clear()
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		name = refused.value.reason.partition(' ')[0]
+		assert refused.value.reason == texts.pop(name)
+		os.remove(os.path.join(vault, name))
+		shutil.move(elsewhere / name, os.path.join(vault, name))
+	put_text(job.monitor, 'b/y.txt', 'changed after')
+	expected[4] = snapshot_tree(job.monitor)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	run_backup(job)
+	assert [entry.number for entry in rv.list_versions(vault)] == [0, 1, 2, 3, 4]
+	assert kept_versions_wrong(job, expected) == []
 
 
 @pytest.mark.parametrize('kind', ['folder', 'link_to_a_file', 'link_to_a_folder', 'dangling_link'])

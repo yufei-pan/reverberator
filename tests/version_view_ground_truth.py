@@ -44,7 +44,7 @@ def committed_folders(job_vault: str) -> list:
 	'''The names of job_vault's folders that have a change list, the newest first: its committed versions.'''
 	names = os.listdir(job_vault)
 	listed = {match[1] for match in map(VERSION_LIST.fullmatch, names) if match is not None}
-	return sorted((name for name in names if name in listed and version_number(name) is not None), key=version_number, reverse=True)
+	return sorted((name for name in names if name in listed and version_number(name) is not None and os.path.isdir(os.path.join(job_vault, name))), key=version_number, reverse=True)
 
 
 def views_of(job_vault: str):

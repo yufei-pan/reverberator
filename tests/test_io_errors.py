@@ -2848,7 +2848,7 @@ def _the_outside_changes_lines(version:str, shape):
 	# test changed (the middle one where the test makes a V2: dumped), whose recorded counts the test's outside change to the one before
 	# leaves unlike what the oracle counts, so the lines cannot be pinned to the version the test changed (the final review's t9-1 asked for
 	# that; its premise, that they name the changed one, is wrong). shape is (size, inodes), what version's one listed record holds beyond
-	# what the oracle counts, by the case: (0, -1) where the oracle counts the planted file or link no row counts, (+4096, +2) for the mkdir
+	# what the oracle counts, by the case: (+4096, +2) for the mkdir
 	# race's rows of entries its version lacks (the names' rounded records, 20.00 KiB and 10 against 16.00 KiB and 8: the spec's section 19);
 	# None where the case leaves no line, asserted. So a wrong count of any other kind fails (round 0.56.1 spec section 14, t9-1)
 	from tests import version_view_ground_truth as view_truth
@@ -2921,23 +2921,17 @@ def test_a_folder_attrib_refused_where_the_version_holds_no_folder_drops_its_row
 
 @pytest.mark.parametrize('place', ['file', 'link'])
 @pytest.mark.parametrize('case', ['margin_0', 'margin_0-a_row_beside', 'aged_11_s', 'aged_11_s-a_row_beside', 'within_the_margin'])
-def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, poll_fast, monkeypatch, capsys, place, case):
-	# FAILS at the ERROR line: 0.55.9 makes a version at each full comparison, with the ERROR, the folder still a file or a link. The
-	# monitored C's mtime moved (put 5 s on, never back), no batch: the full comparison finds C's attrib by its folder times and branch D
-	# refuses it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead before the next full comparison,
-	# matched_ahead()): C's children are compared as usual (size, mtime, tail hash), but their extended attributes are not (below the bound),
-	# so none differs and the first full comparison makes a version holding the ERROR only (D drops C's rows,
-	# P/C still a file or a link), the second finds P/C/ untracked and heals it (create P/C/, its children copied), then none. The row pin
-	# (a_row_beside) goes in after the ERROR-only version, not before: a file or link row P/C there at the first full comparison is deleted
-	# first, and the folder's attrib then finds nothing in its place (D is not met). Within the margin (the default margin, nothing aged):
-	# C's children's extended attributes are read too (where the version holds a file or a link), and their entries, replayed
-	# after D, find P/C/ untracked and make it whole in the same version: one version, then none. No child changes in this case (as the tests
-	# file's item 9 says; its item 10's test below changes one): the heal runs through xattrs_differ()'s
-	# ENOTDIR (place 'file'; the dangling link of place 'link' fails the listing with ENOENT) and compare_entry()'s "Error comparing ...,
-	# treating as modify" path
+def test_a_file_or_link_in_place_of_a_folder_heals_by_one_full_comparison(job, poll_fast, monkeypatch, capsys, place, case):
+	# FAILS where a full comparison trusts the rows over the version. What the first one does on 0.56.3 hangs on the case (each run on its code): [margin_0] and [aged_11_s] make a version with the ERROR of the refused
+	# attributes, C still a file or a link, which the second heals; [within_the_margin] makes C whole at once, with that ERROR and one for each entry of C it could not compare; [a_row_beside] leaves C an empty folder,
+	# with no line, and it stays so. The monitored C's mtime moved (put 5 s on, never back), no batch: the full comparison holds C's rows against the version first
+	# (VaultManifest.hold_to_folder()), tells in one line that they are gone, and makes C whole in that one version (create P/C/, its children copied), then none, whatever the margin
+	# (margin 0; the default margin with each recorded matched time put 11 s ahead before the next full comparison, matched_ahead(); the default margin, nothing aged). The row pin
+	# (a_row_beside): a file or link row P/C beside those of the folder is of an entry the version holds, so it stays, and is deleted with it before the create makes the folder
+	from tests.harness import matched_ahead
+	from tests.test_r_scan import gone_from
 	if case.startswith('margin_0'):
 		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	from tests.harness import matched_ahead
 	def full():
 		if case.startswith('aged'):
 			matched_ahead(job)
@@ -2947,6 +2941,9 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	folder = os.path.join(job.monitor, 'P', 'C')
 	v0 = committed_versions(job)[-1]
 	_not_a_folder(os.path.join(v0, 'P', 'C'), place)
+	if case.endswith('a_row_beside'):
+		_add_row(job, v0, 'P/C')
+		assert _row(job, 'P/C').kind == place[0]
 	st = os.lstat(folder)
 	os.utime(folder, ns=(st.st_atime_ns, st.st_mtime_ns + 5 * 10 ** 9))
 	capsys.readouterr()
@@ -2954,23 +2951,13 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	text = _text(capsys)
 	versions = committed_versions(job)
 	assert len(versions) == 2
-	assert text.count(f'Not syncing the attributes of {folder}/ onto {os.path.join(versions[-1], "P", "C")}, which is not a real folder in the version; not tracking it') == 1, text
-	if case != 'within_the_margin':
-		assert _c_in(versions[-1]) == place[0], 'the first full comparison healed it: the children were compared'
-		assert _rows_of(job, UNDER_C | BESIDE_C) == BESIDE_C
-		if case.endswith('a_row_beside'):
-			_add_row(job, versions[-1], 'P/C')
-			assert _row(job, 'P/C').kind == place[0]
-		assert full() is True
-		versions = committed_versions(job)
-		assert len(versions) == 3
-		assert ('create', folder + '/') in _changes(versions[-1])
-		if case.endswith('a_row_beside'):
-			assert ('delete', folder) in _changes(versions[-1]) and _row(job, 'P/C') is None
+	assert text.count(gone_from(job.job_vault, os.path.basename(v0), len(UNDER_C), 'P/C/')) == 1 and 'not tracking it' not in text, text
+	assert ('create', folder + '/') in _changes(versions[-1])
+	assert not case.endswith('a_row_beside') or (('delete', folder) in _changes(versions[-1]) and _row(job, 'P/C') is None)
 	assert _c_in(versions[-1]) == {'f.txt': 'f', 'sub/g.txt': 'g'}
 	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
 	_no_version_after(job, versions, full, 2)
-	_the_outside_changes_lines(versions[1], None if case == 'within_the_margin' else (0, -1))
+	_the_outside_changes_lines(versions[1], None)
 
 
 @pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
@@ -3016,21 +3003,16 @@ def test_a_child_under_a_folder_that_is_not_a_folder_in_the_version_heals(job, p
 
 @pytest.mark.parametrize('above', ['file', 'link'])
 @pytest.mark.parametrize('case', ['margin_0', 'aged_11_s', 'within_the_margin', 'a_second_create', 'a_second_modify', 'a_second_attrib', 'a_delete_under_it'])
-def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(umask_022, job, poll_fast, monkeypatch, capsys, above, case):
-	# FAILS: 0.55.9 refuses the copy of each child a full comparison meets, P/C/ still tracked, a version each, for good (aged: at the
-	# second full comparison, whose version lists no create of P/C/; within the margin, and at margin 0 with a second entry or with a delete:
-	# at the count of refusal lines, one for each child met). The umask 022 makes the files 0644, so a_second_attrib's chmod 0600 changes one.
-	# f.txt's contents changed, no batch, the version holding a file or a link at P/C: the
-	# full comparison's modify of f.txt reaches copy_path(), whose make_folders_to() answers False, and not_through_link() drops f.txt's row
-	# and P/C/ with all under it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead, matched_ahead()): no
-	# other entry under P/C differs (their extended attributes are not read below the bound), so that version holds the ERROR only, and the next full comparison finds P/C/ untracked and makes it
-	# whole: two versions, then none. One version, then none, where the same full comparison holds a second entry under P/C, replayed after
-	# the drop: the default margin with nothing aged (within_the_margin: the children's extended attributes are compared), or, aged at margin
-	# 0, a file created, modified, or chmod-ed beside it. A delete under it (a_delete_under_it, margin 0) moves its folder's mtime, which the
-	# full comparison finds as that folder's attrib: a second entry under P/C, so one version too
+def test_a_child_reached_only_by_a_full_comparison_heals_in_one_version(umask_022, job, poll_fast, monkeypatch, capsys, above, case):
+	# FAILS where a full comparison trusts the rows over the version: 0.55.9 refuses the copy of each child it meets, P/C/ still tracked, a version each, for good, and up to 0.56.3 the first
+	# full comparison can make a version that holds the ERROR only, the next one heals it. The umask 022 makes the files 0644, so a_second_attrib's chmod 0600 changes one.
+	# f.txt's contents changed, no batch, the version holding a file or a link at P/C: the full comparison finds the rows of P/C/ and of all under it gone from the version, tells it in one line, and makes
+	# P/C whole with every change under it: one version, then none, whatever the margin (margin 0; the default margin, aged by matched_ahead() or not) and whatever else changed under P/C: a file
+	# created, modified, chmod-ed or deleted beside f.txt
+	from tests.harness import matched_ahead
+	from tests.test_r_scan import gone_from
 	if case != 'within_the_margin' and case != 'aged_11_s':
 		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	from tests.harness import matched_ahead
 	def full():
 		if case == 'aged_11_s':
 			matched_ahead(job)
@@ -3062,15 +3044,8 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(umask_0
 	text = _text(capsys)
 	versions = committed_versions(job)
 	assert len(versions) == 2
-	# one refusal: the first entry under P/C the replay meets (f.txt, or a folder beside it, at the same depth), the next finding P/C/ untracked
-	assert text.count('a folder above it in the version is not a real folder; not tracking it') == 1, text
-	if case in ('margin_0', 'aged_11_s'):
-		assert text.count(f'Not copying to {os.path.join(versions[-1], "P", "C", "f.txt")}: a folder above it in the version is not a real folder; not tracking it') == 1, text
-		assert _c_in(versions[-1]) == above[0], 'the first full comparison healed it: another entry under the folder was compared'
-		assert full() is True
-		versions = committed_versions(job)
-		assert len(versions) == 3, 'the second full comparison did not heal it'
-		assert ('create', os.path.join(job.monitor, 'P', 'C') + '/') in _changes(versions[-1])
+	assert text.count(gone_from(job.job_vault, os.path.basename(v0), len(UNDER_C), 'P/C/')) == 1 and 'not tracking it' not in text, text
+	assert ('create', os.path.join(job.monitor, 'P', 'C') + '/') in _changes(versions[-1])
 	assert _c_in(versions[-1]) == want
 	if case == 'a_second_attrib':
 		# the chmod of sub/g.txt is in the healed version: _c_in() reads contents alone, so a heal that dropped it passed (final review, t9-3)
@@ -3078,7 +3053,7 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(umask_0
 	assert _rows_of(job, UNDER_C | BESIDE_C) == (UNDER_C - ({'P/C/sub/g.txt'} if case == 'a_delete_under_it' else set())) | BESIDE_C
 	assert _marked_rows(job) == []
 	_no_version_after(job, versions, full, 2)
-	_the_outside_changes_lines(versions[1], (0, -1) if case in ('margin_0', 'aged_11_s') else None)
+	_the_outside_changes_lines(versions[1], None)
 
 
 @pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])

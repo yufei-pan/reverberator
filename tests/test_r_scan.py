@@ -23,10 +23,10 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
-from tests.harness import create_job, event_entry, list_named_by_lengths, recording_renames, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version, write_rule
+from tests.harness import committed_versions, create_job, event_entry, list_named_by_lengths, put_long, recording_renames, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version, write_rule
 from tests.test_names import contents
 from tests.test_r_readers import needs_root
-from tests.vault_oracle import check_vault, compared, landing, read_view, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, compared, landing, read_view, sha256_of, snapshot_tree, version_number
 from tests.vaults import FORWARD, Link, put_list, version_name, write_version
 
 pytestmark = pytest.mark.unit
@@ -1383,7 +1383,7 @@ def test_each_leftover_on_a_pool_leaves_through_the_pool_under_a_name_used_once_
 	# kernel looked into under a name the daemon names again at once (the conversion's old, m and n), and a rename through the pool onto it
 	# can abort mergerfs (2.42.0: the pool cut gate's conversion shapes, run 3 of the release gate). Here each leftover of each kind, and a
 	# file, is renamed through the pool to its own name used once in staging (32 hex), and only then removed, one rm per disk on that name
-	# alone (remove_staged()), none through the pool and none naming a leftover's own name; a link kept for the orphan (keep_for) is neither
+	# alone (remove_staged()), none through the pool and none naming a leftover's own name; a link into a folder numbered above the newest version is neither
 	# renamed nor removed; staging ends holding it alone, with no line
 	staging = staging_on_a_fake_pool(r_job, fake_pool, LEFTOVERS, loose=['loose'])
 	tree_name = 'V3--2021-01-01_00-00-00_-0800'
@@ -1391,7 +1391,7 @@ def test_each_leftover_on_a_pool_leaves_through_the_pool_under_a_name_used_once_
 	with monkeypatch.context() as m:
 		events = renames_and_rms(m)
 		lines = logged_lines(m)
-		rv.empty_staging(r_job.job_vault, tree_name, True)
+		rv.empty_staging(r_job.job_vault, 2, True)
 	renames = [event for event in events if event[0] == 'rename']
 	assert sorted(os.path.basename(src) for _, src, _ in renames) == sorted(LEFTOVERS + ['loose']), renames
 	assert all(os.path.dirname(src) == staging and is_once_only_name(dst, staging) for _, src, dst in renames), renames
@@ -2335,6 +2335,39 @@ def move_back(job, hidden):
 	"""The disk listed again: what move_out() hid shows."""
 	for name in os.listdir(hidden):
 		shutil.move(os.path.join(hidden, name), os.path.join(job.job_vault, name))
+
+
+def done_as_printed(job, reason):
+	"""
+	The step that reason, a refusal of the scan's listing (read_job_vault()), prints, done as printed: what it moves out goes to a folder beside
+	the vault (its path), the empty file it asks for is made, a list or an entry gets the name it prints. "it" is the entry reason begins with, "both"
+	are the list and the entry it records; of several lists the one that holds rows stays. Of "if ...; if not, move" the second is done. A private folder it
+	names is followed by what it holds, in parentheses.
+	"""
+	vault, out = job.job_vault, os.path.join(job.root, 'moved out')
+	os.makedirs(out, exist_ok=True)
+	entry, step = reason.partition(f' in {vault} ')[0], reason.partition('; ')[2]
+	name_back = re.search(r'give it its name back, (\S+), and the next attempt', step)
+	if name_back:
+		os.rename(os.path.join(vault, entry), os.path.join(vault, name_back[1]))
+		return out
+	what = re.sub(r' \([^)]*\)', '', re.search(r'\bmove ([^;]+?) out of the job vault', step)[1])
+	if what == 'both':
+		moved = re.match(r'(\S+) records (\S+), which', reason).groups()
+	elif what in ('the other', 'the others'):
+		names = re.search(r'change lists: ([^;]+);', reason)[1].split(', ')
+		rows = [name for name in names if os.path.getsize(os.path.join(vault, name))]
+		assert len(rows) == 1, names
+		moved = [name for name in names if name != rows[0]]
+	else:
+		moved = [entry] if what == 'it' else what.split(', ')
+	for name in moved:
+		shutil.move(os.path.join(vault, name), os.path.join(out, name))
+	for path in re.findall(r'make an empty file (/\S+), as ', step) + ([os.path.join(vault, entry)] if 'make an empty file of that name' in step else []):
+		open(path, 'x').close()
+	for path, to in re.findall(r'and move (/\S+), the change list of \S+, to (/\S+), and', step):
+		os.rename(path, to)
+	return out
 
 
 def refused_at_both_doors(job, text, branches=()):
@@ -5834,17 +5867,16 @@ def folder_of_its_list_not_shown(vault, private, folder, listed=True):
 	"""
 	The scan's refusal on a mergerfs pool (round 0.56.2, Task 1b: Q117 (ii) (c), chief's decision of 2026-12-17) of the private folder named
 	private, which holds a whole change list of the version folder named folder, which does not show; listed, whether a version shows (where
-	none does, a first backup's V0 hidden, the database naming none, the step moves the private folder out alone and the job starts at V0:
-	the database has no rows to set aside, so the text has no clause). Where no version folder and no database show either, the layout
+	none does, a first backup's V0 hidden, the database naming none, the text says nothing of versions that read short). The step moves that folder out
+	alone (from round 0.56.4: until then the vault database first, as the next backup trusted its rows). Where no version folder and no database show either, the layout
 	check refuses before any open with Q79 (a)'s text, no_version_folder_with_lists_on_a_pool(), and not with this one.
 	"""
-	database = os.path.join(vault, MANIFEST)
 	text = (f"{private} in {vault} holds a whole change list of {folder}, whose folder does not show. A disk out of the pool's list can hide its "
 		'folder: list every disk of the pool; if it is still refused with every disk listed, move')
 	if not listed:
 		return text + ' that private folder out of the job vault, keeping it, and the next attempt goes on, or names what is next'
-	return text + (f' {database} out of the job vault, keeping it, and make an empty file at {database}; then move that private folder out of '
-		'the job vault, keeping it (the versions that show read short wherever they led into it), and the next attempt goes on, or names what is next')
+	return text + (' that private folder out of the job vault, keeping it (the versions that show read short wherever they led into it), and the next attempt '
+		'goes on, or names what is next')
 
 
 def folders_of_their_lists_not_shown(vault, privates, versions, listed=True):
@@ -5852,15 +5884,13 @@ def folders_of_their_lists_not_shown(vault, privates, versions, listed=True):
 	The same refusal where two private folders (privates, their names, the first by path first) hold whole lists of version folders that do
 	not show (versions, their names, each once, in the order of the lists): its plural forms, written out, listed as above.
 	"""
-	database = os.path.join(vault, MANIFEST)
 	one = len(versions) == 1
 	text = (f'{", ".join(privates)} in {vault} hold whole change lists of {", ".join(versions)}, whose folder{"" if one else "s"} '
 		f"{'does' if one else 'do'} not show. A disk out of the pool's list can hide {'its folder' if one else 'their folders'}: list every disk "
 		'of the pool; if it is still refused with every disk listed, move')
 	if not listed:
 		return text + ' those private folders out of the job vault, keeping them, and the next attempt goes on, or names what is next'
-	return text + (f' {database} out of the job vault, keeping it, and make an empty file at {database}; then move those private folders out of '
-		f'the job vault, keeping them (the versions that show read short wherever they led into {"it" if one else "them"}), and the next attempt goes on, or names what is next')
+	return text + (f' those private folders out of the job vault, keeping them (the versions that show read short wherever they led into {"it" if one else "them"}), and the next attempt goes on, or names what is next')
 
 
 def cut_with_its_folder_hidden(job, hidden, temporary=False, first=False):
@@ -5890,8 +5920,7 @@ def test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_r
 	# for no version showing it then had (the private folder alone and the job starts at V0, with no clause), and the [v3] cases failed on the
 	# way out's order (fix round 1). On c0749e9 (fix round 2's three clauses on the V0 ending, the journal on the other) every case fails
 	# at refused_at_both_doors()'s first door on the text alone; round 3 (the step back's design) takes the clauses and the journal out:
-	# [v3] the database alone moved (the journal, 0 bytes in TRUNCATE mode, left where it is: SQLite takes a 0-byte journal for none, so the
-	# next version is exact all the same; no hot journal is set up here, which SQLite would drop beside an empty file at the database's path),
+	# [v3] one move, the private folder's, since round 0.56.4 (below),
 	# [a_first_backups_v0] the V0 ending with nothing after it. Round 0.56.2's Task 1b (Q117 (ii)
 	# (c), chief's decision of 2026-12-17): on the stand-in pool (asserted reached), VM probe V-S1-c's state (cut_with_its_folder_hidden(): a
 	# whole list of the cut version in its marked private folder, no folder of that number listed; [v3] V3, the database naming V2, which is
@@ -5901,17 +5930,13 @@ def test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_r
 	# [the_disk_listed_again] the folder put back, as the disk listed again shows it: the next scan places the version at its walk's name with
 	# the placement's WARNING, no private folder left, the list's bytes those the cut backup wrote, every version exact (the cut one as its
 	# backup made it), and the next one too (a whole-tree batch).
-	# [the_folder_gone_for_good] the step followed in its order: [v3] first the vault database moved out of the job vault, kept, and an empty
-	# file at the database's path (its journal, 0 bytes in TRUNCATE mode, stays where it is: asserted before the move and after the attempts
-	# between the steps), an attempt between
-	# the two steps refused still (the private folder shows its list: were the private folder moved first, an attempt between would read the
-	# old database, which names V2, and make a short V3); then the private folder moved out, kept: the scan goes on with V0 to V2 and no tree,
-	# and the next backup makes a V3 again from the tree, exact (with the database kept it would lack the entries V2 reached only through its
-	# links into the folder gone: b, b/y.txt and c.txt here, c.txt with no line; that is the evidence of Task 1b's builder's probe, run in the
-	# container and not kept in the repo, no test here); [a_first_backups_v0] the private folder moved out alone (the database names none and
-	# has no rows): the scan goes on with no version, and the next backup makes V0 again, exact. After either, the disk listed again shows
-	# the folder it held beside the one the next backup made: every attempt is refused on two version folders of one number until the
-	# older one is moved out, keeping it, and the scan then reads V0 to the new one
+	# [the_folder_gone_for_good] the step followed: the private folder moved out of the job vault, kept. [v3] the scan goes on with V0 to V2 and no
+	# tree, and the next backup makes a V3 again from the tree, exact: the database, which stays, names V2, and the comparison holds its rows against
+	# V2 first, so what V2 reached only through its links into the folder gone (b, b/y.txt and c.txt) is told in one WARNING and copied. Until round
+	# 0.56.4 the step moved the database out first, as the next backup trusted its rows and lacked those entries, c.txt with no line.
+	# [a_first_backups_v0] (the database names none and has no rows) the scan goes on with no version, and the next backup makes V0 again, exact,
+	# with no line. After either, the disk listed again shows the folder it held beside the one the next backup made: every attempt is refused on
+	# two version folders of one number until the step its line prints is done, and the scan then reads V0 to that number
 	first = version == 'a_first_backups_v0'
 	number = 0 if first else 3
 	vault = r_job.job_vault
@@ -5948,51 +5973,472 @@ def test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_r
 		return
 	kept = os.path.join(r_job.root, 'kept')
 	os.makedirs(kept)
-	if not first:
-		# the database alone, as the text says: its journal (TRUNCATE mode keeps the file, empty, between backups) is left beside the empty file
-		journal = os.path.join(vault, MANIFEST + '-journal')
-		assert os.path.getsize(journal) == 0
-		shutil.move(os.path.join(vault, MANIFEST), os.path.join(kept, MANIFEST))
-		open(os.path.join(vault, MANIFEST), 'x').close()
-		# between the two steps, at both doors (the scan and the backup that writes): refused still, with the same reason and not permanent (the
-		# next attempt reads again), the private folder showing its list, no folder numbered V3 made, and every disk's job folder as it was
-		# (the first door's open filled the empty file with its schema in the vault; a disk's folder is never written)
-		disks = [untouched(os.path.join(branch, r_job.job_name)) for branch in branches]
-		for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(r_job)):
-			with pytest.raises(rv.VaultScanError) as between:
-				door()
-			assert between.value.reason == folder_of_its_list_not_shown(vault, private, named) and not between.value.permanent
-			assert os.listdir(os.path.join(vault, private)) == [name]
-			assert [entry for entry in os.listdir(vault) if version_number(entry) == number] == []
-			assert [untouched(os.path.join(branch, r_job.job_name)) for branch in branches] == disks
-		# the journal after the attempts between the steps: still there, 0 bytes (SQLite takes a 0-byte journal for none, and the open keeps it)
-		assert os.path.getsize(journal) == 0
 	shutil.move(os.path.join(vault, private), os.path.join(kept, private))
 	info = rv.get_vault_info(vault)
 	assert info.tree is None and list(info.vault_info_dict) == list(range(number)), (info.tree, list(info.vault_info_dict))
 	# the next folder's name is a later second's than the one gone, whose name V2's forward links hold, as it always is outside a test
 	wait_until(lambda: rv.datetime.datetime.now().astimezone().strftime(rv.VAULT_TIMESTAMP_FORMAT) != named.partition('--')[2], timeout=2)
+	capsys.readouterr()
 	run_backup(r_job)
+	# the comparison holds the rows of the database, which stayed, against V2: what it led to in V3 is told and copied
+	assert [line for line in told(capsys.readouterr().out) if ' gone from ' in line] == ([] if first else [gone_from(vault, os.path.basename(folder_of(r_job, 2)), 3, 'b/', named, pooled=True)])
 	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == list(range(number + 1))
 	assert os.path.basename(folder_of(r_job, number)) != named
 	assert kept_versions_wrong(r_job, {number: expected[number]}) == []
 	assert os.listdir(os.path.join(kept, private)) == [name]
-	# the disk listed again after the way out: the folder it held shows beside the one the next backup made, and every attempt is refused on
-	# two folders of one number until the older one is moved out, keeping it
-	made = os.path.basename(folder_of(r_job, number))
+	# the disk listed again after the way out: the folder it held shows beside the one the next backup made, and every attempt is refused on two
+	# folders of one number until the step is done as the line prints it. V2 leads into the folder the disk held, so the later one goes with its
+	# list, and the other, whose list went out with its private folder, gets an empty file; of a first backup's two V0 the one with a list stays
+	# (turned in round 0.56.4: the line had no step, and the older one was moved out, though V2 leads into it)
+	made, its_list = os.path.basename(folder_of(r_job, number)), list_of(r_job, number)
 	shutil.move(os.path.join(hidden, named), tree)
+	text = two_folders_of(vault, str(number), [(named, made)], [named] if first else [made, its_list], empty=None if first else named, pooled=True)
 	for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(r_job)):
 		with pytest.raises(rv.VaultScanError) as refused:
 			door()
-		assert refused.value.reason in [f'two version folders in {vault} are numbered {number}: {one} and {other}' for one, other in ((named, made), (made, named))]
-	shutil.move(tree, os.path.join(kept, named))
+		assert refused.value.reason == text
+	done_as_printed(r_job, text)
 	assert list(rv.get_vault_info(vault).vault_info_dict) == list(range(number + 1))
+	assert os.path.basename(folder_of(r_job, number)) == (made if first else named) and kept_versions_wrong(r_job, expected) == []
+
+
+def two_folders_of(vault, numbers, pairs, moved, empty=None, whole=None, pooled=False):
+	"""
+	The scan's refusal of the job vault vault whose doubled numbers are numbers (its text), with pairs, the folders' names of each, and moved,
+	what its step moves out in its order, all names as they are printed. empty is the folder that stays with no change list, if any, and whole
+	the path of that folder's whole list in a private folder, where it has one.
+	"""
+	many = 'two or more' if any(len(names) > 2 for names in pairs) else 'two'
+	text = f'{many} version folders in {vault} are numbered {numbers}: {", ".join(" and ".join(names) for names in pairs)}; '
+	if pooled:
+		text += 'list every disk of the pool; if it is still refused with every disk listed, '
+	text += f'move {", ".join(moved)} out of the job vault, ' + ('keeping it' if len(moved) == 1 else 'all at once, keeping them')
+	if whole is not None:
+		text += f', and move {whole}, the change list of {empty}, to {os.path.join(vault, os.path.basename(whole))}'
+	elif empty is not None:
+		text += f', and make an empty file {os.path.join(vault, zero_list(empty))}, as {empty} has no change list'
+	text += ', and the next attempt goes on, or names what is next'
+	# said where a version is before a doubled number (no test here has a gap below it): every case but two folders numbered 0 alone
+	if numbers != '0':
+		text += '; older versions can then read short where they led into what goes out'
+	return text
+
+
+def the_next_second():
+	"""Waits until a version folder made from now on has a later name than any made before, as it always has outside a test."""
+	time.sleep(1 - time.time() % 1)
+
+
+@pytest.mark.parametrize('pooled, database', [(False, 'the first'), (True, 'the later'), (True, 'the first')],
+	ids=['off_a_pool', 'on_the_stand_in_pool', 'on_the_stand_in_pool_with_the_first_database'])
+def test_every_doubled_number_is_named_in_one_line(r_job, root_records, fake_pool, pooled, database):
+	# FAILS (each): the line names one number alone, by the listing's order ('two version folders in <vault> are numbered 0: ...'), and no step.
+	# V0 to V3 with the vault database and staging away, as on a disk out of a pool's list at the daemon's first look, V0 to V3 made anew
+	# meanwhile, then the first ones back beside them (the vault shows one of the two databases): one line names every number, and one step, done once,
+	# leaves the first four, each leading into the next: the next backup commits V4, and every version reads as before
+	vault = r_job.job_vault
+	if pooled:
+		fake_pool.add(r_job.vault, ['a', 'b'])
+	def four_versions():
+		seen = two_versions(r_job)
+		for number in (2, 3):
+			a_change_backed_up(r_job, seen, number)
+		return seen, {number: (os.path.basename(folder_of(r_job, number)), list_of(r_job, number)) for number in seen}
+	expected, first = four_versions()
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	hidden = move_out(r_job, lambda name: True)
+	the_next_second()
+	_, later = four_versions()
+	for name in os.listdir(hidden):
+		if name.startswith('V') or database == 'the first' and name.startswith(MANIFEST):
+			os.replace(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '0, 1, 2 and 3', [(first[number][0], later[number][0]) for number in range(4)],
+		[name for number in range(4) for name in later[number]], pooled=pooled)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	put_text(r_job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert check_vault(vault, expected, set()) == []
+
+
+def test_three_folders_of_a_number_get_one_step(r_job, root_records):
+	# FAILS: the line names two of the three and no step. V0 to V2, and two more folders numbered 1 made by hand, one with a change list: V0 leads
+	# into V1's own, so both others go, that list with its folder; every version then reads as before and the next backup commits V3
+	vault = r_job.job_vault
+	expected = two_versions(r_job)
+	a_change_backed_up(r_job, expected, 2)
+	own = os.path.basename(folder_of(r_job, 1))
+	others = [f'V1--{year}-01-01_00-00-00_-0800' for year in ('2020', '2021')]
+	for name in others:
+		os.makedirs(os.path.join(vault, name, 'x'))
+	open(os.path.join(vault, zero_list(others[1])), 'x').close()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '1', [(*others, own)], [*others, zero_list(others[1])])
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	put_text(r_job.monitor, 'b/y.txt', 'changed in 3')
+	expected[3] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('cut', ['cut_before_the_hand_over', 'cut_as_its_list_is_written', 'cut_once_its_list_had_its_name', 'a_first_backup_cut'])
+def test_of_two_folders_the_one_the_version_before_leads_into_stays(r_job, root_records, monkeypatch, cut):
+	# FAILS (each): the line has no step. V0 to V2, V3 cut before the exchange that hands V2's files to it, as its list is written, or once its list
+	# had its name; its folder, its private folder and the vault database away, as on a disk out of a pool's list, V3 made anew meanwhile, all back
+	# beside it (the database is the first one). V2 leads into the later folder in the first case, so the cut one goes, and into the cut one in the
+	# next two, so the later one goes with its list, and the cut one gets an empty file, or its whole list, which waits in the private folder
+	# (with the empty file the next scan would remove it). [a_first_backup_cut] V0 cut so, V0 made anew: no version leads into either, and the one
+	# with a change list stays (the cut one kept in its place would leave V0 short). The step done, the next backup commits, and every version before
+	# reads as it did
+	vault = r_job.job_vault
+	first = cut == 'a_first_backup_cut'
+	number = 0 if first else 3
+	if cut == 'cut_before_the_hand_over':
+		expected = two_versions(r_job)
+		a_change_backed_up(r_job, expected, 2)
+		put_text(r_job.monitor, 'a/x.txt', 'changed in 3')
+		def cut_here(*args):
+			raise Cut()
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'rename_exchange', cut_here)
+			with pytest.raises(Cut):
+				run_backup(r_job)
+	elif cut == 'cut_once_its_list_had_its_name':
+		expected, whole = cut_once_its_list_has_its_name(r_job)
+		with open(whole, 'rb') as f:
+			cut_list = f.read()
+	else:
+		expected = cut_in_its_lists_write(r_job, first=first)
+	cut_one = os.path.basename(folder_of(r_job, number))
+	away = [cut_one, *privates(r_job)]
+	hidden = move_out(r_job, lambda name: name in away or name.startswith(MANIFEST))
+	the_next_second()
+	put_text(r_job.monitor, 'b/y.txt', 'changed meanwhile')
+	run_backup(r_job)
+	later, its_list = os.path.basename(folder_of(r_job, number)), list_of(r_job, number)
+	for name in os.listdir(hidden):
+		os.replace(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	stays, moved = (later, [cut_one]) if cut == 'cut_before_the_hand_over' or first else (cut_one, [later, its_list])
+	if not first:
+		assert leads_to(folder_of(r_job, 2)) == {stays}
+	text = two_folders_of(vault, str(number), [(cut_one, later)], moved, empty=stays if stays == cut_one else None,
+		whole=whole if cut == 'cut_once_its_list_had_its_name' else None)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	# current_version named the folder that went where the later one did: the next scan makes it name the one that stays, no version later
+	assert list(rv.get_vault_info(vault).vault_info_dict) == list(range(number + 1))
+	assert os.path.realpath(os.path.join(vault, 'current_version')) == os.path.realpath(folder_of(r_job, number))
+	if cut == 'cut_once_its_list_had_its_name':
+		with open(os.path.join(vault, list_of(r_job, 3)), 'rb') as f:
+			assert f.read() == cut_list
+	if stays == later:
+		expected[number] = snapshot_tree(r_job.monitor)
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected[number + 1] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert [entry.number for entry in rv.list_versions(vault)] == list(range(number + 2))
+	assert kept_versions_wrong(r_job, expected) == [] and os.path.basename(folder_of(r_job, number)) == stays
+	if cut == 'cut_once_its_list_had_its_name':
+		assert check_vault(vault, expected, set()) == []
+
+
+@pytest.fixture
+def time_zone():
+	"""Sets the machine's time zone, given as TZ gives it, until the test ends."""
+	before = os.environ.get('TZ')
+	def set_to(name):
+		os.environ['TZ'] = name
+		time.tzset()
+	yield set_to
+	if before is None:
+		os.environ.pop('TZ', None)
+	else:
+		os.environ['TZ'] = before
+	time.tzset()
+
+
+@pytest.mark.parametrize('pooled, zone_moved', [(False, False), (True, False), (False, True)], ids=['off_a_pool', 'on_the_stand_in_pool', 'the_time_zone_moved_west'])
+def test_of_two_folders_the_version_before_leads_into_both_the_earliest_stays(r_job, root_records, fake_pool, time_zone, pooled, zone_moved):
+	# FAILS (each): the line names the first V3 and its list to move out, as the first forward link that V2 holds, at its top, leads into the later
+	# one. V0 to V2; todo.txt moved away, V3; V3, its list and the database away (an empty file in the database's place on the pool), todo.txt back
+	# with its old content and time, V3 made anew; the first V3 and its list back. V2 leads into the later V3 for todo.txt alone, at the top, and
+	# into the first for the rest, one folder down: the earlier stays, and of V0 to V2 todo.txt alone reads short, as the line says it can
+	# [the_time_zone_moved_west] FAILS: the later V3 stays, whose name is the earlier one by its text, as a name holds the local time, and most of V0 to V2 reads short
+	vault = r_job.job_vault
+	monitor = r_job.monitor
+	if zone_moved:
+		time_zone('UTC')
+	if pooled:
+		fake_pool.add(r_job.vault, ['a', 'b'])
+	seed_monitor(r_job, {**{f'{folder}/{n}.txt': f'{folder} {n}' for folder in ('docs', 'photos') for n in range(20)}, 'todo.txt': 'todo'})
+	expected = {0: snapshot_tree(monitor)}
+	run_backup(r_job)
+	for number in (1, 2):
+		put_text(monitor, 'docs/0.txt', f'changed in {number}')
+		expected[number] = snapshot_tree(monitor)
+		run_backup(r_job)
+	aside = os.path.join(r_job.root, 'todo.txt')
+	os.rename(os.path.join(monitor, 'todo.txt'), aside)
+	put_text(monitor, 'docs/1.txt', 'changed in 3')
+	put_text(monitor, 'photos/1.txt', 'changed in 3')
+	run_backup(r_job)
+	first, its_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
+	hidden = move_out(r_job, lambda name: name in (first, its_list) or name.startswith(MANIFEST))
+	if pooled:
+		open(os.path.join(vault, MANIFEST), 'x').close()
+	the_next_second()
+	if zone_moved:
+		time_zone('Etc/GMT+8')
+	os.rename(aside, os.path.join(monitor, 'todo.txt'))
+	put_text(monitor, 'docs/2.txt', 'changed meanwhile')
+	run_backup(r_job)
+	later, later_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
+	for name in (first, its_list):
+		os.rename(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '3', [sorted((first, later))], [later, later_list], pooled=pooled)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+	assert sorted(kept_versions_wrong(r_job, expected)) == [(0, 'todo.txt'), (1, 'todo.txt'), (2, 'todo.txt')]
+	put_text(monitor, 'photos/2.txt', 'changed after')
+	tree = snapshot_tree(monitor)
+	run_backup(r_job)
+	assert kept_versions_wrong(r_job, {4: tree}) == []
+
+
+def leads_to(folder):
+	"""The names of the folders that the links of the version folder at folder lead into, told by their text alone, each a forward link of its place."""
+	names = set()
+	for top, folders, files in os.walk(folder):
+		for path in (os.path.join(top, name) for name in folders + files):
+			if os.path.islink(path):
+				rel = os.path.relpath(path, folder)
+				name = os.readlink(path).removeprefix('../' * (rel.count('/') + 1)).removesuffix('/' + rel)
+				if rv.is_version_folder_name(name):
+					names.add(name)
+	return names
+
+
+@pytest.mark.parametrize('made', [1, 2], ids=['one_made_meanwhile', 'two_made_meanwhile'])
+@pytest.mark.parametrize('change', ['a_new_file', 'the_file_put_back'])
+def test_of_two_folders_a_cut_backups_hidden_on_a_pool_with_its_database_shown(r_job, root_records, fake_pool, monkeypatch, capsys, change, made):
+	# FAILS (each): no line tells the loss, and V3 (V3 and V4) lack b/, b/y.txt and c.txt, which did not change, as the database says they are there;
+	# with [two_made_meanwhile] so does every backup after the step, whichever folder it keeps. On the stand-in pool, the files not touched for longer
+	# than a comparison looks back: V0 to V2, V3 cut as its list is written (it changes a/x.txt), its folder alone away (the database and the private
+	# folder show), a new file, or a/x.txt put back as V2 has it, and V3 (and V4) made. The first start tells the loss, once, and each version made is the tree.
+	# Then the folder is back: the line keeps the cut one, which V2 leads into for b and c.txt, and what it takes out is nothing that a version before
+	# reads through, but for the file put back
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	vault = r_job.job_vault
+	expected = cut_in_its_lists_write(r_job)
+	del expected[3]
+	newest, cut_one = (os.path.basename(folder_of(r_job, number)) for number in (2, 3))
+	[private] = privates(r_job)
+	hidden = move_out(r_job, lambda name: name == cut_one)
+	the_next_second()
+	capsys.readouterr()
+	if change == 'the_file_put_back':
+		shutil.copy2(os.path.join(vault, newest, 'a/x.txt'), os.path.join(r_job.monitor, 'a/x.txt'))
+	for number in range(3, 3 + made):
+		put_text(r_job.monitor, f'new {number}.txt', 'new')
+		expected[number] = snapshot_tree(r_job.monitor)
+		run_backup(r_job)
+	assert told(capsys.readouterr().out) == [f'Removing unfinished change list: {os.path.join(vault, private)}', gone_from(vault, newest, 3, 'b/', cut_one, pooled=True)]
+	assert kept_versions_wrong(r_job, {number: expected[number] for number in range(3, 3 + made)}) == []
+	later, its_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
+	del expected[3]
+	move_back(r_job, hidden)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	assert leads_to(os.path.join(vault, newest)) == ({cut_one} if change == 'a_new_file' else {cut_one, later})
+	text = two_folders_of(vault, '3', [(cut_one, later)], [later, its_list], empty=cut_one, pooled=True)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	assert list(rv.get_vault_info(vault).vault_info_dict) == list(range(3 + made))
+	assert sorted(kept_versions_wrong(r_job, expected)) == ([] if change == 'a_new_file' else [(1, 'a'), (1, 'a/x.txt'), (2, 'a'), (2, 'a/x.txt')])
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected = {3 + made: snapshot_tree(r_job.monitor)}
+	run_backup(r_job)
+	# the ground truth's line, with two versions made meanwhile: the cut V3 has the empty list the step gave it, which counts nothing it holds
+	assert not view_truth.ENABLED or [line.startswith(f'{cut_one}: its list should be ') for line in view_truth.WRONG] == [True] * (made - 1), view_truth.WRONG
+	view_truth.WRONG.clear()
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+def test_of_two_folders_the_version_before_leads_into_neither_one_with_a_list_stays(r_job, root_records):
+	# pin: V0 to V2, which hold everything themselves or lead to V2, and two folders numbered 3 made by hand, the later with a change list: nothing rests
+	# on either, so the one with the list stays, the last words of the line stand all the same, and every version reads as before
+	vault = r_job.job_vault
+	expected = two_versions(r_job)
+	a_change_backed_up(r_job, expected, 2)
+	names = [f'V3--{year}-01-01_00-00-00_-0800' for year in ('2020', '2021')]
+	for name in names:
+		os.makedirs(os.path.join(vault, name, 'x'))
+	open(os.path.join(vault, zero_list(names[1])), 'x').close()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	assert leads_to(folder_of(r_job, 2)) == set()
+	text = two_folders_of(vault, '3', [names], [names[0]])
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3] and kept_versions_wrong(r_job, expected) == []
+
+
+def test_of_three_folders_the_first_a_cut_backups_stays(r_job, root_records, fake_pool):
+	# pin: V0 to V2; V3 cut as its list is written, then another V3 whole, then a third, each made with the ones before it and the vault database out with
+	# their disk (an empty file made in the database's place, as the pool asks): V2 leads into the first for what none of the three changed. The two
+	# others go with their lists, all at once, and the first gets an empty list; V0 to V2 read as before, and the next backup is the tree
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	vault = r_job.job_vault
+	expected = cut_in_its_lists_write(r_job)
+	del expected[3]
+	names, lists = [os.path.basename(folder_of(r_job, 3))], []
+	for turn in ('second', 'third'):
+		hidden = move_out(r_job, lambda name: name.startswith(names[-1]) or name.startswith(MANIFEST) or name in privates(r_job))
+		open(os.path.join(vault, MANIFEST), 'x').close()
+		the_next_second()
+		put_text(r_job.monitor, 'new.txt', turn)
+		run_backup(r_job)
+		names.append(os.path.basename(folder_of(r_job, 3)))
+		lists.append(list_of(r_job, 3))
+	for name in os.listdir(hidden):
+		if not name.startswith(MANIFEST):
+			shutil.move(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	assert names[0] in leads_to(folder_of(r_job, 2))
+	text = two_folders_of(vault, '3', [names], [names[1], lists[0], names[2], lists[1]], empty=names[0], pooled=True)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	assert kept_versions_wrong(r_job, expected) == []
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected[4] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+@pytest.mark.parametrize('way', ['as_printed', 'the_job_vault_renamed'])
+def test_two_folders_the_later_cut_right_after_its_hand_over(r_job, root_records, fake_pool, monkeypatch, way):
+	# pin: the state in which no choice keeps the versions before: V3 cut as its list is written, its folder on a disk out, and a second V3 cut right after
+	# its hand-over, before it could copy what is out of sight. [as_printed] what the line keeps, what reads short after its step, and that the next
+	# backup is the tree. [the_job_vault_renamed] the way that keeps everything (docs/limitations.md): both folders left where they are and the whole job
+	# vault renamed: V0 to V2 read by plain opens, and the job starts a new vault with a whole copy
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	vault = r_job.job_vault
+	expected = cut_in_its_lists_write(r_job)
+	del expected[3]
+	cut_one = os.path.basename(folder_of(r_job, 3))
+	hidden = move_out(r_job, lambda name: name == cut_one)
+	the_next_second()
+	put_text(r_job.monitor, 'new.txt', 'new')
+	real = rv.hand_over
+	def hand_over(*args, **kwargs):
+		real(*args, **kwargs)
+		raise Cut()
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'hand_over', hand_over)
+		with pytest.raises(Cut):
+			run_backup(r_job)
+	# the ground truth's lines of that backup: what V0 to V2 led to in the folder out of sight they now lead to through the second V3
+	assert not view_truth.ENABLED or sorted((line.partition('--')[0], line.split("'")[1]) for line in view_truth.WRONG) == [
+		('V0', 'c.txt'), ('V1', 'c.txt'), ('V2', 'b'), ('V2', 'c.txt')], view_truth.WRONG
+	view_truth.WRONG.clear()
+	later = os.path.basename(folder_of(r_job, 3))
+	move_back(r_job, hidden)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	if way == 'the_job_vault_renamed':
+		aside = vault + ' set aside'
+		os.rename(vault, aside)
+		for number, tree in expected.items():
+			[version] = [name for name in os.listdir(aside) if version_number(name) == number and os.path.isdir(os.path.join(aside, name))]
+			assert [rel for rel, entry in tree.items() if entry.kind == 'f' and sha256_of(os.path.join(aside, version, rel)) != entry.data] == [], number
+		run_backup(r_job)
+		assert kept_versions_wrong(r_job, {0: snapshot_tree(r_job.monitor)}) == []
+		return
+	assert leads_to(folder_of(r_job, 2)) == {later}
+	text = two_folders_of(vault, '3', [(cut_one, later)], [cut_one], empty=later, pooled=True)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	assert sorted(kept_versions_wrong(r_job, expected)) == [(0, 'c.txt'), (1, 'c.txt'), (2, 'b'), (2, 'b/y.txt'), (2, 'c.txt')]
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected = {4: snapshot_tree(r_job.monitor)}
+	run_backup(r_job)
+	# the ground truth's line of that backup: V2's list counts what V2 no longer leads to
+	assert not view_truth.ENABLED or [line.startswith('V2--') and ': its list should be ' in line for line in view_truth.WRONG] == [True], view_truth.WRONG
+	view_truth.WRONG.clear()
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_the_stand_in_pool'])
+def test_of_two_folders_the_private_folder_of_one_that_goes_is_named_first(r_job, root_records, fake_pool, capsys, pooled):
+	# FAILS (each): the line names the cut V0 alone, and the next scan then removes the private folder holding its whole list (Removing unfinished
+	# change list). A first backup cut once its list had its name, its folder and private folder away, V0 made anew, both back: neither V0 is led
+	# into, so the one with a list stays; the cut one goes, its private folder named before it, and both keep what they held
+	vault = r_job.job_vault
+	if pooled:
+		fake_pool.add(r_job.vault, ['a', 'b'])
+	expected, whole = cut_once_its_list_has_its_name(r_job, first=True)
+	cut_one = os.path.basename(folder_of(r_job, 0))
+	[private] = privates(r_job)
+	with open(whole, 'rb') as f:
+		cut_list = f.read()
+	hidden = move_out(r_job, lambda name: name in (cut_one, private))
+	the_next_second()
+	put_text(r_job.monitor, 'b/y.txt', 'changed meanwhile')
+	expected = {0: snapshot_tree(r_job.monitor)}
+	run_backup(r_job)
+	later = os.path.basename(folder_of(r_job, 0))
+	move_back(r_job, hidden)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '0', [(cut_one, later)], [f'{private} (a change list of {cut_one})', cut_one], pooled=pooled)
+	refused_at_both_doors(r_job, text)
+	out = done_as_printed(r_job, text)
+	capsys.readouterr()
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected[1] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert not [line for line in told(capsys.readouterr().out) if 'Removing unfinished change list' in line]
+	with open(os.path.join(out, private, os.path.basename(whole)), 'rb') as f:
+		assert f.read() == cut_list
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+def test_of_two_folders_a_list_an_older_release_left_is_not_moved_to_its_name(r_job, root_records):
+	# pin: a list in a private folder of 0.56's prefix may be part of one (a kill inside that release's write), so the look for the staying folder's
+	# list takes the whole ones alone [Q105]: with it looking at both kinds, the line has the part moved to its name as whole. The cut as its list is
+	# written (V2 leads into the cut V3, which stays), with such a folder beside the private one the write left
+	vault = r_job.job_vault
+	expected = cut_in_its_lists_write(r_job)
+	cut_one = os.path.basename(folder_of(r_job, 3))
+	old = os.path.join(vault, rv.CHANGE_LIST_FOLDER_PREFIX + 'older')
+	os.mkdir(old)
+	with open(os.path.join(old, os.path.basename(rv.change_list_path(folder_of(r_job, 3), 0, 0))), 'w') as f:
+		f.write('part of a list\n')
+	away = [cut_one, *privates(r_job)]
+	hidden = move_out(r_job, lambda name: name in away or name.startswith(MANIFEST))
+	the_next_second()
+	put_text(r_job.monitor, 'b/y.txt', 'changed meanwhile')
+	run_backup(r_job)
+	later, its_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
+	for name in os.listdir(hidden):
+		os.replace(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '3', [(cut_one, later)], [later, its_list], empty=cut_one)
+	refused_at_both_doors(r_job, text)
+	done_as_printed(r_job, text)
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	expected[4] = snapshot_tree(r_job.monitor)
+	run_backup(r_job)
+	assert not os.path.lexists(old) and kept_versions_wrong(r_job, expected) == []
 
 
 def test_off_a_pool_a_whole_list_whose_folder_does_not_show_is_removed_and_the_scan_goes_on(r_job, root_records, capsys):  # Task 1b
 	# off a pool the list is removed (no disk there can hide a folder, so its list is an unfinished attempt's, removed as on 0.56.1), and the folder it
-	# was of held V2's files, so the scan says they are gone, once, before that removal, and the database then names no version (round 0.56.3, spec
-	# D1): FAILS before D1 at those asserts, no WARNING; the rest passes on Task 1's code and after it. The state of
+	# was of held V2's files: the scan asks nothing of those (from round 0.56.4), and the next backup, whose comparison would trust the database's rows, tells once
+	# that they are gone and copies them (round 0.56.3, spec D1: FAILS before it, no WARNING; the rest passes on Task 1's code and after it). The state of
 	# test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_refused off a pool (asserted): the scan logs the removal (Removing
 	# unfinished change list: <private folder>), refuses nothing, and returns V0 to V2 and no tree, no private folder left
 	vault = r_job.job_vault
@@ -6005,9 +6451,9 @@ def test_off_a_pool_a_whole_list_whose_folder_does_not_show_is_removed_and_the_s
 	out = capsys.readouterr().out
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2], (info.tree, list(info.vault_info_dict))
 	assert f'Removing unfinished change list: {os.path.join(vault, private)}' in out and privates(r_job) == []
-	loss = gone_with_the_files(vault, named, os.path.basename(folder_of(r_job, 2)))
-	assert told(out) == [loss, f'Removing unfinished change list: {os.path.join(vault, private)}']
-	assert 'version' not in meta_rows(r_job)
+	assert told(out) == [f'Removing unfinished change list: {os.path.join(vault, private)}']
+	the_next_second()
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(vault, os.path.basename(folder_of(r_job, 2)), 3, 'b/', named)]
 
 
 def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_removed(r_job, root_records, fake_pool, capsys):  # Task 1b
@@ -6951,23 +7397,28 @@ def test_a_database_read_that_fails_on_a_pool_is_the_pools_problem_when_a_disk_l
 	assert not os.path.lexists(rv.staging_path(vault))
 
 
-# ---- round 0.56.3, spec D1: the database records which folder holds the newest version's files (its inode number, the meta key tree), so the
-# scan tells its removal by hand and has that version read from the vault again, off a pool
+# ---- each comparison of the whole tree, and each roll-forward, holds the database's rows against the newest version's folder before it trusts them
+# (VaultManifest.hold_to_folder(), round 0.56.4), whatever is known of that folder: what is gone from the version, by hand, with a cut backup's folder, with a
+# disk of a pool or between two renames, is told and copied again
 
 CUTS = ['its_list_whole', 'in_the_replay']
 
 
-def gone_with_the_files(vault, gone, newest):
-	"""The scan's WARNING that the files of the newest version, named newest, which the folder named gone held, are not there."""
-	return (f'The files of {newest} that a backup cut part way had handed over to {gone} are gone from {vault}: {newest} and the versions before it '
-		f'read short wherever they led into it; {newest} is read from the vault again, and the next backup copies what is missing')
+def gone_from(vault, name, count, first, into=None, pooled=False):
+	"""
+	The comparison's WARNING that count entries of the version folder name, first the first, are gone from vault: into, the folder a cut backup had moved
+	files of it into, where links into it show that; on a pool (pooled) a disk out of its list is named as a cause too.
+	"""
+	moved = '' if into is None else f' (a backup cut part way had moved files of it into {into})'
+	out = ", or on a disk out of the pool's list" if pooled else ''
+	return (f'{count} entr{"y" if count == 1 else "ies"} of {name}, {first} the first, {"is" if count == 1 else "are"} gone from {vault}{moved}{out}: {name} and the '
+		'versions before it read short wherever they led there, and the next backup copies what is missing')
 
 
-def cannot_be_told(vault, path, error, newest):
-	"""The scan's WARNING that the look for those files failed at path, with error."""
-	return (f'{path} cannot be read ({error}), so whether the folder that held the files of {newest} was removed or emptied by hand cannot be told; if it was, '
-		f'backups can leave files out until, with {path} readable again, {os.path.join(vault, MANIFEST)} is moved out of the job vault, keeping it, and '
-		'reverberator restarted')
+def cannot_be_told(path, error, name):
+	"""The comparison's WARNING that its look at the version folder name failed at path, with error."""
+	return (f'{path} cannot be read ({error}), so whether {name} still holds its files cannot be told; if it does not, backups leave files out until it can: the next '
+		'comparison of the whole tree, as each start of reverberator makes one, looks again')
 
 
 def told(out):
@@ -6981,18 +7432,20 @@ def meta_rows(job):
 		return dict(conn.execute('SELECT key, value FROM meta'))
 
 
-def number_of(folder):
-	"""The inode number of folder, as the meta key tree holds one."""
-	return str(os.lstat(folder).st_ino)
+def entry_rows(job):
+	"""Every row of the vault database's entries, read so too."""
+	with contextlib.closing(sqlite3.connect(f'file:{os.path.join(job.job_vault, MANIFEST)}?mode=ro', uri=True)) as conn:
+		return conn.execute('SELECT path, kind, size, mtime_ns, hash, link FROM entries ORDER BY path').fetchall()
 
 
-def number_recorded(job, value):
-	"""The number the vault database holds changed by hand: value, or none (None), as a database of 0.56.2 holds none."""
+def as_0_56_3_leaves_it(job, number=None):
+	"""
+	The vault database with the number 0.56.3 writes at each commit, the newest version's folder's inode number (the meta key tree), or number. It answers for that folder even where the
+	files in it are gone, and this release reads it nowhere.
+	"""
 	manifest = opened_manifest(job)
 	manifest.begin()
-	manifest.conn.execute("DELETE FROM meta WHERE key = 'tree'")
-	if value is not None:
-		manifest.conn.execute("INSERT INTO meta VALUES ('tree', ?)", (value,))
+	manifest.conn.execute("INSERT OR REPLACE INTO meta VALUES ('tree', ?)", (str(number or os.lstat(committed_versions(job)[-1]).st_ino),))
 	manifest.commit()
 	manifest.close()
 
@@ -7001,7 +7454,8 @@ def cut_off(job, cut):
 	"""
 	V0 to V2 committed, then V3 cut off a hand-over that gave it V2's files, by cut: its_list_whole, once its change list had its name in its
 	private folder (cut_once_its_list_has_its_name(): V3 changes a/x.txt), or in_the_replay, with a/x.txt recorded in V2 (cut_batch(): the
-	monitored tree is as V2 has it). V2 then holds a/x.txt and leads into V3 for b/ and c.txt. What each version holds, and V3's folder.
+	monitored tree is as V2 has it). V2 then holds a/x.txt and leads into V3 for b/ and c.txt (three rows: b/, b/y.txt, c.txt). What each version holds, and
+	V3's folder.
 	"""
 	if cut == 'its_list_whole':
 		expected, _ = cut_once_its_list_has_its_name(job)
@@ -7044,7 +7498,7 @@ def scanned(job, capsys):
 def the_next_backup_is_exact(job, capsys, number):
 	"""
 	new.txt made in the monitored folder, then a backup as a daemon's start makes it (its own scan, a comparison of the whole tree): V<number>,
-	read with the oracle, is the monitored tree, and the database names it. What that scan told (told()).
+	read with the oracle, is the monitored tree, and the database names it. What that start told (told()).
 	"""
 	put_text(job.monitor, 'new.txt', 'new')
 	rv.VAULTS_WITH_VERSIONS.clear()
@@ -7056,69 +7510,44 @@ def the_next_backup_is_exact(job, capsys, number):
 	return said
 
 
-def test_each_commit_that_names_a_version_records_the_folder_with_its_files(r_job, monkeypatch):
-	# FAILS: the database holds no number. A hand-over gives the folder that holds the newest version's files the new version's name, so the number
-	# a batch's commit writes (V0's, V1's by an exchange, asserted reached, V2's by two renames, as on a filesystem with no exchange: a stand-in,
-	# reached) is each time that of the newest folder, and the same one; a comparison's commit, which names the version it compared, writes it where
-	# none is recorded, making no version; and a commit whose look at the folder fails leaves none, so no wrong one is trusted
-	seed_monitor(r_job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
-	run_backup(r_job)
-	number = number_of(folder_of(r_job, 0))
-	assert meta_rows(r_job).get('tree') == number
-	reached, real_exchange = [], rv.rename_exchange
-	def exchange(a, b):
-		reached.append((version, os.path.basename(a), os.path.basename(b)))
-		if version == 2:
-			raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), a, None, b)
-		real_exchange(a, b)
-	monkeypatch.setattr(rv, 'rename_exchange', exchange)
-	for version in (1, 2):
-		put_text(r_job.monitor, 'c.txt', f'changed in {version}')
-		run_backup(r_job, OrderedDict([event_entry(r_job, 'c.txt', 'modify')]))
-		assert (meta_rows(r_job)['tree'], number_of(folder_of(r_job, version))) == (number, number)
-		assert (version, os.path.basename(folder_of(r_job, version)), os.path.basename(folder_of(r_job, version - 1))) in reached
-	number_recorded(r_job, None)
-	# the scan before the comparison would write it too (forget_version_whose_files_are_gone()): a stand-in takes its question out, reached
-	asked = []
+def a_start_ends_before_its_version(job, monkeypatch, capsys):
+	"""A daemon's start that ends (a kill) once its comparison is committed, as the version it asks for would begin (hand_over()). What it told (told())."""
+	def cut(*args, **kwargs):
+		raise Cut()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
 	with monkeypatch.context() as patched:
-		patched.setattr(rv, 'forget_version_whose_files_are_gone', lambda *args: asked.append(args))
-		assert len(run_backup(r_job)) == 3 and meta_rows(r_job)['tree'] == number
-	assert asked
-	manifest = opened_manifest(r_job)
-	manifest.begin()
-	manifest.commit(new_folder(r_job))
-	assert manifest.describes(new_folder(r_job)) and manifest.tree_folder() is None
-	manifest.close()
+		patched.setattr(rv, 'hand_over', cut)
+		with pytest.raises(Cut):
+			run_backup(job)
+	return told(capsys.readouterr().out)
 
 
 @pytest.mark.parametrize('cut', CUTS)
-def test_the_folder_a_cut_backup_left_removed_by_hand_is_told_and_the_version_before_read_again(r_job, root_records, capsys, cut):
+def test_the_folder_a_cut_backup_left_removed_by_hand_is_told_and_copied_again(r_job, root_records, capsys, cut):
 	# FAILS: [each] the scan says nothing and the database keeps naming V2, whose rows the next comparison trusts: b/y.txt and c.txt, which V2
-	# reached through V3, are then missing in the next version, with no line for c.txt. V3 cut (cut_off()), its folder removed by hand: one
-	# WARNING, V0 to V2 listed, no tree, no private folder left; the database names no version; the next version is exact
+	# reached through V3, are then missing in the next version, with no line for c.txt. V3 cut (cut_off()), its folder removed by hand: the scan lists V0 to V2,
+	# no tree, no private folder left, and asks nothing of V2's files; the comparison after it tells what is gone in one WARNING, and the next version is exact
 	_, gone = cut_off(r_job, cut)
 	newest = os.path.basename(folder_of(r_job, 2))
-	assert meta_rows(r_job)['version'] == newest
-	# [its_list_whole] V3's private folder, left with no folder to show, goes at the same scan, after the WARNING
+	# [its_list_whole] V3's private folder, left with no folder to show, goes at the scan
 	removed = [f'Removing unfinished change list: {os.path.join(r_job.job_vault, name)}' for name in privates(r_job)]
 	shutil.rmtree(gone)
+	before = meta_rows(r_job)
 	info, said = scanned(r_job, capsys)
-	assert said == [gone_with_the_files(r_job.job_vault, os.path.basename(gone), newest)] + removed
-	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2] and privates(r_job) == []
-	assert 'version' not in meta_rows(r_job)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+	assert said == removed and info.tree is None and list(info.vault_info_dict) == [0, 1, 2] and privates(r_job) == []
+	assert meta_rows(r_job) == before and before['version'] == newest
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(r_job.job_vault, newest, 3, 'b/', os.path.basename(gone))]
 
 
-@pytest.mark.parametrize('state', ['emptied', 'removed_and_an_empty_folder_made', 'emptied_on_a_copied_vault'])
+@pytest.mark.parametrize('state', ['emptied', 'removed_and_an_empty_folder_made'])
 def test_the_folder_a_cut_backup_left_emptied_by_hand_is_told_too(r_job, root_records, capsys, state):
-	# FAILS: [each] the scan finds the number, or the folder's name, on a folder with no change list and says nothing of the loss, removes that
+	# FAILS: [each] the scan finds the folder's name on a folder with no change list and says nothing of the loss, removes that
 	# folder as an incomplete version, and the next version lacks b/y.txt and c.txt. V3 cut in its replay, then everything in it removed by hand
-	# ([removed_and_an_empty_folder_made]: the folder removed and an empty one made at its name; [emptied_on_a_copied_vault]: the number recorded
-	# changed, as a copy of the vault gives): one WARNING, the database names no version, the emptied folder goes, and the next version is exact
+	# ([removed_and_an_empty_folder_made]: the folder removed and an empty one made at its name): the emptied folder goes at the scan, the comparison tells the loss in one WARNING,
+	# and the next version is exact
 	_, gone = cut_off(r_job, 'in_the_replay')
 	newest = os.path.basename(folder_of(r_job, 2))
-	if state == 'emptied_on_a_copied_vault':
-		number_recorded(r_job, '1')
 	if state == 'removed_and_an_empty_folder_made':
 		shutil.rmtree(gone)
 		os.mkdir(gone)
@@ -7128,17 +7557,16 @@ def test_the_folder_a_cut_backup_left_emptied_by_hand_is_told_too(r_job, root_re
 			shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 	assert os.listdir(gone) == []
 	info, said = scanned(r_job, capsys)
-	assert said == [gone_with_the_files(r_job.job_vault, os.path.basename(gone), newest), f'Removing incomplete orphan version (no content file): {gone}']
+	assert said == [f'Removing incomplete orphan version (no content file): {gone}']
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2] and not os.path.lexists(gone)
-	assert 'version' not in meta_rows(r_job)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(r_job.job_vault, newest, 3, 'b/', os.path.basename(gone))]
 
 
 @pytest.mark.parametrize('cut', CUTS)
 def test_the_count_rules_step_followed_for_every_name_loses_nothing(r_job, root_records, capsys, cut):
 	# FAILS: [each] as the test above, by the scan's own advice: a V7 folder with no list beside the cut V3 meets the count rule's refusal, which
 	# names both, and [its_list_whole] the private folder holding V3's list, to be moved out. All of them are: the next attempt, a backup, tells
-	# the loss (its scan's WARNING) and its version is exact
+	# the loss (its comparison's WARNING) and its version is exact
 	vault = r_job.job_vault
 	_, gone = cut_off(r_job, cut)
 	newest = os.path.basename(folder_of(r_job, 2))
@@ -7150,56 +7578,52 @@ def test_the_count_rules_step_followed_for_every_name_loses_nothing(r_job, root_
 		rv.get_vault_info(vault)
 	assert 'what is wrong out of the job vault' in refused.value.reason and all(name in refused.value.reason for name in named), refused.value.reason
 	move_out(r_job, lambda name: name in named)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_with_the_files(vault, os.path.basename(gone), newest)]
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(vault, newest, 3, 'b/', os.path.basename(gone))]
 
 
-@pytest.mark.parametrize('state', ['a_copy_put_back_after_a_scan', 'a_copied_vault_whose_cut_tree_is_removed', 'a_link_only_deep_in_the_tree', 'no_key'])
-def test_the_loss_is_told_whatever_the_numbers_do(r_job, root_records, capsys, state):
-	# FAILS: [each] no line, as above. [a_copy_put_back_after_a_scan] V3, cut in its replay, removed: told; then a copy of it, another folder with
-	# another number, stands at its name: the next backup rolls it forward, V0 to V3 exact, with no line. [a_copied_vault_whose_cut_tree_is_removed]
-	# the job vault copied and the copy put in its place, so every folder has another number and the one recorded is no folder's, then V3 removed:
-	# told. [a_link_only_deep_in_the_tree] the one forward link of V2 is in a folder of a folder: told. [no_key] a database of 0.56.2, which records no
-	# number, then V3 removed: told at that first start
+@pytest.mark.parametrize('state', ['a_copy_put_back_after_a_scan', 'a_copied_vault_whose_cut_tree_is_removed', 'a_link_only_deep_in_the_tree', 'the_number_0_56_3_wrote'])
+def test_the_loss_is_told_whatever_folder_holds_the_version(r_job, root_records, capsys, state):
+	# FAILS (each) on 0.56.3, run on its code: the scan there asks and tells the loss itself, in a line of its own, of [a_copy_put_back_after_a_scan] too, though the copy is back before the backup;
+	# [the_number_0_56_3_wrote] tells no loss there, and its V3 lacks b/ and c.txt. [a_copy_put_back_after_a_scan] V3, cut in its replay, removed, and a scan
+	# made; then a copy of it, another folder, stands at its name before the comparison: that backup rolls it forward, V0 to V3 exact, with no line, as nothing is gone.
+	# [a_copied_vault_whose_cut_tree_is_removed] the job vault copied and the copy put in its place, then V3 removed: told. [a_link_only_deep_in_the_tree] the one forward link of V2 is in
+	# a folder of a folder: told. [the_number_0_56_3_wrote] V3 removed, and the database holding, as 0.56.3 left it, the number of V2's very folder: told, and that
+	# number stays as it was
 	vault = r_job.job_vault
 	if state == 'a_link_only_deep_in_the_tree':
 		gone = cut_with_its_only_link_deep(r_job)
 	else:
 		expected, gone = cut_off(r_job, 'in_the_replay')
+	loss = [gone_from(vault, os.path.basename(folder_of(r_job, 2)), *((1, 'a/b/y.txt') if state == 'a_link_only_deep_in_the_tree' else (3, 'b/')), os.path.basename(gone))]
 	aside = os.path.join(r_job.root, 'aside')
 	if state == 'a_copied_vault_whose_cut_tree_is_removed':
 		shutil.copytree(vault, aside, symlinks=True)
 		shutil.rmtree(vault)
 		os.rename(aside, vault)
-		assert meta_rows(r_job).get('tree') not in (number_of(folder_of(r_job, 2)), number_of(gone))
 	elif state == 'a_copy_put_back_after_a_scan':
 		shutil.copytree(gone, aside, symlinks=True)
-	elif state == 'no_key':
-		number_recorded(r_job, None)
 	shutil.rmtree(gone)
-	_, said = scanned(r_job, capsys)
-	assert said == [gone_with_the_files(vault, os.path.basename(gone), os.path.basename(folder_of(r_job, 2)))]
-	assert 'version' not in meta_rows(r_job)
+	if state == 'the_number_0_56_3_wrote':
+		as_0_56_3_leaves_it(r_job)
+	number = meta_rows(r_job).get('tree')
+	assert (number is None) == (state != 'the_number_0_56_3_wrote')
+	assert scanned(r_job, capsys)[1] == []
 	if state == 'a_copy_put_back_after_a_scan':
 		os.rename(aside, gone)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+		loss = []
+	assert the_next_backup_is_exact(r_job, capsys, 3) == loss and meta_rows(r_job).get('tree') == number
 	if state == 'a_copy_put_back_after_a_scan':
 		expected[3] = snapshot_tree(r_job.monitor)
 		assert folder_of(r_job, 3) == gone and check_vault(vault, expected, set()) == []
 
 
-@pytest.mark.parametrize('state', ['put_back_before_a_scan', 'a_copy_put_back_before_a_scan', 'no_cut', 'beside_a_folder_the_count_rule_refuses', 'on_a_pool'])
-def test_what_the_scan_leaves_as_it_was(r_job, root_records, fake_pool, capsys, state):
-	# pin: [put_back_before_a_scan], [a_copy_put_back_before_a_scan] (V3's own folder, or a copy with another number, at its name again before any
-	# scan: its tree is rolled forward), [no_cut] and
-	# [on_a_pool] (the stand-in pool: mergerfs numbers a folder by its name, so the key is never read there): no line, and the database as it was.
-	# Nothing is asserted of the next version of the last, which leaves files out, as before this change.
+@pytest.mark.parametrize('state', ['put_back_before_a_scan', 'a_copy_put_back_before_a_scan', 'no_cut', 'beside_a_folder_the_count_rule_refuses'])
+def test_what_the_scan_leaves_as_it_was(r_job, root_records, capsys, state):
+	# pin: [put_back_before_a_scan], [a_copy_put_back_before_a_scan] (V3's own folder, or a copy, at its name again before any
+	# scan: its tree is rolled forward) and [no_cut]: no line, and the database as it was.
 	# FAILS: [beside_a_folder_the_count_rule_refuses] no line at the end: V3 removed while a V7 with no list meets the count rule's refusal: the
-	# refusal says nothing of V3 and leaves the database as it was; with V7 moved out the next scan tells the loss, and the next version is exact
+	# refusal says nothing of V3 and leaves the database as it was; with V7 moved out the next backup tells the loss, and its version is exact
 	vault = r_job.job_vault
-	if state == 'on_a_pool':
-		for branch in fake_pool.add(r_job.vault, ['a', 'b']):
-			os.makedirs(os.path.join(branch, r_job.job_name))
-	assert rv.PoolGuard([vault]).covers(vault) == (state == 'on_a_pool')
 	if state == 'no_cut':
 		expected, gone = two_versions(r_job), None
 		a_change_backed_up(r_job, expected, 2)
@@ -7211,10 +7635,8 @@ def test_what_the_scan_leaves_as_it_was(r_job, root_records, fake_pool, capsys, 
 		os.rename(aside, gone)
 	elif state == 'a_copy_put_back_before_a_scan':
 		shutil.copytree(gone, aside, symlinks=True)
-		number = number_of(gone)
 		shutil.rmtree(gone)
 		os.rename(aside, gone)
-		assert number_of(gone) != number
 	elif gone is not None:
 		shutil.rmtree(gone)
 	before, newest = meta_rows(r_job), os.path.basename(folder_of(r_job, 2))
@@ -7227,99 +7649,106 @@ def test_what_the_scan_leaves_as_it_was(r_job, root_records, fake_pool, capsys, 
 			rv.get_vault_info(vault)
 		assert told(capsys.readouterr().out) == [] and meta_rows(r_job) == before
 		os.rmdir(new_folder(r_job, 7))
-		assert scanned(r_job, capsys)[1] == [gone_with_the_files(vault, os.path.basename(gone), newest)]
-		assert the_next_backup_is_exact(r_job, capsys, 3) == []
+		assert scanned(r_job, capsys)[1] == []
+		assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(vault, newest, 3, 'b/', os.path.basename(gone))]
 		return
 	info, said = scanned(r_job, capsys)
 	assert said == [] and list(info.vault_info_dict) == [0, 1, 2] and meta_rows(r_job) == before
 	assert info.tree == (gone if 'put_back' in state else None)
-	if state != 'on_a_pool':
-		assert the_next_backup_is_exact(r_job, capsys, 3) == []
-		expected[3] = snapshot_tree(r_job.monitor)
-		assert check_vault(vault, expected, set()) == []
+	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+	expected[3] = snapshot_tree(r_job.monitor)
+	assert check_vault(vault, expected, set()) == []
 
 
-@pytest.mark.parametrize('state', ['a_cut_that_deleted_everything', 'numbers_changed_by_hand', 'the_newest_folder_replaced_by_a_copy', 'no_key'])
-def test_a_number_not_found_over_a_whole_version_is_written_anew_with_no_line(r_job, root_records, monkeypatch, capsys, state):
-	# FAILS: [all] the database holds no number (the first assert). The number recorded is no folder's, or none is, and V2 holds no forward
-	# link, so it is whole: no line, V2 still named, the number of its folder written, and the next backup reads no file of V2 back (hash_file(), a
-	# stand-in that passes every call on: the one file of the vault it reads is the new version's new copy). [a_cut_that_deleted_everything] a batch
-	# that recorded the whole tree in V2, cut: V3, empty, holds the number, and the scan, which removes it as an incomplete version, writes V2's.
-	# [numbers_changed_by_hand] as a mount that numbers anew gives them. [the_newest_folder_replaced_by_a_copy] V2's folder a copy, with a symlink
-	# of the user's whose text is lost: os.readlink() answers ENOENT for it (a stand-in for f2fs, which can keep one after a power cut; asserted
-	# reached), and it is passed over. [no_key] a database of 0.56.2, which records none.
+@pytest.mark.parametrize('state', ['a_cut_that_deleted_everything', 'the_newest_folder_replaced_by_a_copy', 'the_number_0_56_3_wrote', 'as_the_backup_left_it'])
+def test_a_whole_version_is_looked_at_with_no_line_no_copy_and_nothing_read(r_job, root_records, monkeypatch, capsys, state):
+	# FAILS (each) on 0.56.3 by what is new alone, the walk each start makes and the number no longer written; without those asserts all four pass on its code (run). A healthy vault says nothing
+	# and copies nothing at any start, and no file of it is opened for the look. V2 holds every entry its rows name: each start walks it once
+	# (walks_counted()), with no line and no new version, its rows stay as they are, and the next backup reads no file of V2 back (hash_file(), a stand-in that passes every call on: the
+	# one file of the vault it reads is the new version's new copy). [a_cut_that_deleted_everything] a batch that recorded the whole tree in V2, cut: V3, empty, is removed by the scan
+	# as an incomplete version. [the_newest_folder_replaced_by_a_copy] V2's folder a copy. [the_number_0_56_3_wrote] a database of that release, whose number stays as it is
 	vault = r_job.job_vault
 	os.symlink('c.txt', os.path.join(r_job.monitor, 'link'))
 	expected = two_versions(r_job)
 	a_change_backed_up(r_job, expected, 2)
 	newest = folder_of(r_job, 2)
-	assert meta_rows(r_job).get('tree') == number_of(newest)
-	reached, real_readlink, removed = [], os.readlink, []
+	removed = []
 	if state == 'a_cut_that_deleted_everything':
 		writer, manifest = handed_over(r_job)
 		for name in sorted(os.listdir(writer.tree)):
 			writer.record(name, False)
 		manifest.close()
-		assert os.listdir(writer.tree) == [] and meta_rows(r_job)['tree'] == number_of(writer.tree) != number_of(newest)
+		assert os.listdir(writer.tree) == []
 		removed = [f'Removing incomplete orphan version (no content file): {writer.tree}']
-	elif state == 'numbers_changed_by_hand':
-		number_recorded(r_job, '1')
-	elif state == 'no_key':
-		number_recorded(r_job, None)
-	else:
+	elif state == 'the_number_0_56_3_wrote':
+		as_0_56_3_leaves_it(r_job)
+	elif state == 'the_newest_folder_replaced_by_a_copy':
 		aside = os.path.join(r_job.root, 'aside')
 		shutil.copytree(newest, aside, symlinks=True)
 		shutil.rmtree(newest)
 		os.rename(aside, newest)
-		def readlink(path, *args, **kwargs):
-			if os.fspath(path) == os.path.join(newest, 'link'):
-				reached.append(path)
-				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
-			return real_readlink(path, *args, **kwargs)
-		monkeypatch.setattr(os, 'readlink', readlink)
-	assert meta_rows(r_job).get('tree') != number_of(newest)
-	info, said = scanned(r_job, capsys)
-	monkeypatch.setattr(os, 'readlink', real_readlink)
-	assert bool(reached) == (state == 'the_newest_folder_replaced_by_a_copy')
-	assert said == removed and info.tree is None and list(info.vault_info_dict) == [0, 1, 2]
-	assert (meta_rows(r_job)['version'], meta_rows(r_job).get('tree')) == (os.path.basename(newest), number_of(newest))
+	rows, number, walks = entry_rows(r_job), meta_rows(r_job).get('tree'), walks_counted(monkeypatch)
+	assert (number is None) == (state != 'the_number_0_56_3_wrote')
+	assert a_daemons_start(r_job, capsys) == removed and a_daemons_start(r_job, capsys) == [] and walks == [newest] * 2
+	assert entry_rows(r_job) == rows and meta_rows(r_job)['version'] == os.path.basename(newest) and committed_versions(r_job)[-1] == newest
 	read, real_hash = [], rv.hash_file
 	def hash_file(path, *args, **kwargs):
 		if os.fspath(path).startswith(vault + '/'):
 			read.append(os.path.relpath(path, vault).partition('/')[2])
 		return real_hash(path, *args, **kwargs)
 	monkeypatch.setattr(rv, 'hash_file', hash_file)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
-	assert read == ['new.txt']
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [] and walks == [newest] * 3
+	assert read == ['new.txt'] and meta_rows(r_job).get('tree') == number
 
 
-def test_a_users_link_of_the_forward_form_costs_one_read_back_and_no_wrong_version(r_job, root_records, capsys):
-	# FAILS: the database holds no number (the first assert). The known false line (spec D1): the monitored folder is itself named as a version
-	# folder, of the number after V2's, and holds a symlink whose text is exactly the forward link of its place; with the recorded number no
-	# folder's (changed by hand) the scan takes the link for a hand-over's: the WARNING, V2 read back once ("Manifest does not describe"), and
-	# V3 and V2 are exact, the link in them; the scan after it says nothing. Before V3 is there V2 reads that link as a forward link that leads
-	# nowhere, before this change too (walk_folder()): the ground truth's one line, on that link alone, is asserted and taken out
+def test_a_users_link_of_the_forward_form_is_an_entry_like_any_other(r_job, root_records, capsys):
+	# pin: passes on 0.56.3 (run on its code). The monitored folder is itself named as a version
+	# folder, of the number after V2's, and holds a symlink whose text is exactly the forward link of its place: the comparison finds that link, by its text, to be
+	# the entry its row holds: no line, nothing read back, and V3 and V2 are exact, the link in them. Before V3 is there V2 reads that link as a forward link that leads nowhere, before this change too (walk_folder()):
+	# the ground truth's one line, on that link alone, is asserted and taken out
 	name = f'V3--{STAMP}'
 	job = r_job._replace(monitor=os.path.join(r_job.root, name))
 	two_versions(job)
 	os.symlink(f'../{name}/link', os.path.join(job.monitor, 'link'))
 	run_backup(job)
-	newest, held = folder_of(job, 2), snapshot_tree(job.monitor)
-	assert meta_rows(job).get('tree') == number_of(newest)
-	assert scanned(job, capsys)[1] == []
-	number_recorded(job, '1')
-	assert scanned(job, capsys)[1] == [gone_with_the_files(job.job_vault, name, os.path.basename(newest))]
+	newest, held, rows = folder_of(job, 2), snapshot_tree(job.monitor), entry_rows(job)
+	assert a_daemons_start(job, capsys) == [] and entry_rows(job) == rows
 	real_log, lines = rv.backuperTeeLogToTl, []
 	with pytest.MonkeyPatch.context() as patched:
 		patched.setattr(rv, 'backuperTeeLogToTl', lambda path, message, *args, **kwargs: (lines.append(message), real_log(path, message, *args, **kwargs)))
 		assert the_next_backup_is_exact(job, capsys, 3) == []
-	assert len([line for line in lines if line.startswith('Manifest does not describe')]) == 1
+	assert all(' 0 read from the vault, ' in line for line in lines if line.startswith(('Compared ', 'Manifest does not describe')))
 	assert os.readlink(os.path.join(folder_of(job, 3), 'link')) == f'../{name}/link'
 	assert kept_versions_wrong(job, {2: held}) == []
-	assert scanned(job, capsys)[1] == []
 	lost = view_truth.WRONG
 	assert not view_truth.ENABLED or (len(lost) == 1 and lost[0].startswith(f"{os.path.basename(newest)}:'link': read EntryView(kind='dangling'")), lost
 	view_truth.WRONG.clear()
+
+
+def test_a_link_of_the_newest_version_with_no_text_is_copied_again(r_job, root_records, monkeypatch, capsys):
+	# FAILS on the base: no line, and V3 keeps the link with no text for good. A symlink of the user's in V2 whose text is lost (os.readlink() answers ENOENT for
+	# it, a stand-in for f2fs, which can keep one after a power cut, until a link is written there; asserted reached):
+	# such a link stands for whatever was there, so it is told, and V3 holds the link with its text. V0 to V2 read what they held
+	os.symlink('c.txt', os.path.join(r_job.monitor, 'link'))
+	expected = two_versions(r_job)
+	a_change_backed_up(r_job, expected, 2)
+	newest = folder_of(r_job, 2)
+	reached, real_readlink = [], os.readlink
+	lost = os.lstat(os.path.join(newest, 'link')).st_ino
+	def readlink(path, *args, **kwargs):
+		if os.path.lexists(path) and os.lstat(path).st_ino == lost:
+			reached.append(path)
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real_readlink(path, *args, **kwargs)
+	put_text(r_job.monitor, 'new.txt', 'new')
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'readlink', readlink)
+		said = a_daemons_start(r_job, capsys)
+	# the ground truth's lines: V0 to V2 lead to the link with no text, which the stand-in's two reads answer with two errors, never equal
+	assert not view_truth.ENABLED or (view_truth.WRONG and all(":'link': read " in line for line in view_truth.WRONG)), view_truth.WRONG
+	view_truth.WRONG.clear()
+	assert reached and said == [f'Cannot read {os.path.join(newest, "link")} from the vault, treating as create', gone_from(r_job.job_vault, os.path.basename(newest), 1, 'link')]
+	assert os.readlink(os.path.join(folder_of(r_job, 3), 'link')) == 'c.txt' and kept_versions_wrong(r_job, expected | {3: snapshot_tree(r_job.monitor)}) == []
 
 
 def failing_look(real, failing, reached, due = lambda: True):
@@ -7332,164 +7761,1163 @@ def failing_look(real, failing, reached, due = lambda: True):
 	return look
 
 
-def folders_first(real):
-	"""real, os.scandir, giving each folder's folders before its links and files."""
-	def scandir(path='.'):
-		with real(path) as entries:
-			return Listed(sorted(entries, key=lambda entry: not entry.is_dir(follow_symlinks=False)))
-	return scandir
-
-
-def number_asked(patched):
-	"""A list that grows each time the scan reads the number recorded (VaultManifest.tree_folder()), from patched on."""
-	asked, real = [], getattr(rv.VaultManifest, 'tree_folder', None)
-	def tree_folder(manifest):
-		asked.append(manifest)
-		return real(manifest)
-	patched.setattr(rv.VaultManifest, 'tree_folder', tree_folder, raising=False)
-	return asked
-
-
-@pytest.mark.parametrize('link', ['above_the_folder', 'only_in_it', 'the_folder_itself'])
-def test_a_folder_that_cannot_be_listed_stops_no_scan(r_job, root_records, monkeypatch, capsys, link):
-	# FAILS: [each] no line. V3, cut in its replay, removed, and a look at a folder of V2 that fails with EIO (a stand-in). [above_the_folder]
-	# os.scandir() fails for V2's a/ and lists folders first, and V2's top holds forward links, met before any folder of it is listed (the stand-in
-	# for a/ is not reached, asserted): the loss is told. [only_in_it] it fails for a/b/, which holds the one forward link (reached): one WARNING
-	# naming that folder, the versions read, the number and the version named as they were; with the folder readable a second scan, with no
-	# comparison between the two, tells the loss, and the next version is exact. That does not show what a daemon does, whose comparison comes
-	# between them (the test below). [the_folder_itself] the same where the lstat() of V2's folder, for its number, fails: once, the first one
-	# after the scan has read the number recorded (VaultManifest.tree_folder())
+def test_a_folder_that_cannot_be_listed_keeps_its_rows_and_hides_no_other_loss(r_job, root_records, monkeypatch, capsys):
+	# FAILS: no line. V3, cut in its replay, removed, and V2's a/, which holds what its rows name, cannot be listed as the comparison looks (os.scandir() fails
+	# with EIO, a stand-in, reached): what V2 led to in V3 is told and copied, the rows of a/ are trusted, one WARNING says that the look at it failed, and
+	# V3 is exact, a/x.txt the file it was
 	vault = r_job.job_vault
-	gone = cut_with_its_only_link_deep(r_job) if link == 'only_in_it' else cut_off(r_job, 'in_the_replay')[1]
+	_, gone = cut_off(r_job, 'in_the_replay')
 	newest = folder_of(r_job, 2)
-	failing = {'above_the_folder': os.path.join(newest, 'a'), 'only_in_it': os.path.join(newest, 'a/b'), 'the_folder_itself': newest}[link]
+	failing, kept = os.path.join(newest, 'a'), os.stat(os.path.join(newest, 'a/x.txt')).st_ino
 	shutil.rmtree(gone)
-	before = meta_rows(r_job)
 	reached = []
 	with monkeypatch.context() as patched:
-		if link == 'the_folder_itself':
-			asked = number_asked(patched)
-			patched.setattr(os, 'lstat', failing_look(os.lstat, failing, reached, lambda: asked and not reached))
-		else:
-			patched.setattr(os, 'scandir', folders_first(failing_look(os.scandir, failing, reached)))
-		info, said = scanned(r_job, capsys)
-	loss = gone_with_the_files(vault, os.path.basename(gone), os.path.basename(newest))
-	if link == 'above_the_folder':
-		assert said == [loss] and reached == []
-	else:
-		assert said == [cannot_be_told(vault, failing, os.strerror(errno.EIO), os.path.basename(newest))] and reached == [failing]
-		assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2] and meta_rows(r_job) == before
-		assert scanned(r_job, capsys)[1] == [loss]
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+		patched.setattr(os, 'scandir', failing_look(os.scandir, failing, reached, lambda: not reached))
+		said = the_next_backup_is_exact(r_job, capsys, 3)
+	assert said == [gone_from(vault, os.path.basename(newest), 3, 'b/', os.path.basename(gone)), cannot_be_told(failing, os.strerror(errno.EIO), os.path.basename(newest))]
+	assert reached == [failing] and os.stat(os.path.join(folder_of(r_job, 3), 'a/x.txt')).st_ino == kept
 
 
-def test_after_a_look_that_failed_no_later_scan_asks_and_the_act_the_warning_names_mends_the_loss(r_job, root_records, monkeypatch, capsys):
-	# FAILS: at the WARNING's text, which names no act. The spec's known end of a failed look (D1): V3 cut in its replay and removed, then a backup
-	# as a daemon's start makes it while V2's a/b/, which holds the one forward link, cannot be listed (EIO, a stand-in, reached): the WARNING, and
-	# the same attempt's comparison makes V3 from rows that say every file is there, writing the number of its folder. So the next scan, with a/b/
-	# readable, says nothing, and V3 lacks a/b/y.txt, as does V4, the next backup of a changed file: a backup does not heal the loss. The act the
-	# WARNING names: the vault database moved out of the job vault, then a restart. V5 is exact. The ground truth's lines, all on a/b/y.txt or on
-	# the size V3's list counts it in, are taken out
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+@pytest.mark.parametrize('fails', ['the_folder_with_the_link', 'the_versions_own_folder'])
+def test_after_a_look_that_failed_the_next_start_looks_again(r_job, root_records, fake_pool, monkeypatch, capsys, fails, pooled):
+	# FAILS where a look that failed is not made again: the second start says nothing and V4 lacks a/b/y.txt too, and only the vault
+	# database moved out by hand mended it. V3 cut in its replay and removed, then a backup as a daemon's start makes it
+	# while the look at V2 fails with EIO (a stand-in, reached): at its a/b/, which holds the one forward link, or at V2's own folder. The
+	# WARNING, and V3, made from rows that say every file is there, lacks a/b/y.txt. The next start, with everything readable, tells the loss, V4 is exact, and a third start has nothing to tell
+	if pooled:
+		on_two_disks(r_job, fake_pool)
 	vault = r_job.job_vault
 	gone = cut_with_its_only_link_deep(r_job)
 	newest = folder_of(r_job, 2)
-	failing = os.path.join(newest, 'a/b')
+	failing = os.path.join(newest, 'a/b') if fails == 'the_folder_with_the_link' else newest
 	shutil.rmtree(gone)
+	info = scanned(r_job, capsys)[0]
 	put_text(r_job.monitor, 'new.txt', 'new')
-	rv.VAULTS_WITH_VERSIONS.clear()
-	capsys.readouterr()
 	reached = []
 	with monkeypatch.context() as patched:
-		# once: the first os.scandir() of a/b/ in this backup is the scan's walk
-		patched.setattr(os, 'scandir', failing_look(os.scandir, failing, reached, lambda: not reached))
-		run_backup(r_job)
-	assert told(capsys.readouterr().out) == [cannot_be_told(vault, failing, os.strerror(errno.EIO), os.path.basename(newest))] and reached == [failing]
-	made = folder_of(r_job, 3)
-	assert (meta_rows(r_job)['version'], meta_rows(r_job)['tree']) == (os.path.basename(made), number_of(made))
-	assert scanned(r_job, capsys)[1] == []
-	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == [(3, 'a/b/y.txt')]
-	put_text(r_job.monitor, 'new.txt', 'changed')
-	run_backup(r_job)
-	assert kept_versions_wrong(r_job, {4: snapshot_tree(r_job.monitor)}) == [(4, 'a/b/y.txt')]
-	database = os.path.join(vault, MANIFEST)
-	os.rename(database, os.path.join(r_job.root, 'database moved out'))
-	assert the_next_backup_is_exact(r_job, capsys, 5) == []
-	assert all("'a/b/y.txt'" in line or line.startswith(f'{os.path.basename(made)}: its list should be') for line in view_truth.WRONG), view_truth.WRONG
+		walks = walks_counted(patched)
+		patched.setattr(os, 'scandir', failing_look(os.scandir, failing, reached, lambda: walks and not reached))
+		run_backup(r_job, vaultInfo=info, manifest=opened_manifest(r_job))
+	made = os.path.basename(folder_of(r_job, 3))
+	# the ground truth's lines of that backup: a/b/y.txt, gone with its folder from every version, and the size V3's list counts it in
+	assert not view_truth.ENABLED or (view_truth.WRONG and all("'a/b/y.txt'" in line or line.startswith(f'{made}: its list should be') for line in view_truth.WRONG)), view_truth.WRONG
 	view_truth.WRONG.clear()
+	assert told(capsys.readouterr().out) == [cannot_be_told(failing, os.strerror(errno.EIO), os.path.basename(newest))] and reached == [failing]
+	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == [(3, 'a/b/y.txt')]
+	assert the_next_backup_is_exact(r_job, capsys, 4) == [gone_from(vault, made, 1, 'a/b/y.txt', os.path.basename(gone), pooled=pooled)]
+	assert a_daemons_start(r_job, capsys) == []
 
 
-def test_on_a_pool_a_cut_backups_folder_removed_by_hand_is_mended_by_the_act_the_readme_names(r_job, root_records, fake_pool, capsys):
-	# a pin of the known limitation (docs/limitations.md, "A cut backup's folder removed by hand, on a pool") and of the act that ends it: V3, cut in
-	# its replay, removed from a vault on the stand-in pool: no WARNING tells the loss (b/y.txt, just made, can get an ERROR line, as its attributes
-	# are compared again), and V3 as made next lacks b/, b/y.txt and c.txt, which did not change. Then the vault database moved out and an empty file
-	# made in its place: V4 is exact. The ground truth's lines, on what led into the folder removed or on the size V3's list counts, are taken out
-	fake_pool.add(r_job.vault, ['a', 'b'])
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+def test_a_roll_forward_whose_look_failed_is_exact_all_the_same(r_job, root_records, fake_pool, monkeypatch, capsys, pooled):
+	# pin: V3 cut in its replay; its roll-forward looks at the tree, which fails (EIO, a stand-in, reached): the WARNING, and V3 is exact. (It is exact too with the roll-forward's own
+	# look at each row's entry, read_rows_from_tree(), taken out: run.) The next start looks at V3, with no line
+	if pooled:
+		on_two_disks(r_job, fake_pool)
+	_, tree = cut_off(r_job, 'in_the_replay')
+	reached = []
+	def version_entries(version, *args):
+		reached.append(version)
+		raise OSError(errno.EIO, os.strerror(errno.EIO), version)
+		yield
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'version_entries', version_entries)
+		assert a_daemons_start(r_job, capsys) == [cannot_be_told(tree, os.strerror(errno.EIO), os.path.basename(tree))] and reached == [tree]
+	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == []
+	walks = walks_counted(monkeypatch)
+	assert a_daemons_start(r_job, capsys) == [] and walks == [tree]
+
+
+@pytest.mark.parametrize('when', ['at_the_next_start', 'at_the_next_comparison_of_the_same_attempt'])
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+def test_files_gone_from_inside_the_newest_version_are_told_and_copied_again(r_job, root_records, fake_pool, monkeypatch, capsys, pooled, when):
+	# FAILS where the folder's own number says that nothing went: no line, and V1 lacks b/ and c.txt, as each version after it. The newest version's folder stands, with the number it had, and
+	# files in it are gone: removed by hand, or lost by the disk's file check, or left out of a copy (dd of the disk, rsync, cp -a) that took the disk's place and whose folder has the very number.
+	# The daemon down meanwhile, or running on: it compares the whole tree again at its interval, over the connection it has. The loss is told once, V1 is the tree, and nothing is told after it
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	if pooled:
+		on_two_disks(r_job, fake_pool)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	# (files older than a comparison looks back: one that is not is looked at in the vault, and found missing, on any release)
+	the_next_second()
+	run_backup(r_job)
+	newest = folder_of(r_job, 0)
+	number = os.lstat(newest).st_ino
+	assert a_daemons_start(r_job, capsys) == []
+	info, manifest = rv.get_vault_info(r_job.job_vault), opened_manifest(r_job)
+	def compared():
+		# (run_backup() closes the connection)
+		nonlocal info
+		info = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, only_sync_attributes=True, keep_n_versions=0,
+			backup_size_limit='0', vaultInfo=info, manifest=manifest)[0]
+		return told(capsys.readouterr().out)
+	assert compared() == []
+	shutil.rmtree(os.path.join(newest, 'b'))
+	os.remove(os.path.join(newest, 'c.txt'))
+	assert os.lstat(newest).st_ino == number
+	capsys.readouterr()
+	loss = [gone_from(r_job.job_vault, os.path.basename(newest), 3, 'b/', pooled=pooled)]
+	if when == 'at_the_next_start':
+		manifest.close()
+		assert the_next_backup_is_exact(r_job, capsys, 1) == loss
+	else:
+		assert compared() == loss and compared() == []
+		manifest.close()
+	assert kept_versions_wrong(r_job, {1: snapshot_tree(r_job.monitor)}) == [] and a_daemons_start(r_job, capsys) == []
+	assert len(committed_versions(r_job)) == 2
+
+
+def on_two_disks(job, fake_pool):
+	"""
+	The job vault on a stand-in pool of two disks, a and b, the first of which holds all the vault holds, as the disks of a real pool do between them: its
+	folder of the job leads to the vault's (a link, as the stand-in shows nothing of its disks). So a version's folder has a part on a, and one on
+	b where a test makes it. The disks' real paths.
+	"""
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	os.makedirs(job.job_vault)
+	os.symlink(job.job_vault, os.path.join(branches[0], job.job_name))
+	os.mkdir(os.path.join(branches[1], job.job_name))
+	return branches
+
+
+def walks_counted(monkeypatch):
+	"""The version folders a comparison walks to hold the rows against them (version_entries()), a list that grows with each."""
+	walks, real = [], rv.version_entries
+	def version_entries(version, *args):
+		walks.append(version)
+		return real(version, *args)
+	monkeypatch.setattr(rv, 'version_entries', version_entries)
+	return walks
+
+
+def batches_ended(monkeypatch):
+	"""The batches of a running job that ended (do_backup() returned), a list that grows with each: from the first on, its first comparison of the whole tree is done with the vault."""
+	ended, real = [], rv.do_backup
+	def do_backup(*args, **kwargs):
+		result = real(*args, **kwargs)
+		ended.append(result[2])
+		return result
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	return ended
+
+
+def a_daemons_start(job, capsys):
+	"""
+	A start of the daemon up to its first batch, as backuper() makes it: the scan over a connection of its own, closed after it, then the whole tree
+	compared, and what differs backed up, over another. What the start told (told()).
+	"""
+	info, said = scanned(job, capsys)
+	run_backup(job, vaultInfo=info, manifest=opened_manifest(job))
+	return said + told(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize('state', ['removed', 'emptied', 'removed_from_the_one_disk_that_held_it'])
+def test_on_a_pool_a_cut_backups_folder_gone_is_told_too(r_job, root_records, fake_pool, capsys, state):
+	# FAILS (each): no line, and the next version lacks b/, b/y.txt and c.txt, which did not change (this was the pin of a known limitation of round
+	# 0.56.3). V3, cut in its replay, removed or emptied by hand through the stand-in pool, whose disks hold nothing or, in the last, all the vault
+	# holds: the WARNING off a pool, which here names a disk out of the pool's list too, and the next version is exact
+	if state == 'removed_from_the_one_disk_that_held_it':
+		on_two_disks(r_job, fake_pool)
+	else:
+		fake_pool.add(r_job.vault, ['a', 'b'])
 	_, gone = cut_off(r_job, 'in_the_replay')
+	newest = os.path.basename(folder_of(r_job, 2))
+	shutil.rmtree(gone)
+	if state == 'emptied':
+		os.mkdir(gone)
+	info, said = scanned(r_job, capsys)
+	assert said == ([f'Removing incomplete orphan version (no content file): {gone}'] if state == 'emptied' else [])
+	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2]
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(r_job.job_vault, newest, 3, 'b/', os.path.basename(gone), pooled=True)]
+
+
+@pytest.mark.parametrize('hidden', ['every version', 'the newest'])
+def test_on_a_pool_the_version_whose_files_are_gone_is_still_named(r_job, root_records, fake_pool, monkeypatch, capsys, hidden):
+	# FAILS (each): no line; and with its name gone from the database, as off a pool where rows of a version were once dropped, the scan would begin
+	# V0 anew [every version], or make V2's number anew [the newest], beside the hidden folders. V3, cut, removed: the loss told; then, before
+	# the next version was made, a start with the disk that holds the versions named out of the pool's list, the database on another one: refused,
+	# as where nothing was gone
+	fake_pool.add(r_job.vault, ['a', 'b'])
+	vault = r_job.job_vault
+	_, gone = cut_off(r_job, 'in_the_replay')
+	shutil.rmtree(gone)
+	newest = os.path.basename(folder_of(r_job, 2))
+	assert a_start_ends_before_its_version(r_job, monkeypatch, capsys) == [gone_from(vault, newest, 3, 'b/', os.path.basename(gone), pooled=True)]
+	manifest = opened_manifest(r_job)
+	assert manifest.describes(folder_of(r_job, 2))
+	manifest.close()
+	move_out(r_job, lambda name: rv.vault_version_number(name) is not None if hidden == 'every version' else name.startswith(newest))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	assert refused.value.reason.startswith(f'no version folder on a pool: the vault database of {vault} records {newest} as committed' if hidden == 'every version'
+		else f'the manifest of {vault} records {newest} as committed, but its folder does not show')
+
+
+@pytest.mark.parametrize('state', ['nothing', 'its_disks_listed_in_another_order', 'a_disk_with_no_part_added', 'a_disk_with_no_part_gone', 'a_disk_listed_twice', 'a_part_on_a_second_disk',
+	'a_disk_with_an_empty_part_gone', 'the_number_0_56_3_wrote'])
+def test_on_a_pool_a_whole_version_is_no_loss_whatever_its_disks_do(r_job, root_records, fake_pool, monkeypatch, capsys, state):
+	# pin: a healthy vault on a pool says nothing and copies nothing at any start. V0 to V2 on a pool of two disks, the first of which holds them (with an empty part of V2 on the second for
+	# [a_disk_with_an_empty_part_gone]), then the change named: each start looks at the newest version once, with no line and no version, its rows as they were, and the next backup is exact
+	branches = on_two_disks(r_job, fake_pool)
+	part_on_b_goes_along(monkeypatch, r_job, branches)
+	a_change_backed_up(r_job, two_versions(r_job), 2)
+	newest = folder_of(r_job, 2)
+	on_b = os.path.join(branches[1], r_job.job_name, os.path.basename(newest))
+	listed = fake_pool.pools[os.path.realpath(r_job.vault)]
+	if state == 'its_disks_listed_in_another_order':
+		listed.reverse()
+	elif state == 'a_disk_with_no_part_added':
+		listed.append(fake_pool.add_mount(os.path.join(r_job.root, 'another disk')))
+	elif state in ('a_disk_with_no_part_gone', 'a_disk_with_an_empty_part_gone'):
+		if state == 'a_disk_with_an_empty_part_gone':
+			os.mkdir(on_b)
+			assert a_daemons_start(r_job, capsys) == []
+		fake_pool.leave(r_job.vault, branches[1])
+	elif state == 'a_disk_listed_twice':
+		listed.append(listed[0])
+	elif state == 'a_part_on_a_second_disk':
+		os.mkdir(on_b)
+	elif state == 'the_number_0_56_3_wrote':
+		as_0_56_3_leaves_it(r_job)
+	# a daemon's first look: its record of the disks it has seen on the pool's list is empty
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	rows, walks = entry_rows(r_job), walks_counted(monkeypatch)
+	assert a_daemons_start(r_job, capsys) == [] and a_daemons_start(r_job, capsys) == [] and walks == [newest] * 2
+	assert entry_rows(r_job) == rows and committed_versions(r_job)[-1] == newest
+	put_text(r_job.monitor, 'c.txt', 'changed in 3')
+	assert a_daemons_start(r_job, capsys) == [] and a_daemons_start(r_job, capsys) == []
+	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == []
+
+
+@pytest.mark.parametrize('state', ['a_link_met', 'no_link_left', 'a_folder_that_cannot_be_read'])
+def test_a_disk_gone_during_the_walk_fails_the_attempt_with_nothing_said_or_written(r_job, root_records, fake_pool, monkeypatch, capsys, state):
+	# FAILS (each): DID NOT RAISE, as nothing walks on a pool. V3, cut in its replay, removed; disk b goes as the comparison walks V2, and is back at
+	# the next start. What the walk then answers is a view without b: a link into a folder that b may hold [a_link_met], nothing at all, as what V2 holds was
+	# on b (taken away for the walk) [no_link_left], or an error of that disk's. In each the attempt fails with the pool's wait, no line said of the
+	# version, and the database is as it was, its rows too; the start after it tells the loss, and the next version is exact
+	branches = on_two_disks(r_job, fake_pool)
+	_, gone = cut_off(r_job, 'in_the_replay')
+	newest = folder_of(r_job, 2)
 	shutil.rmtree(gone)
 	put_text(r_job.monitor, 'new.txt', 'new')
-	rv.VAULTS_WITH_VERSIONS.clear()
+	before, rows, real, away = meta_rows(r_job), entry_rows(r_job), rv.version_entries, os.path.join(r_job.root, 'on b')
+	def version_entries(version, *args):
+		assert version == newest
+		fake_pool.drop(branches[1])
+		if state == 'a_folder_that_cannot_be_read':
+			raise OSError(errno.EIO, os.strerror(errno.EIO), version)
+		if state == 'no_link_left':
+			os.rename(version, away)
+			os.mkdir(version)
+		yield from real(version, *args)
+	info = scanned(r_job, capsys)[0]
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'version_entries', version_entries)
+		manifest = opened_manifest(r_job)
+		with pytest.raises(rv.PoolNotReady, match=re.escape(f'disk {branches[1]} of pool')):
+			run_backup(r_job, vaultInfo=info, manifest=manifest)
+		manifest.close()
+		if state == 'no_link_left':
+			# the ground truth's lines of that attempt: what V2 held, a/, was away as it ended
+			assert not view_truth.ENABLED or (view_truth.WRONG and all(line.split(': read ')[0].endswith((":'a'", ":'a/x.txt'")) for line in view_truth.WRONG)), view_truth.WRONG
+			view_truth.WRONG.clear()
+		# (what the comparison said of each file it could not read is no word of the version)
+		assert [line for line in told(capsys.readouterr().out) if not line.startswith('Error comparing ')] == []
+		assert meta_rows(r_job) == before and entry_rows(r_job) == rows
+	fake_pool.mount(branches[1])
+	if state == 'no_link_left':
+		os.rmdir(newest)
+		os.rename(away, newest)
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(r_job.job_vault, os.path.basename(newest), 3, 'b/', os.path.basename(gone), pooled=True)]
+
+
+@pytest.mark.parametrize('batch', ['of_a_changed_file', 'after_lost_events', 'the_first', 'the_first_as_its_scan_ends'])
+@pytest.mark.parametrize('gone', ['its_folder', 'its_folder_and_list', 'its_list_and_a_part'])
+def test_a_running_job_whose_newest_version_went_with_a_disk_is_refused_with_a_step(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast, gone, batch):
+	# FAILS where that batch does not scan the vault first: a traceback (the batch's estimate asks a folder that is not there), or, [its_list_and_a_part], a V3 left cut by
+	# the batch, which finds the list gone only as it commits; and [the_first_as_its_scan_ends] where the attempt first looks at the pool's disks after its scan. A running job's pool is mounted
+	# again without b, which held V2's whole folder, its folder and its change list, or its list and a part of the folder: the next batch, whatever it is (one of events, a whole
+	# comparison, or the attempt's first, whose monitored folder was away since its scan, or whose scan b outlived by a moment), scans the vault first, as an attempt's start does, and is
+	# refused with that scan's step, nothing written
+	from tests.test_pool_writer import backuper_on
+	vault, branches = r_job.job_vault, fake_pool.add(r_job.vault, ['a', 'b'])
+	a_change_backed_up(r_job, two_versions(r_job), 2)
+	newest, its_list = os.path.basename(folder_of(r_job, 2)), list_of(r_job, 2)
+	on_b = {'its_folder': [newest], 'its_folder_and_list': [newest, its_list], 'its_list_and_a_part': [its_list]}[gone]
+	# what each disk shows of the versions' folders: a each one but what is wholly on b
+	for branch in branches:
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	for name in filter(rv.is_version_folder_name, os.listdir(vault)):
+		if name not in on_b:
+			os.symlink(os.path.join(vault, name), os.path.join(branches[0], r_job.job_name, name))
+	os.symlink(os.path.join(vault, newest), os.path.join(branches[1], r_job.job_name, newest))
+	scans, real, away, before = [], rv.get_vault_info, r_job.monitor + ' away', []
+	def b_let_go():
+		if gone == 'its_list_and_a_part':
+			os.remove(os.path.join(vault, newest, 'b/y.txt'))
+		move_out(r_job, lambda name: name in on_b)
+		rv.VAULTS_WITH_VERSIONS.add(vault)
+		fake_pool.leave(r_job.vault, branches[1])
+		fake_pool.mount(r_job.vault)
+		before.extend(sorted(os.listdir(vault)))
+	def get_vault_info(*args, **kwargs):
+		info = real(*args, **kwargs)
+		if batch == 'the_first_as_its_scan_ends' and not scans:
+			b_let_go()
+		scans.append(info)
+		return info
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
+	ended = batches_ended(monkeypatch)
+	if batch == 'the_first':
+		os.rename(r_job.monitor, away)
 	capsys.readouterr()
+	run, said = backuper_on(r_job), []
+	try:
+		if batch != 'the_first_as_its_scan_ends':
+			wait_until(lambda: scans if batch == 'the_first' else ended, timeout=60, message='no scan, or no first comparison')
+			time.sleep(4 * rv.POLL_WAIT_SECONDS)
+			b_let_go()
+			put_text(away if batch == 'the_first' else r_job.monitor, 'c.txt', 'changed late')
+			if batch == 'the_first':
+				os.rename(away, r_job.monitor)
+			else:
+				run.queue((False, 'modify', 'c.txt', None) if batch == 'of_a_changed_file' else (False, 'full_scan', '', None))
+		wait_until(lambda: said.append(capsys.readouterr().out) or 'Job failed: ' in ''.join(said) or 'Traceback' in ''.join(said), timeout=60, message='the batch did not end')
+	finally:
+		run.stop()
+	out = ''.join(said)
+	due = {'its_folder': f'{its_list} in {vault} names no folder there, and is not below the oldest committed version',
+		'its_folder_and_list': f'the manifest of {vault} records {newest} as committed, but its folder does not show',
+		'its_list_and_a_part': f'the manifest of {vault} records {newest} as committed, but its change list is not at its name'}[gone]
+	assert 'Traceback' not in out and any(line.startswith(f'Job failed: {due}') for line in told(out)), out
+	assert sorted(os.listdir(vault)) == before
+
+
+def test_a_comparison_of_scanned_folders_asks_nothing_of_the_versions_folder(r_job, root_records, monkeypatch, capsys):
+	# FAILS where a comparison of a scope holds the rows against V0, a walk for each folder scanned. An attempt's first batch, which compares the whole tree, holds the rows against V0
+	# once; a batch of a scanned folder after it, and one whose events cancel out, compare what they name alone
+	from tests.test_pool_writer import backuper_on
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
 	run_backup(r_job)
-	assert not [line for line in told(capsys.readouterr().out) if ' are gone from ' in line]
-	assert sorted(kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)})) == [(3, 'b'), (3, 'b/y.txt'), (3, 'c.txt')]
-	database = os.path.join(r_job.job_vault, MANIFEST)
-	os.rename(database, os.path.join(r_job.root, 'database moved out'))
-	open(database, 'x').close()
-	assert the_next_backup_is_exact(r_job, capsys, 4) == []
+	walks, compared_scopes, real = walks_counted(monkeypatch), [], rv.compare_scopes
+	def compare_scopes(found, manifest, version_path, monitor_path, scopes, *args, **kwargs):
+		compared_scopes.append('' in scopes.subtrees)
+		return real(found, manifest, version_path, monitor_path, scopes, *args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_scopes', compare_scopes)
+	monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 0.05)
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: compared_scopes == [True], timeout=60, message='no first comparison')
+		time.sleep(0.5)
+		run.queue((True, 'scan', 'a', None))
+		wait_until(lambda: compared_scopes == [True, False], timeout=60, message='no comparison of a')
+		time.sleep(0.5)
+		run.queue((False, 'create', 'a/tmp', None), (False, 'delete', 'a/tmp', None))
+		wait_until(lambda: compared_scopes == [True, False, False], timeout=60, message='no comparison of what the events touched')
+		time.sleep(0.5)
+	finally:
+		run.stop()
+	assert walks == [folder_of(r_job, 0)]
+
+
+def test_a_version_an_older_release_left_short_on_a_pool_is_mended(r_job, root_records, fake_pool, monkeypatch, capsys):
+	# FAILS on 0.56.3 (run on its code, the stand-in's own assert left out): no line at the second start, and V4 lacks c.txt too. The state that 0.56.3 leaves, which does not ask on a pool: V3 cut as its list is written,
+	# its folder on a disk out, and a second V3 committed with V2's links into it in place of what did not change (a stand-in takes the question out; the
+	# number that release records is the pool's own, of that V3). The first start of this release walks that V3, whose links name a folder of its own number, tells
+	# the loss, and V4 is exact, with the disk still out. FAILS too where that number is taken for the folder's
+	on_two_disks(r_job, fake_pool)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	cut_in_its_lists_write(r_job)
+	cut_one = os.path.basename(folder_of(r_job, 3))
+	move_out(r_job, lambda name: name == cut_one)
+	the_next_second()
+	put_text(r_job.monitor, 'other.txt', 'other')
+	asked = []
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'hold_to_folder', lambda *args: asked.append(args) or [], raising=False)
+		run_backup(r_job)
+	assert asked
+	made = folder_of(r_job, 3)
+	assert sorted(kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)})) == [(3, 'b'), (3, 'b/y.txt'), (3, 'c.txt')] and leads_to(made) == {cut_one}
+	# the ground truth's lines of that backup: V0 to V2 lead into the second V3 for what did not change, where they led into the folder out of sight, and V3's
+	# list is one inode short, for the link at b, whose row went
+	assert not view_truth.ENABLED or sorted((line.partition('--')[0], line.split("'")[1] if ': read ' in line else 'its list') for line in view_truth.WRONG) == [
+		('V0', 'c.txt'), ('V1', 'c.txt'), ('V2', 'b'), ('V2', 'c.txt'), ('V3', 'its list')], view_truth.WRONG
 	view_truth.WRONG.clear()
+	as_0_56_3_leaves_it(r_job)
+	# (b/y.txt is new since V1, so that backup looked at its attributes, met no file and dropped its row and b/'s: they are found new, with no loss to tell)
+	assert the_next_backup_is_exact(r_job, capsys, 4) == [gone_from(r_job.job_vault, os.path.basename(made), 1, 'c.txt', cut_one, pooled=True)]
 
 
-def test_a_restart_after_the_warning_loses_nothing(r_job, root_records, capsys):
-	# FAILS: no line. (Review Focus 5) The daemon ends between the scan's WARNING and the next version: the scan of the next start says nothing a
-	# second time, as the database names no version, and that start's backup reads V2 back: the next version is exact
+@pytest.mark.parametrize('ends', ['a_kill_before_the_version', 'a_stop_as_it_compares', 'a_stop_as_it_looks'])
+def test_a_restart_after_the_warning_loses_nothing(r_job, root_records, monkeypatch, capsys, ends):
+	# FAILS: no line. (Review Focus 5) The daemon ends between the comparison's WARNING and the next version, by a kill, or by a stop met as the tree is
+	# compared, which commits what was compared until then: the next start says nothing a second time, as the rows say what V2 holds, and its version is exact.
+	# [a_stop_as_it_looks] FAILS where the walk of V2 goes on through a stop, which a cold disk can make last for minutes: it ends at V2's next entry (the walk's, asserted), nothing
+	# is said, the rows are as they were, and the next start tells the loss
 	_, gone = cut_off(r_job, 'in_the_replay')
 	shutil.rmtree(gone)
-	assert scanned(r_job, capsys)[1] == [gone_with_the_files(r_job.job_vault, os.path.basename(gone), os.path.basename(folder_of(r_job, 2)))]
-	info, said = scanned(r_job, capsys)
-	assert said == [] and list(info.vault_info_dict) == [0, 1, 2] and 'version' not in meta_rows(r_job)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == []
-
-
-@pytest.mark.parametrize('state', ['a_sound_copied_vault', 'the_cut_tree_removed'])
-def test_a_database_that_cannot_be_written_stops_only_the_scan_that_must_write_it(r_job, root_records, capsys, state):
-	# FAILS: [each] the database holds no number (the first assert). Another connection holds the write lock of the vault database while the scan
-	# runs over a manifest that does not wait for it ('database is locked', the real error). [a_sound_copied_vault] the job vault copied and the
-	# copy put in its place: the number not written anew costs nothing, so the vault is read, with no line, and the next scan writes it.
-	# [the_cut_tree_removed] the version that must be forgotten is not: the scan fails, naming the database, and the next one tells the loss
-	vault = r_job.job_vault
-	if state == 'a_sound_copied_vault':
-		a_change_backed_up(r_job, two_versions(r_job), 2)
-		assert meta_rows(r_job).get('tree') == number_of(folder_of(r_job, 2))
-		aside = os.path.join(r_job.root, 'aside')
-		shutil.copytree(vault, aside, symlinks=True)
-		shutil.rmtree(vault)
-		os.rename(aside, vault)
-		loss = []
+	loss = [gone_from(r_job.job_vault, os.path.basename(folder_of(r_job, 2)), 3, 'b/', os.path.basename(gone))]
+	put_text(r_job.monitor, 'other.txt', 'other')
+	if ends == 'a_kill_before_the_version':
+		assert a_start_ends_before_its_version(r_job, monkeypatch, capsys) == loss
 	else:
-		_, gone = cut_off(r_job, 'in_the_replay')
-		assert meta_rows(r_job).get('tree') == number_of(gone)
-		shutil.rmtree(gone)
-		loss = [gone_with_the_files(vault, os.path.basename(gone), os.path.basename(folder_of(r_job, 2)))]
-	before = meta_rows(r_job)
+		info, rows, met = scanned(r_job, capsys)[0], entry_rows(r_job), []
+		def compare_scopes(*args, **kwargs):
+			rv.GREEN_LIGHT.clear()
+			return real(*args, **kwargs)
+		def version_entries(*args):
+			for entry in walk(*args):
+				rv.GREEN_LIGHT.clear()
+				met.append(entry)
+				yield entry
+		real, walk = rv.compare_scopes, rv.version_entries
+		with monkeypatch.context() as patched:
+			if ends == 'a_stop_as_it_looks':
+				patched.setattr(rv, 'version_entries', version_entries)
+			else:
+				patched.setattr(rv, 'compare_scopes', compare_scopes)
+			_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, only_sync_attributes=True,
+				keep_n_versions=0, backup_size_limit='0', vaultInfo=info)
+		manifest.close()
+		rv.GREEN_LIGHT.set()
+		assert committed is False and [line for line in told(capsys.readouterr().out) if 'interrupted' not in line] == ([] if ends == 'a_stop_as_it_looks' else loss)
+		assert ends != 'a_stop_as_it_looks' or (len(met) == 1 and entry_rows(r_job) == rows)
+	assert os.path.basename(folder_of(r_job, 2)) == meta_rows(r_job)['version'] and max(map(version_number, filter(rv.is_version_folder_name, os.listdir(r_job.job_vault)))) == 2
+	assert the_next_backup_is_exact(r_job, capsys, 3) == (loss if ends == 'a_stop_as_it_looks' else [])
+
+
+def test_a_database_that_cannot_be_written_stops_the_comparison_and_no_scan(r_job, root_records, capsys):
+	# FAILS on 0.56.3 (run on its code): the scan is refused (`cannot write the vault database of ...: database is locked`), as it writes the database once it finds files of V2 gone. Another connection holds the write lock of
+	# the vault database while a start runs over a manifest that does not wait for it ('database is locked', the real error). V3, cut, removed: the scan asks nothing of V2's files, so the vault is read, with no line; the
+	# comparison, which writes what it found, fails as any would, nothing said and the database as it was; and the next one finds what there is to find
+	vault = r_job.job_vault
+	_, gone = cut_off(r_job, 'in_the_replay')
+	shutil.rmtree(gone)
+	loss = [gone_from(vault, os.path.basename(folder_of(r_job, 2)), 3, 'b/', os.path.basename(gone))]
+	before, rows = meta_rows(r_job), entry_rows(r_job)
 	rv.VAULTS_WITH_VERSIONS.clear()
 	manifest = opened_manifest(r_job)
 	manifest.conn.execute('PRAGMA busy_timeout = 0')
 	with contextlib.closing(sqlite3.connect(os.path.join(vault, MANIFEST), isolation_level=None)) as other:
 		other.execute('BEGIN IMMEDIATE')
 		capsys.readouterr()
-		if loss:
-			with pytest.raises(rv.VaultScanError) as failed:
-				rv.get_vault_info(vault, manifest)
-			assert failed.value.reason == f'cannot write the vault database of {vault}: database is locked'
-		else:
-			assert list(rv.get_vault_info(vault, manifest).vault_info_dict) == [0, 1, 2]
-		assert told(capsys.readouterr().out) == loss and not manifest.in_transaction
+		info = rv.get_vault_info(vault, manifest)
+		assert list(info.vault_info_dict) == [0, 1, 2] and not manifest.in_transaction
+		with pytest.raises(sqlite3.OperationalError, match='database is locked'):
+			run_backup(r_job, vaultInfo=info, manifest=manifest)
+		assert told(capsys.readouterr().out) == []
 	manifest.close()
-	assert meta_rows(r_job) == before
-	assert scanned(r_job, capsys)[1] == loss
-	if not loss:
-		assert meta_rows(r_job)['tree'] == number_of(folder_of(r_job, 2)) != before['tree']
+	assert meta_rows(r_job) == before and entry_rows(r_job) == rows
+	assert the_next_backup_is_exact(r_job, capsys, 3) == loss
+
+
+# ---- the rows held against the folder, round 0.56.4: what no cut backup is behind, and what the walk answers for a name
+
+@pytest.mark.parametrize('change', ['nothing_else', 'a_file_of_it_changed'])
+def test_files_of_a_whole_version_on_a_disk_out_are_copied_again(r_job, root_records, fake_pool, monkeypatch, capsys, change):
+	# FAILS on the base (each): no line, V3 and V4 lack big/1, big/2 and c/ for good, and V0 to V2 lack them too once the disk is back. No crash is needed: V2 is
+	# whole, a part of its folder on b, with big/1, big/2 and c/ in it, and b is out of the pool's list at the daemon's first look (the stand-in pool shows one folder, so
+	# what b holds is moved away from it and back). One WARNING, which counts what is gone; V3 and V4 are the tree; with b listed again V0 to V2 read
+	# what they held
+	branches = on_two_disks(r_job, fake_pool)
+	listed = list(fake_pool.pools[os.path.realpath(r_job.vault)])
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	expected = {}
+	seed_monitor(r_job, {f'big/{number}': f'big {number}' for number in range(5)} | {'c/1': 'c1', 'top.txt': 'top'})
+	# (files older than a comparison looks back: one that is not is looked at in the vault, and found missing, on any release)
+	the_next_second()
+	for number in range(3):
+		put_text(r_job.monitor, 'top.txt', f'top {number}')
+		expected[number] = snapshot_tree(r_job.monitor)
+		run_backup(r_job)
+	newest = folder_of(r_job, 2)
+	os.mkdir(os.path.join(branches[1], r_job.job_name, os.path.basename(newest)))
+	assert a_daemons_start(r_job, capsys) == []
+	the_next_second()
+	parts, on_b = ('big/1', 'big/2', 'c'), os.path.join(r_job.root, 'what b holds')
+	times = os.stat(os.path.join(newest, 'big'))
+	def times_as_they_were():
+		# the moves here changed them, as no disk that goes or comes does
+		os.utime(os.path.join(newest, 'big'), ns=(times.st_atime_ns, times.st_mtime_ns))
+	for rel in parts:
+		os.makedirs(os.path.dirname(os.path.join(on_b, rel)), exist_ok=True)
+		os.rename(os.path.join(newest, rel), os.path.join(on_b, rel))
+	times_as_they_were()
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	if change == 'a_file_of_it_changed':
+		put_text(r_job.monitor, 'big/1', 'changed while b was out')
+	loss = gone_from(r_job.job_vault, os.path.basename(newest), 4, 'big/1', pooled=True)
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [loss]
+	put_text(r_job.monitor, 'later.txt', 'later')
+	assert a_daemons_start(r_job, capsys) == []
+	assert kept_versions_wrong(r_job, {4: snapshot_tree(r_job.monitor)}) == []
+	for rel in parts:
+		assert not os.path.lexists(os.path.join(newest, rel)) and not os.path.islink(os.path.dirname(os.path.join(newest, rel)))
+		os.rename(os.path.join(on_b, rel), os.path.join(newest, rel))
+	times_as_they_were()
+	fake_pool.pools[os.path.realpath(r_job.vault)][:] = listed
+	assert kept_versions_wrong(r_job, expected) == []
+	assert a_daemons_start(r_job, capsys) == [] and kept_versions_wrong(r_job, expected) == []
+	# the ground truth's line of that start: V2's list was named again as V3 was made, without what was out of sight then
+	assert not view_truth.ENABLED or [line.startswith(f'{os.path.basename(newest)}: its list should be ') for line in view_truth.WRONG] == [True], view_truth.WRONG
+	view_truth.WRONG.clear()
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+def test_a_tree_of_one_folder_cut_between_two_renames_and_removed_is_copied_again(r_job, root_records, fake_pool, monkeypatch, capsys, pooled):
+	# FAILS on the base (each): no line, and V1 lacks d/y.txt, which did not change (the deferred entry "A backup killed between two renames, its new folder
+	# then removed by hand, can leave files out", which goes). A tree with one top folder: V1 cut between the two renames that record it, on a pool or on a filesystem with no
+	# exchange (a stand-in), leaves V0 empty, its one link in staging, and V1's folder is removed by hand
+	from tests.test_vault_units import cut_between_the_renames, staged_link_texts
+	if pooled:
+		on_two_disks(r_job, fake_pool)
+	else:
+		monkeypatch.setattr(rv, 'exchanged', lambda *args, **kwargs: False)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(r_job, {'d/x.txt': 'x0', 'd/y.txt': 'y0'})
+	the_next_second()
+	run_backup(r_job)
+	os.remove(os.path.join(r_job.monitor, 'd', 'x.txt'))
+	cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd/x.txt', None)])
+	newest, gone = folder_of(r_job, 0), os.path.basename(folder_of(r_job, 1))
+	shutil.rmtree(folder_of(r_job, 1))
+	assert os.listdir(newest) == [] and staged_link_texts(r_job) == [rv.forward_text('d', gone)]
+	the_next_second()
+	assert the_next_backup_is_exact(r_job, capsys, 1) == [gone_from(r_job.job_vault, os.path.basename(newest), 3, 'd/', pooled=pooled)]
+	rv.get_vault_info(r_job.job_vault)
+	assert staged_link_texts(r_job) == []
+
+
+def test_a_cut_backup_back_after_its_files_were_told_gone_is_finished_with_no_copy(r_job, root_records, fake_pool, monkeypatch, capsys):
+	# FAILS on the base: no line tells the loss; and where a roll-forward trusts the rows, no file of b/ is the one V3 held, each copied once more.
+	# V3 cut in its replay, its folder on a disk out of the pool's list at a daemon's
+	# first look; that start tells the loss, its rows now say what V2 holds without V3, and ends before a version is made; the disk is listed again: the
+	# next start rolls V3 forward, and the rows are held against its folder: no line, V0 to V3 exact, and what V3 held
+	# is the file it was
+	on_two_disks(r_job, fake_pool)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	expected, cut_one = cut_off(r_job, 'in_the_replay')
+	files = {rel: os.lstat(os.path.join(cut_one, rel)).st_ino for rel in ('b/y.txt', 'c.txt')}
+	hidden = move_out(r_job, lambda name: name == os.path.basename(cut_one))
+	put_text(r_job.monitor, 'other.txt', 'other')
+	assert a_start_ends_before_its_version(r_job, monkeypatch, capsys) == [
+		gone_from(r_job.job_vault, os.path.basename(folder_of(r_job, 2)), 3, 'b/', os.path.basename(cut_one), pooled=True)]
+	move_back(r_job, hidden)
 	assert the_next_backup_is_exact(r_job, capsys, 3) == []
+	assert folder_of(r_job, 3) == cut_one and {rel: os.lstat(os.path.join(cut_one, rel)).st_ino for rel in files} == files
+	expected[3] = snapshot_tree(r_job.monitor)
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+def test_a_part_of_a_cut_backup_on_a_disk_out_is_told_and_copied_by_its_roll_forward(r_job, root_records, fake_pool, monkeypatch, capsys):
+	# FAILS on the base: an ERROR line a file, and none that says what is out. V3 cut in its replay, its folder on a and on b, which holds b/y.txt and is out of the
+	# pool's list as the daemon starts: the roll-forward tells what the tree lacks in one WARNING, and V3 is the tree
+	branches = on_two_disks(r_job, fake_pool)
+	a_change_backed_up(r_job, two_versions(r_job), 2)
+	on_b = os.path.join(branches[1], r_job.job_name, os.path.basename(folder_of(r_job, 2)))
+	os.mkdir(on_b)
+	assert a_daemons_start(r_job, capsys) == []
+	tree = cut_batch(r_job)
+	os.rename(on_b, os.path.join(branches[1], r_job.job_name, os.path.basename(tree)))
+	os.remove(os.path.join(tree, 'b/y.txt'))
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(r_job.job_vault, os.path.basename(tree), 1, 'b/y.txt', pooled=True)]
+	assert folder_of(r_job, 3) == tree
+
+
+@pytest.mark.parametrize('ends, meanwhile', [('killed_after_the_comparison', 'nothing_changed'), ('killed_after_the_comparison', 'the_file_deleted'), ('the_disk_listed_again_in_the_batch', 'nothing_changed')])
+def test_a_version_listed_anew_with_a_disk_out_is_whole_once_the_disk_is_back(r_job, root_records, fake_pool, monkeypatch, capsys, ends, meanwhile):
+	# FAILS (each, run on such a mutant) where a number recorded with the disk there answers for rows listed without it: V4 and each version after it keep b/y.txt, deleted from the monitored folder, with no line, or copy it
+	# again. (No case of the file deleted after a batch that had handed V3 over: V4 is exact there without the look too, run.) V3 cut once its change list had its name, so the database names V2; at the next start disk b, which holds b/y.txt of it, is out of the pool's list: the scan places V3's list, and its rows are
+	# listed anew without b/y.txt. That backup ends early, by a kill, or as b is listed again in the middle of it. The next start finds the file, gives it a row, and says nothing: V4 is the tree, and a file
+	# that did not change is the one V3 held
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	_, tree = cut_off(r_job, 'its_list_whole')
+	part_on_b_goes_along(monkeypatch, r_job, branches)
+	part, aside = os.path.join(branches[1], r_job.job_name, os.path.basename(tree)), os.path.join(r_job.root, 'aside')
+	os.mkdir(part)
+	times, held = os.lstat(os.path.join(tree, 'b')), os.lstat(os.path.join(tree, 'b/y.txt')).st_ino
+	def b_moves(source, target):
+		os.rename(source, target)
+		# as no disk that goes or comes changes them
+		os.utime(os.path.join(tree, 'b'), ns=(times.st_atime_ns, times.st_mtime_ns))
+	b_moves(os.path.join(tree, 'b/y.txt'), aside)
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	real, back = rv.VaultManifest.commit, []
+	def commit(self, version_path=None):
+		real(self, version_path)
+		if version_path is not None and not back:
+			back.append(os.path.basename(version_path))
+			b_moves(aside, os.path.join(tree, 'b/y.txt'))
+			fake_pool.come_back(r_job.vault, branches[1])
+			if ends.startswith('killed'):
+				raise Cut()
+	info = scanned(r_job, capsys)[0]
+	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3]
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'commit', commit)
+		manifest = opened_manifest(r_job)
+		with pytest.raises(Cut if ends.startswith('killed') else rv.JobFailure):
+			run_backup(r_job, vaultInfo=info, manifest=manifest)
+		manifest.close()
+	view_truth.WRONG.clear()
+	assert back == [os.path.basename(tree)] and committed_versions(r_job)[-1] == tree and 'b/y.txt' not in {row[0] for row in entry_rows(r_job)}
+	# (the number of the folder the next start looks at, which a release that kept one would find right: V3's, or V4's where the batch had handed it over)
+	newest = max(filter(rv.is_version_folder_name, os.listdir(r_job.job_vault)), key=version_number)
+	as_0_56_3_leaves_it(r_job, os.lstat(os.path.join(r_job.job_vault, newest)).st_ino)
+	if meanwhile == 'the_file_deleted':
+		os.remove(os.path.join(r_job.monitor, 'b/y.txt'))
+	assert the_next_backup_is_exact(r_job, capsys, 4) == []
+	assert meanwhile == 'the_file_deleted' or os.lstat(os.path.join(folder_of(r_job, 4), 'b/y.txt')).st_ino == held
+	assert a_daemons_start(r_job, capsys) == []
+
+
+def test_a_running_job_whose_pool_was_mounted_again_without_a_disk_compares_the_whole_tree(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast):
+	# FAILS on the base: a running job that asks nothing makes a V1 that lacks b/y.txt, with no line.
+	# The way the README gives to let a dead disk go while reverberator runs: the pool mounted again without b, which
+	# held b/y.txt of V0 in its part of the folder. The job goes on in the same attempt, and its next batch is one of events, which compares nothing but what they
+	# touched: the job finds b gone from the pool's disks since it last looked, says so in one line that names it, scans the vault again and compares the whole tree, which tells the loss, and
+	# V1 is the tree. A batch after it, with nothing changed on the pool, compares only what its events touched
+	from tests.test_pool_writer import backuper_on
+	branches = on_two_disks(r_job, fake_pool)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	newest = folder_of(r_job, 0)
+	os.mkdir(os.path.join(branches[1], r_job.job_name, os.path.basename(newest)))
+	compared_whole, ended, looked = whole_comparisons_counted(monkeypatch), batches_ended(monkeypatch), looks_said(monkeypatch)
+	said = []
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		os.remove(os.path.join(newest, 'b/y.txt'))
+		fake_pool.leave(r_job.vault, branches[1])
+		fake_pool.mount(r_job.vault)
+		put_text(r_job.monitor, 'c.txt', 'changed in 1')
+		capsys.readouterr()
+		run.queue((False, 'modify', 'c.txt', None))
+		wait_for_committed_count(r_job, 2, timeout=60)
+		wait_until(lambda: said.append(capsys.readouterr().out) or 'Created new backup' in ''.join(said), timeout=60, message='V1 was not told')
+		expected = {1: snapshot_tree(r_job.monitor)}
+		put_text(r_job.monitor, 'a/x.txt', 'changed in 2')
+		run.queue((False, 'modify', 'a/x.txt', None))
+		wait_for_committed_count(r_job, 3, timeout=60)
+	finally:
+		run.stop()
+	assert [line for line in told(''.join(said)) if ' gone from ' in line] == [
+		gone_from(r_job.job_vault, os.path.basename(newest), 1, 'b/y.txt', pooled=True)]
+	assert looked == [joined_or_left(r_job, branches[1])]
+	assert compared_whole == [os.path.basename(newest)] * 2
+	assert kept_versions_wrong(r_job, expected | {2: snapshot_tree(r_job.monitor)}) == []
+
+
+def looks_said(monkeypatch):
+	"""The lines a running job logs of the disks of its vault's pool not being those of its last look, a list that grows with each (INFO lines, which are not printed)."""
+	said, real = [], rv.backuperTeeLogToTl
+	def log(path, message, *args, **kwargs):
+		if 'since the job last looked' in message:
+			said.append(message)
+		return real(path, message, *args, **kwargs)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', log)
+	return said
+
+
+def joined_or_left(job, disk):
+	"""The line a running job says once disk left or joined its vault's pool, or was mounted again."""
+	return f'{disk} left or joined the pool of {job.job_vault}, or was mounted again, since the job last looked: scanning the vault again, and comparing the whole tree'
+
+
+def whole_comparisons_counted(monkeypatch):
+	"""The names of the versions a comparison of the whole tree compares with (compare_scopes()), a list that grows with each."""
+	compared_whole, real = [], rv.compare_scopes
+	def compare_scopes(found, manifest, version_path, monitor_path, scopes, *args, **kwargs):
+		if '' in scopes.subtrees:
+			compared_whole.append(os.path.basename(version_path))
+		return real(found, manifest, version_path, monitor_path, scopes, *args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_scopes', compare_scopes)
+	return compared_whole
+
+
+def part_on_b_goes_along(monkeypatch, job, branches, made = False):
+	"""From here on a hand-over renames the newest version's part on b too, as a real pool's rename does (the stand-in renames a's alone), or, made, the batch makes one there."""
+	real = rv.hand_over
+	def hand_over(job_vault, newest_path, new_path, *args, **kwargs):
+		writer = real(job_vault, newest_path, new_path, *args, **kwargs)
+		old, new = (os.path.join(branches[1], job.job_name, os.path.basename(path)) for path in (newest_path, new_path))
+		if made:
+			os.mkdir(new)
+		elif os.path.isdir(old):
+			os.rename(old, new)
+		return writer
+	monkeypatch.setattr(rv, 'hand_over', hand_over)
+
+
+@pytest.mark.parametrize('how', ['let_go_after_a_look_that_failed', 'a_copy_in_its_place', 'a_copy_with_the_same_number_in_its_place', 'a_copy_in_its_place_the_vault_database_on_it',
+	'mounted_again'])
+def test_a_running_job_looks_again_once_a_disk_of_its_pool_went_or_was_mounted_again(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast, how):
+	# FAILS where a running job asks which disks held a part of V0 and show none: [let_go_after_a_look_that_failed] and [a_copy_in_its_place] V1 lacks b/y.txt,
+	# with no line, as nothing is known of b, or b shows a part; [a_copy_with_the_same_number_in_its_place] where the comparison asks the folders' numbers before it looks: the same; with
+	# the database on that disk a traceback, as sqlite writes to no file that another one replaced; [mounted_again] no second comparison of the whole tree. What b held is b/y.txt of V0: its pool mounted
+	# again without it, after a look at V0 that failed (EIO, a stand-in, reached), or b out, waited for, and mounted again, itself or a copy that lacks b/y.txt, whose folders have other numbers or, filled in the same order, the very ones.
+	# The next batch, one of events, scans the vault, compares the whole tree, over the database opened anew, and tells what is gone; V1 is the tree, and the batch after it compares what its events touched
+	from tests.test_pool_writer import backuper_on
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	part_on_b_goes_along(monkeypatch, r_job, branches)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	newest, failed, expected = folder_of(r_job, 0), [], {}
+	name, part, database = os.path.basename(newest), os.path.join(branches[1], r_job.job_name, os.path.basename(newest)), os.path.join(r_job.job_vault, MANIFEST)
+	os.mkdir(part)
+	if how == 'let_go_after_a_look_that_failed':
+		real = rv.version_entries
+		def version_entries(version, *args):
+			if not failed:
+				failed.append(version)
+				raise OSError(errno.EIO, os.strerror(errno.EIO), version)
+			yield from real(version, *args)
+		monkeypatch.setattr(rv, 'version_entries', version_entries)
+	compared_whole, walks, ended = whole_comparisons_counted(monkeypatch), walks_counted(monkeypatch), batches_ended(monkeypatch)
+	capsys.readouterr()
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		time.sleep(4 * rv.POLL_WAIT_SECONDS)
+		first = told(capsys.readouterr().out)
+		if how != 'mounted_again':
+			os.remove(os.path.join(newest, 'b/y.txt'))
+		if failed:
+			fake_pool.leave(r_job.vault, branches[1])
+			fake_pool.mount(r_job.vault)
+		else:
+			fake_pool.drop(branches[1])
+			if how not in ('mounted_again', 'a_copy_with_the_same_number_in_its_place'):
+				# (both there as the copy is made, so no number comes again)
+				os.rename(part, os.path.join(r_job.root, 'the disk before'))
+				os.mkdir(part)
+			if how == 'a_copy_in_its_place_the_vault_database_on_it':
+				shutil.copy2(database, database + '.copy')
+				os.replace(database + '.copy', database)
+			fake_pool.mount(branches[1])
+		for number, rel in enumerate(('c.txt', 'a/x.txt'), 1):
+			put_text(r_job.monitor, rel, f'changed in {number}')
+			run.queue((False, 'modify', rel, None))
+			wait_for_committed_count(r_job, number + 1, timeout=60)
+			expected[number] = snapshot_tree(r_job.monitor)
+			# (the commit goes on once the version is there)
+			time.sleep(0.5)
+	finally:
+		run.stop()
+	assert first == [cannot_be_told(newest, os.strerror(errno.EIO), name) for _ in failed] and failed == [newest] * (how == 'let_go_after_a_look_that_failed')
+	assert told(capsys.readouterr().out) == ([] if how == 'mounted_again' else [gone_from(r_job.job_vault, name, 1, 'b/y.txt', pooled=True)])
+	assert compared_whole == [name] * 2 and walks == [newest] * 2
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+def test_a_pool_mounted_again_as_the_running_job_scans_its_vault_is_asked_again(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast):
+	# FAILS where a disk mounted again makes the job scan nothing; and where the batch goes on over the pool it looked at before its scan, the attempt fails (`... was mounted again during
+	# this step`). The scan of a running job can wait for hours, for a restore of the job: b, mounted again, makes the job scan, and is mounted once more by the scan's end. The job waits
+	# and looks again after it, as after an attempt's scan, and V1 is made
+	from tests.test_pool_writer import backuper_on
+	branches = on_two_disks(r_job, fake_pool)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	scans, real, ended = [], rv.get_vault_info, batches_ended(monkeypatch)
+	def get_vault_info(*args, **kwargs):
+		info = real(*args, **kwargs)
+		scans.append(info)
+		if len(scans) == 2:
+			fake_pool.mount(branches[1])
+		return info
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		time.sleep(4 * rv.POLL_WAIT_SECONDS)
+		fake_pool.mount(branches[1])
+		put_text(r_job.monitor, 'c.txt', 'changed in 1')
+		capsys.readouterr()
+		run.queue((False, 'modify', 'c.txt', None))
+		wait_for_committed_count(r_job, 2, timeout=60)
+		time.sleep(0.5)
+	finally:
+		run.stop()
+	assert len(scans) == 3 and told(capsys.readouterr().out) == []
+	assert kept_versions_wrong(r_job, {1: snapshot_tree(r_job.monitor)}) == []
+
+
+def test_a_disk_listed_again_between_a_jobs_scan_and_its_first_batch_is_scanned_for(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast):
+	# FAILS where the job asks about disks that went alone: a second V3 beside the cut one, and the next start refused (two version folders numbered 3). V3, cut in its replay, has its folder on disk b, out of the pool's
+	# list as the job starts, whose scan finds V2 the newest; b is listed again as that scan ends, before the first batch (between the two the job waits for the monitored folder and its watches). The job finds a disk
+	# that joined, says so in one line, scans again, which finds the cut V3, and finishes it: every version is exact, and the next start has nothing to tell
+	from tests.test_pool_writer import backuper_on
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	expected, cut_one = cut_off(r_job, 'in_the_replay')
+	hidden = move_out(r_job, lambda name: name == os.path.basename(cut_one))
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	scans, real, ended, looked = [], rv.get_vault_info, batches_ended(monkeypatch), looks_said(monkeypatch)
+	def get_vault_info(*args, **kwargs):
+		info = real(*args, **kwargs)
+		scans.append(info)
+		if len(scans) == 1:
+			move_back(r_job, hidden)
+			fake_pool.come_back(r_job.vault, branches[1])
+		return info
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
+	capsys.readouterr()
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		time.sleep(4 * rv.POLL_WAIT_SECONDS)
+		expected[3] = snapshot_tree(r_job.monitor)
+		put_text(r_job.monitor, 'c.txt', 'changed in 4')
+		run.queue((False, 'modify', 'c.txt', None))
+		wait_for_committed_count(r_job, 5, timeout=60)
+		time.sleep(0.5)
+	finally:
+		run.stop()
+	assert told(capsys.readouterr().out) == [] and looked == [joined_or_left(r_job, branches[1])]
+	assert len(scans) == 2 and folder_of(r_job, 3) == cut_one
+	assert kept_versions_wrong(r_job, expected | {4: snapshot_tree(r_job.monitor)}) == []
+	assert a_daemons_start(r_job, capsys) == []
+
+
+@pytest.mark.parametrize('besides', ['nothing', 'the_other_disk_mounted_again'])
+def test_a_cut_backups_list_shown_between_a_jobs_scan_and_its_first_batch_is_not_placed_over_its_tree(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast, besides):
+	# FAILS where a job whose scan found a cut backup's tree scans again as its pool shows more: V3 lacks what that backup changed, for good. V3, cut once its change list had its name, shows on disk a; its private
+	# folder, with the list, is on b, out of the pool's list as the job starts, so the scan puts V3's tree back for a roll-forward; b is listed again as that scan ends, alone or with a mounted again. A second scan would
+	# place the list over that tree. The job finishes V3 from the monitored folder instead: every version is exact, and the next start removes the list that stayed, with its one line
+	from tests.test_pool_writer import backuper_on
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	expected, _ = cut_once_its_list_has_its_name(r_job)
+	tree, [private] = folder_of(r_job, 3), privates(r_job)
+	hidden = move_out(r_job, lambda name: name == private)
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	scans, real, ended, looked = [], rv.get_vault_info, batches_ended(monkeypatch), looks_said(monkeypatch)
+	def get_vault_info(*args, **kwargs):
+		scans.append(real(*args, **kwargs))
+		if len(scans) == 1:
+			move_back(r_job, hidden)
+			fake_pool.come_back(r_job.vault, branches[1])
+			if besides == 'the_other_disk_mounted_again':
+				fake_pool.mount(branches[0])
+		return scans[-1]
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
+	capsys.readouterr()
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the roll-forward did not end')
+		time.sleep(0.5)
+	finally:
+		run.stop()
+	assert [info.tree for info in scans] == [tree] and looked == [] and told(capsys.readouterr().out) == []
+	assert folder_of(r_job, 3) == tree and kept_versions_wrong(r_job, expected) == []
+	assert a_daemons_start(r_job, capsys) == [f'Removing unfinished change list: {os.path.join(r_job.job_vault, private)}'] and privates(r_job) == []
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+def test_a_copy_mounted_under_an_id_the_kernel_gave_again_is_told_by_the_next_start(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast):
+	# FAILS where a start trusts what a batch of events recorded: it says nothing, and V2 lacks b/y.txt too, as every version after it. A kernel
+	# before 6.8 gives an unmounted disk's id to the next mount, so a running job cannot tell a copy in b's place from b: V1 lacks b/y.txt, with no word. The next start looks at the
+	# folder and tells it, V2 is the tree, and the start after that has nothing to tell
+	from tests.test_pool_writer import backuper_on
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	part_on_b_goes_along(monkeypatch, r_job, branches)
+	monkeypatch.setattr(rv, 'statx_mount', lambda path: None)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	newest = folder_of(r_job, 0)
+	part = os.path.join(branches[1], r_job.job_name, os.path.basename(newest))
+	os.mkdir(part)
+	ended = batches_ended(monkeypatch)
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		time.sleep(4 * rv.POLL_WAIT_SECONDS)
+		os.remove(os.path.join(newest, 'b/y.txt'))
+		os.rename(part, os.path.join(r_job.root, 'the disk before'))
+		os.mkdir(part)
+		fake_pool.mount(branches[1], same_id=True)
+		put_text(r_job.monitor, 'c.txt', 'changed in 1')
+		run.queue((False, 'modify', 'c.txt', None))
+		wait_for_committed_count(r_job, 2, timeout=60)
+		time.sleep(0.5)
+	finally:
+		run.stop()
+	made = os.path.basename(folder_of(r_job, 1))
+	# the ground truth's line of that backup: V1's list counts b/y.txt, which it does not hold
+	assert not view_truth.ENABLED or [line.startswith(f'{made}: its list should be ') for line in view_truth.WRONG] == [True], view_truth.WRONG
+	view_truth.WRONG.clear()
+	assert sorted(kept_versions_wrong(r_job, {1: snapshot_tree(r_job.monitor)})) == [(1, 'b'), (1, 'b/y.txt')]
+	assert the_next_backup_is_exact(r_job, capsys, 2) == [gone_from(r_job.job_vault, made, 1, 'b/y.txt', pooled=True)]
+	assert a_daemons_start(r_job, capsys) == []
+
+
+def test_a_part_a_backup_made_on_another_disk_is_missed_once_that_disk_is_out(r_job, root_records, fake_pool, monkeypatch, capsys):
+	# FAILS where a start asks alone whether the parts it knows of are there: with b out of the pool's list a's is, and V2 lacks b/new.txt, with no line. V1's batch makes b/new.txt on b, in a part of the folder that no comparison of the whole tree has seen; then the
+	# daemon stops, and b is out as it starts again
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	branches = on_two_disks(r_job, fake_pool)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	part_on_b_goes_along(monkeypatch, r_job, branches, made=True)
+	put_text(r_job.monitor, 'b/new.txt', 'new in 1')
+	run_backup(r_job, entries=OrderedDict([event_entry(r_job, 'b/new.txt', 'create')]))
+	newest = folder_of(r_job, 1)
+	os.remove(os.path.join(newest, 'b/new.txt'))
+	fake_pool.leave(r_job.vault, branches[1])
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	assert the_next_backup_is_exact(r_job, capsys, 2) == [gone_from(r_job.job_vault, os.path.basename(newest), 1, 'b/new.txt', pooled=True)]
+
+
+@pytest.mark.parametrize('gained', ['a_part', 'a_disk'])
+def test_a_running_job_looks_again_for_a_disk_that_joined_its_pool_and_not_for_a_new_part(r_job, root_records, fake_pool, monkeypatch, poll_fast, gained):
+	# [a_disk] FAILS where the job asks about disks that went alone: the batch of a changed file compares no whole tree, and what the disk shows, a cut backup's folder, say, is not scanned for. [a_part], a pin: V0's folder has a
+	# part on a, then on b too, and that batch compares what its events touched, as a tool that balances the disks would otherwise make each compare the whole tree
+	from tests.test_pool_writer import backuper_on
+	branches = on_two_disks(r_job, fake_pool)
+	seed_monitor(r_job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
+	run_backup(r_job)
+	newest = os.path.basename(folder_of(r_job, 0))
+	compared_whole, ended = whole_comparisons_counted(monkeypatch), batches_ended(monkeypatch)
+	run = backuper_on(r_job)
+	try:
+		wait_until(lambda: ended, timeout=60, message='the first comparison did not end')
+		time.sleep(4 * rv.POLL_WAIT_SECONDS)
+		if gained == 'a_part':
+			os.mkdir(os.path.join(branches[1], r_job.job_name, newest))
+		else:
+			fake_pool.pools[os.path.realpath(r_job.vault)].append(fake_pool.add_mount(os.path.join(r_job.root, 'another disk')))
+		put_text(r_job.monitor, 'c.txt', 'changed in 1')
+		run.queue((False, 'modify', 'c.txt', None))
+		wait_for_committed_count(r_job, 2, timeout=60)
+	finally:
+		run.stop()
+	assert compared_whole == [newest] * (2 if gained == 'a_disk' else 1)
+	assert kept_versions_wrong(r_job, {1: snapshot_tree(r_job.monitor)}) == []
+
+
+def held_by_hand(tmp_path, entries, rows, records=None, deep=None):
+	"""
+	A version folder V1 under tmp_path holding entries ({rel: None for a folder, a str for a file's contents, Link for a symlink's text}, every folder above one made), and
+	a database that describes it with a row for each of rows, each with a record (kind f, or d for a folder) or the one of records. deep is one more file, at a path too long to name at once. The rows held against the folder: (what hold_to_folder() returned, {rel: record} after it, {rel: record}
+	before it). A look that finds the rows right writes nothing, to a temporary table neither (asserted).
+	"""
+	version = os.path.join(tmp_path, f'V1--{STAMP}')
+	for rel, what in entries.items():
+		path = os.path.join(version, rel.rstrip('/'))
+		os.makedirs(path if what is None else os.path.dirname(path), exist_ok=True)
+		if isinstance(what, Link):
+			os.symlink(what.text, path)
+		elif what is not None:
+			with open(path, 'w', encoding='utf-8') as f:
+				f.write(what)
+	if deep is not None:
+		put_long(version, deep, 'deep')
+	manifest = rv.VaultManifest(str(tmp_path))
+	manifest.begin()
+	for rel in rows:
+		manifest.add(rel)
+	found = {rel: rv.ManifestRecord('d' if rel.endswith('/') else 'f', 1, 2, 3, 4, 5, None if rel.endswith('/') else 'hash', None, None) for rel in rows}
+	found.update(records or {})
+	manifest.set_records(found.items())
+	manifest.commit(version)
+	manifest.begin()
+	changes = manifest.conn.total_changes
+	said = manifest.hold_to_folder(version)
+	changed = manifest.conn.total_changes != changes
+	after = {rel: manifest.lookup(rel) for rel in manifest.folders + manifest.files}
+	assert changed == (after != found)
+	manifest.rollback()
+	manifest.close()
+	return said, after, found
+
+
+def test_the_rows_that_stay_go_and_come_by_what_the_folder_holds(tmp_path):
+	# what the walk answers for a name, against its row: a name that is not UTF-8 and one that holds the escape stay where they are there and go where they are
+	# not; a folder where a file's row is, and a file where a folder's is, is another entry, so the row goes, all below a folder's too; an entry with no
+	# row gets one with no record; a forward link takes its row's record, and all rows below it, though what it leads to is there and answers for them; a link of the user's of that
+	# form stays by its text; and a row with no record goes with no word
+	there = 'V2--2031-01-01_00-00-00_+0000'
+	odd, escaped = 'd\udcff/', 'd\udcff/n' + rv.NAME_ESCAPE
+	own = rv.forward_text('own', there)
+	entries = {odd: None, odd + 'x\udcfe': 'x', escaped: 'e', 'now a folder': None, 'now a file': 'f', 'a file': 'a', 'came': 'c', 'led/': None,
+		'led/f': Link(rv.forward_text('led/f', there)), 'led/g': Link(rv.forward_text('led/g', there)), 'own': Link(own), 'elsewhere': Link('../else')}
+	os.makedirs(os.path.join(tmp_path, there, 'led/g/in'))
+	for rel in ('led/g/in/x', 'led/g/y'):
+		with open(os.path.join(tmp_path, there, rel), 'w', encoding='utf-8') as f:
+			f.write(rel)
+	rows = [odd, odd + 'x\udcfe', odd + 'gone\udcfe', escaped, 'now a folder', 'now a file/', 'now a file/below', 'a file', 'led/', 'led/f', 'led/g/', 'led/g/in/', 'led/g/in/x', 'led/g/y', 'own', 'elsewhere',
+		'no record']
+	records = {rel: rv.ManifestRecord('l', 0, 2, 3, 4, 5, None, text, None) for rel, text in (('own', own), ('elsewhere', '../else'))}
+	records['no record'] = None
+	said, after, found = held_by_hand(tmp_path, entries, rows, records)
+	unread = rv.ManifestRecord(*[None] * 9)
+	stay = [odd, odd + 'x\udcfe', escaped, 'a file', 'led/', 'own', 'elsewhere']
+	assert after == {rel: found[rel] for rel in stay} | dict.fromkeys(['now a folder/', 'now a file', 'came', 'led/f', 'led/g'], unread)
+	# gone: d\xff/gone\xfe, 'now a folder', 'now a file/' and what was below it, led/f, led/g/ and what was below it
+	first = min(rv.storable_name(rel) for rel in rows if rel not in stay and rel != 'no record')
+	assert said == [gone_from(str(tmp_path), f'V1--{STAMP}', 9, rv.stored_name(first), there)]
+
+
+def test_the_walk_of_a_version_goes_in_the_order_of_its_rows(tmp_path):
+	# FAILS where a folder is listed in the order of its names alone, or of the names as Linux gives them: the rows, which the database sorts by their stored paths, and the walk part ways, and
+	# whole entries are told gone. A folder sorts by its name and the / after it (a-b, a.txt, a/, a0), a name that is not UTF-8 by its escape, after every other
+	names = ['a', 'a-b', 'a.txt', 'a0', 'a b', 'A', 'é', 'e\u0301', '\ufffd', '\U0001f600', '\udcff', '\udc80x', rv.NAME_ESCAPE, '~', '!', '\n', '%', 'z' * 200]
+	entries = {}
+	for number, name in enumerate(names):
+		# each name once as a folder and once as a file, in another folder
+		for top in ('p', 'q'):
+			entries[f'{top}/{name}' + ('/x' if (number % 2 == 0) == (top == 'p') else '')] = name.encode('utf-8', 'surrogateescape').hex()
+	rows = sorted({rel[:end + 1] for rel in entries for end, char in enumerate(rel) if char == '/'} | set(entries))
+	said, after, found = held_by_hand(tmp_path, entries, rows)
+	assert said == [] and after == found and len(rows) == 2 + 3 * len(names)
+	walked = [rel for rel, _ in rv.version_entries(os.path.join(tmp_path, f'V1--{STAMP}'))]
+	assert set(walked) == set(rows) and walked == sorted(walked, key=lambda rel: rv.storable_name(rel).encode())
+
+
+def test_a_name_the_pool_shows_a_while_after_its_disk_went_is_gone(tmp_path, monkeypatch):
+	# FAILS where the kernel's own answer is taken: the kernel keeps a FUSE filesystem's names for the time that gives (mergerfs's cache.entry, 1 s by default), so an lstat can show one whose disk
+	# went, though the pool lists it no more, and the row would stay (a stand-in: an os.lstat() that finds it still)
+	real, name = os.lstat, os.path.join(str(tmp_path), f'V1--{STAMP}', 'gone')
+	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: real(os.path.dirname(path) + '/kept' if path == name else path, *args, **kwargs))
+	said, after, found = held_by_hand(tmp_path, {'kept': 'k'}, ['kept', 'gone'])
+	assert after == {'kept': found['kept']} and said == [gone_from(str(tmp_path), f'V1--{STAMP}', 1, 'gone')]
+
+
+def test_a_row_past_the_path_limit_stays_and_one_at_it_is_looked_at(tmp_path):
+	# no walk and no look reaches a path past PATH_LIMIT, so its row stays, a folder's and all below it, unless a folder above it is gone; one of exactly the limit is looked
+	# at, a folder's too, whose row is a byte longer, and so is one whose stored name is longer than its own (a name that is not UTF-8). A folder that is there past
+	# the limit is no folder that cannot be read: no line
+	room = rv.PATH_LIMIT - len(os.fsencode(os.path.join(str(tmp_path), f'V1--{STAMP}'))) - 1
+	def named(length, last='z'):
+		parts, left = [], length
+		while left > 200:
+			parts.append('p' * 199)
+			left -= 200
+		return '/'.join(parts + [last * left])
+	at, past, odd = named(room), named(room + 1), named(room, '\udcff')
+	assert len(os.fsencode(odd)) == room < len(rv.storable_name(odd).encode())
+	def folders(rel):
+		return [rel[:end + 1] for end, char in enumerate(rel) if char == '/']
+	above, deep = folders(at), 'k' + past[1:] + '/below'
+	there = ['kept', *folders(deep), deep]
+	said, after, found = held_by_hand(tmp_path, {'kept': 'k'} | dict.fromkeys(above[:3]), [*there, *above, at, at[:-1] + 'y/', past, past + '/', past + '/below', odd], deep=deep)
+	assert set(after) == {*there, *above[:3]} and all(after[rel] == found[rel] for rel in after)
+	assert said == [gone_from(str(tmp_path), f'V1--{STAMP}', len(above) - 3 + 6, above[3])]
+
+
+def test_a_row_below_a_folder_whose_place_on_a_disk_is_past_the_limit_stays(tmp_path, monkeypatch):
+	# FAILS where there_now() is asked before the lstat: deep/f is told gone and its row goes. A folder of a pool whose place on a disk mounted at a longer path is past PATH_LIMIT, while its path in the pool is not: the pool lists it
+	# by its name, and nothing reads it (a stand-in: os.scandir() of it and below, and os.lstat() below it, fail with ENAMETOOLONG; no statx, so that there_now() asks os.lstat() too). One WARNING for the folder, and the rows stay
+	deep, reached = os.path.join(str(tmp_path), f'V1--{STAMP}', 'deep'), []
+	def past(real, below):
+		def look(path='.', *args, **kwargs):
+			if str(path).startswith(deep + '/') or not below and path == deep:
+				reached.append(path)
+				raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+			return real(path, *args, **kwargs)
+		return look
+	monkeypatch.setattr(os, 'scandir', past(os.scandir, False))
+	monkeypatch.setattr(os, 'lstat', past(os.lstat, True))
+	monkeypatch.setattr(rv, 'LIBC_STATX', None)
+	said, after, found = held_by_hand(tmp_path, {'kept': 'k', 'deep/f': 'f'}, ['kept', 'deep/', 'deep/f'])
+	assert said == [cannot_be_told(deep, os.strerror(errno.ENAMETOOLONG), f'V1--{STAMP}')] and after == found
+	assert os.path.join(deep, 'f') in reached
+
+
+@pytest.mark.parametrize('code', [errno.EINVAL, errno.EILSEQ], ids=['EINVAL', 'EILSEQ'])
+def test_a_row_whose_name_the_vaults_filesystem_cannot_hold_is_gone(code, tmp_path, monkeypatch):
+	# FAILS where such a look tells nothing: the row stays with no line, and each version made from then on lacks the file. A vault copied to a filesystem that refuses some names (NTFS: one that is not
+	# UTF-8): the copy left the file out, and each look at its name is refused (a stand-in; not run on NTFS). It is told gone, and the next backup, which looks at each new entry, names it
+	refused, reached = os.path.join(str(tmp_path), f'V1--{STAMP}', 'caf\udce9'), []
+	def lstat(path, *args, call=os.lstat, **kwargs):
+		if path == refused:
+			reached.append(path)
+			raise OSError(code, os.strerror(code), path)
+		return call(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	monkeypatch.setattr(rv, 'LIBC_STATX', None)
+	said, after, _ = held_by_hand(tmp_path, {'kept': 'k'}, ['kept', 'caf\udce9'])
+	assert reached and len(said) == 1 and '1 entry of' in said[0] and ' is gone from ' in said[0] and list(after) == ['kept']
+
+
+def test_rows_that_come_back_are_written_in_the_order_of_the_walk(tmp_path):
+	# FAILS where they are gathered in a set: the inserts come in the order of the paths' hashes, each on another page of the table (808,000 rows of them: 23.7 s and 3.8 GB written; in the walk's order 3.5 s and 56 MB,
+	# as the review measured). A version of 60 files in three folders, and a database that describes it with no row (a disk that was out at a start, back before its files were copied)
+	version = os.path.join(tmp_path, f'V1--{STAMP}')
+	files = [f'{folder}/{number:02d}' for folder in 'abc' for number in range(20)]
+	for rel in files:
+		os.makedirs(os.path.dirname(os.path.join(version, rel)), exist_ok=True)
+		open(os.path.join(version, rel), 'w').close()
+	manifest = rv.VaultManifest(str(tmp_path))
+	manifest.begin()
+	manifest.commit(version)
+	manifest.begin()
+	written = []
+	manifest.conn.create_function('written', 1, written.append)
+	manifest.conn.execute('CREATE TEMP TRIGGER written AFTER INSERT ON entries BEGIN SELECT written(new.path); END')
+	assert manifest.hold_to_folder(version) == []
+	manifest.rollback()
+	manifest.close()
+	assert written == sorted([*files, 'a/', 'b/', 'c/'])
+
+
+@pytest.mark.parametrize('beside', ['nothing', 'a_loss'])
+def test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss(tmp_path, monkeypatch, beside):
+	# FAILS where a row is matched by the listing alone: a line and a copy at each start, and a row of the other spelling, whose file the next backup deletes. A filesystem that does not
+	# tell upper case from lower (a Samba share, an ext4 or f2fs folder with casefold; a stand-in: an os.lstat() that finds a name whatever its case, reached) lists one file for Makefile
+	# and makefile; readme for README, and dir/x for Dir/x, stand for one that lists another spelling than it was given (HFS+ composes accents). The rows stay as they are, and no
+	# other comes; what is gone beside them, or has no row, is found as ever
+	reached, real = [], os.lstat
+	def lstat(path, *args, **kwargs):
+		try:
+			return real(path, *args, **kwargs)
+		except FileNotFoundError:
+			place = str(tmp_path)
+			for name in os.path.relpath(path, place).split('/'):
+				place = next((os.path.join(place, other) for other in os.listdir(place) if other.casefold() == name.casefold()), None)
+				if place is None:
+					raise
+			reached.append(os.path.basename(path))
+			return real(place, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	# (there_now() then asks by os.lstat() too)
+	monkeypatch.setattr(rv, 'LIBC_STATX', None)
+	loss = beside == 'a_loss'
+	entries = {'readme': 'r', 'dir/x': 'x', 'Makefile': 'M', 'a file': 'a'} | ({'came': 'c'} if loss else {})
+	rows = ['README', 'Dir/', 'Dir/x', 'Makefile', 'makefile', 'a file'] + (['gone'] if loss else [])
+	said, after, found = held_by_hand(tmp_path, entries, rows)
+	assert {'README', 'Dir', 'x', 'makefile'} <= set(reached)
+	assert after == {rel: found[rel] for rel in rows if rel != 'gone'} | ({'came': rv.ManifestRecord(*[None] * 9)} if loss else {})
+	assert said == ([gone_from(str(tmp_path), f'V1--{STAMP}', 1, 'gone')] if loss else [])
+
+
+def test_folders_that_cannot_be_read_keep_their_rows_and_are_one_line(tmp_path, monkeypatch):
+	# two folders of the version fail with EIO as they are listed (a stand-in, reached), as a dying disk's do: the rows under each stay, but for one whose name answers that nothing is
+	# there; what is gone elsewhere is told, and one line names the first of the two
+	failing, reached, real = {os.path.join(str(tmp_path), f'V1--{STAMP}', name) for name in ('p', 'q')}, [], os.scandir
+	def scandir(path='.'):
+		if path in failing:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	monkeypatch.setattr(os, 'scandir', scandir)
+	rows = ['a', 'gone', 'p/', 'p/1', 'p/gone', 'q/', 'q/2']
+	said, after, found = held_by_hand(tmp_path, {'a': 'a', 'p/1': '1', 'q/2': '2'}, rows)
+	assert set(reached) == failing and after == {rel: found[rel] for rel in rows if 'gone' not in rel}
+	assert said == [gone_from(str(tmp_path), f'V1--{STAMP}', 2, 'gone'), cannot_be_told(reached[0], os.strerror(errno.EIO), f'V1--{STAMP}')]
 
 
 # ---- round 0.56 (spec section 20): do_backup()'s first-version line is an error only where the job vault's staging folder was there before

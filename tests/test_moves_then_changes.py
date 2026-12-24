@@ -442,9 +442,23 @@ def plant_rows(job, discard=(), add=()):
 
 
 def take_lists_counting_planted_rows():
-	'''A list's name counts the rows it was given, and rows that lie count until a full comparison mends them: the plugin's lines of that, looked at and taken out.'''
+	'''A list's name counts the rows it was given, and rows that lie count until the version after a full comparison that mends them: the plugin's lines of that, looked at and taken out.'''
 	assert WRONG and all('its list should be' in line for line in WRONG), WRONG
 	WRONG.clear()
+
+
+def mended_by_a_full_comparison(job, logged, version, planted):
+	'''
+	A full comparison of a tree that did not change, over rows of version that name planted, an entry it does not hold: the row goes (VaultManifest.hold_to_folder()), with no line of a loss,
+	as it has no record of an entry, and no version is made. Then the version of a change of the file keep, whose commit names version's list by the rows again (the plugin has no line of it).
+	'''
+	assert run_backup(job)[-1] == version and not tracked(job, planted)
+	assert not [line for line in logged if ' gone from ' in line]
+	assert all('its list should be' in line for line in WRONG), WRONG
+	WRONG.clear()
+	with open(f'{job.monitor}/keep', 'w') as f:
+		f.write('kept on')
+	return run_backup(job, batch(job, (False, 'modify', 'keep', None)))[-1]
 
 
 @pytest.mark.parametrize('emptied', ['deleted', 'empty'])
@@ -1368,7 +1382,7 @@ def test_a_removed_acl_is_gone_from_the_newest_version(job, logged):
 
 def test_a_file_row_where_a_folder_row_was_made_is_dropped(job, logged):
 	# a vault whose rows hold both a file and a folder of one name ( fuzz seed 858 at 36b48f6 ): a batch leaves the folder
-	# alone, and the next full comparison drops the file's row with a line
+	# alone, and the next full comparison drops the file's row, and makes no version for it
 	seed_monitor(job, {'keep': 'k', 'n/a': 'a'})
 	run_backup(job)
 	plant_rows(job, add=['n'])
@@ -1378,10 +1392,9 @@ def test_a_file_row_where_a_folder_row_was_made_is_dropped(job, logged):
 	version = run_backup(job, batch(job, (False, 'modify', 'keep', None)))[-1]
 	assert open(resolved(job, version, 'n/a')).read() == 'a'
 	take_lists_counting_planted_rows()
-	version = run_backup(job)[-1]
+	version = mended_by_a_full_comparison(job, logged, version, 'n')
 	assert open(resolved(job, version, 'n/a')).read() == 'a'
 	assert tracked(job, 'n/') and not tracked(job, 'n')
-	assert [line for line in logged if line.startswith('Leaving') and "a folder, another row's entry, is in its place" in line]
 
 
 # ---- fix round 5 --------------------------------------------------------------------------------------------------
@@ -1470,10 +1483,9 @@ def test_a_file_row_over_a_folder_of_the_previous_version_is_dropped(job, logged
 	assert open(os.path.join(v0, 'n/a')).read() == 'a'
 	assert open(resolved(job, version, 'n/a')).read() == 'a'
 	assert not os.path.islink(os.path.join(version, 'n'))
-	version = run_backup(job)[-1]
+	version = mended_by_a_full_comparison(job, logged, version, 'n')
 	assert open(resolved(job, version, 'n/a')).read() == 'a' and open(os.path.join(v0, 'n/a')).read() == 'a'
 	assert not tracked(job, 'n') and tracked(job, 'n/') and tracked(job, 'n/a')
-	assert [line for line in logged if line.startswith('Leaving') and "a folder, another row's entry, is in its place" in line]
 
 
 def test_a_folder_row_over_a_users_link_to_a_folder_is_dropped(job, logged):
@@ -1489,7 +1501,7 @@ def test_a_folder_row_over_a_users_link_to_a_folder_is_dropped(job, logged):
 	got = rv.resolve_version_entry(job.job_vault, version, 'L', m)
 	assert got.kind == 'symlink' and os.readlink(got.path) == 'sub'
 	take_lists_counting_planted_rows()
-	version = run_backup(job)[-1]
+	version = mended_by_a_full_comparison(job, logged, version, 'L/')
 	got = rv.resolve_version_entry(job.job_vault, version, 'L', m)
 	assert got.kind == 'symlink' and os.readlink(got.path) == 'sub'
 	assert tracked(job, 'L') and not tracked(job, 'L/')

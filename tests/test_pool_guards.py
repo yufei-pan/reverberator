@@ -256,7 +256,7 @@ def test_a_failed_attempt_waits_then_compares_the_whole_tree(job, fake_pool, mon
 def test_a_stopped_backup_says_to_leave_its_folder_in_place(job, capsys, monkeypatch, fake_pool, vault):
 	# FAILS: on_a_pool the line gives another reason (the next versions would leave out files that have not changed), off_a_pool it ends at "finishes
 	# it". A folder a stopped backup leaves has no change list and looks like a leftover, while the files of the versions before were moved into it:
-	# removed by hand they are gone from those versions, on a pool and off it (docs/limitations.md, "A cut backup's folder removed by hand, on a pool")
+	# removed by hand they are gone from those versions, on a pool and off it (README line 91)
 	if vault == 'on_a_pool':
 		fake_pool.add(job.vault, ['a', 'b'])
 	two_versions(job)
