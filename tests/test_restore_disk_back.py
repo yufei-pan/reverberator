@@ -20,6 +20,7 @@ import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_fstab, write_rule, write_tree
 from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
+from tests.test_restore import another_users, turned_reason
 from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
 # fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
@@ -577,6 +578,88 @@ def test_a_disk_mounted_back_before_a_files_copy_goes_in_place_stops_its_restore
 	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert told(elsewhere) == before and shot(branch) == disk.holds
 	assert failed_lines(stdout) == [joined_line('proj/docs/conf.txt', branch)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('listed', ['listed_last', 'listed_first'])
+@pytest.mark.parametrize('run', ['first', 'again'])
+@pytest.mark.parametrize('form', ['a_file', 'a_folder'])
+def test_a_destination_that_is_another_users_link_on_a_disk_of_the_pool_is_refused(form, run, listed, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on 0.56.3. A destination that is another user's link, as the pool shows it or on a disk of it, is refused, by a first run and by one run again after a stop,
+	# and nothing is written through it; another folder ends with everything restored
+	backed_up_tree(job)
+	elsewhere = elsewhere_of(tmp_path)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, listed == 'listed_first')
+	disk, out = DiskBack(monkeypatch, pool, branch, {'out': ('->', elsewhere)}, listed == 'listed_first'), argv[0]
+	what = f'{what}/docs/new.txt' if form == 'a_file' else what
+
+	def back():
+		disk.back()
+		if os.path.islink(out):
+			another_users(monkeypatch, out)
+	if run == 'first':
+		os.rmdir(out)
+		back()
+	else:
+		copy = rv.cp_af_copy_path
+
+		def coming(*args, **kwargs):
+			if not disk.is_back:
+				back()
+			return copy(*args, **kwargs)
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'cp_af_copy_path', coming)
+			assert restore(tmp_path, capsys, what, *argv)[0] == rv.EXIT_COMMAND_FAILED and disk.is_back
+	assert os.path.islink(out) == (run == 'first' or listed == 'listed_first')
+	before = told(elsewhere)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert told(elsewhere) == before and shot(branch) == disk.holds, (code, stdout, err)
+	if os.path.islink(out):
+		assert (code, stdout) == (rv.EXIT_USAGE, '') and err.startswith(f'Not restoring into {out}: {turned_reason(out)}; '), (code, stdout, err)
+	else:
+		assert code != 0 and f'{os.path.join(branch, "out")} is a symlink, not a folder' in err, (code, stdout, err)
+	mine = tmp_path / 'mine'
+	mine.mkdir()
+	code, stdout, err = restore(tmp_path, capsys, what, str(mine), '--version', '0')
+	held = os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj')
+	assert code == 0 and shot(str(mine)) == ({'new.txt': 'v0-new'} if form == 'a_file' else {'proj': 'folder', **{f'proj/{name}': text for name, text in shot(held).items()}}), (stdout, err)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('form', ['open_on_one_disk', 'sticky', 'disks_unlisted', 'closed_on_each'])
+def test_a_link_of_ones_own_on_a_pool_is_judged_on_each_disk_too(form, job, tmp_path, capsys, fake_pool):
+	# FAILS on 0.56.3 but [closed_on_each]. A link of one's own on a pool is judged on each disk too, by the folder that holds it there; where it is refused, the way out,
+	# the folder it leads to by its real path, ends restored
+	seed_monitor(job, {'a.txt': 'v0'})
+	run_backup(job)
+	write_rule(job)
+	top = os.path.realpath(tmp_path)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+	pool = os.path.dirname(out)
+	mine = tmp_path / 'mine'
+	mine.mkdir()
+	for folder, mode in ((f'{pool}/shared', 0o755), *((f'{branch}/shared', 0o1777 if form == 'sticky' else 0o777 if (form, name) == ('open_on_one_disk', 'two') else 0o755)
+			for name, branch in branches.items())):
+		os.makedirs(folder)
+		os.chmod(folder, mode)
+	link = f'{pool}/shared/out'
+	os.symlink(mine, link)
+	if form == 'disks_unlisted':
+		fake_pool.unreadable_pools[os.path.realpath(pool)] = errno.EIO
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', link, '--version', '0')
+	if form != 'closed_on_each':
+		reason = f'the disks of the pool that holds the link {link} cannot be listed' if form == 'disks_unlisted' else turned_reason(link)
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring into {link}: {reason}; give the folder by its real path, {os.path.realpath(mine)}, once you '
+			'have looked that it is the one you mean\n')
+		assert os.listdir(mine) == []
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', str(mine), '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert shot(str(mine)) == {'a.txt': 'v0'}
+	if form == 'disks_unlisted':
+		# so with a job's path through that link: the daemon starts, says the same, and leaves the row as it is
+		rows = open(write_rule(job._replace(monitor=link)), encoding='utf-8').read()
+		assert rv.parse_rules(job.rule_path)[0].mon_path == link and open(job.rule_path, encoding='utf-8').read() == rows
+		assert f'has Path Monitoring {link}, where {reason}: the job goes by what it leads to, now {os.path.realpath(mine)}\n' in capsys.readouterr().out
 
 
 def every_kind(job, tree=None):

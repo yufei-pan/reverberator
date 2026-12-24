@@ -1,13 +1,17 @@
 import ctypes
 import os
+import re
 import signal
+import subprocess
+import sys
 import time
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
+from tests.test_restore import destination, read_text, restore, Terminal, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
-	write_incomplete_version, write_pending, wait_until, create_job, rule_row,
+	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths,
 )
 
 pytestmark = pytest.mark.process
@@ -234,3 +238,85 @@ def test_names_that_are_not_text_are_kept_exactly_and_never_alert(job, run_rever
 	output = ''.join(proc._out_buf + proc._err_buf)
 	assert alerting_lines(output) == []
 	assert '\x1b[31mred' not in output and not any('\udc80' <= c <= '\udcff' for c in output)
+
+
+def test_the_daemon_follows_a_link_another_user_can_turn_and_leaves_its_row(tmp_path, run_reverberator, capsys):
+	# FAILS: the change lists named the files where the link led. The daemon backs up what the link leads to and says so at each start, the rule file stays as it is, and the change lists
+	# and the commands go by the path in the row
+	top = two_jobs_one_through_a_turned_link(tmp_path, 'turned', 'srv/conf')
+	job = JobPaths(top, f'{top}/shared/data', f'{top}/vault-turned', 'turned', f'{top}/vault-turned/turned', f'{top}/rule.tsv')
+	rows = read_text(job.rule_path)
+	for start in (1, 2):
+		proc = run_reverberator(job.rule_path)
+		said = lambda: ''.join(proc._out_buf + proc._err_buf)
+		# each of the two jobs has compared its folder with its vault, which makes a version of the first at the first start
+		wait_until(lambda: len(re.findall('Created new backup|No differences after delta', said())) == 2, timeout=30, message=f'start {start}: {said()}')
+		proc.terminate()
+		proc.wait(timeout=30)
+		assert f"Rule turned has Path Monitoring {job.monitor}, where {turned_reason(job.monitor)}: the job goes by what it leads to, now {top}/srv/conf\n" in said()
+		assert read_text(job.rule_path) == rows
+	assert [read_text(f'{version}/tool.sh') for version in committed_versions(job)] == ['of the job turned', 'v0']
+	assert [row.path for row in rv.iter_change_list(rv.list_versions(job.job_vault)[1].change_list) if row.event == 'modify'] == [f'{job.monitor}/tool.sh']
+	mine = destination(tmp_path, 'mine')
+	code, stdout, err = restore(tmp_path, capsys, f'{top}/srv/conf/tool.sh', mine, '--version', '0')
+	assert (code, err) == (0, '') and read_text(f'{mine}/tool.sh') == 'v0', stdout
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/tool.sh', '--in-place', '--version', '0')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f"Not restoring in place: on the way of turned's path, {turned_reason(job.monitor)}; restore into a folder of your own instead\n")
+
+
+def test_what_is_read_behind_a_link_another_user_can_turn_stays_out_of_the_row(job, run_reverberator, other_filesystem):
+	# what is read behind such a link stays out of the row: the rule leaves the signature to the daemon, and a link to another filesystem stands in the
+	# folder's place at the first start; then the step of docs/limitations.md, "A job whose monitored folder is replaced by a link ..."
+	shared, moved = os.path.join(job.root, 'shared'), os.path.join(job.root, 'shared', 'moved')
+	job = job._replace(monitor=os.path.join(shared, 'data'))
+	write_tree(moved, {'mine.txt': 'mine'})
+	os.chmod(shared, 0o777)
+	write_tree(other_filesystem, {'other.txt': 'of the other folder'})
+	os.symlink(other_filesystem, job.monitor)
+	write_rule(job, mon_fs_signature='auto')
+	rows = read_text(job.rule_path)
+	def a_run_backs_up(name):
+		proc = run_reverberator(job.rule_path)
+		wait_until(lambda: committed_versions(job) and os.path.exists(os.path.join(committed_versions(job)[-1], name)), timeout=30, message=f'{name} is not backed up')
+		proc.terminate()
+		proc.wait(timeout=30)
+	a_run_backs_up('other.txt')
+	assert read_text(job.rule_path) == rows
+	assert os.path.realpath(job.monitor) == other_filesystem
+	subprocess.run(['rm', job.monitor], check=True)
+	subprocess.run(['mv', '-T', moved, job.monitor], check=True)
+	a_run_backs_up('mine.txt')
+	assert os.listdir(other_filesystem) == ['other.txt']
+
+
+def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version(tmp_path, run_reverberator, capsys, monkeypatch):
+	# FAILS: a folder's history showed the oldest copy alone, and the picker took it unasked. The job's path goes through a link of one's own to a disk that comes after the daemon's
+	# start, so the change lists name the files by the path in the row; the versions are looked at once the disk is gone again, and while it is there, where the path is another
+	top = os.path.realpath(tmp_path)
+	job = JobPaths(top, f'{top}/photos', f'{top}/vault', 'job', f'{top}/vault/job', f'{top}/rule.tsv')
+	os.symlink(f'{top}/disk/photos', job.monitor)
+	os.makedirs(job.vault)
+	write_rule(job)
+	proc = run_reverberator(job.rule_path)
+	said = lambda: ''.join(proc._out_buf + proc._err_buf)
+	wait_until(lambda: said().count('Started job') == 1, timeout=30, message='no start')
+	write_tree(f'{top}/away/photos', {'sub/a.txt': 'v0'})
+	os.rename(f'{top}/away', f'{top}/disk')
+	made = lambda count: wait_until(lambda: said().count('Created new backup') == count, timeout=60, message=f'no version {count - 1}')
+	made(1)
+	for number in (1, 2):
+		write_tree(f'{top}/disk/photos', {'sub/a.txt': f'v{number}' + number * '+'})
+		made(number + 1)
+	proc.terminate()
+	proc.wait(timeout=30)
+	told = {'gone': '0 created, 1 modified, 0 deleted', 'there': UNDER_ANOTHER_PATH}
+	for number, (disk, what) in enumerate(told.items()):
+		if disk == 'gone':
+			os.rename(f'{top}/disk', f'{top}/away')
+		else:
+			os.rename(f'{top}/away', f'{top}/disk')
+		mine = destination(tmp_path, f'mine{number}')
+		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine)
+		assert re.findall(r'  \d  (V\d)  \S+ \S+  (.*)', err) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
+		assert code == 0 and read_text(f'{mine}/sub/a.txt') == 'v2++', stdout

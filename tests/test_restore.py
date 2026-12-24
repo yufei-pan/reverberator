@@ -18,7 +18,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.conftest import HANG_SECONDS, note_wait_seconds
-from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
+from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, write_tree, create_job, JobPaths
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_kept_refusal, a_version_folder_with_no_change_list, checked, committed_unplaced,
 	cut_shape, cut_warning, daemon_refusal, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted,
@@ -1055,7 +1055,7 @@ def test_restore_writes_only_into_the_destination_as_checked(job, tmp_path, caps
 	assert tree(first) == {'proj/': None, 'proj/a.txt': 'a', 'a.txt': 'a'}
 	assert os.listdir(second) == []
 	monkeypatch.setattr(rv, 'restore_entry', restore_entry)
-	# <another user's folder>/<link>/.. is where the link leads, up one: never the other user's folder itself
+	# <a folder>/<link>/.. is where the link leads, up one: never the folder itself. As root the folder is another user's, and the link in it is refused
 	eve = tmp_path / 'eve'
 	eve.mkdir()
 	inner = tmp_path / 'safe' / 'inner'
@@ -1064,6 +1064,10 @@ def test_restore_writes_only_into_the_destination_as_checked(job, tmp_path, caps
 	if os.geteuid() == 0:
 		os.chown(eve, 65534, 65534)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', f'{eve}/link/..', '--version', '0')
+	if os.geteuid() == 0:
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', turned_link_line(f'{eve}/link/..', eve / 'link', tmp_path / 'safe'))
+		assert tree(tmp_path / 'safe') == {'inner/': None}
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', str(tmp_path / 'safe'), '--version', '0')
 	assert (code, err) == (0, '')
 	assert os.listdir(eve) == ['link']
 	assert tree(tmp_path / 'safe') == {'inner/': None, 'a.txt': 'a'}
@@ -1303,6 +1307,388 @@ def test_a_refused_destination_shows_the_path_as_typed_and_as_resolved(job, tmp_
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', str(link), '--version', '1')
 	assert (code, stdout) == (rv.EXIT_USAGE, '')
 	assert f'{link} (resolved to {real / "out"})' in err and f'another user can change {real}' in err
+
+
+def another_users(monkeypatch, link, uid=1234):
+	'''link belongs to uid: given to it by root, else shown so by os.lstat(), as this user can give it to nobody.'''
+	if os.geteuid() == 0:
+		os.lchown(link, uid, uid)
+		return
+	lstat = os.lstat
+
+	def looking(path, *args, **kwargs):
+		st = lstat(path, *args, **kwargs)
+		if os.fsdecode(path) != str(link):
+			return st
+		fields, named = st.__reduce__()[1]
+		return os.stat_result((*fields[:4], uid, uid, *fields[6:]), named)
+	monkeypatch.setattr(os, 'lstat', looking)
+
+
+def turned_link_line(typed, link, real):
+	'''The line a restore into typed is refused with, as another user can turn link, which leads it to the folder real now.'''
+	return f'Not restoring into {typed}: {turned_reason(link)}; give the folder by its real path, {real}, once you have looked that it is the one you mean\n'
+
+
+def turned_reason(link):
+	'''Why a restore refuses a path through link, which another user can turn.'''
+	return f"the link {link} is another user's, or lies in a folder another user can change"
+
+
+def too_many_links(path):
+	'''Why a restore refuses a path the kernel itself refuses.'''
+	return f'{path} goes through more than 40 links, or a loop'
+
+
+@pytest.mark.parametrize('typed, leads, link', [('shared/out', 'real', 'shared/out'), ('mine/two', 'real', 'shared/out'), ('mine/rel', 'real', 'shared/out'),
+	('sticky/out', 'real', None), ('mine/out', 'real', None), ('mine/near', 'mine/real', None), ('mine/real', 'mine/real', None),
+	('shared/../mine/real', 'mine/real', None), ('real', 'real', None)])
+def test_a_destination_through_a_link(typed, leads, link, job, tmp_path, capsys):
+	# FAILS on 0.56.3 where a link is named, the first on the way that lies in a folder others can write in, met directly, through a link of one's own, and through `..`. The
+	# other six are pins: a link only this user can turn is followed, one of theirs in a sticky folder, as /tmp is, too
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	for folder, mode in (('real', 0o755), ('mine', 0o755), ('mine/real', 0o755), ('shared', 0o777), ('sticky', 0o1777)):
+		os.mkdir(f'{top}/{folder}')
+		os.chmod(f'{top}/{folder}', mode)
+	for name, text in (('shared/out', f'{top}/real'), ('sticky/out', f'{top}/real'), ('mine/out', f'{top}/real'), ('mine/two', f'{top}/shared/out'),
+			('mine/rel', '../shared/../shared/out'), ('mine/near', 'real')):
+		os.symlink(text, f'{top}/{name}')
+	before = snapshot(top)
+	path, dest = f'{job.monitor}/a.txt', f'{top}/{typed}'
+	if link is not None:
+		code, stdout, err = restore(tmp_path, capsys, path, dest, '--version', '1')
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', turned_link_line(dest, f'{top}/{link}', f'{top}/{leads}'))
+		assert snapshot(top) == before
+		# its way out, as printed
+		dest = re.search(r'by its real path, (.*), once you have looked', err)[1]
+	code, stdout, err = restore(tmp_path, capsys, path, dest, '--version', '1')
+	assert (code, err) == (0, ''), stdout
+	assert stdout.rstrip('\n').endswith(f' to {top}/{leads}/a.txt')
+	assert tree(f'{top}/{leads}') == {'a.txt': 'v1'}
+
+
+@pytest.mark.parametrize('folder', ['closed', 'sticky'])
+def test_another_users_own_link_is_not_followed_whatever_folder_it_lies_in(folder, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.3. The folder is one that nobody else can change, or a sticky one, as /tmp is: the link's owner alone tells
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	real = destination(tmp_path, 'real')
+	os.mkdir(f'{top}/{folder}')
+	os.chmod(f'{top}/{folder}', 0o1777 if folder == 'sticky' else 0o755)
+	link = f'{top}/{folder}/out'
+	os.symlink(real, link)
+	another_users(monkeypatch, link)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', link, '--version', '1')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', turned_link_line(link, link, f'{top}/real'))
+	assert os.listdir(real) == []
+	assert restore(tmp_path, capsys, f'{job.monitor}/a.txt', real, '--version', '1')[0] == 0
+	assert tree(real) == {'a.txt': 'v1'}
+
+
+@pytest.mark.parametrize('leads', ['to_a_folder_of_theirs', 'to_a_file', 'nowhere'])
+def test_a_link_that_leads_to_no_folder_to_restore_into_is_refused_with_another_way_out(leads, job, tmp_path, capsys):
+	# FAILS: the lines of 0.56.3 name no link. The link's real path would be refused next (it is no folder, or one another user can change), so the line does not offer it
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	os.makedirs(f'{top}/shared/theirs')
+	os.chmod(f'{top}/shared', 0o777)
+	(tmp_path / 'file').write_text('x')
+	os.symlink({'to_a_folder_of_theirs': f'{top}/shared/theirs', 'to_a_file': f'{top}/file', 'nowhere': f'{top}/none'}[leads], f'{top}/shared/out')
+	before = snapshot(top)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', f'{top}/shared/out', '--version', '1')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring into {top}/shared/out: {turned_reason(f"{top}/shared/out")}; pick a destination only you (or root) can write to\n')
+	assert snapshot(top) == before
+
+
+def test_roots_own_link_is_followed_for_any_user(tmp_path, monkeypatch):
+	# pin of the new walk (0.56.3 has none): a link of root's is no other user's, whoever restores
+	top, real = os.path.realpath(tmp_path), destination(tmp_path, 'real')
+	os.symlink(real, f'{top}/link')
+	another_users(monkeypatch, f'{top}/link', 0)
+	assert rv.resolve_through_own_links(f'{top}/link') == (f'{top}/real', None)
+
+
+def test_a_path_is_resolved_as_it_was_judged(tmp_path, monkeypatch):
+	# FAILS on a walk that judges the links and has os.path.realpath() resolve the path after it: a link pointed elsewhere right after its look changes nothing
+	top = os.path.realpath(tmp_path)
+	first, second = destination(tmp_path, 'first'), destination(tmp_path, 'second')
+	os.symlink(first, f'{top}/link')
+	judging, judged = rv.unsafe_folder_on_path, []
+
+	def repointing(folder, *args):
+		found = judging(folder, *args)
+		judged.append(folder)
+		os.remove(f'{top}/link')
+		os.symlink(second, f'{top}/link')
+		return found
+	monkeypatch.setattr(rv, 'unsafe_folder_on_path', repointing)
+	assert rv.resolve_through_own_links(f'{top}/link/sub') == (f'{top}/first/sub', None)
+	assert judged == [top]
+
+
+def chain(top, links, leads):
+	'''top/link0 to leads, and link<n> to link<n-1> up to link<links-1>: the last of them.'''
+	os.symlink(leads, f'{top}/link0')
+	for n in range(1, links):
+		os.symlink(f'link{n - 1}', f'{top}/link{n}')
+	return f'{top}/link{links - 1}'
+
+
+@pytest.mark.parametrize('form', ['a_loop', 'a_loop_with_more_behind_it', 'forty_one_of_ones_own', 'theirs_behind_forty_of_ones_own'])
+def test_more_than_forty_links_or_a_loop_are_refused(form, job, tmp_path, capsys, monkeypatch):
+	# FAILS: a loop was refused as no folder, one with more behind it as a link that had changed, at every run, and 41 links in a row, one past the kernel's limit, were gone through,
+	# with another user's as the last of them too
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	real = destination(tmp_path, 'real')
+	if form == 'a_loop':
+		os.symlink('two', f'{top}/one')
+		os.symlink(f'{top}/one', f'{top}/two')
+		dest = f'{top}/one'
+	elif form == 'a_loop_with_more_behind_it':
+		os.symlink('one/more', f'{top}/one')
+		dest = f'{top}/one'
+	else:
+		dest = chain(top, 41, real)
+		if form == 'theirs_behind_forty_of_ones_own':
+			another_users(monkeypatch, f'{top}/link0')
+	assert rv.resolve_through_own_links(dest) == (dest, too_many_links(dest))
+
+	def late(*_):
+		raise AssertionError('no answer in 20 s')
+	before = signal.signal(signal.SIGALRM, late)
+	signal.alarm(20)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', dest, '--version', '1')
+	finally:
+		signal.alarm(0)
+		signal.signal(signal.SIGALRM, before)
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring into {dest}: {too_many_links(dest)}; pick a destination only you (or root) can write to\n')
+	assert os.listdir(real) == []
+	assert restore(tmp_path, capsys, f'{job.monitor}/a.txt', real, '--version', '1')[0] == 0 and tree(real) == {'a.txt': 'v1'}
+
+
+def test_every_link_of_a_chain_is_judged(job, tmp_path, capsys, monkeypatch):
+	# pin of the walk: 40 links in a row, as many as the kernel follows, and the last of them another user's
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	real = destination(tmp_path, 'real')
+	dest = chain(top, 40, real)
+	another_users(monkeypatch, f'{top}/link0')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', dest, '--version', '1')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', turned_link_line(dest, f'{top}/link0', f'{top}/real'))
+	assert os.listdir(real) == []
+
+
+@pytest.mark.parametrize('form', ['into_a_folder', 'in_place', 'accept'])
+def test_a_path_typed_through_a_link_another_user_can_turn_is_refused(form, job, tmp_path, capsys):
+	# FAILS on 0.56.3. `history`, which writes nothing, goes on
+	three_versions(job)
+	top = os.path.realpath(tmp_path)
+	mine = destination(tmp_path, 'mine')
+	os.mkdir(f'{top}/shared')
+	os.chmod(f'{top}/shared', 0o777)
+	os.symlink(job.monitor, f'{top}/shared/proj')
+	seed_monitor(job, {'a.txt': 'now'})
+	typed, real = f'{top}/shared/proj/a.txt', f'{os.path.realpath(job.monitor)}/a.txt'
+	argv = {'into_a_folder': (mine,), 'in_place': ('--in-place',), 'accept': ('--in-place', '--accept')}[form]
+	before = tree(job.monitor)
+	code, stdout, err = restore(tmp_path, capsys, typed, *argv, '--version', '1')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{typed}: {turned_reason(f"{top}/shared/proj")}; give it by its real path, {real}, once you have looked that it is the one '
+		'you mean\n')
+	assert tree(job.monitor) == before and os.listdir(mine) == []
+	assert rv.run_command(['history', typed, '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]) == 0
+	assert 'V1' in capsys.readouterr().out
+	if form != 'accept':
+		code, stdout, err = restore(tmp_path, capsys, real, *argv, '--version', '1')
+		assert (code, err) == (0, ''), stdout
+		assert read_text(f'{mine}/a.txt' if form == 'into_a_folder' else real) == 'v1'
+
+
+def read_text(path):
+	with open(path, encoding='utf-8') as f:
+		return f.read()
+
+
+def two_jobs_one_through_a_turned_link(tmp_path, first, leads):
+	'''
+	The jobs turned, on shared/data with shared open to all, and other, on srv, a version of each, in one rule file whose first row is first's. Then shared/data is moved away
+	and a link to the folder leads stands in its place. Returns top.
+	'''
+	top = os.path.realpath(tmp_path)
+	jobs = {name: JobPaths(top, f'{top}/{monitor}', f'{top}/vault-{name}', name, f'{top}/vault-{name}/{name}', f'{top}/rule.tsv') for name, monitor in (('turned', 'shared/data'), ('other', 'srv'))}
+	seed_monitor(jobs['turned'], {'tool.sh': 'of the job turned'})
+	seed_monitor(jobs['other'], {'conf/tool.sh': 'v0'})
+	os.chmod(f'{top}/shared', 0o777)
+	for job in jobs.values():
+		os.makedirs(job.vault)
+		run_backup(job)
+	write_rule(jobs.pop(first), extra_rows=[rule_row(job) for job in jobs.values()])
+	os.rename(f'{top}/shared/data', f'{top}/shared/moved')
+	os.makedirs(f'{top}/{leads}', exist_ok=True)
+	os.symlink(f'{top}/{leads}', f'{top}/shared/data')
+	return top
+
+
+@pytest.mark.parametrize('first, started', [('turned', False), ('other', False), ('turned', True), ('other', True)],
+	ids=['turned_first', 'other_first', 'turned_first_after_a_start', 'other_first_after_a_start'])
+@pytest.mark.parametrize('form', ['into_a_folder', 'in_place'])
+def test_a_command_keeps_a_jobs_path_as_the_row_holds_it(form, first, started, tmp_path, capsys):
+	# a command keeps a job's path as the row holds it where another user can turn a link on it, and the daemon's start leaves the row as it is
+	top = two_jobs_one_through_a_turned_link(tmp_path, first, 'srv/conf')
+	with open(f'{top}/srv/conf/tool.sh', 'w', encoding='utf-8') as f:
+		f.write('v1')
+	if started:
+		rows = read_text(f'{top}/rule.tsv')
+		rv.parse_rules(f'{top}/rule.tsv')
+		assert read_text(f'{top}/rule.tsv') == rows
+	mine = destination(tmp_path, 'mine')
+	code, stdout, err = restore(tmp_path, capsys, f'{top}/srv/conf/tool.sh', mine if form == 'into_a_folder' else '--in-place', '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert read_text(f'{mine}/tool.sh' if form == 'into_a_folder' else f'{top}/srv/conf/tool.sh') == 'v0'
+
+
+@pytest.mark.parametrize('form', ['into_a_folder', 'in_place'])
+def test_a_row_with_two_dots_behind_another_users_link_stays_as_it_is_written(form, tmp_path, capsys, monkeypatch):
+	# the second job's path is `up/../conf`, where up is another user's link: the daemon follows the link on the disk, and leaves the row as it is written, start after start and wherever
+	# the link leads; the first job's versions are restored by its own path all the while. Its signature is `auto`, as a new row has: the start has something to write there
+	top = os.path.realpath(tmp_path)
+	first, second = (JobPaths(top, f'{top}/{monitor}', f'{top}/vault-{name}', name, f'{top}/vault-{name}/{name}', f'{top}/rule.tsv') for name, monitor in (('first', 'srv'), ('second', 'srv/up/../conf')))
+	seed_monitor(first, {'conf/tool.sh': 'v0', 'other/conf/tool.sh': 'v0', 'other/deep/': None})
+	seed_monitor(second._replace(monitor=f'{top}/elsewhere'), {'conf/tool.sh': 'of the second', 'deep/': None})
+	for job, monitor in ((first, first.monitor), (second, f'{top}/elsewhere/conf')):
+		os.makedirs(job.vault)
+		run_backup(job._replace(monitor=monitor))
+	write_rule(second, mon_fs_signature='auto', extra_rows=[rule_row(first)])
+	rows, link = read_text(first.rule_path), f'{top}/srv/up'
+	for number, (leads, asked) in enumerate((('elsewhere', 'srv'), ('srv/other', 'srv/other'))):
+		if number:
+			os.remove(link)
+		os.symlink(f'{top}/{leads}/deep', link)
+		another_users(monkeypatch, link)
+		for when in ('before', 'after'):
+			if when == 'after':
+				assert rv.parse_rules(first.rule_path)[0].mon_path == f'{top}/{leads}/conf' and read_text(first.rule_path) == rows
+			mine, live = destination(tmp_path, f'mine-{number}-{when}'), f'{top}/{asked}/conf/tool.sh'
+			shutil.rmtree(os.path.dirname(live))
+			write_tree(os.path.dirname(live), {'tool.sh': 'as it is now'})
+			code, stdout, err = restore(tmp_path, capsys, live, mine if form == 'into_a_folder' else '--in-place', '--version', '0')
+			assert (code, err) == (0, ''), stdout
+			assert read_text(f'{mine}/tool.sh' if form == 'into_a_folder' else live) == 'v0', (leads, when)
+
+
+# a folder's line of a version whose change list names its files under another path than the job's
+UNDER_ANOTHER_PATH = 'what changed, if anything, cannot be told: its change list names the files under another path'
+
+
+@pytest.mark.parametrize('names', ['the_path_in_the_row', 'where_its_link_led', 'the_link_ones_own_since', 'the_path_before_the_row_was_edited'])
+def test_history_and_the_picker_show_every_version_whatever_path_its_records_name(names, tmp_path, capsys, monkeypatch):
+	# FAILS: a folder's history showed the oldest copy alone, and the picker took it unasked (where_its_link_led, as an older daemon wrote it, showed its counts). The change lists name the files by the path
+	# the daemon went by: the row's, where another user can turn a link on it; another one, where the job's path was another as the version was made: a version is then shown all the same
+	top = os.path.realpath(tmp_path)
+	os.makedirs(f'{top}/shared')
+	os.chmod(f'{top}/shared', 0o777)
+	job = JobPaths(top, f'{top}/shared/data', f'{top}/vault', 'job', f'{top}/vault/job', f'{top}/rule.tsv')
+	real = job.monitor if names == 'the_path_before_the_row_was_edited' else f'{top}/real'
+	os.makedirs(job.vault)
+	seed_monitor(job._replace(monitor=real), {'sub/a.txt': 'v0', 'same/b.txt': 'b'})
+	if real != job.monitor:
+		os.symlink(real, job.monitor)
+	recorded = job._replace(monitor=real) if names == 'where_its_link_led' else job
+	run_backup(recorded)
+	seed_monitor(recorded, {'sub/a.txt': 'v1, longer'})
+	backup(recorded, ('sub/a.txt', 'modify'))
+	if names == 'the_path_before_the_row_was_edited':
+		# to a name that the old one begins with: only the whole names of the folders tell the two apart
+		os.rename(job.monitor, f'{top}/shared/dat')
+		job = job._replace(monitor=f'{top}/shared/dat')
+	write_rule(job)
+	if names == 'the_link_ones_own_since':
+		# the job's path is then where the link leads
+		os.chmod(f'{top}/shared', 0o755)
+		job = job._replace(monitor=real)
+	told = names == 'the_path_in_the_row'
+	change = '0 created, 1 modified, 0 deleted' if told else UNDER_ANOTHER_PATH
+	for what, line in (('sub/a.txt', 'modified  10 B' if told else 'changed  10 B'), ('sub', change), ('', change), ('same', None if told else UNDER_ANOTHER_PATH)):
+		capsys.readouterr()
+		assert rv.run_command(['history', os.path.join(job.monitor, what), '--files', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]) == 0
+		lines = [line.split('  ', 2)[2] for line in capsys.readouterr().out.splitlines() if re.match(r'V1 ', line)]
+		assert lines == ([] if line is None else [line]), what
+	for number, (what, lands) in enumerate((('sub', 'sub/a.txt'), ('', f'{os.path.basename(job.monitor)}/sub/a.txt'))):
+		mine = destination(tmp_path, f'mine{number}')
+		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		code, stdout, err = restore(tmp_path, capsys, os.path.join(job.monitor, what), mine)
+		assert code == 0 and f'  1  V1  ' in err and f'  {change}\n' in err and 'Restore which version? [1-2, q to cancel]' in err, (stdout, err)
+		assert read_text(f'{mine}/{lands}') == 'v1, longer'
+
+
+@pytest.mark.parametrize('spelt', ['{top}/shared/./data', '{top}/shared//data/', '{top}/shared/data/.', 'shared/data'], ids=['a_dot', 'slashes', 'a_dot_at_the_end', 'relative'])
+def test_a_job_is_found_by_the_path_in_its_row_however_that_is_spelt(spelt, tmp_path, capsys, monkeypatch):
+	# a row a command keeps as it is written is found by --job and by a path under it, spelt with `.` or `//` or relative to the folder the command runs in, and the whole job
+	# restored into a folder has the row's name
+	top = two_jobs_one_through_a_turned_link(tmp_path, 'turned', 'srv/conf')
+	monkeypatch.chdir(top)
+	rows = read_text(f'{top}/rule.tsv')
+	with open(f'{top}/rule.tsv', 'w', encoding='utf-8') as f:
+		f.write(rows.replace(f'{top}/shared/data', spelt.format(top=top)))
+	for number, (what, lands) in enumerate(((('tool.sh', '--job', 'turned'), 'tool.sh'), ((f'{top}/shared/data/tool.sh',), 'tool.sh'), (('.', '--job', 'turned'), 'data/tool.sh'))):
+		mine = destination(tmp_path, f'mine{number}')
+		code, stdout, err = restore(tmp_path, capsys, *what, mine, '--version', '0')
+		assert (code, err) == (0, ''), stdout
+		assert read_text(f'{mine}/{lands}') == 'of the job turned'
+
+
+@pytest.mark.parametrize('typed', ['relative', 'relative_through_a_link', 'trailing_slash_on_a_link', 'not_there', 'from_a_deleted_working_folder',
+	'in_place_with_the_monitored_folder_gone', 'in_place_through_ones_own_link', 'below_a_file'])
+def test_a_path_typed_otherwise_goes_as_before(typed, job, tmp_path, capsys, monkeypatch):
+	# pin: what an operator may type, or a rule may hold, beside a real path: the exit codes and the lines of 0.56.3
+	seed_monitor(job, {'proj/a.txt': 'v0', 'b.txt': 'b'})
+	run_backup(job)
+	top = os.path.realpath(tmp_path)
+	real = destination(tmp_path, 'real')
+	os.symlink('real', f'{top}/link')
+	path, dest, lands = f'{job.monitor}/proj', real, real
+	monkeypatch.chdir(tmp_path)
+	if typed == 'relative':
+		dest = 'real'
+	elif typed == 'relative_through_a_link':
+		dest = './link/../link'
+	elif typed == 'trailing_slash_on_a_link':
+		dest = f'{top}/link/'
+	elif typed == 'not_there':
+		dest = f'{top}/none/out'
+	elif typed == 'below_a_file':
+		# a part that cannot be looked at for another reason than its absence
+		(tmp_path / 'file').write_text('x')
+		dest = f'{top}/file/out'
+	elif typed == 'from_a_deleted_working_folder':
+		os.mkdir(f'{top}/gone')
+		os.chdir(f'{top}/gone')
+		os.rmdir(f'{top}/gone')
+	elif typed == 'in_place_with_the_monitored_folder_gone':
+		# the usual reason for a restore in place
+		dest, lands = '--in-place', job.monitor
+	else:
+		os.symlink(job.monitor, f'{top}/to_monitor')
+		dest, lands = '--in-place', job.monitor
+	write_rule(job._replace(monitor=f'{top}/to_monitor') if typed == 'in_place_through_ones_own_link' else job)
+	if dest == '--in-place':
+		shutil.rmtree(path)
+	if typed == 'in_place_with_the_monitored_folder_gone':
+		shutil.rmtree(job.monitor)
+		code, stdout, err = restore(tmp_path, capsys, path, dest, '--version', '0')
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {job.monitor} is not a folder now; restore the folder it was in place first, or restore into a folder\n')
+		code, stdout, err = restore(tmp_path, capsys, job.monitor, dest, '--version', '0', '--yes')
+		assert code == 0 and tree(job.monitor) == {'proj/': None, 'proj/a.txt': 'v0', 'b.txt': 'b'}, (code, stdout, err)
+		return
+	code, stdout, err = restore(tmp_path, capsys, path, dest, '--version', '0')
+	if typed in ('not_there', 'below_a_file'):
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{dest} is not a folder: give an existing folder to restore into\n')
+		assert not os.path.lexists(f'{top}/none')
+		return
+	assert (code, err) == (0, '') and stdout.rstrip('\n').endswith(f' to {lands}/proj'), (code, stdout, err)
+	assert tree(f'{lands}/proj') == {'a.txt': 'v0'}
 
 
 def test_a_target_replaced_as_it_was_made_is_never_claimed(tmp_path):

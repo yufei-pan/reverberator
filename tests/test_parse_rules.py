@@ -3,6 +3,7 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.harness import write_rule, rule_row, create_job, write_fstab
+from tests.test_restore import turned_reason
 
 pytestmark = pytest.mark.unit
 
@@ -687,3 +688,76 @@ def test_a_repeated_dirty_name_leaves_the_rule_file_alone_at_the_second_start(jo
 	after = os.stat(job.rule_path)
 	assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 	assert open(job.rule_path, 'rb').read() == content
+
+
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+def test_a_path_through_a_link_of_ones_own_is_resolved_into_the_row(read_only, job):
+	# pin: a link only this user can turn is resolved, and the daemon writes the path it leads to into the row
+	link = os.path.join(job.root, 'link')
+	os.symlink(job.monitor, link)
+	held = os.path.join(link, '..', 'link')
+	write_rule(job._replace(monitor=held))
+	before = open(job.rule_path, encoding='utf-8').read()
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert rule.mon_path == os.path.realpath(job.monitor) and rule._fields == tuple(rv.REVERB_RULE_HEADER)
+	assert open(job.rule_path, encoding='utf-8').read() == (before if read_only else before.replace(held, os.path.realpath(job.monitor)))
+
+
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+@pytest.mark.parametrize('spelt, goes_by', [('later', 'later'), ('.//later/', 'later'), ('later/.', 'later'), ('not-mounted-yet/../later', 'not-mounted-yet/../later')])
+def test_a_path_that_is_not_there_stays_in_the_row_as_it_is_written(spelt, goes_by, read_only, job):
+	# FAILS where it is spelt with `.` or `//`: the job went by that spelling, which no path of its change lists has. Now by the path normalised, but with `..` in it, as links that
+	# are not there yet can lie before one; the row keeps its spelling, whatever else the daemon fills in there
+	written, top = f'{job.root}/{spelt}', job.root
+	write_rule(job._replace(monitor=written), min_snapshot='auto')
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert rule.mon_path == f'{top}/{goes_by}'
+	row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
+	assert (row[1], row[4]) == (written, 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+
+
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+@pytest.mark.parametrize('spelt', ['link', './/link/.'], ids=['plain', 'with_dots_and_slashes'])
+def test_a_path_through_a_link_another_user_can_turn_stays_in_the_row(spelt, read_only, job, capsys, monkeypatch):
+	# FAILS for the daemon, which went by the folder the link led to at its start, and for the other spelling: where another user can turn a link on a job's path, the daemon and the
+	# commands go by the path in the row, normalised. Each start says where it leads now, and neither that nor the signature read there goes into the row, whatever else is filled in
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	shared = os.path.join(job.root, 'shared')
+	os.mkdir(shared)
+	os.chmod(shared, 0o777)
+	link, written = os.path.join(shared, 'link'), os.path.join(shared, spelt)
+	os.symlink(job.monitor, link)
+	write_rule(job._replace(monitor=written), min_snapshot='auto', mon_fs_signature='auto')
+	for _ in ('a start', 'the next'):
+		rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+		assert (rule.mon_path, rule.mon_fs_signature) == (link, 'auto' if read_only else 'fake-uuid')
+		said = capsys.readouterr().out
+		assert f'Warning: Rule job has Path Monitoring {written}, where {turned_reason(link)}: the job goes by what it leads to, now {os.path.realpath(job.monitor)}\n' in said
+		assert 'dirty Path Monitoring' not in said
+		row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
+		assert (row[1], row[3], row[4]) == (written, 'auto', 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+
+
+@pytest.mark.parametrize('name', ['a\tb', 'a\nb', 'ends in a blank ', 'a<sep>b', 'a<LF>b', 'a</sep/>b', 'a</LF/>b'],
+	ids=['a_tab', 'a_line_end', 'a_blank_at_the_end', 'the_readers_tab', 'the_readers_line_end', 'the_readers_mark_for_its_tab', 'the_readers_mark_for_its_line_end'])
+def test_a_row_is_written_only_where_the_reader_reads_it_back_as_one(name, job):
+	# a link of one's own to a folder of one's own with such a name: the job runs on it, and the row stays as it was written, start after start
+	folder = os.path.join(os.path.realpath(job.root), name)
+	os.makedirs(folder)
+	link = os.path.join(job.root, 'link')
+	os.symlink(folder, link)
+	write_rule(job._replace(monitor=link), min_snapshot='auto')
+	before = open(job.rule_path, 'rb').read()
+	for _ in ('a start', 'the next'):
+		rule, = rv.parse_rules(job.rule_path)
+		assert rule.mon_path == folder and open(job.rule_path, 'rb').read() == before
+
+
+def test_a_row_is_written_only_where_the_reader_reads_each_cell_back(job, monkeypatch):
+	# the signature of a device whose name holds a tab: the job runs on it, and the row stays as it was written, start after start
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['a\tb'])
+	write_rule(job, mon_fs_signature='auto')
+	before = open(job.rule_path, 'rb').read()
+	for _ in ('a start', 'the next'):
+		rule, = rv.parse_rules(job.rule_path)
+		assert rule.mon_fs_signature == 'a\tb' and open(job.rule_path, 'rb').read() == before

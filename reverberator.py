@@ -2902,8 +2902,20 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		mon_path_exists = os.path.exists(inRule['mon_path'])
 		if not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which does not exist, the job will wait for it'),level='warning')
-		newSourcePath = os.path.realpath(inRule['mon_path']) if mon_path_exists else inRule['mon_path']
-		if newSourcePath != inRule['mon_path']:
+		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
+		held = {}
+		if reason is not None:
+			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
+		if reason is not None or not mon_path_exists:
+			# the row keeps its path as written, and nothing read behind a link another user can turn goes into it, the signature neither
+			held = {key: inRule[key] for key in ('mon_path', 'mon_fs_signature')}
+			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
+			# behind a link leads the text does not tell: the daemon alone resolves such a path, and a command finds no job by it
+			if '..' not in inRule['mon_path'].split('/'):
+				inRule['mon_path'] = os.path.abspath(inRule['mon_path'])
+			elif not read_only:
+				inRule['mon_path'] = newSourcePath
+		elif newSourcePath != inRule['mon_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Path Monitoring. Changing to {newSourcePath}'),level='warning')
 			inRule['mon_path'] = newSourcePath
 			ruleUpdated = True
@@ -2996,13 +3008,15 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		# check if the rule is explicit
 		if ruleUpdated:
 			tl.info(log_text(f'Updating rule {ruleName}: {inRule}'))
-			# columns 1-12 are written back resolved; the optional columns 13 to 15 never are
-			rulesToUpdate[ruleName] = (inRule['job_name'], list(inRule.values())[:12])
+			# columns 1-12 are written back resolved, but for those held; the optional columns 13 to 15 never are
+			rulesToUpdate[ruleName] = (inRule['job_name'], list({**inRule, **held}.values())[:12])
 		returnReverbRules.append(ReverbRule(**inRule))
 	# rewrite the updated rows in place once; a row whose cleaned name collides with another's is left as written,
 	# as renaming it would merge the two rows in the file; a row whose name cleaned to nothing is left as written too
 	colliding = colliding_job_names(returnReverbRules)
-	rulesToUpdate = {name:changes for name,(job_name,changes) in rulesToUpdate.items() if job_name not in colliding and job_name != ''}
+	# and a row is written only where the reader reads it back as one, each cell as it is
+	rulesToUpdate = {name:changes for name,(job_name,changes) in rulesToUpdate.items() if job_name not in colliding and job_name != ''
+		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes)}
 	if rulesToUpdate and not read_only:
 		try:
 			rewrite_rule_rows(rule_file,rulesToUpdate)
@@ -20306,13 +20320,14 @@ def job_vault_path(rule:ReverbRule) -> str:
 	'''The folder a job keeps its versions in.'''
 	return os.path.join(rule.vault_path, rule.job_name)
 
-def find_job(rules:list, path:str, job_name:str = None) -> tuple:
+def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) -> tuple:
 	'''
 	The rule monitoring path, and path relative to its monitored path: (rule, rel), rel '' for the monitored path
 	itself, with no leading or trailing slash. A relative path is relative to the working folder, or to the job's
 	monitored path when job_name names the job. Of the jobs whose monitored path holds the path (on a folder
 	boundary), the one with the longest monitored path is taken. Raises CommandError, naming what there is, when no
-	job fits.
+	job fits, and, with restoring, when path is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
+	A path that goes through more than 40 links leads nowhere: only its text can put it under one.
 
 	Examples:
 		>>> rules = [ReverbRule('top', '/m', *['']*10), ReverbRule('sub', '/m/sub', *['']*10)]
@@ -20337,6 +20352,7 @@ def find_job(rules:list, path:str, job_name:str = None) -> tuple:
 	def holder(path:str):
 		best = None
 		for rule in candidates:
+			# a path the parse keeps with a .. in it matches none, as it is written: path has none in it
 			mon_path = rule.mon_path.rstrip('/')
 			if (path == mon_path or path.startswith(mon_path + '/')) and (best is None or len(mon_path) > len(best[1])):
 				best = (rule, mon_path)
@@ -20345,8 +20361,11 @@ def find_job(rules:list, path:str, job_name:str = None) -> tuple:
 	if best is None and path != '/':
 		# typed through a symlink above a monitored path: the path with the longest folder of it that exists resolved
 		# (the name itself is kept, as a monitored symlink is backed up as one)
-		resolved = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+		folder, reason = resolve_through_own_links(os.path.dirname(path))
+		resolved = os.path.join(folder, os.path.basename(path))
 		best = holder(resolved)
+		if best is not None and reason is not None and restoring:
+			raise CommandError(f'{path}: {reason}; give it by its real path, {resolved}, once you have looked that it is the one you mean')
 		if best is not None:
 			path = resolved
 	if best is None:
@@ -20675,7 +20694,6 @@ def resolved_entry(job_vault:str, walked:Walked, monitor_path:str) -> ResolvedEn
 	'''
 	if walked.kind == 'symlink':
 		entry_rel = walked.path[len(os.path.abspath(job_vault)) + 1:].partition('/')[2]
-		# a rule keeps a monitored path that is missing as typed, so it is normalised as the link's text is
 		if os.path.isabs(walked.detail) and os.path.normpath(walked.detail) == os.path.abspath(os.path.join(monitor_path, entry_rel)):
 			return ResolvedEntry('referenced', walked.path, walked.detail)
 	return ResolvedEntry(walked.kind, walked.path, walked.detail)
@@ -21149,15 +21167,16 @@ def follow_moves(name:str, moves:list) -> 'str | None':
 			last = destination.rstrip('/')
 	return None if current == name else current
 
-def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True) -> PathChanges:
+def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True, monitor_path:str = '/') -> PathChanges:
 	'''
 	What the change list at change_list says about path, an absolute monitored path, read once as it streams in: the
 	path's own row (None when it has none); where a move of it, or of a folder above it, took it from (moved_from) or
 	to (moved_to), else None; and for a folder, how many rows lie below it by event (counts) and each one's
 	(event, path below the folder) in the list's order, folders keeping their trailing '/' (files; None unless
-	list_files). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
+	list_files, and where the counts have 'elsewhere', below). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
 	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
-	neither the path's row nor counted, and only sets recopied.
+	neither the path's row nor counted, and only sets recopied. For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
+	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
 
 	The move rows are kept in the list's order. The batch's collapse writes a chain of moves as one row, at its last move's
 	place and with the source its first move left, so the order is not that of the moves, and the name a row gives is not
@@ -21167,7 +21186,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	out of that folder: a folder moved after that does not take the path along.
 	'''
 	own = path.rstrip('/')
-	prefix = own + '/'
+	prefix, within = own + '/', monitor_path.rstrip('/') + '/'
 	row_found = None
 	# (where it went to, where it came from) of each move row
 	move_rows = []
@@ -21197,6 +21216,10 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 			counts['delete'] += 1
 			if files is not None:
 				files.append(('moved_away', row.source_path[len(prefix):]))
+		elif folder and not row.path.startswith(within):
+			# what changed cannot be told then: no paths are listed either
+			counts['elsewhere'] = counts.get('elsewhere', 0) + 1
+			files = None
 		if row.event == 'move' and row.source_path:
 			move_rows.append((row.path, row.source_path))
 	# the folder's delete ends what moved_to follows only when no row moved the path out of it first: a row whose source is the path, or
@@ -21208,14 +21231,14 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	moved_to = follow_moves(own, [(source, path) for path, source in move_rows[:deleted_at]])
 	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied)
 
-def listed_path_changes(job_vault:str, version:KeptVersion, path:str, folder:bool, list_files:bool, reading:VaultReading) -> PathChanges:
+def listed_path_changes(job_vault:str, version:KeptVersion, monitor_path:str, path:str, folder:bool, list_files:bool, reading:VaultReading) -> PathChanges:
 	'''
 	path_changes() of version's change list. A commit renames the list of the version before it, so a list gone is looked for
 	again by its version's name; gone while a batch writes, it is looked for once that ended. Gone for good raises FileNotFoundError.
 	'''
 	while True:
 		try:
-			return path_changes(version.change_list, path, folder, list_files)
+			return path_changes(version.change_list, path, folder, list_files, monitor_path)
 		except FileNotFoundError:
 			fresh = next((kept for kept in list_versions(job_vault) if kept.name == version.name), None)
 			if fresh is not None and fresh.change_list != version.change_list:
@@ -21280,7 +21303,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		held_before = below.kind != 'missing'
 		if not held and not held_before:
 			continue
-		changes = listed_path_changes(job_vault, version, path, folder, list_files, reading)
+		changes = listed_path_changes(job_vault, version, monitor_path, path, folder, list_files, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault
 			changed = (not held_before or changes.row is not None or (folder and any(changes.counts.values()))
@@ -21329,7 +21352,7 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	'''
 	The HistoryRows of the folder at rel ('' for the monitored path), newest first: a version is listed when its change
 	list has rows below the folder (counted by event, and each with its path below the folder in files unless
-	list_files is False), or a row for the folder itself, or when the folder appears or goes in it (as its own row or a
+	list_files is False), or names files outside the monitored path (the counts' 'elsewhere', path_changes(): no paths then), or a row for the folder itself, or when the folder appears or goes in it (as its own row or a
 	move of a folder above it says, else create or delete); the oldest kept version holding it is listed as 'oldest'.
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
@@ -21356,7 +21379,11 @@ def counts_phrase(counts:dict) -> str:
 	What changed under a folder in a version, for people.
 	>>> counts_phrase({'create': 2, 'modify': 0, 'attrib': 1, 'move': 0, 'delete': 3})
 	'2 created, 0 modified, 3 deleted, 1 attributes changed'
+	>>> counts_phrase({'create': 0, 'modify': 0, 'attrib': 0, 'move': 0, 'delete': 0, 'elsewhere': 2})
+	'what changed, if anything, cannot be told: its change list names the files under another path'
 	'''
+	if 'elsewhere' in counts:
+		return 'what changed, if anything, cannot be told: its change list names the files under another path'
 	phrase = f'{counts["create"]} created, {counts["modify"]} modified, {counts["delete"]} deleted'
 	if counts['move']:
 		phrase += f', {counts["move"]} moved'
@@ -24185,6 +24212,58 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 			return folder
 	return None
 
+def resolve_through_own_links(path:str) -> tuple:
+	'''
+	Where path leads, as it was typed or as a rule holds it: (it with every symlink on the way followed, None), or (os.path.realpath(path), reason) with
+	the first symlink on it that a user other than root and this process's could turn: one that is theirs, or that lies in a folder they could change
+	(unsafe_folder_on_path(), so a sticky folder is fine; on a pool on each disk too, unsafe_folder_on_disks(), where a sticky one is not, and where the
+	disks cannot be listed they could, as far as can be told). Each link is judged before it is followed, and so is each on the way it leads. What is not
+	there, or cannot be looked at, is taken as a name, as os.path.realpath() takes it. At the 41st link, one past the kernel's own limit, and so at a loop,
+	(path, reason): the kernel refuses such a path, so there is nowhere it leads. The reason is worded as the messages give it. Raises nothing for what it meets
+	on the way.
+	>>> top = os.path.realpath(tempfile.mkdtemp())
+	>>> for name in ('open', 'real'):
+	...     os.mkdir(os.path.join(top, name)); os.chmod(os.path.join(top, name), 0o755)
+	>>> os.symlink('../real', os.path.join(top, 'open', 'out')); os.symlink('open/out', os.path.join(top, 'mine'))
+	>>> resolve_through_own_links(os.path.join(top, 'mine', 'new', '')) == (os.path.join(top, 'real', 'new'), None)
+	True
+	>>> os.chmod(os.path.join(top, 'open'), 0o777)
+	>>> real, reason = resolve_through_own_links(os.path.join(top, 'mine'))
+	>>> real == os.path.join(top, 'real'), reason.replace(top, '<top>')
+	(True, "the link <top>/open/out is another user's, or lies in a folder another user can change")
+	>>> resolve_through_own_links(os.path.join(top, 'open', '..', 'real')) == (os.path.join(top, 'real'), None)
+	True
+	>>> shutil.rmtree(top)
+	'''
+	# the working folder, which has no link on it, is asked for a relative path alone: a deleted one has no name
+	at, names, followed = '/' if path.startswith('/') else os.getcwd(), path.split('/'), 0
+	while names:
+		name = names.pop(0)
+		if name in ('', '.', '..'):
+			at = os.path.dirname(at) if name == '..' else at
+			continue
+		here = os.path.join(at, name)
+		try:
+			st = os.lstat(here)
+			text = os.readlink(here) if stat.S_ISLNK(st.st_mode) else None
+		except OSError:
+			text = None
+		if text is None:
+			at = here
+			continue
+		if followed == 40:
+			return path, f'{path} goes through more than 40 links, or a loop'
+		try:
+			# a pool may answer each look at the link from another disk, so who can change its folder is asked of every disk
+			own = st.st_uid in (0, os.geteuid()) and unsafe_folder_on_path(at) is None and unsafe_folder_on_disks(at, here) is None
+		except CommandError:
+			return os.path.realpath(path), f'the disks of the pool that holds the link {here} cannot be listed'
+		if not own:
+			return os.path.realpath(path), f"the link {here} is another user's, or lies in a folder another user can change"
+		followed += 1
+		at, names = '/' if text.startswith('/') else at, text.split('/') + names
+	return at, None
+
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
 	unsafe_folder_on_path() of the place of the target's folder on each disk of every mergerfs pool on the way up from that folder, and, where a pool is mounted
@@ -24243,28 +24322,35 @@ def target_exists(target:str) -> CommandError:
 def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = None) -> str:
 	'''
 	Where restoring rel puts it: into the folder dest, dest/<its name> (the monitored path's own name for the whole
-	job); with dest None, in place, its own path in the monitored path. It is built on the folder it goes in with its
+	job); with dest None, in place, its own path in the monitored path. dest, and in place monitor_path, are real paths, their links judged and followed by
+	resolve_through_own_links(). The target is built on the folder it goes in with its
 	symlinks resolved, the folder every check is made on (for the whole job in place, the monitored path itself is
 	resolved). A CommandError where what is restored would land under a mount point whose disk is not mounted (refuse_hidden_restore(), round
 	0.56.3), asked first of what is asked of target, when that folder is not one, when another user could change a folder on the way to it
-	(unsafe_folder_on_path(), on a pool on each disk too, every pool on the way up; another user's mount counts), when in place a symlink on the way leads somewhere else now, when the target lies inside
+	(unsafe_folder_on_path(), on a pool on each disk too, every pool on the way up; another user's mount counts), when in place a symlink below the monitored path leads somewhere else now, when the target lies inside
 	any job's vault, or in place holds one. typed is the destination as it was typed, which a message shows beside the
-	folder it resolved to when they differ. What is at the target is check_target()'s to look at.
+	folder it resolved to when they differ. Exit 1, not 2, where dest or monitor_path has a link on it by now, so that the target would be another than the
+	one asked about. What is at the target is check_target()'s to look at.
 	'''
 	if dest is not None:
 		# a symlink on the way could be pointed elsewhere after the checks: only the folder found now is used
 		folder = os.path.realpath(dest)
-		target = os.path.join(folder, os.path.basename(rel) or os.path.basename(monitor_path.rstrip('/')))
+		asked = os.path.join(dest, os.path.basename(rel) or os.path.basename(monitor_path.rstrip('/')))
+		target = os.path.join(folder, os.path.basename(asked))
 	elif rel:
-		place = os.path.join(monitor_path, rel)
-		folder = os.path.realpath(os.path.dirname(place))
+		asked = os.path.join(monitor_path, rel)
+		folder = os.path.realpath(os.path.dirname(asked))
 		target = os.path.join(folder, os.path.basename(rel))
 		if folder != os.path.normpath(os.path.join(os.path.realpath(monitor_path), os.path.dirname(rel))):
-			raise CommandError(f'Not restoring in place: {os.path.dirname(place)} leads to {folder} now, not to the folder it was; restore into a folder instead')
+			raise CommandError(f'Not restoring in place: {os.path.dirname(asked)} leads to {folder} now, not to the folder it was; restore into a folder instead')
 	else:
 		# the monitored path is restored into, not replaced
+		asked = monitor_path
 		target = os.path.realpath(monitor_path)
 		folder = os.path.dirname(target)
+	if target != asked:
+		# a link came since the path was judged: before the first look, while a version was picked, the operator was asked or a backup was waited for
+		raise CommandError(f'Not restoring: this restore was asked about {asked}, and {target} would be written now, as a link on the way has changed: run it again', EXIT_COMMAND_FAILED)
 	# before folder is looked at: a pool with a disk out shows less than it holds
 	refuse_hidden_restore(target)
 	# the destination as typed, and where it leads
@@ -24861,9 +24947,9 @@ def restore_command(args) -> int:
 	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool is one another
 	user can change, is under another user's mount, is another user's or no folder (claim_parts(), round 0.56.3; in any form), or holds something on a disk the
 	restore did not begin on, as its marker names them (for the whole job's first run in place, on any disk), or the pool's disks cannot be listed (restore_target()'s looks at the way, asked
-	before a version is picked and again under the restore lock), or the target resolved again under that lock is not the one asked about
+	before a version is picked and again under the restore lock), or by either of those looks the target leads elsewhere than the one asked about
 	(a link on the way has changed; in place below the job's root restore_target()'s own refusal of that comes first, exit 2, except where that link is
-	the monitored path itself or above it: exit 1 then),
+	the monitored path itself or above it: exit 1 then; round 0.56.4: by the first look too),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
@@ -24876,7 +24962,8 @@ def restore_command(args) -> int:
 	SQLite's path limit, where no commit is cut) cannot be read, or (round 0.56.2, spec section 12) the job's status record keeps the
 	daemon's last refusal of the vault [Q129] (cut_backup_warning(), warned once, under the restore lock, before the
 	restore's report, and held as a pool's problem is); EXIT_USAGE when restore_target() finds the way to the target one another user could change (a folder on it open to them, another
-	user's, under their mount or no folder; on a pool on each disk too; in any form), and when it cannot start, a path no version shows among it (never backed
+	user's, under their mount or no folder; on a pool on each disk too; in any form), or the destination as it was typed, or in place the job's path as the rule file
+	holds it, goes through a link another user can turn or through more than 40 links (resolve_through_own_links(), round 0.56.4; the destination asked before anything else of it), or PATH leads to a job's folder through such a link (find_job(); not where it is typed by the path the rule file holds), and when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
 	is kept and does not hold the path ("V0 does not hold that path; ..."), or a time --at gives that no kept version holding the path is
@@ -24897,11 +24984,21 @@ def restore_command(args) -> int:
 		raise CommandError('Give the folder to restore into, or --in-place')
 	if args.threads is None or args.threads < 1:
 		raise CommandError('--threads must be at least 1')
-	# resolved once: the typed path is not looked at again, whatever its symlinks point to later
-	dest = None if args.in_place else os.path.realpath(args.dest)
+	# judged as it was typed, and resolved once: the typed path is not looked at again, whatever its symlinks point to later
+	dest, reason = (None, None) if args.in_place else resolve_through_own_links(args.dest)
+	if reason is not None:
+		# its real path is offered where it has one and no other user can change a folder on the way there, asked off a pool's disks: the looks at each disk and at the vaults come later, and say why
+		way = (f'give the folder by its real path, {dest}, once you have looked that it is the one you mean' if dest != args.dest and unsafe_folder_on_path(dest) is None
+			else 'pick a destination only you (or root) can write to')
+		raise CommandError(f'Not restoring into {args.dest}: {reason}; {way}')
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rules = load_command_rules(rule_path)
-	rule, rel = find_job(rules, args.path, args.job)
+	rule, rel = find_job(rules, args.path, args.job, restoring=True)
+	monitor_path = rule.mon_path
+	if args.in_place:
+		monitor_path, reason = resolve_through_own_links(rule.mon_path)
+		if reason is not None:
+			raise CommandError(f"Not restoring in place: on the way of {rule.job_name}'s path, {reason}; restore into a folder of your own instead")
 	job_vault = job_vault_path(rule)
 	# taken before the versions are listed and held to the last copy, so the daemon removes none of them meanwhile; the
 	# picker and the prompt hold only this, so a restore left at its prompt never holds a backup off
@@ -24946,7 +25043,7 @@ def restore_command(args) -> int:
 					if pick_refused(versions, lambda version: read_walked(job_vault, version.number, rel, locked).kind != 'missing', args.version, args.at):
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 			# refused before a version is picked, and again under the restore lock below, as picking can take a while
-			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
+			target = restore_target(rules, dest, rel, monitor_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
 			if first == 'move aside':
 				refuse_pool_split(target)
@@ -24979,10 +25076,7 @@ def restore_command(args) -> int:
 				raise CommandError(f'V{picked.number} ({picked.name}) is no longer kept in the vault {job_vault}: run the restore again to pick another version', EXIT_COMMAND_FAILED)
 			# asked again under the lock, the way to target too: a disk can have gone, and another user can have changed the way, while the version was picked, the
 			# operator was asked or a backup was waited for
-			asked, target = target, restore_target(rules, dest, rel, rule.mon_path, args.dest)
-			# the one asked about, which a whole job's confirmation named: a link turned since would have another folder written
-			if target != asked:
-				raise CommandError(f'Not restoring: this restore was asked about {asked}, and {target} would be written now, as a link on the way has changed: run it again', EXIT_COMMAND_FAILED)
+			target = restore_target(rules, dest, rel, monitor_path, args.dest)
 			def fills(below:str) -> bool:
 				# whether the version puts something in the folder at below: its walk gives that folder, then what is in it
 				return len(list(itertools.islice(iter_version_entries(job_vault, version.number, os.path.join(rel, below)), 2))) == 2

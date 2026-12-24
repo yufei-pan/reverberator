@@ -210,7 +210,7 @@ def test_resolve_referenced_link(job):
 
 @pytest.mark.parametrize('typed', ['{root}/./monitor', '{root}//monitor/', '{root}/monitor/../monitor'])
 def test_resolve_referenced_link_for_a_monitored_path_kept_as_typed(job, typed):
-	# a rule keeps a monitored path that is missing as it was typed, as it cannot be resolved
+	# the monitored path and the link's text are compared normalised, however the path is spelt
 	paths = three_versions(job)
 	os.symlink(os.path.join(job.monitor, 'ref'), os.path.join(paths[2], 'ref'))
 	got = rv.resolve_version_entry(job.job_vault, paths[2], 'ref', typed.format(root=job.root))

@@ -541,7 +541,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   versions keep it all). Once the disk is mounted again, it is watched again at the monitor's next look (within seconds
   of the mount, once the attempt's first walk is done), its tree compared at the job's next batch (that attempt failing first where the mount changed), which
   copies back what that version lacks, with its usual lines. A monitored folder given through a link that is pointed
-  elsewhere is watched at its new target from the monitor's next look (a minute at most, once the attempt's first walk is done) and its
+  elsewhere (one that another user can turn, or that was not there at the start: the path any other leads to is written into the job's row then)
+  is watched at its new target from the monitor's next look (a minute at most, once the attempt's first walk is done) and its
   tree compared (that attempt failing first where the new target is on another filesystem); until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
   new target. That comparison reads every entry's extended attributes, and so do each full comparison and each scan of
@@ -3207,14 +3208,39 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** someone meets it, or runs such pools with folders others can write in.
 - **Approved:** chief's decision, 2026-12-22 (Q146 (a)); undo words: "fix Q146 of round 0.56.3 instead".
 
-### A monitored path or a destination given through a link is restored to where the link leads
+### A job whose monitored folder is replaced by a link backs up what the link leads to
+
+- **Kind:** known limitation.
+- **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to, a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
+  pointed elsewhere. The next version shows the old files as deleted (the older versions keep them). A running daemon logs `The monitored folder <path> is no longer the folder its watch was set on (another device and inode): watching the folder at that path once it is ready`, or
+  `Watch root disappeared for <path>; waiting for filesystem recovery`. A start writes the path that a link leads to into the job's row where no other user can change that link (`Warning: Rule <job> has dirty Path Monitoring. Changing to <path>`), and backs up that path from then on. Where another user can, the row keeps the path as
+  you wrote it, and each start logs `Warning: Rule <job> has Path Monitoring <path>, where the link <link> is another user's, or lies in a folder another user can change: the job goes by what it leads to, now <folder>`. Write a job's path without `..`: one with it, behind such a link, is backed up from where the link led as the daemon started, but no command finds the job. Without it, the path in the row is then the job's path: its change lists
+  name the files by it, and `history` and `restore` find the job by it, or by `--job <job>`. They do not find it by the folder's real path, nor by a relative path typed inside the folder, which stands for the real path. A restore in place refuses the job (`Not restoring in place: on the
+  way of <job>'s path, the link <link> is another user's, or lies in a folder another user can change; ...`). A link to another filesystem than the one the row's Monitoring File System Signature names is not followed: the job waits. An `auto` there stays `auto` while such a link is on the path: each start then takes the signature of where the link leads.
+  Such a folder can be replaced, and such a link pointed elsewhere, by root, by the owner of the folder it lies in and by whoever can write there (in a sticky folder, as `/tmp` is, by the owner of the entry, not by all who can write): only a job on a path that another user can change
+  meets this with no doing of yours. Keep the vault of such a job closed (README line 27). After any of these lines, look where the job's path leads (`readlink -f <path>`): where that is not the folder you mean, remove the link (`rm <link>`), give your folder its name back (`mv -T <folder> <link>`),
+  see that the path in the job's row is right, and start the daemon again. The destination of a restore is asked the same of each link on it, as it is typed, and so is a PATH that leads to a job's folder through a link; a PATH below the path in a job's row is not, as that path is yours.
+- **Why:** the daemon cannot tell which of the two folders you mean: a path given through a link on purpose reads just the same in the row.
+- **Revisit when:** a job meets it.
+- **Approved:** chief's decision, 2026-12-23 (Q158 (a)); undo words: "a turned link on a job's path must stop the job".
+
+### A job whose folder is replaced by a link to its own vault backs the vault up into itself
 
 - **Kind:** deferred.
-- **What the operator sees:** the daemon at its start, and each command as it runs, take a monitored path that goes through a symlink for the place the link leads to at that moment, whoever made the link; a destination typed through one
-  is taken so too. Where another user can change the path (a job on a folder inside their home, say), a restore run as root can so write into another folder than the one meant (run in the container, on 0.56.2 too). Until this is
-  fixed, look where the path leads before you restore there as root (`readlink -f <path>`), or restore into a folder of your own by its real path; a whole job in place shows the folder it goes to before it asks.
-- **Why:** the monitored path is resolved where the rules are read, for the daemon and the commands alike, so what a job does then is a design of its own.
-- **Revisit when:** the round after 0.56.3.
+- **What the operator sees:** the vault fills. The monitored folder is lost, and a link to the job's vault folder is put in its place, to have the backed-up files there again: a running daemon follows it within a minute or two, a stopped one at its next start (the entry above), and each backup then holds what
+  the vault held, the versions made just before among it (run in the container: from 112 KiB to 1.2 GB in 100 s; 0.56.3 does the same). A link to the vault's `current_version` makes no such versions, but a file changed through it is changed in the vault's newest version itself, and so in each older version that takes it from there: what it held before is then in no version, and the step below cannot bring it back (run). A start writes that version's
+  folder into the job's row as its path (run). To bring a lost folder back, restore it. Where such a link was put: stop the daemon, remove the link (`rm <link>`), see that the path in the job's row is right, restore the folder from the last version made before it (`--version N`), and start the daemon again. Where the
+  job has Keep N versions or a size limit, the versions that held the folder, the oldest, are pruned for the new ones, within a few backups, and can be the only copies: stop the daemon at once.
+- **Why:** a start leaves out a job whose folder holds its Vault Path, not one whose folder lies in its own vault, and a running daemon asks neither of a folder that is replaced. The question belongs in one place, where a job's folder is looked at anew, with the next round's work.
+- **Revisit when:** the next round.
+
+### After a job's path is changed to a folder above or below the old one, a folder's history can leave versions out
+
+- **Kind:** deferred.
+- **What the operator sees:** the path in a job's row is edited from `/srv` to `/srv/data`, or from `/srv/data` to `/srv`. The versions made before hold the files at their old places, which `--job` reaches (`data/sub` after the first, `sub` after the second). `history` of such a folder can show the oldest version alone, and a restore
+  with no `--version` then takes that one without asking (`Restoring the one version that differs: ...`). Name the version: `--version N` or `--at TIME`; `history` of a file in the folder lists the versions that changed it. 0.56.3 does the same.
+- **Why:** a version's change list names the files by the job's path of that time, and here the old names lie under the new path too, so nothing in the list says that it was made under another one.
+- **Revisit when:** the next round.
 
 ### A default ACL on the folder restored into stays on what is restored below it
 

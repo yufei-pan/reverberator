@@ -283,6 +283,37 @@ def test_folder_history_boundary(job):
 	assert events(folder_hist(job, 'project')) == [(1, 'changed'), (0, 'oldest')]
 
 
+def test_a_version_whose_list_names_files_outside_the_jobs_path_is_shown(job):
+	# FAILS: left out of the folder's history, as no row of its list lies below the folder. The job's path is now a folder of the one it had, so its lists hold names of both kinds
+	seed_monitor(job, {'sub/a': 'a', 'gone/g': 'g', 'b/z': 'z'})
+	run_backup(job)
+	write(job, 'sub/a', 'a1')
+	write(job, 'b/z', 'z1')
+	backup(job, ('sub/a', 'modify'), ('b/z', 'modify'))
+	write(job, 'new/n', 'n')
+	shutil.rmtree(f'{job.monitor}/gone')
+	backup(job, ('new/', 'create'), ('gone/', 'delete'))
+	now = job._replace(monitor=f'{job.monitor}/b')
+	untold = 'what changed, if anything, cannot be told: its change list names the files under another path'
+	rule = rv.ReverbRule(*rule_row(now))
+	every = [f'V2  {at(job, 2)}  {untold}', f'V1  {at(job, 1)}  {untold}', f'V0  {at(job, 0)}  oldest kept copy']
+	for rel, lines in (('sub', every), ('', every), ('new', [f'V2  {at(job, 2)}  created; {untold}']),
+			('gone', [f'V2  {at(job, 2)}  deleted; {untold}', f'V1  {at(job, 1)}  {untold}', f'V0  {at(job, 0)}  oldest kept copy'])):
+		# with --files no paths are listed under such a version either: V1 changed b/z, which lies under the job's path
+		assert rv.format_history(rule, job.job_vault, folder_hist(now, rel), 'folder', True).split('\n')[1:] == lines, rel
+	# a file is told by its copies
+	assert events(hist(now, 'sub/a')) == [(1, 'changed'), (0, 'oldest')]
+
+
+def test_a_job_on_the_root_folder_has_every_name_under_its_path(job):
+	# pin: the job's path is `/`, the one path that ends in a slash
+	job = job._replace(monitor='/')
+	for number, (timestamp, text) in enumerate(((T0, 'v0'), (T1, 'v1'))):
+		write_committed_version(job, number, {'etc/hosts': text, 'usr/f': 'f'}, timestamp, rows=[('etc/hosts', 'modify', None), ('', 'attrib', None)])
+	assert [events(folder_hist(job, rel)) for rel in ('', 'etc', 'usr')] == [[(1, 'attrib'), (0, 'oldest')], [(1, 'changed'), (0, 'oldest')], [(0, 'oldest')]]
+	assert folder_hist(job, '')[0].counts == folder_hist(job, 'etc')[0].counts == {'create': 0, 'modify': 1, 'attrib': 0, 'move': 0, 'delete': 0}
+
+
 def test_folder_created_moved_and_deleted_whole(job):
 	# a folder created, moved or deleted as a whole has one change list row, for the folder itself
 	seed_monitor(job, {'keep': 'k'})

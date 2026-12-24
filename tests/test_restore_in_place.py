@@ -12,7 +12,8 @@ from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import a_mode_other_than, seed_monitor, run_backup, write_rule, rule_row, event_entry
-from tests.test_restore import Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files, stopped_during_its_copy
+from tests.test_restore import (Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files, snapshot, stopped_during_its_copy, too_many_links,
+	turned_reason)
 from tests.test_status_command import write_state, daemon_record, job_record
 
 pytestmark = pytest.mark.unit
@@ -3616,3 +3617,127 @@ def test_in_place_root_counts_folders_and_goes_by_the_recorded_size_where_the_wa
 	with pytest.raises(rv.CommandError) as refused:
 		rv.confirm_whole_job_in_place('job', kept[0], kept, str(tmp_path), status, True, False, None, io.StringIO())
 	assert f'less than the {rv.show_size(taken if case == "folders" else 4 << 20)} the newest kept version, V1, takes in the vault' in refused.value.message
+
+
+@pytest.mark.parametrize('form', ['a_file', 'a_folder', 'the_whole_job', 'accept', 'a_loop'])
+def test_in_place_refuses_a_job_whose_folder_became_a_link(form, job, tmp_path, capsys):
+	# Restore in place refuses a job whose folder became a link, whatever is restored, and writes nothing. The job's path, as the rule holds it, still finds the job, and a
+	# restore into a folder of one's own ends with it restored
+	top = os.path.realpath(tmp_path)
+	shared, other = f'{top}/shared', f'{top}/other'
+	job = job._replace(monitor=f'{shared}/data')
+	seed_monitor(job, {'proj/a.txt': 'v0', 'proj/sub/b.txt': 'b'})
+	os.chmod(shared, 0o777)
+	run_backup(job)
+	write_rule(job)
+	os.rename(job.monitor, f'{shared}/moved')
+	if form in ('the_whole_job', 'a_loop'):
+		os.mkdir(other)
+	elif form == 'accept':
+		os.mkdir(other)
+		mark(f'{other}/proj', job, 'proj', versions(job)[0].name)
+	else:
+		shutil.copytree(f'{shared}/moved', other)
+		with open(f'{other}/proj/a.txt', 'w', encoding='utf-8') as f:
+			f.write('the other one')
+	os.symlink(job.monitor if form == 'a_loop' else other, job.monitor)
+	if form == 'a_loop':
+		# a loop of one's own, which leads nowhere: a folder only this user can write in
+		os.chmod(shared, 0o755)
+	before = snapshot(top)
+	what = {'a_folder': f'{job.monitor}/proj', 'the_whole_job': job.monitor, 'accept': f'{job.monitor}/proj'}.get(form, f'{job.monitor}/proj/a.txt')
+	argv = ('--job', 'job', '--version', '0')
+	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--in-place', '--yes', *(('--accept',) if form == 'accept' else ()))
+	reason = too_many_links(job.monitor) if form == 'a_loop' else turned_reason(job.monitor)
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f"Not restoring in place: on the way of job's path, {reason}; restore into a folder of your own instead\n")
+	after = {path: entry for path, entry in snapshot(top).items() if not path.startswith(f'{top}/state')}
+	assert after == {path: entry for path, entry in before.items() if not path.startswith(f'{top}/state')}
+	mine = destination(tmp_path, 'mine')
+	code, stdout, err = restore(tmp_path, capsys, what, *argv, mine)
+	assert (code, err) == (0, ''), stdout
+	restored = tree(mine)
+	whole = {'proj/': None, 'proj/a.txt': 'v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b'}
+	file = {'a.txt': 'v0'}
+	assert restored == {'a_file': file, 'a_loop': file, 'the_whole_job': {'data/': None, **{f'data/{rel}': text for rel, text in whole.items()}}}.get(form, whole)
+
+
+@pytest.mark.parametrize('when', ['as_the_versions_are_listed', 'as_it_was_judged'])
+@pytest.mark.parametrize('form', ['a_destination', 'in_place', 'the_whole_job'])
+def test_a_folder_turned_into_a_link_before_the_first_look_is_not_gone_through(form, when, job, tmp_path, capsys, monkeypatch):
+	# The restore writes only what it was asked about: where a link on the way has changed, it writes nothing and says to run it again, and that run refuses the link
+	top = os.path.realpath(tmp_path)
+	shared, other = f'{top}/shared', destination(tmp_path, 'other')
+	in_shared = form != 'a_destination'
+	if in_shared:
+		job = job._replace(monitor=f'{shared}/data')
+	seed_monitor(job, {'proj/a.txt': 'v0'})
+	os.makedirs(shared, exist_ok=True)
+	os.chmod(shared, 0o777)
+	run_backup(job)
+	write_rule(job)
+	turned = job.monitor if in_shared else f'{shared}/out'
+	if form == 'in_place':
+		os.mkdir(f'{other}/proj')
+	elif form == 'the_whole_job':
+		shutil.rmtree(f'{job.monitor}/proj')
+	else:
+		os.mkdir(turned)
+	def turn():
+		if not os.path.islink(turned):
+			os.rename(turned, f'{shared}/moved')
+			os.symlink(other, turned)
+	listing, finding, walking, found = rv.versions_of_a_batch, rv.find_job, rv.resolve_through_own_links, []
+
+	def turning(*args, **kwargs):
+		turn()
+		return listing(*args, **kwargs)
+
+	def naming(*args, **kwargs):
+		found.append(finding(*args, **kwargs))
+		return found[-1]
+
+	def judging(path):
+		# the restore's own judging: of the destination before the rules are read, in place of the job's path after its job is found
+		answer = walking(path)
+		if path == turned and bool(found) == in_shared:
+			turn()
+		return answer
+	if when == 'as_it_was_judged':
+		monkeypatch.setattr(rv, 'find_job', naming)
+		monkeypatch.setattr(rv, 'resolve_through_own_links', judging)
+	else:
+		monkeypatch.setattr(rv, 'versions_of_a_batch', turning)
+	argv = {'a_destination': (f'{job.monitor}/proj', turned), 'in_place': (f'{job.monitor}/proj/a.txt', '--in-place'),
+		'the_whole_job': (job.monitor, '--in-place', '--yes')}[form]
+	rel = {'a_destination': '/proj', 'in_place': '/proj/a.txt', 'the_whole_job': ''}[form]
+	before = tree(other)
+	code, stdout, err = restore(tmp_path, capsys, *argv, '--version', '0')
+	assert os.path.islink(turned) and tree(other) == before, (code, stdout, err)
+	assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', f'Not restoring: this restore was asked about {turned}{rel}, and {other}{rel} would be written now, as a link on the way '
+		'has changed: run it again\n')
+	monkeypatch.undo()
+	code, stdout, err = restore(tmp_path, capsys, *argv, '--version', '0')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and turned_reason(turned) in err and tree(other) == before, (code, stdout, err)
+
+
+@pytest.mark.parametrize('form', ['a_file', 'the_whole_job'])
+def test_in_place_goes_by_the_path_it_judged_at_both_looks(form, job, tmp_path, capsys, monkeypatch):
+	# pin: a link of one's own that comes on the job's path after the rules were read is followed as the path is judged, and that path is the one both looks at the
+	# target go by
+	seed_monitor(job, {'a.txt': 'v0'})
+	run_backup(job)
+	write_rule(job)
+	top = os.path.realpath(tmp_path)
+	other = destination(tmp_path, 'other')
+	finding = rv.find_job
+
+	def linked(*args, **kwargs):
+		found = finding(*args, **kwargs)
+		os.rename(job.monitor, f'{top}/moved')
+		os.symlink(other, job.monitor)
+		return found
+	monkeypatch.setattr(rv, 'find_job', linked)
+	what = job.monitor if form == 'the_whole_job' else f'{job.monitor}/a.txt'
+	code, stdout, err = restore(tmp_path, capsys, what, '--in-place', '--yes', '--version', '0')
+	assert code == 0, (stdout, err)
+	assert tree(other) == {'a.txt': 'v0'} and os.path.islink(job.monitor)
