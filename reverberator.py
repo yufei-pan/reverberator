@@ -5848,8 +5848,11 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 				nested.append(missing)
 	problems = []
 	# a nested one says fstab names it, as the reason of a disk off a pool does (vault_disk_problem()): a plain folder under a
-	# branch is not otherwise a disk
-	for disks, named in ((unmounted, ''), (nested, f' ({FSTAB_PATH} names it)')):
+	# branch is not otherwise a disk. One it names by a link is said on its own, with that name
+	out = {'': unmounted}
+	for point in nested:
+		out.setdefault(f' ({fstab_names_it(point, fstab)})', []).append(point)
+	for named, disks in out.items():
 		if len(disks) == 1:
 			problems.append(f'disk {disks[0]} of pool {pool} is not mounted{named}')
 		elif disks:
@@ -5934,9 +5937,9 @@ def parse_fstab(content:bytes) -> list:
 			mount_points.append(os.path.normpath('/' + mount_point.lstrip('/')))
 	return mount_points
 
-def fstab_mount_points(mount_table:list) -> list:
+def fstab_mount_points(mount_table:list) -> dict:
 	'''
-	The mount points FSTAB_PATH names now, resolved as the mount table lists them; [] when there is no such file, which
+	{each mount point FSTAB_PATH names now, resolved as the mount table lists it: its name there}, in the file's order; {} when there is no such file, which
 	names none. Raises the OSError of a read that failed otherwise (EIO, EISDIR): that is no answer, and a disk the file
 	names would count as there. One the table lists is resolved already, so no mounted filesystem is asked (a hung one
 	would block, an automount fire).
@@ -5945,9 +5948,16 @@ def fstab_mount_points(mount_table:list) -> list:
 		with open(FSTAB_PATH, 'rb') as f:
 			points = parse_fstab(f.read())
 	except FileNotFoundError:
-		return []
+		return {}
 	mounted = {point for point, _ in mount_table}
-	return [point if point in mounted else real_path(point) for point in points]
+	names = [(point if point in mounted else real_path(point), point) for point in points]
+	# the file's order, which a restore's refusal goes by; of several names of one place, the place itself where the file has it
+	return {**dict(names), **{place: name for place, name in names if name == place}}
+
+def fstab_names_it(point:str, fstab:dict) -> str:
+	'''How a line saying that point, one of fstab (fstab_mount_points()), is not mounted says FSTAB_PATH names it: with the name the file has, where a link of that name leads there; shown() here, as log_text() keeps a line break.'''
+	name = fstab[point]
+	return f'{FSTAB_PATH} names it' if name == point else f'{FSTAB_PATH} names it as {shown(name)}, which leads there by a link'
 
 def mount_table_unreadable(e:OSError) -> str:
 	'''What a wait says while the mount table cannot be read.'''
@@ -5991,7 +6001,7 @@ def fstab_disk_problem(path:str, mount_table:list, fstab:list) -> 'str | None':
 	vault's wait says it; None where it is mounted, or fstab names none above path.
 	'''
 	missing = unmounted_fstab_point(real_path(path), mount_table, fstab)
-	return None if missing is None else f'{missing} is not mounted ({FSTAB_PATH} names it)'
+	return None if missing is None else f'{missing} is not mounted ({fstab_names_it(missing, fstab)})'
 
 def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	'''
@@ -24893,7 +24903,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 		# inside is refused (refuse_pool_split()), and a destination needs a folder there that must not be there yet; a run that picks an unfinished restore up
 		# would replace what the disk itself holds under the same names, so mounting it is no way out there either
 		way = f'restore into a folder elsewhere, or {gone}, and run the restore again' if fills else f'mount it (or {gone}) and run the restore again, or restore into a folder elsewhere'
-		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored in it would be hidden once it is. '
+		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({fstab_names_it(point, fstab)}), so what is restored in it would be hidden once it is. '
 			f'This run changed nothing: {way}', EXIT_COMMAND_FAILED)
 
 def refuse_pool_split(target:str) -> None:
