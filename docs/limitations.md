@@ -3308,14 +3308,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** nothing asks yet whether the vault holds a new name under another spelling. To leave the second name out, with its line, is a step of its own.
 - **Revisit when:** the next round.
 
-### On a vault on a CIFS share, files a cut backup had moved out of the newest version can stay missing with no line
-
-- **Kind:** deferred.
-- **What the operator sees:** a backup cut part way, its folder then removed by hand or lost: the next start's WARNING does not count the files (it does
-  the folders), and versions made from then on lack them until they change. (Read in the source of Linux 7.0, fs/smb/client/readdir.c, not run.)
-- **Why:** the share's client lists the links of `mfsymlinks` as plain files, and the look opens nothing.
-- **Revisit when:** the next round.
-
 ### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
 
 - **Kind:** deferred.
@@ -3326,11 +3318,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further.
 - **Revisit when:** the next round.
 
-### Each comparison of the whole tree reads the folders of the newest version from the vault
+### Files taken out of the newest version by hand while the daemon runs are told at its next start
 
-- **Kind:** deferred.
-- **What the operator sees:** from 0.56.4 a job looks at what the newest version's folder holds before each comparison of the whole tree, at the full comparison interval too, where 0.56.3 left the vault's disk alone. With the folders in memory it is a second at most; read
-  from the disk, 100,000 folders took 7 to 8.5 s of a start of 42 to 44 s (run in the test VM, 2026-12-24, one f2fs disk). On a hard disk a very large tree can take minutes (reasoned, not run).
-- **Why:** the look finds what a cut backup, a pool's disk or a hand took out of the newest version, and a start needs it. At the interval, off a pool, only a hand inside the vault can have changed anything since. Asked once for each time the vault database is opened, it would
-  leave the disk alone there; files taken out by hand while the daemon runs would then be told at its next start.
-- **Revisit when:** the next round.
+- **Kind:** known limitation.
+- **What the operator sees:** off a mergerfs pool, files or folders removed by hand, or by another program, from inside the newest version while the daemon runs: no comparison
+  of the whole tree says so, and each version made until the daemon's next start lacks them, but for what changes in the monitored folder meanwhile, which is copied as ever. That start, or the attempt
+  after a failed one, tells the loss in one WARNING, and the next backup copies what is missing (run in the container). A file put into the newest version by hand stays there as long. Way out: restart
+  the daemon after a change made by hand in the newest version. What goes in another way is told as before: a cut backup's folder, a disk of the vault's pool, another filesystem in the vault's place.
+  What the server of a share or of NFS loses behind its one mount (a disk of a pool of its own gone, or a restored copy in the disk's place) is told at the next start too, as what a hand took out.
+- **Why:** 0.56.4 looked before each comparison, which reads every folder of the newest version at each full comparison interval: 7 to 8.5 s for 100,000 from a cold disk (run in the test VM, 2026-12-24, one f2fs
+  disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault, or a file server behind its one mount, can have taken anything out. 0.56.3 never looked for files.
+- **Revisit when:** files taken out so were missed.
+- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: asked (Q181).

@@ -7351,9 +7351,8 @@ class fs_signature_monitor:
 				# counted from the pass that re-checked them, so mount table changes coming more often cannot put it off
 				if recheck_failed:
 					recheck_at = time.monotonic() + FS_RECHECK_SECONDS
-				while GREEN_LIGHT.is_set() and not poller.poll(int(max(POLL_WAIT_SECONDS * 1000, 1))):
-					if time.monotonic() >= recheck_at:
-						break
+				# a mount change and wake() end the wait at once. a stop does not, and nothing waits for this thread then
+				poller.poll(max(recheck_at - time.monotonic(), 0) * 1000)
 				try:
 					while os.read(self.wake_r, 4096):
 						pass
@@ -11039,7 +11038,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	that one is unlinked and written again with the forward text, as put_back_forward_links() does (spec 5, and safe there for the same
 	reason: a cut between the unlink and the write leaves an absence, which the next scan writes the same). A link in staging with no text
 	(readlink says ENOENT: f2fs can keep one whose text missed the checkpoint, as is_skeleton() reads it) names nothing, and is passed over. One
-	listing of staging, a readlink per link in it, and one per link at a rel it names. Whether a link was written, as
+	listing of staging, a readlink per entry in it, as a share lists its links as files, and one per link at a rel it names. Whether a link was written, as
 	put_back_forward_links() says. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	try:
@@ -11051,14 +11050,17 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	due = {}
 	with entries:
 		for entry in entries:
-			if not entry.is_symlink():
-				continue
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before its rename (a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
 				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one
+				continue
+			except OSError as e:
+				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
+				if e.errno != errno.EINVAL:
+					raise
 				continue
 			rel = staged_forward_rel(text, name)
 			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_at(),
@@ -15513,6 +15515,9 @@ class VaultManifest:
 		# the state of the mergerfs pool the vault is on in the step's guard (PoolGuard.state_of()), None off one, whose WARNING of a loss names a disk out of the
 		# pool's list too (hold_to_folder()). Set beside time_unit
 		self.pool = None
+		# the number (st_dev) of the database's own filesystem (disk, _open()) once these rows were held against the newest version's folder on it (hold_to_folder()), None until then, and
+		# after a look whose folder was on another, or that could not read a folder or tell a name. A rollback leaves it, as one after a look ends the attempt, and each attempt opens the database anew
+		self.held = None
 		try:
 			try:
 				self._open()
@@ -15550,6 +15555,8 @@ class VaultManifest:
 			# deleted files can stay readable in the file after the versions that held them are pruned, on pages freed whole and on free pages that
 			# still hold old copies of rows (the table's and the dirty rows' index's), until SQLite uses them again
 			self.conn.execute('PRAGMA secure_delete = FAST')
+			# the database's own filesystem, taken as it is opened: a look counts only there (hold_to_folder())
+			self.disk = os.stat(self.path).st_dev
 			# the journal's name on every disk of the vault before any transaction: sqlite's own sync of the folder after it makes
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
@@ -15763,11 +15770,16 @@ class VaultManifest:
 	def hold_to_folder(self, folder:str) -> list:
 		'''
 		Asked before each comparison of the whole tree, and each roll-forward, trusts these rows over folder, the one that holds the files of the version they
-		describe, or the tree of a cut batch it was handed over to: the rows and the folder's entries are gone through side by side, both in the order of the
-		stored paths, by one walk that opens no file (version_entries()) and, where they agree, writes nothing. A row stays, with its record, where its entry is
+		describe, or the tree of a cut batch it was handed over to. Off a pool one look stands for every later call over this connection while the folder stays on the filesystem
+		the database was opened on: there nothing but a hand inside the vault, or a file server behind its one mount, takes anything out of it unseen (either is told at the next start), and the
+		database, open on that one, keeps it alive, so no other has its number
+		(st_dev, disk). A folder on another, as after the vault's disk was replaced, is looked at by each call until the database is opened anew, as nothing keeps that one's number from a third.
+		On a pool, whose disks can come and go behind one number, each call looks, and so does the one after a look that could not read a folder or tell a name.
+		The look: the rows and the folder's entries are gone through side by side, both in the order of the stored paths, by one walk that opens no file
+		(version_entries()) and, where they agree, writes nothing. A row stays, with its record, where its entry is
 		listed; one whose place holds a forward link goes, and so does one whose entry is gone, so the comparison finds the entry new and the next backup copies
-		it; an entry with no row, a forward link among them, gets one with no record, which the comparison reads from the vault. Nothing is recorded of the
-		folder: a number of it, which 0.56.3 kept, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
+		it; an entry with no row, a forward link among them, gets one with no record, which the comparison reads from the vault. Nothing of the folder is recorded in
+		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
 		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids, gets
@@ -15796,9 +15808,12 @@ class VaultManifest:
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
 		# (the rel of a folder that cannot be read, error)
 		missed, new, into, errors = [], {}, set(), []
-		rows = self.conn.execute('SELECT path, kind, link FROM entries ORDER BY path')
-		row = next(rows, None)
 		try:
+			disk = os.lstat(folder).st_dev
+			if self.pool is None and self.held == disk:
+				return []
+			rows = self.conn.execute('SELECT path, kind, link FROM entries ORDER BY path')
+			row = next(rows, None)
 			for rel, leads in version_entries(folder, errors):
 				if not GREEN_LIGHT.is_set():
 					return []
@@ -15814,6 +15829,7 @@ class VaultManifest:
 					if leads is not None:
 						into.add(leads)
 		except OSError as e:
+			self.held = None
 			return [failed(e)]
 		missed += filter(None, (row, *rows))
 		# what the filesystem finds by a row's name though it does not list it; the rows that go; the last folder that went, below which nothing is asked, as a
@@ -15832,6 +15848,7 @@ class VaultManifest:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
 		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there))
+		self.held = None if errors or True in there or disk != self.disk else disk
 		said, known = [], [path for path, kind in gone if kind is not None]
 		if known:
 			moved, one = ', '.join(sorted(into - {''})), len(known) == 1
@@ -17008,7 +17025,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	disk of it was out, as a listing of the version that misses that disk's files, is rolled back, and PoolNotReady
 	raised.
 	At a comparison of the whole tree (no scope_rel), the rows of a manifest that describes the latest version are held against that version's folder first
-	(VaultManifest.hold_to_folder()), in the same transaction: what is gone from the version is found new here, and one WARNING says so once the guard has passed. A comparison of a scope asks nothing.
+	(VaultManifest.hold_to_folder(), which off a pool looks no more once a look over this open of the database counted), in the same transaction: what is gone from the version is found new here, and one WARNING says so once the guard has passed. A comparison of a scope asks nothing.
 	A manifest that does not describe the latest version is emptied in a commit of its own before it is listed anew
 	(VaultManifest.rebuild()): a cut or a problem of a pool rolls back all but that, and the next comparison lists it
 	again. A stop keeps the listing, committed with what was compared until then.
@@ -18528,13 +18545,19 @@ def is_skeleton(path:str) -> bool:
 	name = os.path.basename(os.path.normpath(path))
 	with os.scandir(path) as entries:
 		for entry in entries:
-			if not entry.is_symlink():
-				return False
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
-				# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT
+				# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT. A share whose server is just
+				# coming back says so of any entry: what is not listed as a link is none here, as a tree taken for a skeleton is removed
+				if not entry.is_symlink():
+					return False
 				continue
+			except OSError as e:
+				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
+				if e.errno != errno.EINVAL:
+					raise
+				return False
 			if text != forward_text(entry.name, name):
 				return False
 	return True
@@ -18548,8 +18571,10 @@ def version_entries(version:str, errors:list = None):
 	folder it leads into, and '' for a link with no text, which f2fs can keep after a power cut and in a version is a put-back's own
 	(remove_shadowed_links()). The newest version holds such a link only after a hand-over gave its files to another folder (or in place of what such a
 	folder held, as releases before 0.56.4 could commit it on a mergerfs pool), but for a user's link of exactly that text. An entry past PATH_LIMIT, which no
-	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, goes into errors, where given, as
-	(its rel, the error), what was listed of it before that yielded; for version itself, and with no errors given, the OSError is raised.
+	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, or a file that cannot be asked, goes into errors, where given, as
+	(its rel, the error), what was listed of it before that yielded; for version itself or the folder it lies in, the job's own, and with no errors given, the OSError is raised.
+	An SMB client lists the links it keeps in files (mfsymlinks) as files, and corrects itself at a stat alone. The job's folder tells: where current_version, a link that every commit
+	makes, is not listed as one there, each entry listed as a file is asked by a stat, where it is not there at all too, as then nothing tells.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -18560,6 +18585,8 @@ def version_entries(version:str, errors:list = None):
 		...     list(version_entries(path))
 		[('a/', None), ('a/b', 'V2--2021-01-02_00-00-00_-0800'), ('a/users', None), ('top', 'V1--2021-01-03_00-00-00_-0800')]
 	'''
+	with os.scandir(os.path.dirname(version)) as entries:
+		links_listed = any(entry.name == 'current_version' and entry.is_symlink() for entry in entries)
 	# the rels to come, the next one last, as a tree may be deeper than the interpreter's stack, and what a link of them leads to
 	pending, links = [''], {}
 	while pending:
@@ -18578,7 +18605,7 @@ def version_entries(version:str, errors:list = None):
 					rel = above + entry.name
 					if entry.is_dir(follow_symlinks=False):
 						rel += '/'
-					elif entry.is_symlink():
+					elif entry.is_symlink() or not links_listed and stat.S_ISLNK(entry.stat(follow_symlinks=False).st_mode):
 						try:
 							text = os.readlink(entry.path)
 						except FileNotFoundError:

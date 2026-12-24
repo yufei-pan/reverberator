@@ -10,18 +10,19 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import (JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
+from tests.harness import (JobPaths, a_mode_other_than, create_job, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
 	reads_the_file_before, write_rule, write_tree)
-from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS, needs_mount, ScratchTmpfs
+from tests.scratch_images import attach_loop, flush_scratch, LoopImage, missing, MKFS, MOUNT_OPTIONS, needs_mount, PulledDisk, SambaShare, SCRATCH, ScratchTmpfs
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
 	BACKSLASH_LINE, L1_MTIME_NS, LINK_READ_BACK_LINE, changes, l1_tree, writes_to_the_version)
-from tests.vault_oracle import check_vault, landing, snapshot_tree
+from tests.vault_oracle import check_vault, landing, snapshot_tree, version_number
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 pytestmark = [
@@ -2182,3 +2183,92 @@ def test_a_vault_disk_full_as_a_backup_ends_goes_on_once_64_kib_are_free(tmp_pat
 		assert free_bytes(disk.folder) == 64 * 1024
 		assert len(run_backup(job)) == len(expected)
 		assert check_vault(job.job_vault, expected, set()) == []
+
+
+# ---- round 0.56.5, the look at the newest version (VaultManifest.hold_to_folder()): the vault's f2fs replaced while its job runs, and a vault on a real share
+
+@pytest.mark.parametrize('how', ['the_disk_itself_found_again', 'a_copy_of_its_image', 'a_copy_of_its_files'])
+def test_what_the_vaults_f2fs_lacks_once_it_is_back_is_told_by_the_running_job(process_env, run_reverberator, how):
+	# pin: passes on 0.56.4, which looks at each comparison (the test VM's to run, on both). The vault's disk, an f2fs alone, goes under a running job and is back with files of the newest version missing: itself, pulled and
+	# found again (a disk of scsi_debug; the job waits for its signature), or a copy of its image or of its files, on another loop device, put there while the daemon is held still. The old mount leaves by umount -l, as the daemon has its database open there. The loss
+	# is told within two minutes, at most one attempt fails and the next version is whole (told_by_the_running_job_and_copied_again()). The copy of the image keeps the inode numbers SQLite goes by, so the database stays writable and the running attempt's own look
+	# says the loss: where that state is not told, a look stands for another filesystem than the database's. In the other two the attempt can fail at the database, and the next one's first look says it whatever the running one kept, so neither shows that
+	from tests.test_process import told_by_the_running_job_and_copied_again, held_still, with_files_missing
+	lacking = missing('mkfs.f2fs', 'mount', 'umount', *(('modprobe', 'modinfo') if how == 'the_disk_itself_found_again' else ('losetup',)))
+	if not lacking and how == 'the_disk_itself_found_again' and subprocess.run(['modinfo', 'scsi_debug'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+		lacking.append('the kernel module scsi_debug')
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	os.makedirs(SCRATCH, exist_ok=True)
+	base = os.path.realpath(tempfile.mkdtemp(prefix='replaced-', dir=SCRATCH))
+	try:
+		job, aside, images = create_job(base), os.path.join(base, 'aside'), os.path.join(base, 'images')
+		os.mkdir(aside)
+		with contextlib.ExitStack() as disks:
+			def in_its_place(disk):
+				newest = with_files_missing(disk.mount_point)
+				subprocess.run(['umount', disk.mount_point], check=True)
+				if os.path.ismount(job.vault):
+					subprocess.run(['umount', '-l', job.vault], check=True)
+				disk.mount_point = job.vault
+				disk.mount()
+				return newest
+			if how == 'the_disk_itself_found_again':
+				disk = disks.enter_context(PulledDisk(job.vault))
+				def replace(daemon):
+					disk.pull()
+					subprocess.run(['umount', '-l', job.vault], check=True)
+					disk.find()
+					disk.mount_point = aside
+					disk.mount()
+					return in_its_place(disk)
+			else:
+				disk = disks.enter_context(LoopImage(images, 64, mount_point=job.vault))
+				def replace(daemon):
+					with held_still(daemon):
+						flush_scratch(job.vault)
+						copy = disks.enter_context(LoopImage(images, 64, source=disk.image if how == 'a_copy_of_its_image' else None))
+						if how == 'a_copy_of_its_files':
+							subprocess.run(['cp', '-a', job.vault + '/.', copy.mount_point], check=True)
+						return in_its_place(copy)
+			told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, 'auto' if how == 'the_disk_itself_found_again' else 'N/A')
+	finally:
+		shutil.rmtree(base)
+
+
+def test_on_a_real_share_what_a_cut_backup_took_is_told_and_copied_again(tmp_path, monkeypatch, capsys):
+	# FAILS on 0.56.4: the WARNING counts two entries of three, b/ and b/y.txt, and the next version lacks c.txt (the test VM's to run, on both). V0 to V2 on a vault on a Samba share mounted with mfsymlinks, whose client lists
+	# links as files (asserted); V3 cut in its replay, its folder removed by hand: the next start tells the three, and the next version holds each file
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_r_scan import a_change_backed_up, cut_batch, folder_of, gone_from, told, two_versions
+	lacking = missing('smbd', 'mount', 'umount', 'mount.cifs')
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	if view_truth.ENABLED:
+		# its reading of modes, owners and sizes was not made for a share
+		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped)
+	shared, at = str(tmp_path / 'shared'), str(tmp_path / 'at')
+	os.makedirs(shared)
+	os.makedirs(at)
+	with SambaShare(shared, str(tmp_path / 'first')) as share:
+		# a mount of its own, as a vault's database needs nobrl (README, on a vault on a CIFS share)
+		subprocess.run(['mount', '-t', 'cifs', '-o', f'guest,vers=3.1.1,mfsymlinks,nobrl,nounix,port={share.port}', '//127.0.0.1/share', at], check=True)
+		try:
+			job = JobPaths(str(tmp_path), str(tmp_path / 'monitored'), at, 'job', os.path.join(at, 'job'), str(tmp_path / 'rule.tsv'))
+			os.makedirs(job.monitor)
+			a_change_backed_up(job, two_versions(job), 2)
+			gone, newest = cut_batch(job), folder_of(job, 2)
+			shutil.rmtree(gone)
+			with os.scandir(newest) as entries:
+				listed = {entry.name: entry.is_symlink() for entry in entries}
+			assert listed == {'a': False, 'b': False, 'c.txt': False} and os.path.islink(os.path.join(newest, 'c.txt')) and not os.path.exists(os.path.join(newest, 'c.txt'))
+			capsys.readouterr()
+			made = run_backup(job)[-1]
+			assert gone_from(job.job_vault, os.path.basename(newest), 3, 'b/', os.path.basename(gone)) in told(capsys.readouterr().out)
+			assert version_number(os.path.basename(made)) == 3
+			for rel in ('a/x.txt', 'b/y.txt', 'c.txt'):
+				assert read(os.path.join(made, rel)) == read(os.path.join(job.monitor, rel)), rel
+			run_backup(job)
+			assert not [line for line in told(capsys.readouterr().out) if ' gone from ' in line]
+		finally:
+			subprocess.run(['umount', '-l', at], check=True)
