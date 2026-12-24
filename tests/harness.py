@@ -335,6 +335,24 @@ def write_change_list(path: str, monitor: str, rows) -> str:
 	return path
 
 
+# the rest of a change list's first line, after the cell that names the path the job went by
+CHANGE_LIST_COLUMNS = b'\0iso_time\0event\0source_path\n'
+
+
+def relist(change_list: str, change) -> None:
+	'''The change list at change_list with change(its first line, the rest) in the place of what it holds, all bytes.'''
+	with open(change_list, 'rb') as f:
+		first, rest = f.readline(), f.read()
+	with open(change_list, 'wb') as f:
+		f.write(change(first, rest))
+
+
+def as_an_older_release_wrote(*kept) -> None:
+	'''The change list of each version (list_versions()) with the header that releases before 0.56.5 gave it, which names no path.'''
+	for version in kept:
+		relist(version.change_list, lambda first, rest: b'path' + CHANGE_LIST_COLUMNS + rest)
+
+
 def write_committed_version(job: JobPaths, version: int, tree: dict,
 		timestamp: str = '2021-01-01_00-00-00_-0800', current: bool = True, rows=None, monitor: str = None) -> str:
 	'''

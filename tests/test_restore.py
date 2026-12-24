@@ -18,7 +18,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.conftest import HANG_SECONDS, note_wait_seconds
-from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, write_tree, create_job, JobPaths
+from tests.harness import as_an_older_release_wrote, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, write_tree, create_job, JobPaths
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_kept_refusal, a_version_folder_with_no_change_list, checked, committed_unplaced,
 	cut_shape, cut_warning, daemon_refusal, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted,
@@ -1778,14 +1778,16 @@ def test_a_row_with_two_dots_behind_another_users_link_stays_as_it_is_written(fo
 			assert read_text(f'{mine}/tool.sh' if form == 'into_a_folder' else live) == 'v0', (leads, when)
 
 
-# a folder's line of a version whose change list names its files under another path than the job's
+# a folder's line of a version whose change list, one of a release before 0.56.5, names its files under another path than the job's
 UNDER_ANOTHER_PATH = 'what changed, if anything, cannot be told: its change list names the files under another path'
 
 
 @pytest.mark.parametrize('names', ['the_path_in_the_row', 'where_its_link_led', 'the_link_ones_own_since', 'the_path_before_the_row_was_edited'])
-def test_history_and_the_picker_show_every_version_whatever_path_its_records_name(names, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('lists', ['of_this_release', 'of_an_older_one'])
+def test_history_and_the_picker_show_every_version_whatever_path_its_records_name(names, lists, tmp_path, capsys, monkeypatch):
 	# FAILS: a folder's history showed the oldest copy alone, and the picker took it unasked (where_its_link_led, as an older daemon wrote it, showed its counts). The change lists name the files by the path
 	# the daemon went by: the row's, where another user can turn a link on it; another one, where the job's path was another as the version was made: a version is then shown all the same
+	# of_this_release: FAILS on 0.56.4, which says of every folder that what changed cannot be told. Each list names that path, and the line says it, but where a link of one's own leads from it to the job's
 	top = os.path.realpath(tmp_path)
 	os.makedirs(f'{top}/shared')
 	os.chmod(f'{top}/shared', 0o777)
@@ -1808,18 +1810,22 @@ def test_history_and_the_picker_show_every_version_whatever_path_its_records_nam
 		# the job's path is then where the link leads
 		os.chmod(f'{top}/shared', 0o755)
 		job = job._replace(monitor=real)
-	told = names == 'the_path_in_the_row'
+	if lists == 'of_an_older_one':
+		as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	told = lists == 'of_this_release' or names == 'the_path_in_the_row'
+	then = recorded.monitor if lists == 'of_this_release' and names in ('where_its_link_led', 'the_path_before_the_row_was_edited') else None
+	made_as = lambda what: '' if then is None else f'  (as {os.path.join(then, what).rstrip("/")})'
 	change = '0 created, 1 modified, 0 deleted' if told else UNDER_ANOTHER_PATH
 	for what, line in (('sub/a.txt', 'modified  10 B' if told else 'changed  10 B'), ('sub', change), ('', change), ('same', None if told else UNDER_ANOTHER_PATH)):
 		capsys.readouterr()
 		assert rv.run_command(['history', os.path.join(job.monitor, what), '--files', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]) == 0
 		lines = [line.split('  ', 2)[2] for line in capsys.readouterr().out.splitlines() if re.match(r'V1 ', line)]
-		assert lines == ([] if line is None else [line]), what
+		assert lines == ([] if line is None else [line + made_as(what)]), what
 	for number, (what, lands) in enumerate((('sub', 'sub/a.txt'), ('', f'{os.path.basename(job.monitor)}/sub/a.txt'))):
 		mine = destination(tmp_path, f'mine{number}')
 		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 		code, stdout, err = restore(tmp_path, capsys, os.path.join(job.monitor, what), mine)
-		assert code == 0 and f'  1  V1  ' in err and f'  {change}\n' in err and 'Restore which version? [1-2, q to cancel]' in err, (stdout, err)
+		assert code == 0 and f'  1  V1  ' in err and f'  {change}{made_as(what)}\n' in err and 'Restore which version? [1-2, q to cancel]' in err, (stdout, err)
 		assert read_text(f'{mine}/{lands}') == 'v1, longer'
 
 

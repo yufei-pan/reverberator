@@ -805,7 +805,7 @@ def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools
 		return real(path)
 	monkeypatch.setattr(rv, 'statx_mount', statx_mount)
 	content = os.path.join(r_job.job_vault, 'V0--x.nsv')
-	prepared = rv.prepare_change_list(content, [], pool=False)
+	prepared = rv.prepare_change_list(content, [], pool=False, monitor_path='/m')
 	# the placement's folder flushes alone: the private folder's own flush, in prepare_change_list(), comes before
 	folders = recording_folder_fsyncs(monkeypatch)
 	capsys.readouterr()

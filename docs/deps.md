@@ -392,6 +392,8 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 **Quirks and pitfalls.**
 - The separator comes from the file's name: NUL for `.nsv`, comma for `.csv`, a pipe for `.psv`, else a tab. In a cell,
   the separator is written `<sep>`, a line feed `<LF>`, and the text `<sep>` or `<LF>` itself `</sep/>` or `</LF/>`.
+- An append checks the header it is given, as given, against the file's first line, as written, and with `strict=True` raises where they differ: a header cell must hold nothing
+  that is written otherwise (a `<sep>` or `<LF>` in it would fail every part of a change list after the first). So the path in a list's first cell is JSON with `<` as `\u003c`.
 - Its reader right-strips every cell, so the change lists are read by the daemon's own `iter_change_list()`, which keeps
   trailing spaces; tsvz reads the rule file only.
 - Text is written as UTF-8 with `errors='replace'`, so a surrogate (a name that is not UTF-8) would be written as `?`:

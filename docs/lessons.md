@@ -122,3 +122,4 @@ Claude Code read returns, measured 2026-11-15), ask the user.
 - **2026-12-23 reverberator 0.56.4: each refusal of the vault's scan gives a step**: a printed step is done as printed, from each state that prints it, and all it should keep is read after it; a record of what is there is one more thing that can be wrong: look at the thing itself where it is used.
 - **2026-12-24 reverberator 0.56.4: a new log folder is made for the daemon's user alone**: what names the contents of a closed store, its log among them, starts as closed as the store.
 - **2026-12-24 reverberator 0.56.5: an older version keeps an entry under the name its folder lists**: what a look by path finds can be another name's entry: before it is removed, recorded or linked to, ask what the folder lists.
+- **2026-12-24 reverberator 0.56.5: each change list names the path its job went by**: a record that names things by a path that can change also says which path that was.
