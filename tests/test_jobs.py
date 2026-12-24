@@ -516,6 +516,84 @@ def test_watcher_alerts_while_waiting_for_a_lost_root(tmp_path, poll_fast, monke
 	assert f'reverberator job j FAILED: waiting 0 min for {root}: monitored filesystem not ready' in out.out + out.err
 
 
+def a_waiting_job(job):
+	'''A started JobControl of job as the daemon makes it, its monitored folder moved away.'''
+	os.rename(job.monitor, os.path.join(job.root, 'lost'))
+	os.makedirs(job.job_vault)
+	control = rv.JobControl(job.job_name)
+	control.monitor_path, control.job_vault = job.monitor, job.job_vault
+	control.start_attempt()
+	return control
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('leads_to', ['another_jobs_vault', 'a_folder_beside_the_job_vault', 'a_folder_whose_name_begins_as_the_job_vaults', 'a_folder_elsewhere'])
+def test_a_link_that_leads_elsewhere_than_the_jobs_own_vault_is_not_waited_for(leads_to, job, poll_fast):
+	# pin: a job may back up another job's vault, or any other folder under its Vault Path
+	control = a_waiting_job(job)
+	folder = {'another_jobs_vault': f'{job.vault}/other', 'a_folder_beside_the_job_vault': f'{job.vault}/notes', 'a_folder_whose_name_begins_as_the_job_vaults': f'{job.job_vault}-old',
+		'a_folder_elsewhere': f'{job.root}/lost'}[leads_to]
+	os.makedirs(folder, exist_ok=True)
+	os.symlink(folder, job.monitor)
+	flag = threading.Event()
+	flag.set()
+	waits = []
+	control.begin_wait = lambda path, what: waits.append(what)
+	threading.Timer(5, control.fail, args=('still waiting',)).start()
+	assert rv.wait_for_path(control, flag, job.monitor, 'monitored filesystem not ready') is True and waits == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('vault_through_a_link', [False, True], ids=['plain', 'a_job_vault_through_a_link'])
+@pytest.mark.parametrize('flag_set', [True, False], ids=['the_vaults_filesystem_is_the_rules', 'another_filesystem'])
+def test_the_wait_for_a_link_into_the_jobs_own_vault_says_so(flag_set, vault_through_a_link, job, poll_fast):
+	# FAILS on the base: the wait ended with the link in place, or, where the vault's filesystem is not the one the rule names, said only that the filesystem is not ready. The real paths are compared, so a job vault that is itself a link hides nothing, and the command names the job, not the
+	# folder the link leads to. The folder back in its place, the wait ends
+	control = a_waiting_job(job)
+	if vault_through_a_link:
+		os.rename(job.job_vault, f'{job.root}/disk')
+		os.symlink(f'{job.root}/disk', job.job_vault)
+	os.symlink(os.path.realpath(job.job_vault), job.monitor)
+	flag = threading.Event()
+	if flag_set:
+		flag.set()
+	result = []
+	thread = threading.Thread(target=lambda: result.append(rv.wait_for_path(control, flag, job.monitor, 'monitored filesystem not ready')), daemon=True)
+	thread.start()
+	try:
+		wait_until(lambda: control._waits or result, message='neither waits nor ends')
+		said = control._waits[0][2]
+		assert result == [] and said.startswith(f"{job.monitor} leads to {os.path.realpath(job.job_vault)}, which is, holds or lies in the job's own folder in the vault")
+		assert said.endswith('(reverberator restore --job job --in-place <folder>)')
+		os.unlink(job.monitor)
+		wait_until(lambda: control._waits[0][2] == 'monitored filesystem not ready', message='the reason stays')
+		os.makedirs(job.monitor)
+		flag.set()
+		thread.join(timeout=5)
+		assert result == [True]
+	finally:
+		control.fail('test done')
+		thread.join(timeout=5)
+
+
+@pytest.mark.unit
+def test_a_link_into_the_jobs_own_vault_put_there_during_the_last_look_is_waited_for(job, poll_fast, monkeypatch):
+	# FAILS on the base: the folder is there at the look, and the link by the look's end
+	control = a_waiting_job(job)
+	os.makedirs(job.monitor)
+	real = os.path.isdir
+	def isdir(path):
+		there = real(path)
+		if path == job.monitor and not os.path.islink(path):
+			os.rmdir(path)
+			os.symlink(job.job_vault, path)
+		return there
+	monkeypatch.setattr(os.path, 'isdir', isdir)
+	control.begin_wait = lambda path, what: control.fail(what)
+	assert rv.wait_for_path(control, None, job.monitor, 'monitored filesystem not ready') is False
+	assert 'holds or lies in the job\'s own folder in the vault' in control.failure.reason
+
+
 @pytest.mark.unit
 def test_wait_for_path_stops_with_the_job(tmp_path, poll_fast):
 	control = rv.JobControl('j')
@@ -712,6 +790,75 @@ def test_monitor_gate_looks_up_no_signature_from_a_bare_folder_under_an_unmounte
 		thread.join(timeout=1)
 		if gate.resolved:
 			rv.FS_SIGNATURE_MONITOR.unregister(path, gate.signature, gate.flag)
+
+
+@pytest.mark.unit
+def test_monitor_gate_looks_up_no_signature_behind_a_link_into_the_jobs_own_vault(job, monkeypatch, poll_fast):
+	# FAILS on the base: a job whose folder was missing at the start, with no signature in its row, took that of the vault's filesystem, and once the folder was back on its own it waited for good
+	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.1)
+	asked = []
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: asked.append(os.path.realpath(p)) or ['ITS-OWN-UUID'])
+	control = a_waiting_job(job)
+	gate = rv.MonitorGate(job.monitor, threading.Event(), 'auto')
+	os.symlink(job.job_vault, job.monitor)
+	result = []
+	thread = threading.Thread(target=lambda: result.append(gate.resolve(control)), daemon=True)
+	thread.start()
+	try:
+		time.sleep(0.5)
+		assert result == [] and asked == []
+		assert control._waits[0][2].startswith(f"{job.monitor} leads to {os.path.realpath(job.job_vault)}, which is, holds or lies in the job's own folder in the vault")
+		os.unlink(job.monitor)
+		os.makedirs(job.monitor)
+		thread.join(timeout=5)
+		assert result == [True] and asked[0] == os.path.realpath(job.monitor)
+	finally:
+		control.fail('test done')
+		thread.join(timeout=5)
+		if gate.resolved:
+			rv.FS_SIGNATURE_MONITOR.unregister(job.monitor, gate.signature, gate.flag)
+
+
+@pytest.mark.unit
+def test_a_job_that_starts_behind_a_link_into_its_own_vault_holds_the_signature_of_the_folder_brought_back(job, tmp_path, monkeypatch):
+	# FAILS on the base: with the signature auto, a start made no gate for a path that is there, a link, so the folder brought back was backed up with no signature held until the next start
+	os.makedirs(job.job_vault)
+	os.rmdir(job.monitor)
+	os.symlink(job.job_vault, job.monitor)
+	write_rule(job, mon_fs_signature='auto')
+	monkeypatch.setattr(sys, 'argv', ['reverberator.py', '--no_log', '--quiet', '-ld', str(tmp_path / 'logs'), job.rule_path])
+	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
+	# what run_daemon() sets and leaves set
+	for name in ('tl', 'BACKUP_SEMAPHORE', 'COMPARE_THREADS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD'):
+		monkeypatch.setattr(rv, name, getattr(rv, name))
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['ITS-OWN-UUID'])
+	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: True)
+	monkeypatch.setattr(rv, 'watcher', lambda *args, **kwargs: None)
+	flags = []
+	def backuper(*args, **kwargs):
+		flags.append(args[7])
+		rv.GREEN_LIGHT.clear()
+	monkeypatch.setattr(rv, 'backuper', backuper)
+	def bring_the_folder_back():
+		os.unlink(job.monitor)
+		os.makedirs(job.monitor)
+	timer = threading.Timer(0.2, bring_the_folder_back)
+	real_starter = rv.job_attempt_starter
+	def starter(*args, **kwargs):
+		# asked right after the gate is made or not: a slow start cannot find the folder back before that
+		timer.start()
+		return real_starter(*args, **kwargs)
+	monkeypatch.setattr(rv, 'job_attempt_starter', starter)
+	handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+	try:
+		rv.run_daemon()
+	finally:
+		timer.cancel()
+		if timer.is_alive():
+			timer.join()
+		for sig, handler in handlers.items():
+			signal.signal(sig, handler)
+	assert len(flags) == 1 and flags[0] in rv.FS_SIGNATURE_MONITOR.flags.get((job.monitor, 'ITS-OWN-UUID'), [])
 
 
 @pytest.mark.unit

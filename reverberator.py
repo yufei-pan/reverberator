@@ -633,8 +633,10 @@ class JobControl:
 	The threads report a failure here instead of clearing GREEN_LIGHT, so only this job stops; the first failure of an
 	attempt is the one kept. committed is set once the attempt has committed a backup.
 	'''
-	def __init__(self, job_name:str, shown_name:str = None):
+	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None):
 		self.job_name = job_name
+		# the job's monitored path and its own folder in the vault, which own_vault_problem() asks of
+		self.monitor_path, self.job_vault = monitor_path, job_vault
 		# what the job's marker lines call it: row-<n> for a job whose cleaned name is empty, which log alerts accept
 		self.shown_name = job_name if shown_name is None else shown_name
 		self.running = threading.Event()
@@ -698,6 +700,10 @@ class JobControl:
 			self._retry_at, self._failures = retry_at, failures
 			record = self._publish()
 		self._write(record)
+
+	def own_vault_problem(self, path:str) -> 'str | None':
+		'''own_vault_problem() of path where it is the job's monitored path; None for another, as the vault's own waits have.'''
+		return own_vault_problem(path, self.job_vault) if path == self.monitor_path else None
 
 	def begin_wait(self, path:'str | None', what:str) -> object:
 		'''Note the job waiting for path (None for a wait on no path, shown as what alone), and return the token update_wait, alerts and end_wait take.'''
@@ -1325,6 +1331,36 @@ COOKIE_VALUE = namedtuple('COOKIE_VALUE',['wd','path','isDir','wds'],defaults=((
 GREEN_LIGHT = threading.Event()
 GREEN_LIGHT.set()
 
+def own_vault_problem(path:str, job_vault:str) -> 'str | None':
+	'''
+	Why a job waits where path, its monitored path, leads into its own vault, worded to follow the path; None where it does not. A lost folder with a link to its backups in its place would be
+	backed up into them, and the versions that hold it pruned for the new ones. By the real paths: path leads to job_vault, the job's own folder in the vault, or into it, or to a folder that
+	holds it, whether a link stands at the path, above it or nowhere (a row that names such a folder). Another job's folder in the vault, or any other beside job_vault, is a folder like others.
+	<link> and <folder> are the operator's to fill in: where the link stands, and which folder it replaced, is not told from the path.
+
+	Examples:
+		>>> top = os.path.realpath(tempfile.mkdtemp())
+		>>> vault, link = os.path.join(top, 'vaults', 'job'), os.path.join(top, 'data')
+		>>> os.makedirs(vault)
+		>>> os.symlink(vault, link)
+		>>> print(own_vault_problem(link, vault).replace(top, '<top>'))
+		leads to <top>/vaults/job, which is, holds or lies in the job's own folder in the vault (<top>/vaults/job): a backup would go into itself, so the job waits until the path leads elsewhere, or until its row is put right and the daemon started again. Where a link took the place of a lost folder: remove the link alone (rm <link>, with no slash after it), see that the row still names the folder itself, and bring the folder back (reverberator restore --job job --in-place <folder>)
+		>>> [own_vault_problem(folder, vault) is None for folder in (f'{vault}/V0', f'{top}/vaults', top, f'{vault}-old', f'{top}/vaults/other')]
+		[False, False, False, True, True]
+		>>> outside, inside = os.path.join(top, 'outside'), os.path.join(top, 'data2', 'vaults', 'job')
+		>>> os.mkdir(outside), os.makedirs(os.path.dirname(inside)), os.symlink(outside, inside)
+		(None, None, None)
+		>>> own_vault_problem(os.path.join(top, 'data2'), inside) is None	# its Vault Path lies in the folder, its own folder there does not
+		True
+		>>> shutil.rmtree(top)
+	'''
+	real, vault = os.path.realpath(path), os.path.realpath(job_vault)
+	if os.path.commonpath((real, vault)) not in (real, vault):
+		return None
+	return (f"leads to {real}, which is, holds or lies in the job's own folder in the vault ({vault}): a backup would go into itself, so the job waits until the path leads elsewhere, "
+		"or until its row is put right and the daemon started again. Where a link took the place of a lost folder: remove the link alone (rm <link>, with no slash after it), see that the row "
+		f"still names the folder itself, and bring the folder back (reverberator restore --job {os.path.basename(job_vault)} --in-place <folder>)")
+
 def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False) -> bool:
 	'''
 	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
@@ -1339,6 +1375,8 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	Logs nothing for DISK_WAIT_GRACE_SECONDS, then an alert, repeated every DISK_WAIT_REPEAT_SECONDS, and once the wait
 	it alerted for ends, one line saying the job goes on. Of the job's waits for one path, only the oldest alerts
 	(JobControl.alerts).
+	The job's monitored path is waited for too while it leads into the job's own vault or to a folder that holds it (own_vault_problem()): asked at each poll, the last one of a batch's wait
+	among them.
 	table, a one-item list a batch's waits share: the first poll looks at the Look it holds (the mount table and the fstab
 	points read with it), or reads both and puts their Look there when it is empty, and every later poll reads both live
 	and puts them there, so once the wait returns it holds the look the wait saw last, with no wait after it. Only a look
@@ -1393,8 +1431,12 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 					os.makedirs(path, 0o700 if vault else 0o777, exist_ok=True)
 				except OSError as e:
 					raise JobFailure(f'vault path {path} does not exist and cannot be created: {e}')
+			ready = reason is None and (flag is None or flag.is_set()) and (inner or os.path.isdir(path))
+			if reason is None and job is not None and (leads := job.own_vault_problem(path)) is not None:
+				# asked after that look, so a link put there between the two is met too, and whatever the flag says, as a link to another filesystem clears it
+				reason = f'{path} {leads}'
 			if reason is None:
-				if (flag is None or flag.is_set()) and (inner or os.path.isdir(path)):
+				if ready:
 					if alerted:
 						# an inner pool's wait also ends with its mount point gone (retired with umount and rmdir), a file or a bare folder put in its
 						# place, or another disk mounted there: nothing is ready then, and the line says which
@@ -1608,7 +1650,9 @@ class MonitorGate:
 		try:
 			while job.should_run():
 				# a folder whose disk is there: a bare folder under an unmounted mount point would give the root disk's signature
-				problem = signature_folder_problem(self.path)
+				# nor where the path leads into the job's own vault or to a folder that holds it, which would give the vault's
+				leads = job.own_vault_problem(self.path)
+				problem = signature_folder_problem(self.path) if leads is None else (leads,)
 				present = problem is None
 				if not present:
 					looked_up_at = None
@@ -1831,13 +1875,14 @@ def run_daemon():
 		watcher_args = (monitor_fs_flag,monitor_path,to_process,to_process_lock,to_process_flag,irm,min_snapshot_delay_seconds,max_shapshot_delay_seconds)
 		backuper_args = (job_name,to_process,to_process_lock,monitor_path,vault_path,vault_path_signature,to_process_flag,monitor_fs_flag,only_sync_attributes,keep_n_versions,backup_size_limit,args.journal)
 		gate = None
-		if not os.path.exists(monitor_path) and monitor_path_signature.strip().lower() in ('', 'auto'):
+		if (not os.path.exists(monitor_path) or own_vault_problem(monitor_path, job_vault_path(reverb_rule))) and monitor_path_signature.strip().lower() in ('', 'auto'):
 			gate = MonitorGate(monitor_path, monitor_fs_flag, monitor_path_signature)
 		start_attempt = job_attempt_starter(job_name, startup_args, watcher_args, backuper_args, gate, monitor_path_signature,
 			dict(full_comparison_interval=full_comparison_interval))
 		interval_text = f'{full_comparison_interval:.15g}s' if full_comparison_interval else 'off'
 		tl.info(log_text(f'Backup thread will use only sync attributes: {only_sync_attributes}, keep n versions: {keep_n_versions}, backup size limit: {backup_size_limit}, full comparison interval: {interval_text}'))
-		supervisor = threading.Thread(target=supervise_job,args=(results,index,JobControl(job_name),start_attempt),name=f'{job_name} supervisor',daemon=True)
+		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule))
+		supervisor = threading.Thread(target=supervise_job,args=(results,index,control,start_attempt),name=f'{job_name} supervisor',daemon=True)
 		supervisor.start()
 		supervisors.append(supervisor)
 		tl.teeok(log_text(f'Started job {job_name} watching {monitor_path}:{monitor_path_signature} into vault {vault_path}:{vault_path_signature}'))
@@ -2902,9 +2947,11 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		if not inRule['mon_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Path Monitoring. Ignoring rule...'),level='warning')
 			continue
-		mon_path_exists = os.path.exists(inRule['mon_path'])
+		# a path that leads into the job's own vault, or to a folder that holds it, is as one that is not there: the job waits, and nothing read there goes into the row
+		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name']))
+		mon_path_exists = leads is None and os.path.exists(inRule['mon_path'])
 		if not mon_path_exists:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which does not exist, the job will wait for it'),level='warning')
+			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
 		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
 		held = {}
 		if reason is not None:
@@ -2925,9 +2972,6 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		# vault_path
 		if not inRule['vault_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Vault Path. Ignoring rule...'),level='warning')
-			continue
-		if is_subpath(inRule['vault_path'],inRule['mon_path']):
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has Vault Path: {inRule["vault_path"]} which is a subpath of the source path. Ignoring rule...'),level='warning')
 			continue
 		# mon_fs_signature
 		if not mon_path_exists or read_only:

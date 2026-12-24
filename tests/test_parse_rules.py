@@ -63,13 +63,15 @@ def test_parse_rules_missing_monitor_is_kept_to_wait_for(job):
 	assert [rule.mon_path for rule in rules] == [missing]
 
 
-def test_parse_rules_vault_subpath_of_monitor_ignored(job):
+def test_parse_rules_vault_subpath_of_monitor_waits(job, capsys, monkeypatch):
+	# FAILS on the base: the row was left out, with one line. It is kept as written, nothing is read behind the path, and the job waits
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: pytest.fail(f'asked behind {path}'))
 	nested_vault = os.path.join(job.monitor, 'inside')
 	os.makedirs(nested_vault, exist_ok=True)
-	write_rule(job)
-	text = open(job.rule_path, encoding='utf-8').read().replace(job.vault, nested_vault)
-	open(job.rule_path, 'w', encoding='utf-8').write(text)
-	assert rv.parse_rules(job.rule_path) == []
+	write_rule(job._replace(vault=nested_vault), mon_fs_signature='auto', vault_fs_signature='N/A')
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.mon_path, rule.mon_fs_signature) == (job.monitor, 'auto')
+	assert f"Warning: Rule job has Path Monitoring: {job.monitor} which leads to {os.path.realpath(job.monitor)}, which is, holds or lies in" in capsys.readouterr().out
 
 
 def test_parse_rules_slugifies_job_name_in_place(job):
@@ -761,3 +763,49 @@ def test_a_row_is_written_only_where_the_reader_reads_each_cell_back(job, monkey
 	for _ in ('a start', 'the next'):
 		rule, = rv.parse_rules(job.rule_path)
 		assert rule.mon_fs_signature == 'a\tb' and open(job.rule_path, 'rb').read() == before
+
+
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+@pytest.mark.parametrize('leads_to', ['the_job_vault', 'a_version', 'the_vault_path'])
+@pytest.mark.parametrize('spelt', ['monitor', 'monitor/'], ids=['plain', 'with_a_slash'])
+def test_a_path_that_is_a_link_into_the_jobs_own_vault_is_as_one_that_is_not_there(spelt, leads_to, read_only, job, capsys, monkeypatch):
+	# FAILS on the base: the row took the folder in the vault as the job's path, and the signature read there; with a link to the Vault Path the job was left out. The row keeps both cells
+	# whatever else is filled in, and the job goes by the path in the row
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: pytest.fail(f'asked behind {path}'))
+	folder = {'the_job_vault': job.job_vault, 'a_version': f'{job.job_vault}/V0--x', 'the_vault_path': job.vault}[leads_to]
+	os.makedirs(folder, exist_ok=True)
+	os.rmdir(job.monitor)
+	os.symlink(folder, job.monitor)
+	written = os.path.join(job.root, spelt)
+	write_rule(job._replace(monitor=written), min_snapshot='auto', mon_fs_signature='auto')
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert (rule.mon_path, rule.mon_fs_signature) == (job.monitor, 'auto')
+	row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
+	assert (row[1], row[3], row[4]) == (written, 'auto', 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+	assert f"Warning: Rule job has Path Monitoring: {written} which leads to {os.path.realpath(folder)}, which is, holds or lies in the job's own folder in the vault" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+def test_a_row_that_names_a_folder_of_the_jobs_own_vault_says_to_put_the_row_right(read_only, job, capsys):
+	# FAILS on the base: no line, and the job backed the version up. A start of 0.56.3 wrote a version's folder into the row as the job's path: there is no link to remove, and the line says to put the row right
+	version = os.path.join(os.path.realpath(job.job_vault), 'V0--x')
+	os.makedirs(version)
+	write_rule(job._replace(monitor=version))
+	rows = open(job.rule_path, encoding='utf-8').read()
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert rule.mon_path == version and open(job.rule_path, encoding='utf-8').read() == rows
+	said = capsys.readouterr().out
+	assert f'has Path Monitoring: {version} which leads to {version}, which is, holds or lies in' in said and 'or until its row is put right and the daemon started again' in said
+
+
+@pytest.mark.parametrize('leads_to', ['another_jobs_vault', 'a_folder_beside_the_job_vault'])
+def test_a_link_to_another_folder_under_the_vault_path_is_written_into_the_row_as_before(leads_to, job):
+	# pin: a job may back up another job's vault
+	folder = os.path.join(os.path.realpath(job.vault), 'other' if leads_to == 'another_jobs_vault' else 'job-notes')
+	os.makedirs(folder)
+	os.rmdir(job.monitor)
+	os.symlink(folder, job.monitor)
+	write_rule(job)
+	rule, = rv.parse_rules(job.rule_path)
+	assert rule.mon_path == folder
+	assert open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')[1] == folder

@@ -3211,7 +3211,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A job whose monitored folder is replaced by a link backs up what the link leads to
 
 - **Kind:** known limitation.
-- **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to, a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
+- **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to (but for one that brings the path into the job's own vault, or to a folder that holds it, which it waits out), a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
   pointed elsewhere. The next version shows the old files as deleted (the older versions keep them). A running daemon logs `The monitored folder <path> is no longer the folder its watch was set on (another device and inode): watching the folder at that path once it is ready`, or
   `Watch root disappeared for <path>; waiting for filesystem recovery`. A start writes the path that a link leads to into the job's row where no other user can change that link (`Warning: Rule <job> has dirty Path Monitoring. Changing to <path>`), and backs up that path from then on. Where another user can, the row keeps the path as
   you wrote it, and each start logs `Warning: Rule <job> has Path Monitoring <path>, where the link <link> is another user's, or lies in a folder another user can change: the job goes by what it leads to, now <folder>`. Write a job's path without `..`: one with it, behind such a link, is backed up from where the link led as the daemon started, but no command finds the job. Without it, the path in the row is then the job's path: its change lists
@@ -3223,16 +3223,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the daemon cannot tell which of the two folders you mean: a path given through a link on purpose reads just the same in the row.
 - **Revisit when:** a job meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q158 (a)); undo words: "a turned link on a job's path must stop the job".
-
-### A job whose folder is replaced by a link to its own vault backs the vault up into itself
-
-- **Kind:** deferred.
-- **What the operator sees:** the vault fills. The monitored folder is lost, and a link to the job's vault folder is put in its place, to have the backed-up files there again: a running daemon follows it within a minute or two, a stopped one at its next start (the entry above), and each backup then holds what
-  the vault held, the versions made just before among it (run in the container: from 112 KiB to 1.2 GB in 100 s; 0.56.3 does the same). A link to the vault's `current_version` makes no such versions, but a file changed through it is changed in the vault's newest version itself, and so in each older version that takes it from there: what it held before is then in no version, and the step below cannot bring it back (run). A start writes that version's
-  folder into the job's row as its path (run). To bring a lost folder back, restore it. Where such a link was put: stop the daemon, remove the link (`rm <link>`), see that the path in the job's row is right, restore the folder from the last version made before it (`--version N`), and start the daemon again. Where the
-  job has Keep N versions or a size limit, the versions that held the folder, the oldest, are pruned for the new ones, within a few backups, and can be the only copies: stop the daemon at once.
-- **Why:** a start leaves out a job whose folder holds its Vault Path, not one whose folder lies in its own vault, and a running daemon asks neither of a folder that is replaced. The question belongs in one place, where a job's folder is looked at anew, with the next round's work.
-- **Revisit when:** the next round.
 
 ### After a job's path is changed to a folder above or below the old one, a folder's history can leave versions out
 

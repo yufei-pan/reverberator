@@ -1,6 +1,8 @@
 import ctypes
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -8,7 +10,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
-from tests.test_restore import destination, read_text, restore, Terminal, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
+from tests.test_restore import destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
 	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths,
@@ -320,3 +322,142 @@ def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine)
 		assert re.findall(r'  \d  (V\d)  \S+ \S+  (.*)', err) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
 		assert code == 0 and read_text(f'{mine}/sub/a.txt') == 'v2++', stdout
+
+
+INTO_ITS_OWN_VAULT = {
+	'the_job_vault': lambda job: job.job_vault,
+	'current_version': lambda job: os.path.join(job.job_vault, 'current_version'),
+	'a_version': lambda job: committed_versions(job)[0],
+	'the_vault_path': lambda job: job.vault,
+	# the link stands above the path, which then holds the vault with no link at the path itself
+	'a_folder_that_holds_it_by_a_link_above': lambda job: f'{job.root}/disk2',
+}
+
+
+def printed_commands(said, link, folder):
+	'''The two commands of a waiting job's line as words, <link> and <folder> filled in; the restore's without the program's name.'''
+	remove, bring_back = re.search(r'FAILED: waiting .*\((rm <link>), with no slash after it\).*\((reverberator restore [^)]*)\)', said).groups()
+	return shlex.split(remove.replace('<link>', shlex.quote(link))), shlex.split(bring_back.replace('<folder>', shlex.quote(folder)))[1:]
+
+
+@pytest.mark.parametrize('when', ['while_it_runs', 'before_a_start'])
+@pytest.mark.parametrize('leads_to', INTO_ITS_OWN_VAULT)
+def test_a_job_whose_lost_folder_became_a_link_into_its_own_vault_waits_and_goes_on_by_itself(leads_to, when, job, run_reverberator, process_env, tmp_path, capsys):
+	# FAILS on the base: the daemon backed the vault up into itself, Keep 2 pruning the versions that held the folder; a start wrote the path a link to a version or to current_version leads to
+	# into the row, and left the job out where the folder then holds the Vault Path, which ended a daemon with that one job. The job waits, its versions and its row as they were, and says why and what to do; once the two commands it gives are run,
+	# it goes on with no restart
+	link = job.monitor
+	if leads_to == 'a_folder_that_holds_it_by_a_link_above':
+		# /srv/data is backed up into /disk2/data/vaults: /srv is lost, and a link to /disk2 put in its place
+		link = f'{job.root}/srv'
+		job = job._replace(monitor=f'{link}/data', vault=f'{job.root}/disk2/data/vaults', job_vault=f'{job.root}/disk2/data/vaults/job')
+		os.makedirs(job.vault)
+	process_env['REVERB_DISK_WAIT_GRACE_SECONDS'] = '1'
+	seed_monitor(job, {'a.txt': 'v0', 'sub/b.txt': 'b'})
+	write_rule(job, keep_n_versions='2')
+	rows = read_text(job.rule_path)
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=30)
+	write_tree(job.monitor, {'a.txt': 'v1, longer'})
+	wait_for_committed_count(job, 2, timeout=30)
+	kept = {version: tree(version) for version in committed_versions(job)}
+	if when == 'before_a_start':
+		proc.terminate()
+		proc.wait(timeout=30)
+	# deleted: a folder moved away with the one above it sends its watch no event, and a running daemon looks again only within a minute
+	shutil.rmtree(link)
+	os.symlink(INTO_ITS_OWN_VAULT[leads_to](job), link)
+	if when == 'before_a_start':
+		proc = run_reverberator(job.rule_path)
+	said = lambda: ''.join(proc._out_buf + proc._err_buf)
+	reason = f"{job.monitor} leads to {os.path.realpath(job.monitor)}, which is, holds or lies in the job's own folder in the vault"
+	# a time's end of its own: on the base the vault grows for as long as this looks
+	wait_until(lambda: f'reverberator job job FAILED: waiting 0 min for {job.monitor}: {reason}' in said(), timeout=15, message='the job does not wait')
+	# twice the time a batch waits for a quiet folder
+	time.sleep(2)
+	assert {version: tree(version) for version in committed_versions(job)} == kept
+	assert read_text(job.rule_path) == rows and proc.poll() is None
+	capsys.readouterr()
+	assert rv.run_command(['status', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	assert f': {job.monitor}: {reason}' in capsys.readouterr().out
+	# the commands go by the path in the row too, so the vault reads through the link's place as ever
+	assert rv.run_command(['history', f'{job.monitor}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	assert re.findall(r'^V\d', capsys.readouterr().out, re.M) == ['V1', 'V0']
+	remove, bring_back = printed_commands(said(), link, job.monitor)
+	subprocess.run(remove, check=True)
+	assert not os.path.lexists(job.monitor) and {version: tree(version) for version in committed_versions(job)} == kept
+	# where the link stood above the path, the folder it replaced is made again first, as the restore would say
+	os.makedirs(os.path.dirname(job.monitor), exist_ok=True)
+	assert rv.run_command([*bring_back, '--version', '1', '--yes', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	write_tree(job.monitor, {'c.txt': 'after'})
+	whole = {'a.txt': 'v1, longer', 'sub/': None, 'sub/b.txt': 'b', 'c.txt': 'after'}
+	wait_until(lambda: tree(os.path.realpath(os.path.join(job.job_vault, 'current_version'))) == whole, timeout=30, message='the next version is not the folder brought back')
+	assert proc.poll() is None and read_text(job.rule_path) == rows
+
+
+@pytest.mark.parametrize('row', ['names_a_version_of_its_own', 'holds_a_dot_dot_and_ends_in_a_slash'])
+def test_a_job_whose_row_brings_it_into_its_own_vault_waits(row, job, run_reverberator, process_env):
+	# FAILS on the base. A version (0.56.3 wrote such rows at a start): it is backed up as the folder. Dot dot: the start left the job out, which ended the daemon. Where the parse and the wait
+	# read the slash at the end differently, the job runs and the vault is backed up into itself
+	process_env['REVERB_DISK_WAIT_GRACE_SECONDS'] = '1'
+	seed_monitor(job, {'a.txt': 'v0', 'sub/b.txt': 'b'})
+	write_rule(job, keep_n_versions='2')
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=30)
+	write_tree(job.monitor, {'a.txt': 'v1, longer'})
+	wait_for_committed_count(job, 2, timeout=30)
+	proc.terminate()
+	proc.wait(timeout=30)
+	kept = {version: tree(version) for version in committed_versions(job)}
+	if row == 'names_a_version_of_its_own':
+		path = committed_versions(job)[-1]
+	else:
+		os.mkdir(f'{job.root}/x')
+		path = f'{job.root}/x/../monitor/'
+		os.rename(job.monitor, os.path.join(job.root, 'lost'))
+		os.symlink(job.vault, job.monitor)
+	write_rule(job._replace(monitor=path), keep_n_versions='2')
+	proc = run_reverberator(job.rule_path)
+	said = lambda: ''.join(proc._out_buf + proc._err_buf)
+	# a time's end of its own: on the base the vault grows for as long as this looks
+	wait_until(lambda: f'reverberator job job FAILED: waiting 0 min for {path}: {path} leads to ' in said(), timeout=15, message='the job does not wait')
+	# twice the time a batch waits for a quiet folder
+	time.sleep(2)
+	assert {version: tree(version) for version in committed_versions(job)} == kept and proc.poll() is None
+
+
+def test_a_job_on_a_link_to_another_jobs_vault_folder_is_backed_up(job, run_reverberator):
+	# pin, and FAILS where the daemon gives a job's control the Vault Path for its job vault: the job then waits for good
+	other = os.path.join(job.vault, 'other')
+	write_tree(other, {'a.txt': 'kept by another job'})
+	os.rmdir(job.monitor)
+	os.symlink(other, job.monitor)
+	write_rule(job)
+	run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=30)
+	assert tree(committed_versions(job)[0]) == {'a.txt': 'kept by another job'}
+
+
+def test_the_restore_a_waiting_line_prints_names_its_job_where_two_back_one_folder(tmp_path, run_reverberator, process_env):
+	# FAILS on the base: no line. A command that names no job takes the first row of a folder, whose newest version is by then a copy of the second job's vault
+	process_env['REVERB_DISK_WAIT_GRACE_SECONDS'] = '1'
+	root = str(tmp_path)
+	one, two = (JobPaths(root, f'{root}/data', f'{root}/{name}-vault', name, f'{root}/{name}-vault/{name}', f'{root}/rule.tsv') for name in ('one', 'two'))
+	os.makedirs(one.vault)
+	os.makedirs(two.vault)
+	seed_monitor(one, {'a.txt': 'v0', 'sub/b.txt': 'b'})
+	write_rule(one, extra_rows=[rule_row(two)])
+	proc = run_reverberator(one.rule_path)
+	wait_for_committed_count(one, 1, timeout=30)
+	wait_for_committed_count(two, 1, timeout=30)
+	os.rename(one.monitor, f'{root}/lost')
+	os.symlink(two.job_vault, two.monitor)
+	said = lambda: ''.join(proc._out_buf + proc._err_buf)
+	wait_until(lambda: 'reverberator job two FAILED: waiting' in said(), timeout=15, message='the job does not wait')
+	# the first job backs the second's vault up, as it may
+	wait_for_committed_count(one, 2, timeout=30)
+	remove, bring_back = printed_commands(said(), two.monitor, two.monitor)
+	subprocess.run(remove, check=True)
+	assert rv.run_command([*bring_back, '--at', '2099-01-01', '--yes', '--rule', one.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	# the folder, and no copy of the vault: by the names first, as the vault's database is no text
+	assert sorted(os.listdir(two.monitor)) == ['a.txt', 'sub'] and tree(two.monitor) == {'a.txt': 'v0', 'sub/': None, 'sub/b.txt': 'b'}

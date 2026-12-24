@@ -212,7 +212,8 @@ def test_status_names_an_unreadable_rule_file(tmp_path, capsys):
 	code, out, err = status(tmp_path, capsys, '--rule', str(tmp_path))
 	assert code != 0 and str(tmp_path) in err and 'Traceback' not in err
 	empty = tmp_path / 'ignored.tsv'
-	empty.write_text('\t'.join(rv.REVERB_RULE_TSV_HEADER) + '\n' + 'j\t/m\t/m/vault\n')
+	# its one row is ignored: it names no folder
+	empty.write_text('\t'.join(rv.REVERB_RULE_TSV_HEADER) + '\n' + 'j\t\t/m/vault\n')
 	code, out, err = status(tmp_path, capsys, '--rule', str(empty))
 	assert code != 0 and 'no jobs' in err
 
