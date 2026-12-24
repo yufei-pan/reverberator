@@ -3298,13 +3298,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk the part is: the job would then wait for a disk it cannot name, and a way out for one that is gone for good has to come with it.
 - **Revisit when:** the round after 0.56.4.
 
-### On a vault that does not tell upper case from lower, one of two names that differ in case alone is lost
+### On a vault that does not tell upper case from lower, the newest version keeps one file for two names that differ in case alone
 
 - **Kind:** deferred.
-- **What the operator sees:** the monitored folder holds `Makefile` and `makefile`, the vault is on a share or in a case-folding folder: the vault keeps
-  one file for both, under the first name with the second's contents in every version, with no line. (Run on a Samba share in the test VM, 2026-12-24, on
-  0.56.4's code and on 0.56.3 alike.) Way out: rename one, or keep that vault on a filesystem that tells them apart.
-- **Why:** nothing asks whether a new name finds another entry's file.
+- **What the operator sees:** the vault is on a share, or in an ext4 or f2fs folder with casefold (where the two ways to write an accent are one name too), and the monitored folder holds two such names. The versions
+  made before keep what they held. The newest one, with no line:
+  - holds one file for `Makefile` and `makefile`, the one written last, under one name; of a folder `Sub` and a file `sub` one of the two; and for two such folders one, with what is in both. A restore of either name
+    gives what is there, exit 0;
+  - lacks the other once one of the two is deleted or renamed: the next start tells it as gone and copies it. The one renamed can have taken the other's contents along (`mv Makefile other`, and `other` reads as
+    `makefile`), until it changes;
+  - has the new file's contents under `old` after `mv readme old` and a new `README` in one batch, until `old` changes;
+  - can be made anew by a start where there are three such names, and Keep N Versions counts it.
+
+  Way out: rename one of the two, then `touch` both: the next version holds each as it is. Or keep that vault on a filesystem that tells them apart. A name that changes in case alone (`mv readme README`) is no such
+  pair: the new version has it under its new name, copied anew, with a WARNING (`Not renaming ...; copying it instead`). After a cut backup the version before can show an entry it lacked in this way, with what the
+  cut backup wrote there. What versions lost under a release before this one stays lost. (Run in the container, on a stand-in for each of these filesystems and with a cut at each step of a batch.)
+- **Why:** nothing asks yet whether the vault holds a new name under another spelling. To leave the second name out, with its line, is a step of its own.
 - **Revisit when:** the next round.
 
 ### On a vault on a CIFS share, files a cut backup had moved out of the newest version can stay missing with no line
