@@ -426,6 +426,45 @@ def test_a_restore_without_hard_links_takes_the_fresh_look_over_the_cached_one(t
 		assert f.read() == 'mine'
 
 
+@pytest.mark.parametrize('statx', [True, False], ids=['statx', 'the_cached_look'])
+def test_a_name_too_long_for_the_target_is_not_there_and_fails_by_its_own_error(statx, tmp_path, monkeypatch):
+	# FAILS: a look that ENAMETOOLONG ends counted as taken, so a copy whose name the target cannot hold 'appeared while restoring'. No look at the name comes before the copy
+	# any more that would tell it. The rename's own error says it now, one that no run again fixes
+	temp, dest = str(tmp_path / 'copy'), str(tmp_path / ('n' * 300))
+	open(temp, 'w').close()
+	if not statx:
+		monkeypatch.setattr(rv, 'LIBC_STATX', None)
+	assert rv.there_now(dest) is False
+	with pytest.raises(OSError) as refused:
+		rv.place_new_entry(temp, dest, False)
+	assert refused.value.errno == errno.ENAMETOOLONG and os.path.exists(temp)
+
+
+@pytest.mark.parametrize('code', [errno.EINVAL, errno.EILSEQ], ids=['EINVAL', 'EILSEQ'])
+def test_a_name_the_target_cannot_hold_is_not_there_and_fails_by_its_own_error(code, tmp_path, monkeypatch):
+	# FAILS where a look that fails is taken for a name there: 'appeared while restoring; left untouched'. A share answers each call on a name with a backslash in it with EINVAL, and
+	# NTFS those on one that is not UTF-8 (a stand-in: the looks and the rename refuse the name alike)
+	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'dev-disk-by\\x2dlabel')
+	open(temp, 'w').close()
+	real = {name: getattr(os, name) for name in ('lstat', 'rename')}
+	def refusing(name):
+		def call(*args, **kwargs):
+			if dest in args:
+				raise OSError(code, os.strerror(code), dest)
+			return real[name](*args, **kwargs)
+		return call
+	def statx(dirfd, path, *args):
+		ctypes.set_errno(code)
+		return -1
+	for name in real:
+		monkeypatch.setattr(os, name, refusing(name))
+	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+	assert rv.there_now(dest) is False
+	with pytest.raises(OSError) as refused:
+		rv.place_new_entry(temp, dest, False)
+	assert refused.value.errno == code and os.path.exists(temp)
+
+
 def a_restore_of_proj(job, tmp_path):
 	'''A job backed up with proj/a.txt and proj/sub/b.txt and its rule written; the destination folder and the target of a restore of proj into it.'''
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})

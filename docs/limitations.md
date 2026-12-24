@@ -3260,6 +3260,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** a run again first removes what a killed run left half copied in each folder it comes to; at the second name of one folder that takes out the copies this run has not put in place yet. Copies named by the run that makes them would tell the two apart.
 - **Revisit when:** the next round.
 
+### A read-only file restored alone onto a Windows share comes out hidden and writable
+
+- **Kind:** deferred.
+- **What the operator sees:** `restore <file> <folder>` of one file that nobody may write (mode 0444, as git's objects have), into a folder on an SMB share: its contents are right, but the file is hidden and no longer read-only, exit 0, with no line. Restored with the folder it lies in, it keeps its mode. (Run on a Samba share in the test VM,
+  2026-12-24; 0.56.3 does the same.) Way out: restore its folder, or set the attributes on the share.
+- **Why:** a file restored alone goes in place by a hard link, as others may write in the folder, and its hidden copy's name is removed after. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the hidden one and removes it then; both names are one file, which keeps the change (read from the client's
+  and Samba's source).
+- **Revisit when:** the next round.
+
 ### A failed look at the journal starts it anew
 
 - **Kind:** deferred.

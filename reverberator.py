@@ -5253,7 +5253,8 @@ def there_now(path:str) -> bool:
 	maybe only for as long as the client keeps the parent folder's attributes); an SMB client asked without AT_NO_AUTOMOUNT answers for up to a second
 	from what it knew, that a name just made is not there (read from the source of 7.0, not run). True when the statx answers, False when it
 	finds no name there (ENOENT, or ENOTDIR for a name under a file); when it fails otherwise (EIO, ESTALE, EACCES) and without statx
-	an lstat, the cached look, decides, with the same two errors for gone and any other failure of it for there: a name not known to
+	an lstat, the cached look, decides, with the same two errors for gone, and those of a name the filesystem cannot hold, so holds none (HELD_NAME_ERRORS: too long, or an EINVAL or EILSEQ, as an
+	SMB client answers for a backslash in it), and any other failure of it for there: a name not known to
 	be gone is there, so the start refuses it or moves it aside, where os.path.lexists(), 0.55.8's look, read it as absent.
 
 	Examples:
@@ -5275,9 +5276,9 @@ def there_now(path:str) -> bool:
 		os.lstat(path)
 	except (FileNotFoundError, NotADirectoryError):
 		return False
-	except OSError:
+	except OSError as e:
 		# a look that fails is no answer that the name is gone: when unsure, it is there
-		return True
+		return e.errno not in HELD_NAME_ERRORS
 	return True
 
 def read_pool_branches(mount_point:str) -> list:
@@ -14339,12 +14340,13 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None,fresh:bool = False):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
 	the copy succeeded, so a failed copy never loses what the version held there. look is how the destination's side is looked at:
 	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
-	(TreeWriter.copy()): a look that fails is never taken for nothing there.
+	(TreeWriter.copy()): a look that fails is never taken for nothing there. fresh: the caller knows what is at dest_path, so no look is made at it (a restore
+	into its own folder).
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is
 	returned, with nothing read back (no production caller copies so: the tests' harness alone). On mcae it is queued, appended to pending as a
@@ -14383,7 +14385,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
-	held = look(dest_path)
+	held = None if fresh else look(dest_path)
 	if held is not None:
 		if dest_path == '/':
 			backuperTeeLogToTl(path=source_path,error=True,message='Cannot copy as root directory')
@@ -22453,7 +22455,7 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 	Put temp_path at dest_path only while nothing is there, never replacing what is. With link, as a hard link of temp_path itself
 	(a symlink too), which leaves temp_path for the caller to remove, answering True; where the link fails for any other cause than a
 	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there counts
-	as taken, as a rename would replace what it could not look at. FileExistsError when something is there. A link is what a mergerfs
+	as taken, but for a name the filesystem cannot hold (there_now()), whose rename fails by its own error, as a rename would replace what it could not look at. FileExistsError when something is there. A link is what a mergerfs
 	pool needs: it changes no disk but the one holding temp_path, where a rename deletes the new name on every other disk too, seen or
 	not (read from the source of 2.42.0). In a restore's own private folder off a pool no other user can make a name, so a look and a
 	rename do there.
@@ -22938,11 +22940,9 @@ def already_restored(source:str, dest:str) -> bool:
 	that keeps ns or cuts it to 100 ns, as NTFS and a CIFS share do (L1, V-LX step 9); a pool's target may land on such a disk or another.
 	Neither is followed. A target that cuts coarser than 100 ns (1 s, 2 s or 10 ms) moves a copy out of its vault file's 100-ns bucket where
 	the vault file's time is finer than its unit, nearly always, so a resumed run copies that file again: a cost, no wrong result, as the
-	exact compare of 0.56.1 cost there (RESTORE_TIME_UNIT). Asked only of a resumed run's
-	entry at its final name, where a copy goes to a partial name first (partial_copy_path()): in a 'resume' run, after held_marker() bound
-	the target to this job, path and version, a file there is this restore's own cp -a of the same vault file; in an 'into root' run
-	(check_target()), whose marker is its own and whose target require_empty_root() found empty (held_marker() is not asked there), one
-	appeared after that look. A foreign file equal in all the rest with an mtime inside one 100-ns unit is no real case (round 0.56.2,
+	exact compare of 0.56.1 cost there (RESTORE_TIME_UNIT). Asked only of a run again's
+	entry at its final name, where a copy goes to a partial name first (partial_copy_path()): after held_marker() bound the target to this job, path and
+	version, a file there is this restore's own cp -a of the same vault file. A foreign file equal in all the rest with an mtime inside one 100-ns unit is no real case (round 0.56.2,
 	spec §7, R7-2).
 	'''
 	try:
@@ -23675,10 +23675,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	OSError is a failure of that entry alone; so is a folder whose place holds a symlink, something else or another
 	user's folder, which is left as it is and never written through: nothing in it is restored. A link to the live file of a
 	referenced backup (RESTORE_FINAL_KINDS), and an entry whose path the target's filesystem
-	refuses as too long (ENAMETOOLONG, at any step: its folder made, its copy by cp, its step into place, a look
-	at it on resume), or a name that is not UTF-8 as it cannot store it (EINVAL or EILSEQ, at the same steps, see
+	refuses as too long (ENAMETOOLONG, at any step: its folder made, its copy by cp, its step into place, a run
+	again's look at it), or a name that is not UTF-8 as it cannot store it (EINVAL or EILSEQ, at the same steps, see
 	RestoreReport.fail()), are failures no run again can fix: they hold nothing back, and the
-	restore goes on to its end without them, naming them. With resume, an entry
+	restore goes on to its end without them, naming them. With marked, a run again, an entry
 	already there as restoring it leaves it (already_restored()) is kept and partial files a killed run left are removed; in a run
 	again of this restore (marked) anything else in its place is replaced by a copy, where a whole job's first run leaves what
 	appeared there meanwhile and fails it. With marked, the folder target was found holding this
@@ -23812,7 +23812,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 
 	def restore_one(resolved:ResolvedEntry, entry_rel:str, dest:str):
 		reason = restore_failure(resolved, version)
-		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending) is False:
+		# no look at a name in the target's folder before its copy: a run's own folder is new, and a run again has looked (below). On an SMB share it is worse than wasted: its client takes a name it
+		# was once told is missing for missing as long as it holds a listing of the folder (another program lists it), also where a name that differs in case alone
+		# came meanwhile, and so the look that place_new_entry() makes as the copy goes in place (run on Samba in the test VM)
+		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending, fresh=bool(folders)) is False:
 			reason = f'{resolved.path} is gone from the vault'
 		if reason is not None:
 			# on a vault missing a disk a run again may find it
@@ -23894,7 +23897,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				report.fail(rel, f'cannot write its marker and make it durable: {e}')
 				report.left_private = True
 				return
-			if resume:
+			# what an earlier run left is there only for a run again: on a filesystem that does not tell upper case from lower, two folders whose names differ so are
+			# one, and a first run into a job's empty folder would take out its own copies that wait there
+			if marked:
 				clear_partials(target, resolved.path, rel)
 			for entry_rel, walked in walk:
 				below = entry_rel[len(rel):].lstrip('/')
@@ -23915,14 +23920,15 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							report.fail(entry_rel, f'{reason}: nothing in it was restored', error=raised)
 							refused.add(entry_rel)
 						else:
-							if resume:
+							if marked:
 								clear_partials(dest, walked.path, entry_rel)
 							report.restored += 1
 							folders.append((walked.path, dest, entry_rel))
 					else:
 						entry = resolved_entry(job_vault, walked, monitor_path)
 						there = None
-						if resume:
+						# (a whole job's empty folder holds nothing to look at either)
+						if marked:
 							try:
 								there = os.lstat(dest)
 							except FileNotFoundError:

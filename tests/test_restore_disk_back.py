@@ -872,14 +872,22 @@ def test_a_batch_removes_a_link_without_following_it(verb, tmp_path, monkeypatch
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool', 'on_a_share_listed_meanwhile', 'a_whole_job_on_a_share_listed_meanwhile'])
 def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_target_holds_one(where, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS: 0.56.3 renames the second over the first and says done, exit 0: one file of the pair is not restored and nothing says so. A target that does not
 	# tell upper case from lower (exFAT, FAT, a Windows share) is stood in for: a name is found under whatever case the folder holds it. Now the second is a
-	# failure that names it and leaves the first, the restore finishes without it, exit 1, and no run again is offered, as one would put it over the first
+	# failure that names it and leaves the first, the restore finishes without it, exit 1, and no run again is offered, as one would put it over the first.
+	# [listed_meanwhile] FAILS where a name is looked at before its copy: an SMB client that holds a listing of the folder, as another program lists it, takes a name it
+	# was once told is missing for missing after the other one came, so the look before the rename finds it free (stood in for; run on Samba in the test VM).
+	# The whole job goes in place, into its empty folder
 	held = every_kind(job, {'proj/Makefile': 'one of them', 'proj/makefile': 'the other', 'proj/sub/c.txt': 'c-v0'})
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
-	target = os.path.join(out, 'proj')
+	argv = [f'{job.monitor}/proj', out]
+	if where.startswith('a_whole_job'):
+		shutil.rmtree(job.monitor)
+		os.mkdir(job.monitor)
+		out, argv = os.path.realpath(job.monitor), [job.monitor, '--in-place', '--yes']
+	target, missing = os.path.join(out, 'proj'), set()
 
 	def there(path):
 		'''path by the name its folder holds it under, for one below the target's folder.'''
@@ -889,19 +897,55 @@ def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_ta
 		with contextlib.suppress(OSError), os.scandir(folder) as entries:
 			return next((entry.path for entry in entries if entry.name.casefold() == name.casefold()), path)
 		return path
+	def told_missing(path, look):
+		'''The look at path, as a client answers it that holds a listing of its folder.'''
+		if not where.endswith('listed_meanwhile') or isinstance(path, int):
+			return look(there(path))
+		if path in missing:
+			return look(os.path.join(tmp_path, 'gone', 'gone'))
+		with contextlib.suppress(OSError):
+			if look(there(path)):
+				return look(there(path))
+		missing.add(path)
+		return look(os.path.join(tmp_path, 'gone', 'gone'))
 	# the fresh look (statx) finds a name under any case too, as on such a filesystem
-	monkeypatch.setattr(rv, 'there_now', lambda path, call=rv.there_now: call(there(path)))
+	monkeypatch.setattr(rv, 'there_now', lambda path, call=rv.there_now: told_missing(path, call))
 	real ={name: getattr(os, name) for name in ('link', 'rename', 'replace', 'lstat')}
 	for name in ('link', 'rename', 'replace'):
 		monkeypatch.setattr(os, name, lambda src, dst, call=real[name], **kwargs: call(src, there(dst), **kwargs))
-	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: real['lstat'](path if args or kwargs else there(path), *args, **kwargs))
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	def lstat(path, *args, **kwargs):
+		'''By the name's any case; and [listed_meanwhile] a name put in place since is there under its own.'''
+		if args or kwargs:
+			return real['lstat'](path, *args, **kwargs)
+		with contextlib.suppress(OSError):
+			if where.endswith('listed_meanwhile') and not isinstance(path, int):
+				return real['lstat'](path)
+		return told_missing(path, real['lstat'])
+	monkeypatch.setattr(os, 'lstat', lstat)
+	code, stdout, err = restore(tmp_path, capsys, *argv, '--version', '0')
 	got = shot(target)
 	(kept, text), = [(rel, what) for rel, what in got.items() if rel.casefold() == 'makefile']
 	other = 'makefile' if kept == 'Makefile' else 'Makefile'
 	assert code == rv.EXIT_COMMAND_FAILED and text == shot(held)[kept], (stdout, got)
 	assert failed_lines(stdout) == [f'FAILED proj/{other}: {os.path.join(target, other)} appeared while restoring; left untouched; restore that entry alone into another folder']
 	assert rv.RESTORE_MARKER_NAME not in got and partials(target) == [] and 'run the same restore again' not in stdout
+
+
+@pytest.mark.unit
+def test_a_whole_jobs_first_run_in_place_clears_no_partial_copies(job, tmp_path, capsys, monkeypatch):
+	# FAILS: each folder was cleared as for a run again, though the job's folder is empty. Where the target does not tell upper case from lower, Sub and sub are one folder, and
+	# the second look at it took out the copies of the first that waited to go in place: FAILED proj/Sub/x: [Errno 2] (run on Samba in the test VM). A run again clears still
+	every_kind(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
+	shutil.rmtree(job.monitor)
+	os.mkdir(job.monitor)
+	cleared, copy = [], rv.copy_command
+	monkeypatch.setattr(rv, 'remove_stale_partials', lambda folder, held, call=rv.remove_stale_partials: (cleared.append(os.path.relpath(folder, job.monitor)), call(folder, held)))
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('/y') else copy(source, dest))
+		code, stdout, _ = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and len(failed_lines(stdout)) == 1 and cleared == [], stdout
+	assert restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')[0] == 0
+	assert {'.', 'proj/Sub', 'proj/sub'} <= set(cleared)
 
 
 @pytest.mark.unit
