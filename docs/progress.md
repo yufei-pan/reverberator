@@ -98,11 +98,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, and Q167 and Q168 decided that day too (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169 on 2026-12-24 (all Closed).
 
-**Q169 (round 0.56.4). One rare set-up that 0.56.3 backs up waits from 0.56.4 on: written down as a limit, or let through?** A job no longer backs its vault up into itself: it waits where the folder it backs up is, holds or lies in its own folder in the vault. That takes in one set-up that worked: the job's folder in the vault (`<Vault Path>/<job>`) is a link to a place INSIDE the folder it backs up, and the job's skip list leaves that place out. Such a job now backs nothing up and says so (after 15 minutes, then each hour) until its folder in the vault is moved out and the link points there. None of the live rows is so (looked at 2026-12-23). What waits on it: the entry in `docs/limitations.md`, not the release; README and the commit say it already.
-- (a) A known limitation (Recommended): the question is asked before the skip list is read, and without the pattern the same set-up fills the vault with itself (0.56.3: 3,108 entries in 14 s).
-- (b) Let it through: the wait reads the skip list too, some ten lines more in the one place every job passes.
+None is open.
 
 ## Candidates, never agreed
 
