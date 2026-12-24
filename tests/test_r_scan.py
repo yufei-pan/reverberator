@@ -8018,8 +8018,8 @@ def test_a_disk_gone_during_the_walk_fails_the_attempt_with_nothing_said_or_writ
 			run_backup(r_job, vaultInfo=info, manifest=manifest)
 		manifest.close()
 		if state == 'no_link_left':
-			# the ground truth's lines of that attempt: what V2 held, a/, was away as it ended
-			assert not view_truth.ENABLED or (view_truth.WRONG and all(line.split(': read ')[0].endswith((":'a'", ":'a/x.txt'")) for line in view_truth.WRONG)), view_truth.WRONG
+			# the ground truth's lines of that attempt: what V2 held, a/, was away as it ended, and as root the folder's own record, which the empty one in its place has not
+			assert not view_truth.ENABLED or (view_truth.WRONG and all(line.split(': read ')[0].endswith((":''", ":'a'", ":'a/x.txt'")) for line in view_truth.WRONG)), view_truth.WRONG
 			view_truth.WRONG.clear()
 		# (what the comparison said of each file it could not read is no word of the version)
 		assert [line for line in told(capsys.readouterr().out) if not line.startswith('Error comparing ')] == []
