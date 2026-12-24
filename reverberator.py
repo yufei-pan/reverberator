@@ -113,6 +113,15 @@ MANIFEST_FILE_NAME = '.reverberator_manifest.sqlite'
 ChangeEvent = namedtuple('ChangeEvent', CHANGED_EVENT_HEADER)
 BackupEntryValues = namedtuple('BackupEntryValues', BACKUP_ENTRY_VALUES_HEADER)
 
+def real_path(path:str) -> str:
+	'''
+	os.path.realpath(path), and where that raises the path made absolute as it is written: it raises on Python 3.11 and 3.12 where 3.13 answers.
+	'''
+	try:
+		return os.path.realpath(path)
+	except (OSError, RecursionError):
+		return os.path.abspath(path)
+
 def strip_suffix(s, suffix):
 	'''
 	Remove a trailing suffix when present.
@@ -1354,7 +1363,7 @@ def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 		True
 		>>> shutil.rmtree(top)
 	'''
-	real, vault = os.path.realpath(path), os.path.realpath(job_vault)
+	real, vault = real_path(path), real_path(job_vault)
 	if os.path.commonpath((real, vault)) not in (real, vault):
 		return None
 	return (f"leads to {real}, which is, holds or lies in the job's own folder in the vault ({vault}): a backup would go into itself, so the job waits until the path leads elsewhere, "
@@ -2029,7 +2038,7 @@ def upgrade_rule_file_header(rule_file:str) -> bool:
 	Returns:
 		changed (bool): Whether the file was rewritten
 	'''
-	rule_file = os.path.realpath(rule_file)
+	rule_file = real_path(rule_file)
 	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
 		text = f.read()
 	lines = text.split('\n')
@@ -2125,7 +2134,7 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 		if problem:
 			raise PoolNotReady(problem)
 		return
-	rel = os.path.relpath(os.path.realpath(job_vault), state.pool)
+	rel = os.path.relpath(real_path(job_vault), state.pool)
 	# (the text of its VAULT WRITE ERROR line, its OSError): the first error other than the folder's absence; and whether a disk of the
 	# pool was not reached
 	failure = None
@@ -2203,7 +2212,7 @@ def vault_disks(path:str, roots:bool = False) -> tuple:
 	pool = mergerfs_mount(table, path)
 	if pool is None:
 		return None if roots else False, [(disk_name(table, path), path) + ((path,) if roots else ())]
-	rel = os.path.relpath(os.path.realpath(path), pool)
+	rel = os.path.relpath(real_path(path), pool)
 	folders = [(branch, os.path.join(branch, rel)) for branch in read_pool_branches(pool)]
 	return pool if roots else True, [(disk_name(table, folder), folder) + ((branch,) if roots else ()) for branch, folder in folders]
 
@@ -2395,7 +2404,7 @@ class VaultUnit:
 				self.failed.append((job_vault, OSError(f'the disks holding {job_vault} are not known: {state.problem}')))
 			else:
 				self.pool = state.pool
-				self.rel = os.path.relpath(os.path.realpath(job_vault), state.pool)
+				self.rel = os.path.relpath(real_path(job_vault), state.pool)
 				for branch, _ in state.ids:
 					self.open_branch(branch)
 		except BaseException:
@@ -2488,7 +2497,7 @@ class VaultUnit:
 
 def disk_name(mount_table:list, folder:str) -> str:
 	'''The disk holding folder, as an alert names it: the mount point holding it (the kernel reports a write error once per mounted filesystem), or folder itself when the table has none.'''
-	held = mount_holding(mount_table, os.path.realpath(folder))
+	held = mount_holding(mount_table, real_path(folder))
 	return held[0] if held else folder
 
 def sync_vault_filesystems(job_vault:str, job_name:str) -> dict:
@@ -2678,7 +2687,7 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	'''
 	if not rows:
 		return
-	rule_file = os.path.realpath(rule_file)
+	rule_file = real_path(rule_file)
 	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
 		read = f.read()
 	lines = read.split('\n')
@@ -3581,7 +3590,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		parent, _, name = path_norm.rpartition('/')
 		real = reals.get(parent)
 		if real is None:
-			real = reals[parent] = os.path.realpath(parent or '/')
+			real = reals[parent] = real_path(parent or '/')
 		return real.rstrip('/') + '/' + name != want
 	def settle():
 		'''
@@ -3839,7 +3848,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the probes of settle() look a folder up, never follow a symlink at its last name, and take the watch's own mask
 	probe_flags = watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW
 	root_norm = monitor_path.rstrip('/') or '/'
-	root_real = os.path.realpath(root_norm)
+	root_real = real_path(root_norm)
 	# the takes this watcher knows of: one made before it started says nothing of the folders it creates
 	with to_process_lock:
 		seen_takes = to_process.takes
@@ -4908,6 +4917,8 @@ def get_fs_signatures(path:str) -> list:
 	rtnHost = multiCMD.run_command(['df','--no-sync','--output=source',path],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
 		return []
+	if not rtnHost.stdout[1].split():
+		return []
 	deviceName = rtnHost.stdout[1].split()[0]
 	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
@@ -5043,7 +5054,7 @@ def inner_mount_points(mount_table:list, monitor_path:str, *, pool:'PoolState | 
 		>>> inner_mount_points([('/', ('1',)), ('/tmp/reverb_doctest/d1/m/sub', ('9',))], '/tmp/reverb_doctest/pool/m', pool=pool)
 		['/tmp/reverb_doctest/pool/m/sub']
 	'''
-	root = monitor_path if resolved else os.path.realpath(monitor_path)
+	root = monitor_path if resolved else real_path(monitor_path)
 	prefix = root.rstrip('/') + '/'
 	points = {mount_point for mount_point, _ in mount_table if mount_point != root and mount_point.startswith(prefix)}
 	if pool is not None:
@@ -5324,7 +5335,7 @@ def read_only_branches(mount_point:str) -> 'tuple | None':
 	give it; raises any other OSError.
 	'''
 	value = read_pool_option(mount_point, 'branches')
-	return None if value is None else tuple(os.path.realpath(branch) for branch in parse_branch_modes(value))
+	return None if value is None else tuple(real_path(branch) for branch in parse_branch_modes(value))
 
 # mergerfs's documented create policies that keep no path: under them a rename or a link takes the source's disk, making the folders it
 # needs there, and its docs apply link-exdev and rename-exdev only "if using path preservation", the msp policies counting. Any other value
@@ -5368,7 +5379,7 @@ def mergerfs_mount(mount_table:list, path:str) -> 'str | None':
 		>>> mergerfs_mount([('/', ('1',))], '/reverb_doctest') is None
 		True
 	'''
-	fingerprint = mount_fingerprint(mount_table, os.path.realpath(path))
+	fingerprint = mount_fingerprint(mount_table, real_path(path))
 	if fingerprint is None or fingerprint[4:5] != (MERGERFS_FSTYPE,):
 		return None
 	return next(point for point, mount in mount_table if mount == fingerprint)
@@ -5471,7 +5482,7 @@ def f2fs_failed(mount_table:list, mount_point:str) -> bool:
 	link = os.path.join(SYS_DEV_BLOCK_PATH, major_minor)
 	if not os.path.lexists(link):
 		raise OSError(errno.ENODEV, f'its device {major_minor} is gone')
-	device = os.path.basename(os.path.realpath(link))
+	device = os.path.basename(real_path(link))
 	try:
 		with open(os.path.join(F2FS_SYSFS_PATH, device, 'stat', 'cp_status'), 'rb') as f:
 			return bool(int(f.read(), 16) & F2FS_CP_ERROR_FLAG)
@@ -5768,7 +5779,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	# the daemon's wait is not the command's (left_text()): a command's record only answers, so a read-only disk's text says what was seen
 	command = record is not None and record.read_only
 	for branch in branches:
-		branch = os.path.realpath(branch)
+		branch = real_path(branch)
 		try:
 			# [Q118] a branch is its disk where something is mounted at it, or a folder carrying mergerfs's branch marker on a mount off the root
 			# filesystem: its disk is the mount holding it, which the f2fs check reads (f2fs_failed(), a yes or no); the failed line below is
@@ -5781,7 +5792,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 				mount_id = None
 			elif vault:
 				if rel is None:
-					rel = os.path.relpath(os.path.realpath(path), pool)
+					rel = os.path.relpath(real_path(path), pool)
 				place = os.path.join(branch, rel)
 				# kind_at(): one lstat of path's place there, nothing there (ENOENT, ENOTDIR) holding none, any other error raised. Then the
 				# branch's root, which mergerfs's policies ask (statvfs of branch.path; read in its source, not run) before they pass over a
@@ -5826,9 +5837,9 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	inner = [point for point in fstab if any(point.startswith(branch.rstrip('/') + '/') for branch, _ in ids)]
 	if inner:
 		if rel is None:
-			rel = os.path.relpath(os.path.realpath(path), pool)
+			rel = os.path.relpath(real_path(path), pool)
 		for branch, _ in ids:
-			missing = unmounted_fstab_point(os.path.realpath(os.path.join(branch, rel)), mount_table, inner)
+			missing = unmounted_fstab_point(real_path(os.path.join(branch, rel)), mount_table, inner)
 			if missing is not None and missing not in unmounted + nested:
 				nested.append(missing)
 	problems = []
@@ -5932,7 +5943,7 @@ def fstab_mount_points(mount_table:list) -> list:
 	except FileNotFoundError:
 		return []
 	mounted = {point for point, _ in mount_table}
-	return [point if point in mounted else os.path.realpath(point) for point in points]
+	return [point if point in mounted else real_path(point) for point in points]
 
 def mount_table_unreadable(e:OSError) -> str:
 	'''What a wait says while the mount table cannot be read.'''
@@ -5975,7 +5986,7 @@ def fstab_disk_problem(path:str, mount_table:list, fstab:list) -> 'str | None':
 	points, fstab_mount_points()) at or above path, resolved, that mount_table has no mount at (unmounted_fstab_point()), said as the job
 	vault's wait says it; None where it is mounted, or fstab names none above path.
 	'''
-	missing = unmounted_fstab_point(os.path.realpath(path), mount_table, fstab)
+	missing = unmounted_fstab_point(real_path(path), mount_table, fstab)
 	return None if missing is None else f'{missing} is not mounted ({FSTAB_PATH} names it)'
 
 def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
@@ -6223,7 +6234,7 @@ def plain_disk_problem(path:str, mount_table:list) -> 'str | None':
 	its statx fails, as for a shut-down XFS that is still mounted, or it is an f2fs whose checkpoint reports an error.
 	None when nothing is, when path is on a pool (pool_state() checks its disks), or when the table has no mount for it.
 	'''
-	fingerprint = mount_fingerprint(mount_table, os.path.realpath(path))
+	fingerprint = mount_fingerprint(mount_table, real_path(path))
 	if fingerprint is None or fingerprint[4:5] == (MERGERFS_FSTYPE,):
 		return None
 	disk = next(point for point, mount in mount_table if mount == fingerprint)
@@ -6331,7 +6342,7 @@ def watched_pool(monitor_path:str, mount_table:list, last:'PoolState | None') ->
 		branches = read_pool_branches(pool)
 	except OSError:
 		return last if last is not None and last.pool == pool else PoolState(pool, (), None, None)
-	return PoolState(pool, tuple((os.path.realpath(branch), None) for branch in branches), None, None)
+	return PoolState(pool, tuple((real_path(branch), None) for branch in branches), None, None)
 
 def pool_lists_new(before:'PoolState | None', now:'PoolState | None') -> list:
 	'''
@@ -6382,7 +6393,7 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 		>>> points
 		{'/tmp/reverb_doctest/pool/m/sub': '/tmp/reverb_doctest/d1/m/sub'}
 	'''
-	real_root = os.path.realpath(monitor_path)
+	real_root = real_path(monitor_path)
 	# where each is looked at: a mount under a disk of the pool at its mount point there, unless one is mounted at the path itself
 	places = {} if pool is None else pool_inner_mounts(mount_table, real_root, pool)
 	places.update((mount_point, mount_point) for mount_point in inner_mount_points(mount_table, monitor_path, pool=None))
@@ -6510,7 +6521,7 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 	pools = [mount_point for mount_point, fingerprint in mount_table if fingerprint[4:5] == (MERGERFS_FSTYPE,)]
 	if not pools:
 		return []
-	real = os.path.realpath(monitor_path)
+	real = real_path(monitor_path)
 	if all(real == pool or real.startswith(pool.rstrip('/') + '/') for pool in pools):
 		return []
 	points = {}
@@ -6547,7 +6558,7 @@ def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'P
 		>>> sorted(inner_mount_rels(table, '/tmp/reverb_doctest/m', lambda rel: rel == 'a/', pool=None))
 		['disk/']
 	'''
-	real_root = monitor_path if resolved else os.path.realpath(monitor_path)
+	real_root = monitor_path if resolved else real_path(monitor_path)
 	rels = {os.path.relpath(mount_point, real_root) + '/' for mount_point in inner_mount_points(mount_table, real_root, pool=pool, resolved=True)}
 	return {rel for rel in rels if not skips_folder_or_parent(skip, rel)}
 
@@ -6614,7 +6625,7 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 		# out at the first need, once, and of the monitored path resolved, as inner_mount_rels() does: one given through a link would
 		# map to the wrong places
 		if places is None:
-			places = [] if pool is None else pool_places(os.path.realpath(monitor_path), pool)
+			places = [] if pool is None else pool_places(real_path(monitor_path), pool)
 		pausing = []
 		for place in places:
 			folder = os.path.join(place, rel.rstrip('/'))
@@ -6866,7 +6877,7 @@ def check_monitored_mount(monitor_path:str, mount_table:list, root_mount) -> Non
 		...     print(e.reason)
 		the monitored filesystem changed under /tmp/reverb_doctest/m
 	'''
-	if root_mount is not None and mount_fingerprint(mount_table, os.path.realpath(monitor_path)) != root_mount:
+	if root_mount is not None and mount_fingerprint(mount_table, real_path(monitor_path)) != root_mount:
 		raise MonitoredMountChanged(f'the monitored filesystem changed under {monitor_path}')
 
 def scan_scopes(monitor_path:str, folders) -> list:
@@ -7269,7 +7280,7 @@ class fs_signature_monitor:
 				# a pool's disks cannot be told without the table: its flag stays as it is for this pass
 				if last is not None and last[1] is not None:
 					continue
-			real = os.path.realpath(path)
+			real = real_path(path)
 			# a pool's branches are mounts of their own: one dropping or coming back changes the fingerprint too
 			state = pool_state(real, mount_table)
 			# off a pool, its own disk failing as a pool's can: what pausing says, as a pool's problem
@@ -7449,7 +7460,7 @@ def command_to_close(job_vault:str) -> str:
 	vault = os.stat(job_vault)
 	if not lets_in(vault):
 		return ''
-	folder = os.path.realpath(job_vault)
+	folder = real_path(job_vault)
 	while folder != '/' and lets_in(os.stat(folder)):
 		folder = os.path.dirname(folder)
 	if folder != '/':
@@ -7564,7 +7575,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		scanned = scan() if running() else None
 		wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
 		# batches are compared with the vault only while the monitored path shows the filesystem it shows now
-		root_mount = mount_fingerprint(current_mount_table(),os.path.realpath(monitor_path))
+		root_mount = mount_fingerprint(current_mount_table(),real_path(monitor_path))
 		if startup is not None and running():
 			# the list is read now that both filesystems are ready, so one on a disk that mounts late still loads
 			recorded = None
@@ -12142,8 +12153,8 @@ def is_subpath(child, parent):
 		>>> is_subpath('/tmp/a', '/tmp/a/b')
 		False
 	'''
-	child = os.path.realpath(child)
-	parent = os.path.realpath(parent)
+	child = real_path(child)
+	parent = real_path(parent)
 	common = os.path.commonpath([child, parent])
 	return common == parent
 
@@ -12495,7 +12506,7 @@ def pool_surplus(pool_guard:'PoolGuard', job_vault:str) -> int:
 	if state is None or state.pool is None:
 		return 0
 	spelled = len(os.fsencode(job_vault))
-	longer = len(os.fsencode(os.path.realpath(job_vault))) - spelled
+	longer = len(os.fsencode(real_path(job_vault))) - spelled
 	return max([0] + [len(os.fsencode(branch)) - len(os.fsencode(state.pool)) + longer for branch, _ in state.ids])
 
 def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, after:int = 0) -> int:
@@ -13751,7 +13762,7 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 		>>> vault_time_unit([], '/tmp/reverb_doctest/ntfs/job', None)
 		1
 	'''
-	root = os.path.realpath(job_vault)
+	root = real_path(job_vault)
 	# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
 	return max((TIME_UNITS.get(fstype, 1) for place in ([root] if state is None else pool_places(root, state))
 		for fstype in (mount_fingerprint(mount_table, place) or ())[4:5]), default=1)
@@ -14088,7 +14099,7 @@ class VaultNames:
 		self.guard = guard
 		self.job_name = job_name
 		self.reported = reported
-		root = os.path.realpath(job_vault) if mount_table else None
+		root = real_path(job_vault) if mount_table else None
 		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
 		fingerprint = None if pooled or root is None else mount_fingerprint(mount_table, root)
 		self.reserved = fingerprint is not None and not NAMES_AS_UTF16.isdisjoint(fingerprint[4:5])
@@ -14330,7 +14341,7 @@ class VaultNames:
 		'''
 		if not self.disks_read:
 			state = self.guard.state_of(self.job_vault)
-			places = pool_places(os.path.realpath(self.job_vault), state)
+			places = pool_places(real_path(self.job_vault), state)
 			if not places:
 				# no disk is no answer that the disks store the name
 				raise PoolNotReady(state.problem or f'the pool holding {self.job_vault} lists no disks')
@@ -15335,7 +15346,7 @@ def sqlite_path_too_long(database:str, error) -> 'str | None':
 		>>> sqlite_path_too_long(os.path.join(job_vault[:-1], MANIFEST_FILE_NAME), 'unable to open database file') is None
 		True
 	'''
-	real = os.path.realpath(database)
+	real = real_path(database)
 	length = len(os.fsencode(real))
 	if length <= SQLITE_PATH_LIMIT:
 		return None
@@ -18093,7 +18104,7 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 		...     version_root_record(folder, print) is None
 		True
 	'''
-	real = os.path.realpath(folder)
+	real = real_path(folder)
 	pool = pool_state(real)
 	if pool is None or not pool.ids:
 		places = [folder]
@@ -18131,7 +18142,7 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	own names on a root on ntfs3 are none), those under ROOT_META_PREFIX left out and one removed since its listing (ENODATA) too; none
 	read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
 	'''
-	real = os.path.realpath(monitor_path)
+	real = real_path(monitor_path)
 	st = os.lstat(real)
 	found = {}
 	if xattrs:
@@ -23254,7 +23265,7 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 	handles, devs, denied, found = [], set(), [], {}
 	for disk, held, branch in disks:
 		place = nearest_existing_folder(branch, os.path.relpath(held, branch))
-		if lies_below(disk, os.path.realpath(place)):
+		if lies_below(disk, real_path(place)):
 			# the mount table names, for the place, a mount beyond the nearest folder the user could look at (by its real path, as the
 			# table's mount points are: a folder on the way inside a branch may be a symlink, by reading, not run on a real pool; never
 			# so for root on a sane layout): the place is on that mount's filesystem, not on place's. Refused a look at it (a folder on
@@ -23795,7 +23806,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 					# refused by a folder on the way that the user cannot search: the place is on that folder's filesystem, which a handle syncs, unless the mount table names a
 					# mount beyond it now (that folder by its real path, as the table's mount points are)
 					disk = listed[branch]
-					if not lies_below(disk, os.path.realpath(nearest_existing_folder(branch, os.path.relpath(held, branch)))):
+					if not lies_below(disk, real_path(nearest_existing_folder(branch, os.path.relpath(held, branch)))):
 						continue
 				line = f'it cannot be told whether {held} is on the disk {disk}: {error}'
 			if line is not None:
@@ -24463,7 +24474,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 
 def resolve_through_own_links(path:str) -> tuple:
 	'''
-	Where path leads, as it was typed or as a rule holds it: (it with every symlink on the way followed, None), or (os.path.realpath(path), reason) with
+	Where path leads, as it was typed or as a rule holds it: (it with every symlink on the way followed, None), or (real_path(path), reason) with
 	the first symlink on it that a user other than root and this process's could turn: one that is theirs, or that lies in a folder they could change
 	(unsafe_folder_on_path(), so a sticky folder is fine; on a pool on each disk too, unsafe_folder_on_disks(), where a sticky one is not, and where the
 	disks cannot be listed they could, as far as can be told). Each link is judged before it is followed, and so is each on the way it leads. What is not
@@ -24506,9 +24517,9 @@ def resolve_through_own_links(path:str) -> tuple:
 			# a pool may answer each look at the link from another disk, so who can change its folder is asked of every disk
 			own = st.st_uid in (0, os.geteuid()) and unsafe_folder_on_path(at) is None and unsafe_folder_on_disks(at, here) is None
 		except CommandError:
-			return os.path.realpath(path), f'the disks of the pool that holds the link {here} cannot be listed'
+			return real_path(path), f'the disks of the pool that holds the link {here} cannot be listed'
 		if not own:
-			return os.path.realpath(path), f"the link {here} is another user's, or lies in a folder another user can change"
+			return real_path(path), f"the link {here} is another user's, or lies in a folder another user can change"
 		followed += 1
 		at, names = '/' if text.startswith('/') else at, text.split('/') + names
 	return at, None
@@ -24534,8 +24545,8 @@ def unsafe_folder_on_disks(folder:str, target:str):
 		if held[0] == '/':
 			break
 		place = os.path.dirname(held[0])
-	if not os.path.islink(target) and mergerfs_mount(table, target) == os.path.realpath(target):
-		asked.append((os.path.realpath(target), None))
+	if not os.path.islink(target) and mergerfs_mount(table, target) == real_path(target):
+		asked.append((real_path(target), None))
 	for pool, inside in asked:
 		try:
 			branches = read_pool_branches(pool)
@@ -24583,19 +24594,19 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 	'''
 	if dest is not None:
 		# a symlink on the way could be pointed elsewhere after the checks: only the folder found now is used
-		folder = os.path.realpath(dest)
+		folder = real_path(dest)
 		asked = os.path.join(dest, os.path.basename(rel) or os.path.basename(monitor_path.rstrip('/')))
 		target = os.path.join(folder, os.path.basename(asked))
 	elif rel:
 		asked = os.path.join(monitor_path, rel)
-		folder = os.path.realpath(os.path.dirname(asked))
+		folder = real_path(os.path.dirname(asked))
 		target = os.path.join(folder, os.path.basename(rel))
-		if folder != os.path.normpath(os.path.join(os.path.realpath(monitor_path), os.path.dirname(rel))):
+		if folder != os.path.normpath(os.path.join(real_path(monitor_path), os.path.dirname(rel))):
 			raise CommandError(f'Not restoring in place: {os.path.dirname(asked)} leads to {folder} now, not to the folder it was; restore into a folder instead')
 	else:
 		# the monitored path is restored into, not replaced
 		asked = monitor_path
-		target = os.path.realpath(monitor_path)
+		target = real_path(monitor_path)
 		folder = os.path.dirname(target)
 	if target != asked:
 		# a link came since the path was judged: before the first look, while a version was picked, the operator was asked or a backup was waited for
@@ -24850,7 +24861,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 		# out: the branches something could land on with no disk mounted, as the pool lists them
 		root, out, theirs = mount_fingerprint(table, '/'), [], other_users_mounts()
 		for branch in branches:
-			real = os.path.realpath(branch)
+			real = real_path(branch)
 			if not there_now(real):
 				continue
 			place = os.path.normpath(os.path.join(real, os.path.relpath(at, pool)))
@@ -24922,7 +24933,7 @@ def refuse_pool_split(target:str) -> None:
 	if os.path.islink(target) or not os.path.isdir(target):
 		return
 	table = current_mount_table()
-	real = os.path.realpath(target)
+	real = real_path(target)
 
 	def refuse_inside(folders:list):
 		# the move takes a mount below one of folders along; the last mounted is named, which no other one here lies below, so it can be unmounted
@@ -24963,7 +24974,7 @@ def refuse_pool_split(target:str) -> None:
 	out = [branch for branch, mount_id in state.ids if mount_id is None]
 	if out and reason is state.problem and not state.read_only:
 		with contextlib.suppress(OSError):
-			way_out = f'; {taken_out_way_out(target, pool, [name for name in read_pool_branches(pool) if os.path.realpath(name) in out])}'
+			way_out = f'; {taken_out_way_out(target, pool, [name for name in read_pool_branches(pool) if real_path(name) in out])}'
 	raise CommandError(f"{split}. The problem{words}: {reason}. Nothing was moved; once that is put right, run the restore "
 		f'again{way_out}', EXIT_COMMAND_FAILED)
 
@@ -25046,7 +25057,7 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	record.load(os.path.join(state_dir_path(state_dir), POOL_DISKS_FILE_NAME), boot_id())
 	try:
 		# resolved, as the record holds them, each with the name the pool lists it under
-		listed = {os.path.realpath(branch): branch for branch in read_pool_branches(pool)}
+		listed = {real_path(branch): branch for branch in read_pool_branches(pool)}
 		left = record.look(pool, mount_id_at(table, pool), list(listed))
 	except OSError:
 		return

@@ -1,4 +1,5 @@
 import ctypes
+import errno
 import os
 import re
 import shlex
@@ -7,13 +8,14 @@ import signal
 import subprocess
 import sys
 import time
+import types
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
-from tests.test_restore import destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
+from tests.test_restore import chain, destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
-	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths,
+	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths, reverberator_script,
 )
 
 pytestmark = pytest.mark.process
@@ -461,3 +463,50 @@ def test_the_restore_a_waiting_line_prints_names_its_job_where_two_back_one_fold
 	assert rv.run_command([*bring_back, '--at', '2099-01-01', '--yes', '--rule', one.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
 	# the folder, and no copy of the vault: by the names first, as the vault's database is no text
 	assert sorted(os.listdir(two.monitor)) == ['a.txt', 'sub'] and tree(two.monitor) == {'a.txt': 'v0', 'sub/': None, 'sub/b.txt': 'b'}
+
+
+@pytest.mark.parametrize('error', ['OSError', 'RecursionError'])
+def test_real_path_takes_the_path_as_written_where_realpath_raises(error, tmp_path, monkeypatch):
+	# os.path.realpath() raises on Python 3.11 and 3.12 where 3.13 answers, stood in for here: one helper resolves every path. FAILS on a draft of round 0.56.4
+	top = os.path.realpath(tmp_path)
+	if error == 'RecursionError':
+		path, raised = chain(top, 1500, top), RecursionError()
+	else:
+		path, raised = f'{top}/link', OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+		os.symlink(top, path)
+	real = os.path.realpath
+
+	def realpath(asked, **kwargs):
+		if os.fspath(asked) == path:
+			raise raised
+		return real(asked, **kwargs)
+	monkeypatch.setattr(os.path, 'realpath', realpath)
+	assert rv.real_path(path) == path and rv.real_path(f'{top}/./x') == f'{top}/x'
+
+
+@pytest.mark.parametrize('error', ['OSError', 'RecursionError'])
+def test_a_start_of_two_jobs_where_realpath_raises_for_a_path(error, job, tmp_path, run_reverberator):
+	# os.path.realpath() raises on Python 3.11 and 3.12 where 3.13 answers: one helper resolves every path. FAILS on a draft of round 0.56.4. A stand-in in the daemon's
+	# process raises for the first job's path
+	other = create_job(str(tmp_path / 'other'), 'other')
+	seed_monitor(job, {'a.txt': 'a'})
+	seed_monitor(other, {'b.txt': 'b'})
+	write_rule(job, extra_rows=[rule_row(other)])
+	launcher = tmp_path / 'realpath_raises.py'
+	launcher.write_text('import os, runpy\n'
+		'real = os.path.realpath\n'
+		'def realpath(path, **kwargs):\n'
+		f'\tif os.fspath(path) == {job.monitor!r}:\n'
+		f'\t\traise {error}\n'
+		'\treturn real(path, **kwargs)\n'
+		'os.path.realpath = realpath\n'
+		f"runpy.run_path({reverberator_script()!r}, run_name='__main__')\n")
+	proc = run_reverberator(job.rule_path, script=str(launcher))
+	wait_for_committed_count(other, 1, timeout=30)
+	assert proc.poll() is None
+
+
+def test_a_blank_answer_of_df_is_no_signature(tmp_path, monkeypatch):
+	# FAILS on a draft of round 0.56.4: a filesystem whose source is blank raised IndexError
+	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', '']))
+	assert rv.get_fs_signatures(str(tmp_path)) == []
