@@ -441,13 +441,14 @@ class SambaShare:
 	'''
 	def __init__(self, backing: str, mount_point: str):
 		self.backing, self.mount_point = os.path.realpath(backing), mount_point
-		self.server = None
+		self.server, self.mounted = None, False
 
 	def mount(self) -> None:
 		deadline = time.monotonic() + SERVER_SECONDS
 		while True:
 			mounted = subprocess.run(['mount', '-t', 'cifs', '-o', f'guest,vers=3.1.1,mfsymlinks,port={self.port}', '//127.0.0.1/share', self.mount_point], capture_output=True, text=True)
 			if mounted.returncode == 0:
+				self.mounted = True
 				return
 			if time.monotonic() > deadline or self.server.poll() is not None:
 				with open(self.log, errors='replace') as f:
@@ -456,6 +457,7 @@ class SambaShare:
 
 	def remount(self) -> None:
 		subprocess.run(['umount', self.mount_point], check=True)
+		self.mounted = False
 		self.mount()
 
 	def __enter__(self) -> 'SambaShare':
@@ -486,7 +488,8 @@ class SambaShare:
 
 	def __exit__(self, *_) -> None:
 		try:
-			if os.path.ismount(self.mount_point):
+			# not os.path.ismount(), whose lstat fails once the server has died, and answers False
+			if self.mounted:
 				subprocess.run(['umount', '-l', self.mount_point], check=True)
 		finally:
 			if self.server is not None:
@@ -498,6 +501,12 @@ class SambaShare:
 				except subprocess.TimeoutExpired:
 					os.killpg(self.server.pid, signal.SIGKILL)
 					self.server.wait()
+				# what it forked for each client stands in the shared folder too, and can end later than it does: gone, or killed, before the folder's disk is unmounted
+				kill_at = time.monotonic() + SERVER_SECONDS
+				with contextlib.suppress(ProcessLookupError):
+					while time.monotonic() < kill_at + SERVER_SECONDS:
+						os.killpg(self.server.pid, 0 if time.monotonic() < kill_at else signal.SIGKILL)
+						time.sleep(0.05)
 			shutil.rmtree(self.work)
 
 
@@ -509,7 +518,7 @@ def sshfs_mount(served: str, mount_point: str):
 	'''The folder served mounted at mount_point by sshfs, over an sftp-server of its own that two pipes join to it, with no ssh and no login (root only).'''
 	os.makedirs(mount_point, exist_ok=True)
 	(to_client, by_server), (to_server, by_client) = os.pipe(), os.pipe()
-	programs = []
+	programs, mounted = [], False
 	try:
 		try:
 			programs.append(subprocess.Popen([SFTP_SERVER, '-e'], stdin=to_server, stdout=by_server, stderr=subprocess.DEVNULL))
@@ -521,9 +530,11 @@ def sshfs_mount(served: str, mount_point: str):
 		while not os.path.ismount(mount_point):
 			assert time.monotonic() < deadline and programs[-1].poll() is None, f'sshfs did not mount {served}'
 			time.sleep(0.1)
+		mounted = True
 		yield
 	finally:
-		if os.path.ismount(mount_point):
+		# not os.path.ismount() again: it answers False once sshfs or its server has died, and the mount would stay
+		if mounted:
 			subprocess.run(['fusermount3', '-u', '-z', mount_point], check=True)
 		for program in reversed(programs):
 			try:
@@ -547,7 +558,7 @@ def nfs_mount(served: str, mount_point: str):
 	'''The folder served exported to this machine alone by its NFS server, which runs (nfs_serves()), and mounted at mount_point (root only).'''
 	os.makedirs(mount_point, exist_ok=True)
 	export = f'127.0.0.1:{os.path.realpath(served)}'
-	subprocess.run(['exportfs', '-o', 'rw,no_root_squash,no_subtree_check,insecure', export], check=True)
+	subprocess.run(['exportfs', '-o', 'rw,no_root_squash,no_subtree_check', export], check=True)
 	try:
 		subprocess.run(['mount', '-t', 'nfs', '-o', 'vers=4.2', export, mount_point], check=True)
 		try:

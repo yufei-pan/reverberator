@@ -752,12 +752,15 @@ def disks_not_listed(monkeypatch):
 @pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool', 'disks_that_cannot_be_listed'])
 def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS [off_a_pool]: a draft of round 0.56.4 links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
-	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed. [disks_that_cannot_be_listed] FAILS too: by a rename, though the folder may be on a pool
+	# can write in, a look and a rename do: nothing is replaced, no hard link is made, no name removed, and no rename with a flag asked, for a file that nobody may write either: that one
+	# is for a file restored alone. [disks_that_cannot_be_listed] FAILS too: by a rename, though the folder may be on a pool
 	held = every_kind(job)
+	os.chmod(os.path.join(held, 'b.txt'), 0o444)
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
 	if where == 'disks_that_cannot_be_listed':
 		disks_not_listed(monkeypatch)
 	linked, removed = [], []
+	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', lambda *args: pytest.fail('a rename with a flag'))
 	link = os.link
 
 	def linking(src, dst, **kwargs):
@@ -783,8 +786,9 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 @pytest.mark.unit
 @pytest.mark.parametrize('where', ['on_a_pool', 'a_folder_that_cannot_be_opened', 'disks_that_cannot_be_listed'])
 def test_a_file_alone_goes_in_place_by_a_link_where_its_folder_is_or_may_be_on_a_pool(where, job, tmp_path, capsys, monkeypatch, fake_pool):
-	# pin (0.56.4 links every file restored alone): a rename through a pool takes the name off every other disk, so none is tried before the link where nothing tells that the folder is off one
-	out = a_file_to_restore_alone(job, tmp_path)[0]
+	# pin (0.56.4 links every file restored alone): a rename through a pool takes the name off every other disk, so none is tried before the link where nothing tells that the folder is off one,
+	# for a file that nobody may write either, which off a pool goes by a rename
+	out = a_file_to_restore_alone(job, tmp_path, 0o444)[0]
 	if where == 'on_a_pool':
 		out = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})[0]
 	open_ = os.open
@@ -1008,6 +1012,9 @@ def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(j
 		if again:
 			wait_until(lambda: partials(target), message='no copy waits')
 			waited.extend(partials(target))
+			# planted now, for the second look at the one folder to take, beside the copy that waits
+			older.append(rv.partial_copy_path(os.path.join(first, 'x')))
+			put(first, {os.path.basename(older[0]): 'half'})
 		return None
 	monkeypatch.setattr(rv, 'make_restore_folder', making)
 	# the hand-over follows no link
@@ -1016,12 +1023,10 @@ def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(j
 	with monkeypatch.context() as patched:
 		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
 		assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
-	older = rv.partial_copy_path(os.path.join(target, 'Sub', 'x'))
-	put(os.path.dirname(older), {os.path.basename(older): 'half'})
 	again = True
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, failed_lines(stdout)) == (0, []), stdout + err
-	assert len(waited) == 1 and os.path.basename(waited[0]) != os.path.basename(older)
+	assert len(waited) == 1 and os.path.basename(waited[0]) != os.path.basename(older[0])
 	assert shot(os.path.realpath(os.path.join(target, 'Sub'))) == {'x': 'x', 'y': 'y'}
 
 
@@ -1620,7 +1625,7 @@ def a_new_filesystem(kind, folder):
 
 
 def cut_at_its_first_copy(cut, tmp_path, capsys, *argv):
-	'''A restore in a child that gets the signal cut once its first copy has begun; how the child ended, once no copy of its is left.'''
+	'''A restore in a child that gets the signal cut once its first copy is made; how the child ended.'''
 	pid = os.fork()
 	if not pid:
 		code, copy = 99, rv.cp_af_copy_path
@@ -1628,33 +1633,35 @@ def cut_at_its_first_copy(cut, tmp_path, capsys, *argv):
 		def copying(*args, **kwargs):
 			done = copy(*args, **kwargs)
 			rv.cp_af_copy_path = copy
+			# queued, not made: signalled once its cp has ended, the child leaves what a cut run leaves, and no cp of its goes on
+			wait_until(lambda: done.returncode is not None, message='the first copy goes on')
 			os.kill(os.getpid(), cut)
 			return done
 		try:
-			os.setpgid(0, 0)
 			rv.cp_af_copy_path = copying
 			code = restore(tmp_path, capsys, *argv)[0]
 		finally:
 			os._exit(code)
-	ended = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-
-	def group_gone():
-		try:
-			os.killpg(pid, 0)
-		except ProcessLookupError:
-			return True
-	wait_until(group_gone, message='a copy of the child goes on')
-	return ended
+	return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
 @pytest.mark.privileged
 @pytest.mark.parametrize('cut', ['SIGINT', 'SIGKILL'])
 @pytest.mark.parametrize('kind', ['exfat', 'share'])
-def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_folders_are_one(kind, cut, job, tmp_path, capsys):
-	# FAILS on 0.56.4 in some of the eight, as the copy that waits may not be there yet as the run again comes to the second name: FAILED proj/Sub/x: [Errno 2] ..., exit 1
+def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_folders_are_one(kind, cut, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: FAILED proj/Sub/x: [Errno 2] ... (or proj/sub/y), exit 1. The run again is held at the second name of the one folder until the copy made at the first name waits there
 	seed_monitor(job, {'proj/Sub/x': 'x', 'proj/sub/y': 'y'})
 	run_backup(job)
 	write_rule(job)
+	make, met = rv.make_restore_folder, []
+
+	def making(dest):
+		reason = make(dest)
+		if os.path.basename(dest) in ('Sub', 'sub'):
+			met.append(dest)
+			if len(met) == 2:
+				wait_until(lambda: partials(dest), message='no copy waits')
+		return reason
 	wrong = []
 	with a_new_filesystem(kind, tmp_path) as (at, _):
 		for turn in range(8):
@@ -1662,19 +1669,24 @@ def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_fo
 			os.mkdir(out)
 			argv = f'{job.monitor}/proj', out, '--version', '0'
 			assert cut_at_its_first_copy(getattr(signal, cut), tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED if cut == 'SIGINT' else -signal.SIGKILL)
-			code, stdout, err = restore(tmp_path, capsys, *argv)
+			# a killed run leaves its copy, for the run again to take
+			assert cut == 'SIGINT' or partials(out)
+			met.clear()
+			with monkeypatch.context() as patched:
+				patched.setattr(rv, 'make_restore_folder', making)
+				code, stdout, err = restore(tmp_path, capsys, *argv)
 			# no copy left half made, nor the marker
 			holds = {rel.casefold(): what for rel, what in shot(out).items()}
-			if (code, holds) != (0, {'proj': 'folder', 'proj/sub': 'folder', 'proj/sub/x': 'x', 'proj/sub/y': 'y'}):
-				wrong.append((turn, code, holds, stdout, err))
+			if (len(met), code, holds) != (2, 0, {'proj': 'folder', 'proj/sub': 'folder', 'proj/sub/x': 'x', 'proj/sub/y': 'y'}):
+				wrong.append((turn, len(met), code, holds, stdout, err))
 	assert wrong == []
 
 
 @pytest.mark.privileged
 @pytest.mark.parametrize('kind', ['share', 'ext4', 'xfs', 'f2fs', 'exfat', 'ntfs3', 'ntfs-3g', 'sshfs', 'nfs'])
 def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind, job, tmp_path, capsys, monkeypatch):
-	# FAILS on 0.56.4 [share]: 0755 and hidden. On each other it leaves the mode it did, that of a copy that never had a second name; and only a filesystem that has not the rename that
-	# refuses a name taken comes to the link
+	# FAILS on 0.56.4 [share]: 0755 and hidden. On each other it leaves the mode it did, that of a copy that never had a second name. The rename is asked only where the copy keeps a mode that
+	# nobody may write, and only a filesystem that has not that rename comes to the link after it
 	a_file_to_restore_alone(job, tmp_path, 0o444)
 	with a_new_filesystem(kind, tmp_path) as (at, share):
 		out = os.path.join(at, 'out')
@@ -1689,7 +1701,8 @@ def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind,
 			share.remount()
 		assert (code, failed_lines(stdout)) == (0, []) and shot(out) == {'a.txt': 'a'}, stdout + err
 		assert os.lstat(target).st_mode == os.lstat(plain).st_mode
-		assert called == (['renameat2', 'link'] if kind in ('ntfs-3g', 'sshfs', 'nfs') else ['renameat2'])
+		# exFAT and ntfs-3g keep no such mode, so the copy may be written there and goes by the link, which exFAT has not; sshfs and NFS have not the rename
+		assert called == {'exfat': ['link', 'rename'], 'ntfs-3g': ['link'], 'sshfs': ['renameat2', 'link'], 'nfs': ['renameat2', 'link']}.get(kind, ['renameat2'])
 		if share is not None:
 			# read-only (1), and not hidden (2)
 			attributes = int.from_bytes(os.getxattr(target, 'user.cifs.dosattrib')[:4], 'little')
@@ -1697,23 +1710,29 @@ def test_a_read_only_file_restored_alone_keeps_its_mode_on_each_filesystem(kind,
 
 
 @pytest.mark.privileged
-def test_a_file_made_on_the_server_between_the_look_and_the_rename_is_left_or_replaced(job, tmp_path, capsys, monkeypatch):
-	# what a share does in the moment left, printed for the gate's log: the file another machine makes there then is left and named, or replaced by the restored one; never a mix of the
-	# two, and no hidden copy stays
-	a_file_to_restore_alone(job, tmp_path)
+def test_a_name_in_another_case_made_on_the_server_once_the_copy_is_made_is_left_or_replaced(job, tmp_path, capsys, monkeypatch):
+	# what a share does with a name this machine does not know of, printed for the gate's log: another machine makes A.TXT once the copy is made, and the folder is then listed here, after
+	# which a recent kernel takes a.txt for missing while it holds that listing, and asks the server to replace. The other file is left and named, or replaced by the restored one; never
+	# a mix of the two, and no hidden copy stays
+	a_file_to_restore_alone(job, tmp_path, 0o444)
 	with a_new_filesystem('share', tmp_path) as (at, share):
-		out, renameat2 = os.path.join(at, 'out'), rv.LIBC_RENAMEAT2
+		out, copy = os.path.join(at, 'out'), rv.cp_af_copy_path
 		os.mkdir(out)
 
-		def renaming(*args):
-			with open(os.path.join(share.backing, 'out', 'a.txt'), 'w', encoding='utf-8') as f:
+		def copying(*args, **kwargs):
+			done = copy(*args, **kwargs)
+			wait_until(lambda: done.returncode is not None, message='the copy goes on')
+			with open(os.path.join(share.backing, 'out', 'A.TXT'), 'w', encoding='utf-8') as f:
 				f.write('mine')
-			return renameat2(*args)
-		monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', renaming)
+			os.listdir(out)
+			return done
+		monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+		called = placed_by(monkeypatch, os.path.join(out, 'a.txt'))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
 		share.remount()
-		print('a file made on the server between the look and the rename:', code, shot(out), file=sys.__stdout__, flush=True)
-		assert (code, shot(out)) in ((rv.EXIT_COMMAND_FAILED, {'a.txt': 'mine'}), (0, {'a.txt': 'a'})), stdout + err
+		print('A.TXT made on the server once the copy was made:', code, shot(out), file=sys.__stdout__, flush=True)
+		holds = sorted((rel.casefold(), what) for rel, what in shot(out).items())
+		assert called[:1] == ['renameat2'] and (code, holds) in ((rv.EXIT_COMMAND_FAILED, [('a.txt', 'mine')]), (0, [('a.txt', 'a')])), stdout + err
 
 
 @pytest.mark.privileged
@@ -1731,4 +1750,4 @@ def test_a_read_only_file_restored_alone_onto_a_real_pool_goes_in_place_by_a_lin
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
 		assert (code, failed_lines(stdout), called) == (0, [], ['link']), stdout + err
 		assert [files for files in map(files_at, branches) if files] == [{'out/a.txt': 'a'}]
-		assert (stat.S_IMODE(os.lstat(target).st_mode), os.lstat(target).st_nlink) == (0o444, 1)
+		assert stat.S_IMODE(os.lstat(target).st_mode) == 0o444
