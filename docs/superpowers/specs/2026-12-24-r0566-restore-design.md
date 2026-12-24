@@ -16,53 +16,46 @@ What the user runs: four jobs, every vault an f2fs disk mounted alone; two monit
 
 | Part | Bucket | What changes | Lines, with comments |
 |---|---|---|---|
-| R1 | Fix now; a rest to accept (Q174) | `history` reads each version by the path of its time, `restore` says whose files it hands out | 65 in, 28 out |
+| R1 | Fix now; a rest accepted (Q183) | Each change list names the path its job went by: `history` reads the version by it, `restore` says whose files it hands out | 81 in, 28 out (built) |
 | R2 | Fix now | A run again leaves its own waiting copies alone | 15 in, 20 out |
 | R3 | Fix now; a rest to accept (Q172) | A read-only file restored alone off a pool goes in place by a rename that refuses a taken name; every other file as before | 18 in, 9 out |
 | R4 | Not built; a known limitation (Q173) | Nothing | - |
 
-An idle daemon and a batch pay nothing; a first backup writes one row more.
+An idle daemon and a batch pay nothing.
 
 ## R1. A folder's history after a change of the job's path
 
+**As built.** The first design told the path of then from a list's rows and the version together; its reviews broke that rule, and it is not in.
+
 **What the operator sees.** The path in a job's row goes from `/srv` to `/srv/data`. A version holds places below the job's path, not whole paths: its `sub` was `/srv/sub` before the change and is `/srv/data/sub` after it. With no word:
 - **A restore hands out another folder's files.** `restore /srv/data/sub --version 1`, of a version from before, gives the files of `/srv/sub`, exit 0; `restore /srv/data --version 0` gives the whole of `/srv` (run). Giving `--version`, as README advises, leads into this, not out of it.
-- **`history` of a folder leaves versions out,** down to the oldest alone, which a restore with no `--version` takes unasked (:22307). On random jobs, their path moved up (run): 1,207 of 2,232 changes listed, and 152 versions that changed nothing there.
+- **`history` of a folder leaves versions out,** down to the oldest alone, which a restore with no `--version` takes unasked. On random jobs, their path moved up (run): 1,207 of 2,232 changes listed, and 152 versions that changed nothing there.
 
-**Cause.** A change list names whole paths, `path_history()` (:21537) reads each by the job's path of today, and nothing stored says the path of its time. But a version and its list tell it together: what a row says of `/srv/data/sub/a` was done to the version's `data/sub/a` if the job went by `/srv`, to its `sub/a` if it went by `/srv/data`.
+**Cause.** A change list names whole paths, `path_history()` reads each by the job's path of today, and nothing stored says the path of its time.
 
 **Change.**
-1. **`made_under(job_vault, below, version, monitor_path, reading)`,** new: the path the job went by as `version` was made. `below` is the version before it, `monitor_path` the path found for the version after it (today's for the newest). The rule:
-   - Of the list's first 50 rows it asks `monitor_path`, if they all lie in it, then each folder from `/` down to the one they all lie in: the answer is the first under which one of them fits.
-   - A row fits where the rest of its name, looked up in both versions, shows what the row says: `delete`, held before and gone now; any other event, held now, and another entry than before (`same_landing()`) or none before; `attrib`, held now.
-   - `attrib` rows are asked only where none of the others fits under any folder, as a change of attributes can leave the entry the same. They alone may name the asked folder itself: the job's own folder has no other kind of row.
-   - Nothing fits, or the list is empty or cannot be read: `monitor_path`. So a damaged list stops no restore.
-   - It looks with `walk_folder()`, not `read_walked()`, which can wait for a running batch at a missing entry. It opens the list inside the retry of `listed_path_changes()` (:21495, now `of_change_list()`), as a commit renames it.
-   - Why 50: it told lists of 20,000 rows right (run), and each row can cost two looks a folder asked.
-2. **`path_history()`** carries the path from the newest version down and reads each list by it, a file's too, which then says `modified` where it said `changed`. A line of a version made under another path ends with the entry's name of then: `(as /srv/sub)`. It is a field of `HistoryRow` that `format_history_row()` writes, so the picker shows it too. The oldest version's list is opened too, for its path alone.
-3. **`restore_command()`:** once a version is picked, whichever way, and before the question of a whole job in place, the path is carried down to it. Where it is not today's, one line on stderr:
+1. **Each change list's header names the path the job went by:** its first cell, `path`, is `path under "/srv/data"`, and, where a link leads elsewhere from that path as the list is written, `path under "/photos", "/disk/photos"`: the path the rows lie below, then where it led; each name JSON with `<` as `\u003c`, so that tsvz writes any name as given (`prepare_change_list()`, which takes the path with no default). A first version's list too, which holds no row. Every reader of a list's rows skips the first line, in this program and in 0.54.1, 0.56.3 and 0.56.4 (read).
+2. **`history`** reads each list by the first of those names (`made_under()`). A line of a version made under another one ends with the entry's name of then: `(as /srv/sub)`, in the picker too. A list that names no path, an older release's or a damaged one, is read as 0.56.4 reads it, its `cannot be told` line included.
+3. **`restore`,** once a version is picked, whichever way, and before the question of a whole job in place, says on stderr where it was made under another path:
    `V1 was made while the job went by /srv: restoring its /srv/sub; its /srv/data/sub is --job J data/sub`
-   The second half only where the version holds that place; no line with `--accept`, which copies nothing. The restore goes on with the place typed: whoever moved the files into `/srv/data` before the edit wants `sub`, and nothing tells which.
-4. **[added] A first version names its root:** `if root_named or latest_version_info is None:` (:9127), the row a later version writes when the root itself changed. A first list is empty today, so where the path was put right just after the first backup, the likeliest change of all, that version would stay without label and line (run). The log line at :9215 keeps its condition.
+   The second half only where the version holds that place; `./` before a place that begins with `-`; with `--in-place` it ends `, into a folder (in place that would go to /srv/data/data/sub)`, as no command puts that place of the version at `/srv/data/sub`. No line with `--accept`, which copies nothing. The restore goes on with the place typed: whoever moved the files into `/srv/data` before the edit wants `sub`, and nothing tells which.
+   Of a list that names no path: `V1 was made while the job went by another path: what is restored for /srv/data/sub may be another folder's`, where a row of it lies outside today's path.
+   Of a list that cannot be read, or whose first line gives neither a path nor the header of an older release (damaged, or an empty file made by hand as a refusal's step has it): `V1: its change list does not tell under which path it was made: if the job's path was changed since, what is restored for /srv/data/sub may be another folder's`, on every restore of that version, the path changed or not; no exit code changes.
+4. **Another path:** the path of today is none of the names the header gives, compared as text (label and line alike); no command looks at what is at the former path. So a daemon started before the disk of a link was there makes no other path of it, its lists naming the link and where it led; and after the data was moved to another disk and a link left in its place, label and line are said of files that are the same folder's (a true line that need not be). As first built the links of today were asked: no line once a link was left at the old path to the new folder, and each command looked at the former path.
 
-**Out:** `elsewhere` (:21480), its text in `counts_phrase()`, an argument of two functions.
+**Out:** the guess, its first rows, its walks; a row of version 0's own.
 
-**With the path never changed nothing differs:** none of 4,180 versions told wrong, and in 96 random jobs the history of every file and folder is row for row 0.56.4's (run).
+**With the path never changed no word differs** from 0.56.4's, but for the line of a damaged list above: random jobs, with new lists, old ones and both in one vault (run).
 
-**Where it is wrong** (run, random jobs): 1 or 2 of 2,094 versions after one change of path (up, down, beside, to `/`, far), 14 of 2,444 with a new path every fourth batch; with the same names at every depth, on purpose, 8 to 17 of 2,086 and 79 of 2,616. It takes a list of attributes alone, or of very few rows, that fits two paths. Its label and restore line are then missing or wrong; of the 2,232 changes above 2,229 or 2,230 are listed, and at most 2 versions too many. The files are the place's, as today. And a first version from before this release has an empty list, so it takes the next version's path. Both are Q174.
+**Where it is wrong:** versions made before 0.56.5 (Q183). A path changed after the first backup by this release was told right in all of 23,806 looks, 18,073 of them with the path changed and 5,733 not (run, on the draft of the header).
 
 **Left as it is:** a history runs from one folder into the other, now labelled. After a change from `/srv/data` to `/srv`, `restore /srv/data/sub --version 1` is refused as today; `--job J sub` reaches it.
 
-**Cost.** `history`: 34 ms became 38 for a file over 22 versions of 1,000 to 20,000 rows, 45 to 48 under another path (run, warm). `restore` reads the start of each list from the newest version down to the one picked, where `--version` reads none today: some 0.2 ms a version, warm. Cold is not measured (VM, 4).
+**Cost** (run, warm, 300 versions of 20 changed files, against 0.56.4): `history` of the job 150 ms and 150, of a file 158 and 162; under another path 166 and 152, 179 and 166 (measured before item 4 was simplified, which takes looks away and adds none). `restore --version 0` of a file 12.5 and 12.6. A restore of a version with an older release's list reads that one list to its first row outside today's path: 0.7 s for a million rows inside it. Cold is not measured (VM, 4).
 
-**Tests** (container; run on the prototype but for `--at`):
-- The path moved up, down, by three levels, beside, and right after the first backup: `history --files`, the picker, `--version`, `--at`, a whole job; 0.54's plain trees. Fail today.
-- **Two false hits, a test each,** the path unchanged: `mv k g/k; mv g h` in one batch, which the first row alone reads as another path; `log` moved into `archive`, `archive` renamed, a new `log` made.
-- **The unchanged path as a property** over random jobs, by events and by comparison: `made_under()`, asked from the job's path, answers it for every version, and no line has a label.
-- A list that cannot be opened, and one of zeros alone: exit 0. The line without its second half; none with `--accept`.
-- **These turn:** test_history.py:286 and :547 (each list opened twice, the oldest's once), three forms of test_restore.py:1667; with item 4 the `[first_backup]` form of two in test_r_scan.py (:4754, :4817).
+**Tests:** tests/test_job_path_changed.py. **These turn:** the forms of test_restore.py's and test_process.py's on a path the records name, which are told now.
 
-**Docs.** README line 131, for its sentence on another path and the advice to give `--version`: "A version made while the job went by another path (its row was edited since) is read by that path, and its line ends with the name the entry had then: (as /srv/sub). After a change from /srv to /srv/data the history of /srv/data/sub goes on into what was /srv/sub, and the /srv/data/sub of that time is --job NAME data/sub; after the reverse it is --job NAME sub." Line 132: a restore of such a version says so in one line. The entry becomes Q174's. The lesson (docs/lessons.md is at 78 KB of its 80): a record that names things by a path that can change also says which path that was.
+**Docs.** README lines 12, 131 and 132; docs/deps.md on tsvz's check of a header; the entry of Q183; a lesson.
 
 ## R2. A run again in two folders that are one
 
@@ -103,7 +96,7 @@ On a pool the link stays first, as a rename there takes the name off every other
 ## Order
 
 1. R2, then R3, then any other change of this round to a restore's copies, by one builder.
-2. R1 beside them: it touches none of their code. Its item 4, the daemon's, is a commit of its own.
+2. R1 beside them: it touches none of their code.
 
 No design check is left. R2 and R3 get a security review, as they remove and place files. The prototype ran the restore's, history's and the readers' test modules, not the whole suite.
 
@@ -113,7 +106,6 @@ No design check is left. R2 and R3 get a security review, as they remove and pla
 2. **R3, one 0444 file alone** on the share again, 555; on ext4, XFS, f2fs, exFAT, ntfs3, ntfs-3g, sshfs and NFS, the mode 0.56.4 leaves there: exit 0, one `renameat2` where the copy keeps that mode (not on exFAT or ntfs-3g), and a `link` only where none was asked or it was refused. On a real pool: `link` and `unlink`, as today.
 3. **R3, a share, a name this machine does not know of:** once the copy is made, the name in another case made on the server and the folder listed here. The call to confirm on R3 stays whatever it prints.
 4. **R1, cold:** 300 versions on f2fs, the caches dropped: `history` of one file and `restore --version` of the oldest, against ce526b2. Over 10 ms a version (3 s here, a wait one notices): back to the design.
-5. **R1, a vault on a share mounted `noserverino`,** where any entry can count as another one (reasoned): the path unchanged, no label; moved up and down, the right ones.
 
 ## Questions
 
@@ -125,14 +117,12 @@ No design check is left. R2 and R3 get a security review, as they remove and pla
 - (a) Yes (Recommended), no code.
 - (b) Build the way on: exit 0 on such a disk, but a restore stopped while its folders get their owners can only be begun afresh.
 
-**Q174 (R1). After a change of a job's path a restore can still hand out another folder's files with no word, in two rare cases. A known limitation?** One: a job's first version from before this release, its path changed right after it. Two: a version in which only modes, owners or times changed, or very little, where the old and the new path both hold an entry of that name (1 or 2 in 2,000 versions of random jobs). The line is then missing, or names the wrong path; for the others it is right. Why not fix it: nothing in the vault tells more. Looked at again if somebody meets it. You did not ask for this; your words: "easy browse / restore" (2026-11-04).
-- (a) Yes (Recommended), no more code.
-- (b) The daemon also notes each change of a job's path in the vault database: some 12 lines and one more thing stored. It ends case two for versions made from then on, but not case one.
+**Q183 (R1), in place of Q174, whose ground was wrong. A restore of a version made before 0.56.5, while the job went by another path, can still hand out another folder's files with no word. A known limitation?** Decided: yes (chief, 2026-12-24); docs/limitations.md has it, and why no rule guesses the path.
 
 ## Calls to confirm
 
 - R1: a restore of a version made under another path says so and goes on with the place typed.
 - R1: after a change of path a folder's history lists only the versions that changed it (0.56.4: each it cannot tell); lines can end with `(as <path>)`.
-- R1 **[added]**: a first version's change list holds one row, the monitored folder's own.
+- R1: a file format changes: the first cell of a change list's first line names the path the job went by.
 - R3: a read-only file restored alone onto an SMB share can replace, with no line, a file that another machine made there while it copied: one whose name differs in case alone, if a program here lists the folder just as the copy ends, or any name in the moment of the rename itself. 0.56.4 left that file and said so, but there every such restore came out hidden and writable.
 - R4 is not built.

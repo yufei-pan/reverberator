@@ -14,7 +14,7 @@ import types
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
-from tests.test_restore import chain, destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link, UNDER_ANOTHER_PATH
+from tests.test_restore import chain, destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
 	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths, reverberator_script,
@@ -297,7 +297,8 @@ def test_what_is_read_behind_a_link_another_user_can_turn_stays_out_of_the_row(j
 
 def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version(tmp_path, run_reverberator, capsys, monkeypatch):
 	# FAILS: a folder's history showed the oldest copy alone, and the picker took it unasked. The job's path goes through a link of one's own to a disk that comes after the daemon's
-	# start, so the change lists name the files by the path in the row; the versions are looked at once the disk is gone again, and while it is there, where the path is another
+	# start, so the change lists name the files by the path in the row; the versions are looked at once the disk is gone again, and while it is there, where the path is another name of one folder:
+	# FAILS on 0.56.4, which then says that what changed cannot be told
 	top = os.path.realpath(tmp_path)
 	job = JobPaths(top, f'{top}/photos', f'{top}/vault', 'job', f'{top}/vault/job', f'{top}/rule.tsv')
 	os.symlink(f'{top}/disk/photos', job.monitor)
@@ -315,8 +316,8 @@ def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version
 		made(number + 1)
 	proc.terminate()
 	proc.wait(timeout=30)
-	told = {'gone': '0 created, 1 modified, 0 deleted', 'there': UNDER_ANOTHER_PATH}
-	for number, (disk, what) in enumerate(told.items()):
+	what = '0 created, 1 modified, 0 deleted'
+	for number, disk in enumerate(('gone', 'there')):
 		if disk == 'gone':
 			os.rename(f'{top}/disk', f'{top}/away')
 		else:
