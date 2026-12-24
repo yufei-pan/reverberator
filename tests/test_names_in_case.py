@@ -21,6 +21,10 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
 from tests.folding import MODES, by_case, by_case_and_accents, by_lower_case, Folding
+from tests.harness import write_rule
+from tests.test_history import history
+from tests.test_restore import destination, restore, tree
+from tests.vaults import FORWARD, Link, version_name, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -902,6 +906,127 @@ def test_a_listing_that_fails_fails_the_attempt_and_every_version_stays(job, mon
 	assert failing
 	vault.backup()
 	assert vault.newest() == {'caf\u00e9/k': 'k', 're\u0301sume\u0301' if listing == 'of_the_version_before' else 'r\u00e9sum\u00e9': 'r'}
+
+
+# ---- the commands, which are given a name as it is typed
+
+
+def whose(number: int, held: str, typed: str) -> str:
+	'''The line of a command given typed, of a version that lists held there.'''
+	return f"V{number} holds {held} there, not {typed}: the vault's filesystem takes both names for one\n"
+
+
+def renamed_and_left_out(job, monkeypatch, mode):
+	'''Three versions: V0 as it began, V1 with k changed alone, so V0 leads to V1 for the rest, and V2 with readme renamed README and Photos renamed photos, and makefile left out beside Makefile.'''
+	vault = Vault(job, monkeypatch, mode, {'readme': 'r', 'Photos/a': 'a', 'Photos/s/b': 'b', 'k': 'k'})
+	vault.write({'k': 'k1'})
+	vault.backup(('modify', 'k'))
+	vault.write({'Makefile': 'M', 'makefile': 'mm', 'k': 'k2'})
+	vault.move('readme', 'README')
+	vault.move('Photos', 'photos')
+	vault.backup(('move', 'README', 'readme'), ('move', 'photos/', 'Photos/'), ('create', 'Makefile'), ('create', 'makefile'), ('modify', 'k'), out={'makefile': 'Makefile'}, told=['makefile'])
+	write_rule(job)
+	return vault
+
+
+@pytest.mark.parametrize('typed, number, held', [('README', 0, 'readme'), ('README', 1, 'readme'), ('README', 2, None), ('readme', 0, None), ('readme', 2, 'README'), ('photos', 0, 'Photos'), ('photos', 1, 'Photos'),
+	('Photos', 0, None), ('Photos', 2, 'photos'), ('photos/s', 0, 'Photos/s'), ('photos/S/b', 0, 'Photos/s/b'), ('Photos/s/b', 2, 'photos/s/b'), ('makefile', 2, 'Makefile'), ('Makefile', 2, None)])
+def test_a_restore_of_a_name_that_the_version_holds_otherwise_gives_the_entry_itself_and_says_so(job, monkeypatch, tmp_path, capsys, mode, typed, number, held):
+	# FAILS: a link into the vault, broken where it was put, exit 0 and no line, wherever the version leads to a later one for the entry; else the other name's entry with no line
+	vault = renamed_and_left_out(job, monkeypatch, mode)
+	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, typed), destination(tmp_path), '--version', str(number))
+	assert (code, [line for line in err.splitlines(True) if ' holds ' in line]) == (0, [whose(number, held, typed)] if held else [])
+	files = {'readme': 'r', 'photos/a': 'a', 'photos/s/b': 'b', 'makefile': 'M'}
+	name = os.path.basename(typed)
+	place = os.path.dirname(typed).lower()
+	assert {rel: text for rel, text in tree(tmp_path / 'out').items() if text is not None and not rel.startswith('.')} == {
+		name + rel[len(typed):]: text for rel, text in files.items() if (rel + '/').startswith(os.path.join(place, name.lower()) + '/')}
+	assert vault.folding.reached
+
+
+def test_a_history_of_a_name_that_a_version_holds_otherwise_says_so_once(job, monkeypatch, tmp_path, capsys, mode):
+	# FAILS: V0's row was a link of its own size, and nothing told whose entry it was. The newest version that lists the path under another name is the one named
+	renamed_and_left_out(job, monkeypatch, mode)
+	for typed, said in (('README', whose(1, 'readme', 'README')), ('readme', whose(2, 'README', 'readme')), ('makefile', whose(2, 'Makefile', 'makefile')), ('photos/s', whose(1, 'Photos/s', 'photos/s')),
+			('Makefile', ''), ('k', ''), ('', ''), ('nothing', '')):
+		code, out, err = history(tmp_path, capsys, os.path.join(job.monitor, typed))
+		assert (code, err) == (0, said), typed
+	assert re.search(r'^V0 .* oldest kept copy  1 B$', history(tmp_path, capsys, os.path.join(job.monitor, 'README'))[1], re.M)
+
+
+def test_a_restore_whose_job_went_by_another_path_says_both(job, monkeypatch, tmp_path, capsys, mode):
+	# neither line stands for the other: whose folder it was, and whose name the version holds
+	Vault(job, monkeypatch, mode, {'Sub/a': 'of the old', 'data/Sub/a': 'of the new'})
+	new = job._replace(monitor=os.path.join(job.monitor, 'data'))
+	assert run_do_backup(new, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	write_rule(new)
+	code, _, err = restore(tmp_path, capsys, f'{new.monitor}/sub/a', destination(tmp_path), '--version', '0')
+	assert (code, err.splitlines(True)) == (0, [
+		f'V0 was made while the job went by {job.monitor}: restoring its {job.monitor}/sub/a; its {new.monitor}/sub/a is --job {job.job_name} data/sub/a\n', whose(0, 'Sub/a', 'sub/a')])
+	assert (tmp_path / 'out' / 'a').read_text() == 'of the old'
+
+
+def test_a_listing_that_fails_costs_the_command_its_line_alone(job, monkeypatch, tmp_path, capsys):
+	renamed_and_left_out(job, monkeypatch, 'share')
+	failed, real = [], os.listdir
+	def listdir(path='.'):
+		if not rv.is_version_folder_name(os.path.basename(path)):
+			return real(path)
+		failed.append(path)
+		raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'listdir', listdir)
+		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '2')
+	assert failed and code == 0 and ' holds ' not in err and (tmp_path / 'out' / 'makefile').read_text() == 'M'
+
+
+def test_a_link_of_ones_own_that_says_what_the_vaults_link_of_another_name_says_stays_a_link(tmp_path):
+	# pins that a link is another name's only where no folder lists it under its own: on a vault that tells the cases apart both are there
+	text = rv.forward_text('d/readme', version_name(1))
+	write_version(str(tmp_path), 0, {'d/readme': FORWARD, 'd/README': Link(text)})
+	write_version(str(tmp_path), 1, {'d/readme': 'r', 'd/README': Link(text)})
+	assert [(walked.kind, walked.detail) for walked in (rv.walk_version(str(tmp_path), 0, rel) for rel in ('d/README', 'd/readme'))] == [('symlink', text), ('file', '')]
+
+
+def test_accept_says_nothing_of_the_name_as_it_copies_nothing(job, monkeypatch, tmp_path, capsys):
+	renamed_and_left_out(job, monkeypatch, 'casefold')
+	mine = destination(tmp_path)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'photos'), mine, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and whose(0, 'Photos', 'photos') in err
+	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'photos'), mine, '--version', '0', '--accept')
+	assert (code, err) == (0, '')
+
+
+def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(job, monkeypatch, tmp_path, capsys):
+	# pins the cost: one lstat for each open of the database, for the name that only a vault that takes the two for one finds; no listing of the monitored folder for a name, in no batch, and in
+	# the commands none of a version's
+	def unasked(*args, **kwargs):
+		raise AssertionError('asked')
+	for owner, name in ((rv.VaultNames, 'second_name'), (rv.VaultNames, 'alike'), (rv, 'drop_names_alike'), (rv, 'forward_of_another_name')):
+		monkeypatch.setattr(owner, name, unasked)
+	asked, looked, opened, really_opened = [], os.lstat, [], rv.VaultManifest._open
+	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: (asked.append(path) if os.path.basename(os.fspath(path)) == rv.MANIFEST_FILE_NAME.upper() else None) or looked(path, *args, **kwargs))
+	monkeypatch.setattr(rv.VaultManifest, '_open', lambda manifest: opened.append(manifest) or really_opened(manifest))
+	def put(rel, text):
+		with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
+			f.write(text)
+	put('Makefile', 'M')
+	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	put('makefile', 'mm')
+	os.rename(os.path.join(job.monitor, 'Makefile'), os.path.join(job.monitor, 'MAKEFILE'))
+	assert attempt_events(job, [(False, 'create', 'makefile', None), (False, 'move', 'MAKEFILE', 'Makefile')]) is True
+	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert len(asked) == len(opened) == 3
+	write_rule(job)
+	listed, lists = [], os.listdir
+	monkeypatch.setattr(os, 'listdir', lambda path='.': listed.append(os.fspath(path)) or lists(path))
+	assert restore(tmp_path, capsys, os.path.join(job.monitor, 'MAKEFILE'), destination(tmp_path), '--version', '1')[0] == 0
+	assert history(tmp_path, capsys, os.path.join(job.monitor, 'makefile'))[0] == 0
+	assert [path for path in listed if rv.is_version_folder_name(os.path.basename(path))] == []
+	newest = max(filter(rv.is_version_folder_name, lists(job.job_vault)), key=rv.vault_version_number)
+	assert sorted(lists(os.path.join(job.job_vault, newest))) == ['MAKEFILE', 'makefile']
 
 
 # ---- a batch cut at each of its steps, as tests/test_crash_harness.py cuts one
