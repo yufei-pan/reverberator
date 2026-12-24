@@ -3224,6 +3224,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a job meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q158 (a)); undo words: "a turned link on a job's path must stop the job".
 
+### A job whose own folder in the vault is a link into the folder it backs up waits, also where its skip list leaves that place out
+
+- **Kind:** known limitation.
+- **What the operator sees:** the job's folder in the vault (`<Vault Path>/<job>`) is a link to a place inside the monitored folder, and the skip list leaves that place out. 0.56.3 backed such a job up; from 0.56.4 on it waits, with its `FAILED: waiting` line after 15 minutes and each hour, and nothing is backed up. Stop the daemon, move the job's folder out of the
+  monitored folder, point the link at its new place, and start the daemon again. (Run in the container on both releases, 2026-12-23.)
+- **Why:** the daemon asks where the folders lie before it reads the skip list, and without the pattern such a job backs its vault up into itself (0.56.3: 3,108 entries in 14 s).
+- **Revisit when:** someone has such a job.
+- **Approved:** chief's decision, 2026-12-24 (Q169 (a)); undo words: "let such a job through when its skip list covers the place".
+
 ### After a job's path is changed to a folder above or below the old one, a folder's history can leave versions out
 
 - **Kind:** deferred.
