@@ -11024,7 +11024,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	that one is unlinked and written again with the forward text, as put_back_forward_links() does (spec 5, and safe there for the same
 	reason: a cut between the unlink and the write leaves an absence, which the next scan writes the same). A link in staging with no text
 	(readlink says ENOENT: f2fs can keep one whose text missed the checkpoint, as is_skeleton() reads it) names nothing, and is passed over. One
-	listing of staging, a readlink per link in it, and one per link at a rel it names. Whether a link was written, as
+	listing of staging, a readlink per entry in it, as a share lists its links as files, and one per link at a rel it names. Whether a link was written, as
 	put_back_forward_links() says. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	try:
@@ -11036,14 +11036,17 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	due = {}
 	with entries:
 		for entry in entries:
-			if not entry.is_symlink():
-				continue
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before its rename (a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
 				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one
+				continue
+			except OSError as e:
+				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
+				if e.errno != errno.EINVAL:
+					raise
 				continue
 			rel = staged_forward_rel(text, name)
 			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_at(),

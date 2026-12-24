@@ -3007,6 +3007,29 @@ def test_a_folder_moved_between_two_renames_is_not_lost_where_its_disk_is_back_b
 
 
 @pytest.mark.unit
+def test_a_cut_between_two_renames_on_a_vault_that_lists_links_as_files_puts_the_staged_link_back(r_job, monkeypatch):
+	# FAILS on 0.56.4: the version before keeps nothing at d, and the folder's files are in no version, with no line. On a CIFS vault, which takes two renames and lists its links as files
+	# (links_listed_as(), for the scan, reached), a batch that removes d moves the version before's link to d to staging, is cut before d is in its place, and the vault database is lost. The
+	# scan asks each staged entry by readlink, not the listing, and gives the link back: the version before reads as it did, and the newest is the monitored tree
+	from tests.test_r_scan import links_listed_as
+	monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	before = folder_backed_up(r_job)
+	shutil.rmtree(os.path.join(r_job.monitor, 'd'))
+	previous = cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd', None)])
+	tree = tree_of(r_job)
+	text = rv.forward_text('d', os.path.basename(tree))
+	lose_the_manifest(r_job)
+	with monkeypatch.context() as patched:
+		links_listed_as('files', patched, r_job.job_vault)
+		rv.get_vault_info(r_job.job_vault)
+	assert os.path.islink(os.path.join(previous, 'd')) and os.readlink(os.path.join(previous, 'd')) == text, 'the version before holds nothing at d'
+	roll_forward(r_job)
+	assert committed_versions(r_job) == [previous, tree]
+	assert timeless_at(read_view(r_job.job_vault, os.path.basename(previous)), ['']) == timeless_at(before, [''])
+	assert contents_of(tree) == contents_of(r_job.monitor)
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('rel', ['d', 'p/d'])
 def test_a_cut_between_two_renames_over_a_lost_manifest_puts_the_staged_link_back(r_job, monkeypatch, rel):
 	# case 3 of spec section 6, fails on 102cf04 (and on 0.55.4): on a vault with no RENAME_EXCHANGE a batch that deletes <rel>/x.txt makes rel real
