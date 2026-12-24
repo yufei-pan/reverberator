@@ -3302,17 +3302,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** the vault is on a share, or in an ext4 or f2fs folder with casefold (where the two ways to write an accent are one name too), and the monitored folder holds two such names. The versions
-  made before keep what they held. The newest one, with no line:
-  - holds one file for `Makefile` and `makefile`, the one written last, under one name; of a folder `Sub` and a file `sub` one of the two; and for two such folders one, with what is in both. A restore of either name
-    gives what is there, exit 0;
+  made before keep what they held. The newest one:
+  - holds, with no line, one file for `Makefile` and `makefile`, one of the two, under one name; of a folder `Sub` and a file `sub` one of the two; and for two such folders one, with what is in both, under the mode
+    (and, reasoned, the owner) of the one whose attributes were copied last. A restore of either name gives what is there, exit 0;
   - lacks the other once one of the two is deleted or renamed: the next start tells it as gone and copies it. The one renamed can have taken the other's contents along (`mv Makefile other`, and `other` reads as
     `makefile`), until it changes;
-  - has the new file's contents under `old` after `mv readme old` and a new `README` in one batch, until `old` changes;
-  - can be made anew by a start where there are three such names, and Keep N Versions counts it.
+  - has the new file's contents under `old` after `mv readme old` and a new `README` in one batch, until `old` changes, and likewise under `album/a` after `mv Photos album` and a new `photos/a`;
+  - is made anew by a start, once where two files or links have such names, twice for three, and at every start where a folder stands beside a file or a link of its name, with a WARNING that entries are gone:
+    Keep N Versions counts each, and so drops real versions for them;
+  - counts such a file twice in its size, once for each name, so a Backup Size Limit can drop an old version early.
 
-  Way out: rename one of the two, then `touch` both: the next version holds each as it is. Or keep that vault on a filesystem that tells them apart. A name that changes in case alone (`mv readme README`) is no such
-  pair: the new version has it under its new name, copied anew, with a WARNING (`Not renaming ...; copying it instead`). After a cut backup the version before can show an entry it lacked in this way, with what the
-  cut backup wrote there. What versions lost under a release before this one stays lost. (Run in the container, on a stand-in for each of these filesystems and with a cut at each step of a batch.)
+  Way out, with the daemon running: rename one of the two, `touch -h` both and all that is in them where they are folders, remake the renamed one (`ln -sfn`) where it is a link beside a file or another link, and
+  once a backup has run restart the daemon: the next version holds each as it is. Or keep that vault on a filesystem that tells them apart. A name that changes in case alone (`mv readme README`) is no such pair:
+  the new version has it under its new name, copied anew, with a WARNING (`Not renaming ...; copying it instead`). A restore from an older version of a name written the other way (`README` where that version
+  holds `readme`) can place a broken link, exit 0, with no line. After a cut backup the version before can show an entry it lacked in this way, with what the cut backup wrote there, and a version before can show
+  one of two such folders, or a folder inside, with the other's time (contents and modes stay). What versions lost under a release before this one stays lost. (Run in the container, on a stand-in for each of
+  these filesystems and with a cut at each step of a batch.)
 - **Why:** nothing asks yet whether the vault holds a new name under another spelling. To leave the second name out, with its line, is a step of its own.
 - **Revisit when:** the next round.
 
