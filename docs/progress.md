@@ -98,11 +98,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169 on 2026-12-24 (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169 and Q170 on 2026-12-24 (all Closed).
 
-**Q170 (round 0.56.4). An accepted limit gets one more way in: widen its entry by a clause?** "A rewrite made while down that keeps size and mtime" (docs/limitations.md; approved 2026-10-27 and widened four times since, for a stop, a kill, a failed backup and an event queue overflow): a file rewritten at the same size, with its time set back, changed only before its last 64 KiB (an encrypted container can be), is missed where a full comparison takes the place of its event, until it changes again. From 0.56.4 a running job whose vault is on a mergerfs pool begins again, as at a start, once a disk of that pool went, joined or was mounted again, and so drops the events it had just taken: the same gap, one more trigger, as rare as such a disk. What waits on it: the clause in the entry and in the README; the release can go with it.
-- (a) Widen the entry by that clause (Recommended): the whole comparison finds every other change, and the two rare things have to fall together.
-- (b) Mend it: hold the events taken and replay them after the comparison, some ten lines in the busiest loop of the daemon.
+None is open.
 
 ## Candidates, never agreed
 
