@@ -19,6 +19,7 @@ import pytest
 
 import reverberator as rv
 from tests import harness
+from tests.conftest import REAL_LIBC_SYNCFS, syncfs_stand_in, with_the_real_syncfs
 from tests.crash_batches import attempt_events
 from tests.harness import as_an_older_release_wrote, CHANGE_LIST_COLUMNS as COLUMNS, relist, run_backup, seed_monitor, write_committed_version, write_rule
 from tests.test_history import history, versions, write
@@ -453,9 +454,18 @@ def release_0564(tmp_path_factory):
 	# its dataclasses and named tuples look their module up
 	sys.modules[spec.name] = module
 	spec.loader.exec_module(module)
+	# before anything of it runs: a second load of the program has the real syncfs, and a test never syncs the filesystem under the basetemp, which can hold live trees
+	module.LIBC_SYNCFS = syncfs_stand_in
 	assert module.__version__ == '0.56.4' and not hasattr(module, 'made_under')
 	yield module
 	del sys.modules[spec.name]
+
+
+def test_no_load_of_an_older_release_keeps_the_real_syncfs(release_0564, monkeypatch):
+	# the check isolated_runtime() makes before every test names the fixture's load where its stand-in is not set
+	assert with_the_real_syncfs() == []
+	monkeypatch.setattr(release_0564, 'LIBC_SYNCFS', REAL_LIBC_SYNCFS)
+	assert with_the_real_syncfs() == [release_0564.__name__]
 
 
 def said_by(module, job, tmp_path, capsys, *argv):
