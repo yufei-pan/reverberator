@@ -617,6 +617,44 @@ def test_every_kill_point_on_r(r_vault, lost_manifest):
 	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
 
 
+@pytest.mark.parametrize('exchange', [True, False], ids=['exchange', 'two_renames'])
+def test_every_kill_point_with_parts_of_one(plain_r_vault, exchange):
+	# pin: no kill leaves a version that reads wrong where a batch's copies are put in place in parts (round 0.56.4, spec E1, item 6), here a part
+	# of one copy or removal, in the batch cut and in its retry: each is in place before the next is queued, so a cut between any two leaves
+	# copies in place in a folder that the version before does not list. On a vault with an exchange of two names, and on one without. That the
+	# parts were of one is asked in the child: a wait that meets two copies or removals fails the run, as every wait does with today's constant
+	def fault(module):
+		module.MANIFEST_BATCH_SIZE = 1
+		if not exchange:
+			module.exchanged = lambda a, b: False
+		waiting = []
+		real_failed, real_finish = module.failed_removal, module.finish_copies
+		def failed_removal(removals):
+			waiting.append(len(removals))
+			return real_failed(removals)
+		def finish_copies(pending, *args, **kwargs):
+			assert len(pending) + waiting.pop() <= 1, 'more than a part waited'
+			return real_finish(pending, *args, **kwargs)
+		module.failed_removal, module.finish_copies = failed_removal, finish_copies
+	uncut = cut_batch(plain_r_vault, fault=fault)
+	assert uncut.error is None and uncut.committed is True, uncut.error
+	assert wrong_after_retry(plain_r_vault) == []
+	wrong = []
+	points = kill_points(uncut.steps)
+	for point in points:
+		restore(plain_r_vault)
+		cut = cut_batch(plain_r_vault, point, fault)
+		again = retried(plain_r_vault, fault=fault)
+		if cut.error is not None or (point <= uncut.steps and not cut.killed) or again.error is not None or again.committed is not True:
+			wrong.append((point, cut, again))
+			continue
+		problems = wrong_after_retry(plain_r_vault)
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{len(points)} of {uncut.steps} kill points run; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
+
+
 @LOST_MANIFEST
 def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 	total = cut_batch(r_vault).steps

@@ -1,7 +1,7 @@
 '''
 What a large batch holds in memory (round 0.56.4, spec E1): one record for each kind of change a comparison finds, the change list given to
-tsvz a part at a time, the replay noting only the entries it did not apply, and nothing of the batch held once the job idles. A part is
-MANIFEST_BATCH_SIZE, 10,000 rows, lowered to PART here.
+tsvz a part at a time, the replay noting only the entries it did not apply, the copies and removals put in place a part at a time, which a stop
+ends, and nothing of the batch held once the job idles. A part is MANIFEST_BATCH_SIZE, 10,000, lowered to PART here (to COPY_PART for the copies).
 '''
 import contextlib
 import errno
@@ -16,9 +16,13 @@ from collections import OrderedDict
 import pytest
 import TSVZ
 import reverberator as rv
+from tests import version_view_ground_truth as view_truth
+from tests.crash_batches import attempt_events, OPTIONS
 from tests.harness import change_list_of, committed_versions, event_entry, latest_version, long_rel, put_long, run_backup, seed_monitor, wait_until, write_tree
 from tests.test_jobs import IdleFlag, a_changed_file
 from tests.test_r_scan import Cut, root_records
+from tests.test_vault_units import pool_vault
+from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree
 
 pytestmark = pytest.mark.unit
 
@@ -331,3 +335,233 @@ def test_a_failed_attempt_gives_back_what_it_held(job, root_records, monkeypatch
 	assert result == ended
 	assert calls == expected
 	assert len(committed_versions(job)) == (1 if second_attempt == 'stops_the_job' else 2)
+
+
+# the copies and removals a part of the tests below holds, and the files of a batch there: four parts and a half
+COPY_PART, COPIED = 20, 90
+COPIED_FILES = [f'd/{i // 9}/f{i:02d}' for i in range(COPIED)]
+COPIED_FOLDERS = {f'd/{i}/': None for i in range(COPIED // 9)}
+
+
+class Queue:
+	'''
+	What backups queue from now on, with a part of COPY_PART: waits, how many copies and removals each wait put an end to; held, the most tasks an
+	executor had at once; commands, all the executors were given; executors, each of them.
+	'''
+	def __init__(self, monkeypatch):
+		self.waits, self.held, self.commands, self.executors = [], 0, [], []
+		queue, removed = self, []
+		class Recording(rv.multiCMD.AsyncExecutor):
+			def __init__(self, *args, **kwargs):
+				super().__init__(*args, **kwargs)
+				queue.executors.append(self)
+			def run_commands(self, commands, *args, **kwargs):
+				queue.commands += commands
+				tasks = super().run_commands(commands, *args, **kwargs)
+				queue.held = max(queue.held, len(self.tasks))
+				return tasks
+		real_failed, real_finish = rv.failed_removal, rv.finish_copies
+		def failed_removal(removals):
+			removed.append(len(removals))
+			return real_failed(removals)
+		def finish_copies(pending, *args, **kwargs):
+			# a first version's wait has no removals, a replay's looks at them first
+			queue.waits.append(len(pending) + (removed.pop() if removed else 0))
+			return real_finish(pending, *args, **kwargs)
+		monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', COPY_PART)
+		monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', Recording)
+		monkeypatch.setattr(rv, 'failed_removal', failed_removal)
+		monkeypatch.setattr(rv, 'finish_copies', finish_copies)
+
+
+def before_the_batch(job, batch, fake_pool=None) -> dict:
+	'''The backup before batch, if any, then the change of the monitored tree that a full comparison finds: {version: what it must hold}.'''
+	if batch == 'a_first_version':
+		seed_monitor(job, dict.fromkeys(COPIED_FILES, 'x'))
+		return {0: snapshot_tree(job.monitor)}
+	seed_monitor(job, {'first': 'f', **({} if batch == 'a_created_folder' else COPIED_FOLDERS), **(dict.fromkeys(COPIED_FILES, 'x') if fake_pool else {})})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job, **OPTIONS)
+	if fake_pool:
+		# off a pool no rm runs for a deleted file: its record takes it out of the tree
+		pool_vault(job, fake_pool)
+		for name in COPIED_FILES:
+			os.remove(os.path.join(job.monitor, name))
+	else:
+		seed_monitor(job, {name: name for name in COPIED_FILES})
+	expected[1] = snapshot_tree(job.monitor)
+	return expected
+
+
+def the_batch(job) -> bool:
+	'''
+	A first version, or the batch of a full comparison, as the backuper runs either: whether it committed. No verification follows such a batch, as
+	one follows a batch of events, so nothing puts right what its replay got wrong.
+	'''
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **OPTIONS)
+	manifest.close()
+	return committed
+
+
+def unreadable_from(monkeypatch, number) -> list:
+	'''The file whose copy is the number-th from now on cannot be read, however often it is tried, root or not: the list holds its path once it was met.'''
+	real, seen, unread = rv.copy_command, itertools.count(1), []
+	def command(source, dest):
+		if next(seen) == number:
+			unread.append(source)
+		if source in unread:
+			return ['sh', '-c', 'echo "$0" >&2; exit 1', f"cp: cannot open '{source}' for reading: Permission denied"]
+		return real(source, dest)
+	monkeypatch.setattr(rv, 'copy_command', command)
+	return unread
+
+
+@pytest.mark.parametrize('batch', ['a_created_folder', 'a_batch_of_files', 'a_first_version', 'deletes_on_the_stand_in_pool'])
+def test_no_more_than_a_part_waits(request, job, root_records, monkeypatch, capsys, batch):
+	# FAILS on the base: 90 wait at once, and the executor holds as many tasks, to the batch's end.
+	# Neither the copies and removals at a wait nor the executor's tasks pass a part, and every version reads as the tree did. But for the deletes,
+	# the copy that fills the first part is of a file that cannot be read and was never copied: its UNREADABLE line, and no row for it. A wait
+	# right where a copy is queued would leave that row, as it takes a failed copy's row out before the row is made
+	deletes = batch == 'deletes_on_the_stand_in_pool'
+	expected = before_the_batch(job, batch, request.getfixturevalue('fake_pool') if deletes else None)
+	queue = Queue(monkeypatch)
+	unread = [] if deletes else unreadable_from(monkeypatch, COPY_PART)
+	capsys.readouterr()
+	assert the_batch(job) is True
+	assert max(queue.waits) == COPY_PART == queue.held, (queue.waits, queue.held)
+	assert sum(queue.waits) >= COPIED
+	out = ''.join(capsys.readouterr())
+	assert len(unread) == (0 if deletes else 1)
+	for path in unread:
+		rel = os.path.relpath(path, job.monitor)
+		del expected[max(expected)][rel]
+		assert out.count(f'UNREADABLE: {path}: ') == 1
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			assert manifest.lookup(rel) is None and manifest.lookup('d/0/') is not None
+		finally:
+			manifest.close()
+	assert check_vault(job.job_vault, expected, set()) + rows_match_vault(job.job_vault) + view_truth.wrong_lists(job.job_vault) == []
+
+
+def stopped_and_run_again(job, monkeypatch, batch, stand_in) -> Queue:
+	'''The batch, stopped where stand_in(patched) clears GREEN_LIGHT: it commits nothing and leaves no copy running; the next attempt's version is the tree.'''
+	expected = before_the_batch(job, batch)
+	versions = committed_versions(job)
+	with monkeypatch.context() as patched:
+		queue = Queue(patched)
+		stand_in(patched)
+		try:
+			assert the_batch(job) is False
+			assert not rv.GREEN_LIGHT.is_set()
+		finally:
+			rv.GREEN_LIGHT.set()
+	assert [executor.runningThreads for executor in queue.executors] == [[]]
+	assert committed_versions(job) == versions
+	run_backup(job, **OPTIONS)
+	assert check_vault(job.job_vault, expected, set()) + rows_match_vault(job.job_vault) + view_truth.wrong_lists(job.job_vault) == []
+	return queue
+
+
+STOPPED = pytest.mark.parametrize('batch', ['a_created_folder', 'a_batch_of_files', 'a_first_version'])
+
+
+@STOPPED
+def test_a_stop_while_a_part_waits_queues_no_more(job, root_records, monkeypatch, batch):
+	# FAILS on the base: all 90 are queued before the first wait, which is the batch's end.
+	# The daemon stops in the first wait, its copies still running (each a sleep, which the stop kills): the part queued then is all that ever is
+	def stand_in(patched):
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['sleep', '30'])
+		real_wait = rv.multiCMD.AsyncExecutor.wait
+		def wait(self, *args, **kwargs):
+			rv.GREEN_LIGHT.clear()
+			return real_wait(self, *args, **kwargs)
+		patched.setattr(rv.multiCMD.AsyncExecutor, 'wait', wait)
+	assert len(stopped_and_run_again(job, monkeypatch, batch, stand_in).commands) == COPY_PART
+
+
+@STOPPED
+def test_a_stop_between_two_waits_ends_the_queue_at_the_next_entry(job, root_records, monkeypatch, batch):
+	# FAILS on the base: the other 85 copies are queued after the stop, which comes with the fifth
+	def stand_in(patched):
+		real, seen = rv.copy_command, itertools.count(1)
+		def command(source, dest):
+			if next(seen) == 5:
+				rv.GREEN_LIGHT.clear()
+			return real(source, dest)
+		patched.setattr(rv, 'copy_command', command)
+	assert len(stopped_and_run_again(job, monkeypatch, batch, stand_in).commands) == 5
+
+
+@pytest.mark.parametrize('stop', [False, True], ids=['to_its_end', 'stopped'])
+def test_a_moved_folder_looked_at_again_waits_in_parts_and_ends_at_a_stop(job, root_records, monkeypatch, stop):
+	# FAILS on the base: 90 wait at once, or the other 85 are queued after the stop, which comes with the fifth.
+	# A rule by place leaves out d/*.log; d becomes e, so the look at the moved folder copies each of the 90 files, one by one
+	skip_list = rv.SkipList(job.monitor, ['d/*.log'])
+	names = [f'd/{i:02d}.log' for i in range(COPIED)]
+	seed_monitor(job, {'d/kept': 'k', **{name: name for name in names}})
+	run_backup(job, skip_list=skip_list, **OPTIONS)
+	assert os.listdir(os.path.join(committed_versions(job)[0], 'd')) == ['kept']
+	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e'))
+	with monkeypatch.context() as patched:
+		queue = Queue(patched)
+		if stop:
+			real, seen = rv.copy_command, itertools.count(1)
+			def command(source, dest):
+				if next(seen) == 5:
+					rv.GREEN_LIGHT.clear()
+				return real(source, dest)
+			patched.setattr(rv, 'copy_command', command)
+		try:
+			assert attempt_events(job, [(True, 'move', 'e', 'd')], skip_list=skip_list) is not stop
+		finally:
+			rv.GREEN_LIGHT.set()
+	if stop:
+		assert len(queue.commands) == 5
+		run_backup(job, skip_list=skip_list, **OPTIONS)
+	else:
+		assert max(queue.waits) == COPY_PART == queue.held
+	assert sorted(os.listdir(os.path.join(committed_versions(job)[-1], 'e'))) == sorted(['kept', *(os.path.basename(name) for name in names)])
+	assert rows_match_vault(job.job_vault) + view_truth.wrong_lists(job.job_vault) == []
+
+
+def test_a_moved_folder_of_more_files_than_a_part_is_linked_whole(job, root_records, monkeypatch):
+	# pin, but for its last line, which FAILS on the base (90 wait at once).
+	# mkdir n; mv d n/d, 90 files: each is a hard link of its old copy, which no command makes, so a part of links has nothing to wait for
+	seed_monitor(job, {name: name for name in COPIED_FILES})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job, **OPTIONS)
+	os.mkdir(os.path.join(job.monitor, 'n'))
+	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'n', 'd'))
+	expected[1] = snapshot_tree(job.monitor)
+	queue, lines, real_log = Queue(monkeypatch), [], rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
+	assert attempt_events(job, [(True, 'delete', 'd', None), (True, 'create', 'n', None)]) is True
+	assert [line.split(',')[0] for line in lines if line.startswith('Reused')] == [f'Reused {COPIED} files']
+	assert not [command for command in queue.commands if 'cp' in command]
+	old, new = committed_versions(job)
+	inode = lambda path: (os.stat(path).st_dev, os.stat(path).st_ino)
+	assert [name for name in COPIED_FILES if inode(os.path.join(old, name)) != inode(os.path.join(new, 'n', name))] == []
+	assert check_vault(job.job_vault, expected, set()) + rows_match_vault(job.job_vault) + view_truth.wrong_lists(job.job_vault) == []
+	assert max(queue.waits) == COPY_PART
+
+
+def test_a_stop_as_the_verification_copies_says_nothing_of_copies(job, root_records, monkeypatch):
+	# pin: the daemon stops as the verification found c.txt (a stand-in on its sweep) missing from the version: its replay ends at once, so no
+	# line says 'Copying 1 tracked entries missing', which counts what that replay did not refuse
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, **OPTIONS)
+	seed_monitor(job, {'a.txt': 'a2', 'c.txt': 'c'})
+	real_sweep, real_log, lines = rv.sweep_version_folder, rv.backuperTeeLogToTl, []
+	def sweep(*args, **kwargs):
+		removed, missing = real_sweep(*args, **kwargs)
+		rv.GREEN_LIGHT.clear()
+		return removed, [*missing, 'c.txt']
+	monkeypatch.setattr(rv, 'sweep_version_folder', sweep)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
+	try:
+		assert attempt_events(job, [(False, 'modify', 'a.txt', None)]) is False
+		assert not rv.GREEN_LIGHT.is_set()
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert [line for line in lines if 'tracked entries missing' in line] == []

@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import signal
+import sys
 import threading
 import time
 
@@ -26,11 +27,13 @@ from tests.test_jobs import IdleFlag, a_changed_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The bounds of the three gates, measured on round 0.56.4 in the container (uid 65534, three to eight tests at a time, the host at loads of 27 to
-# 131), base and change in turn: kB of RssAnon + VmSwap, IDLE_SECONDS after the last batch. "Before" is the code before that round's one
-# release a batch, "stubbed" the round's own with release_idle_memory() a no-op.
-# A restart that finds nothing changed: 22,532 to 22,980, before 22,452 to 22,900, with no malloc_trim() at all 61,376 to 62,604 (ten runs
-# each); its [heap] 6,168, 6,176 and 42,948. The bounds are those of 0.55.5, far from either side
+# The bounds of the three gates, measured on round 0.56.4 in the container (uid 65534, multiCMD 1.83, three to eight tests at a time, the host at loads
+# of 27 to 5,300): kB of RssAnon + VmSwap, IDLE_SECONDS after the last batch, on Python 3.13.18 and 3.14.8, which holds 1.6 MB more at rest and 2 to 3.5
+# more after a batch; 3.11.18 and 3.12.15 read as 3.13 does (three runs each). "Stubbed" is with release_idle_memory() a no-op. The bounds
+# after a batch lie about halfway between the highest run with the release and the lowest without it, so a lost release fails each time and nothing
+# else does.
+# A restart that finds nothing changed: 22,532 to 23,316, on 3.14 24,544 to 24,816; with no malloc_trim() at all 61,376 at the least; its [heap]
+# 6,168 to 6,236, on 3.14 6,652, and 42,948 with no malloc_trim(). The two bounds are those of 0.55.5, far from either side
 HEAP_LIMIT_KB = 15 * 1024
 ANON_LIMIT_KB = 40 * 1024
 FOLDERS = 3000
@@ -46,13 +49,13 @@ WAVE_FILES = 100
 # a wave's batch: the 1 s snapshot delay and the backup of 100 files, 1.11 s on a quiet host and up to 1.52 s at a load of 85 in
 # the measurement's container; generous for a loaded host
 WAVE_SECONDS = 60
-# 28,940 to 36,064 (twenty runs); before 38,884 to 51,968 (twenty-one); with no collection 39,004 to 48,872 (seven); stubbed 51,316 to 61,904 (ten).
-# The bound lies between the first two, 1.8 MB over the one and 1.0 under the other. [heap] is left out: 6,180 to 6,720, stubbed 7,056 to 7,892
-BURST_ANON_LIMIT_KB = 37 * 1024
-# the gate after a large delete, the tree's FILES files gone while the daemon was down, so one batch of the restart: 29,464 to 34,968 (twenty
-# runs); stubbed 39,524 to 48,648 (twenty). The bound lies halfway, 2.1 MB from the nearer. Before it was 35,292 to 41,272 (twenty-one), and
-# with no collection 33,848 to 38,888 (ten): fifteen and eight of them are over the bound, so this gate tells those two part of the time
-DELETE_ANON_LIMIT_KB = 36 * 1024 + 512
+# 28,472 to 36,064 (forty-two runs), stubbed 48,324 to 61,904 (thirty-two); on 3.14 32,544 to 39,752 (thirteen), stubbed 52,372 at the least (ten).
+# [heap] is left out: the two come within 0.4 MB of each other there
+BURST_ANON_LIMIT_KB = 42 * 1024
+# the gate after a large delete, the tree's FILES files gone while the daemon was down, so one batch of the restart: 28,256 to 35,076 (forty-two
+# runs), stubbed 39,480 to 48,648 (thirty); on 3.14 35,104 to 37,620 (thirteen), stubbed 45,272 to 46,304 (ten). One bound for both would have
+# 0.9 MB to either side, so 3.14 has its own
+DELETE_ANON_LIMIT_KB = 36 * 1024 + 512 if sys.version_info < (3, 14) else 40 * 1024 + 512
 # the multiCMD the daemon runs on wakes a running command's thread at most this often a second once the command has run a while (round
 # 0.56's spec section 21): 1.51 about 590 times a second for as long as the command runs (587 to 598 in each of a `sleep`'s first 50
 # seconds); 1.80 waits a 600th of the command's age between its looks past its first second, at most 0.1 s, so 15 a second from 40 s
@@ -259,8 +262,8 @@ def test_an_idle_daemon_gives_back_what_its_start_and_its_backup_freed(tmp_path,
 
 @pytest.mark.process
 def test_an_idle_daemon_after_a_large_delete_gives_back_what_it_held(tmp_path, run_reverberator, process_env):
-	# FAILS with release_idle_memory() stubbed out, each time, and on the base in 15 runs of 21 (DELETE_ANON_LIMIT_KB says why the bound is not
-	# lower): it trimmed with the comparison's 20,000 entries still in backuper()'s hands, and never collected
+	# FAILS with release_idle_memory() stubbed out, each time. Before round 0.56.4, which trimmed with the comparison's 20,000 entries still in
+	# backuper()'s hands and never collected, it failed in 14 runs of 20 (35,292 to 41,272 kB): tests/test_batch_memory.py tells those two each time
 	job = create_job(str(tmp_path))
 	def delete_all(files):
 		for path in files:
@@ -277,7 +280,7 @@ def test_an_idle_daemon_after_a_large_delete_gives_back_what_it_held(tmp_path, r
 @pytest.mark.parametrize('trim', ['after_each_commit', 'stubbed'])
 def test_an_idle_daemon_after_a_burst_gives_back_what_its_commits_freed(tmp_path, run_reverberator, process_env, trim):
 	# 'stubbed' must break the bound, so the gate can tell a missing trim: footprint_child.py makes release_idle_memory() a no-op.
-	# FAILS on the base, 'after_each_commit': 38,884 to 51,968 kB, as it trims with the batch still held and never collects.
+	# Before round 0.56.4, which trimmed with the batch still held and never collected, 'after_each_commit' failed in 17 runs of 20 (38,884 to 51,968 kB).
 	# What it cannot tell: a release lost only after the later batches (a probe that kept the first call's ended at 34,660 to 37,596 kB, seven
 	# runs), or sqlite's shrink alone (about 2 MB); test_every_commit_of_a_job_gives_back_what_it_freed counts the calls
 	job = create_job(str(tmp_path))

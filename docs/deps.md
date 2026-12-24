@@ -325,7 +325,9 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   against 2.9 ms (medians, each run between about 2 and 6 ms); a `true` returns in 0.20 against 0.18 ms run alone and in
   0.33 against 0.30 ms under an `AsyncExecutor` (medians of 300). The first seconds' wakeups are a known limitation
   (docs/limitations.md). Two more threads read its stdout and stderr, up to 64 KiB at a time, into lists of lines (UTF-8,
-  backslashreplace), kept in memory with its task until the executor's `cleanup()`. These counts are the watching thread's alone:
+  backslashreplace), kept in memory with its task until the executor's `cleanup()`: some 1 KB a copy, whatever it copied, so a
+  backup calls it at each wait of a batch, which comes at the latest once `MANIFEST_BATCH_SIZE` (10,000) copies and removals are
+  queued (but for the removals of what a rule or a size leaves out, which wait for one another), and a restore at each of its own parts. It stops what still runs, so it comes after the wait. The counts of wakeups above are the watching thread's alone:
   1.80's `AsyncExecutor.wait()` wakes the thread that waits 10 times a second while copies run (1.51 woke it at a copy's end or each
   3 s), so a copy past a minute costs about 20 wakeups a second, not 10; a wait that sleeps its full length off the main thread is
   multiCMD's to give, a fix at source (read from its source, not run).

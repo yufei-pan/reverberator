@@ -1446,7 +1446,10 @@ COMPARE_THREADS = 32
 # from a coarser clock, and chrony has stepped the wall clock by 1-2 s right after boot. a full comparison takes it off
 # its version's time too ( full_comparison_since() )
 VERIFY_CTIME_MARGIN_SECONDS = 10
-# manifest rows written or read per statement: enough to amortise sqlite calls, little to hold
+# manifest rows written or read per statement: enough to amortise sqlite calls, little to hold. also how many copies and removals of a batch
+# wait to be put in place at once, as each is held until then (some 1.5 KB). parts of 1,000 would hold next to nothing less at the peak (100,000 files
+# made: 636 B a file against 651) and take longer, as each part waits for its slowest copy (20,000 files, one in 500 taking 3 s: 31.7 s in one part, 34.5 in two, 74.8 in twenty;
+# run, round 0.56.4)
 MANIFEST_BATCH_SIZE = 10000
 # a copy is written under a name of its own with this suffix, in its destination's folder, until it succeeded
 PARTIAL_COPY_SUFFIX = '.reverberator-partial'
@@ -8629,8 +8632,23 @@ def do_backup(backup_entries:dict,
 						too_long.append((rel,answer))
 						return True
 					return False
+				def put_in_place():
+					# the copies queued are waited for and put in place, and the executor forgets its tasks, which it keeps until it is told to. copies
+					# still running must stop writing before a failed root orphans this version
+					while GREEN_LIGHT.is_set() and mcae.runningThreads:
+						pool_guard.poll()
+						mcae.wait(timeout=POLL_WAIT_SECONDS)
+					if GREEN_LIGHT.is_set():
+						finish_copies(pending,manifest,backup_folder,job_name,reported,unsynced)
+						mcae.cleanup(timeout=0)
 				for monitorEntry, relativePath, isDir in iter_tree_entries(monitor_path,skip=first_skip,errors=walk_errors):
 					pool_guard.poll()
+					# at the head of the loop, as the replay's settle_a_part() says why ( do_reverb_backup() )
+					if len(pending) >= MANIFEST_BATCH_SIZE:
+						put_in_place()
+					if not GREEN_LIGHT.is_set():
+						# this version is never committed now: no more of it is queued
+						break
 					# a folder's rel ends with /, which makes its path a byte longer than the rule measured
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
@@ -8644,12 +8662,8 @@ def do_backup(backup_entries:dict,
 						manifest.add(relativePath,dirty=True)
 				for rel, answer in too_long:
 					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False,name=answer)
-				# copies still running must stop writing before a failed root orphans this version
-				while GREEN_LIGHT.is_set() and mcae.runningThreads:
-					pool_guard.poll()
-					mcae.wait(timeout=POLL_WAIT_SECONDS)
+				put_in_place()
 				if GREEN_LIGHT.is_set():
-					finish_copies(pending,manifest,backup_folder,job_name,reported,unsynced)
 					for monitorEntry, backupEntryPath in folders:
 						copy_file_meta(monitorEntry,backupEntryPath,unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
@@ -8660,7 +8674,6 @@ def do_backup(backup_entries:dict,
 				# means this V0 is not committed: the whole folder is removed as an orphan ( by the job's next vault scan ), so unlinking each
 				# partial file of a large tree first would only hold up the stop
 				stop_copies(mcae,pending,backup_folder,discard=False)
-			mcae.cleanup(timeout=POLL_WAIT_SECONDS)
 			check_walk_errors(job_name,monitor_path,walk_errors,manifest,reported)
 			record_dirty_entries(manifest,backup_folder)
 		else:
@@ -12099,6 +12112,9 @@ def order_backup_entries_for_replay(backup_entries:dict) -> dict:
 	deletes.sort(key=lambda pv: (-pv[0].rstrip('/').count(os.sep), -len(pv[0]), pv[0]))
 	shallowest_first = lambda pv: (pv[0].rstrip('/').count(os.sep), len(pv[0]), pv[0])
 	rest.sort(key=shallowest_first)
+	if not moves:
+		# a full comparison's batch: what is made below for the moves would hold about a tenth as much again as the batch, at its peak
+		return dict(itertools.chain(deletes, rest))
 	after.sort(key=shallowest_first)
 	# a delete holding the source of a move replays right after the last move out of it ( mv d/g y; rm -r d ), so the
 	# moves rename what the version holds there; the rest of 2. at or under it stays after it, as at the front. a move
@@ -19615,8 +19631,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			unmade = None
 			# from a folder made in the tree, not a configured path: a link that took its place since is not followed
 			for subRealPath, subRelativePath, subIsDir in iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False):
-				# a folder's create queues a copy of everything below it
+				# a folder's create queues a copy of everything below it: a part at a time, and none after a stop, as nothing of the batch is committed
 				poll_pools()
+				settle_a_part(mcae)
+				if not GREEN_LIGHT.is_set():
+					break
 				if unmade is not None and subRelativePath.startswith(unmade):
 					continue
 				if left_out(subRelativePath,subIsDir):
@@ -19786,6 +19805,15 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		queued.difference_update(finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer))
 		if reason is not None:
 			raise JobFailure(reason)
+		# the executor keeps every task it ran, with its output, until it is told to forget them
+		mcae.cleanup(timeout=0)
+	def settle_a_part(mcae):
+		# a batch's copies ( the links in their place too ) and removals wait MANIFEST_BATCH_SIZE at a time, not all to its end. asked at the head of a
+		# loop, before anything is done for its entry, and never where a copy is queued: the row of a copy is made after it is queued, and a wait
+		# between the two would take out the row of a file that could not be read ( finish_copies() ) before it is made, so the version would list a
+		# file it does not hold
+		if len(pending) + len(removals) >= MANIFEST_BATCH_SIZE:
+			wait_for_async_commands(mcae)
 	def recheck_moved_folder(folder_rel,mcae):
 		# a location-dependent pattern may judge the moved contents differently at the new place
 		under = list(manifest.iter_under(folder_rel))
@@ -19802,6 +19830,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		copied = None
 		walk_errors = []
 		for sub_real_path,sub_rel,sub_is_dir in iter_tree_entries(os.path.join(monitor_path,folder_rel),folder_rel,skip=skip_list.skips,errors=walk_errors,follow_root=False):
+			settle_a_part(mcae)
+			if not GREEN_LIGHT.is_set():
+				break
 			if copied is not None and sub_rel.startswith(copied):
 				continue
 			if manifest.lookup(sub_rel) is None:
@@ -19813,12 +19844,16 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def replay(entries):
 		# entries as prepare_backup_entries_for_replay() orders them. returns the paths of those it did not apply ( any other was applied ): a create
 		# or modify whose source is gone, or whose place in the version lies behind a link, a delete whose row stays, a move whose copy fallback
-		# copied nothing ( copy_instead_of_move(), delete_and_copy() )
+		# copied nothing ( copy_instead_of_move(), delete_and_copy() ). a stop ends it at the next entry, and its answer is then not whole
 		refused = set()
 		need_delete_barrier = False
 		for event_source_real_path, event_values in entries.items():
-			# a big batch queues its copies long before its first wait for them
+			# a big batch queues its copies for long between two waits for them
 			poll_pools()
+			settle_a_part(mcae)
+			if not GREEN_LIGHT.is_set():
+				# nothing of a stopped batch is committed: no more of it is queued
+				return refused
 			backuperTeeLogToTl(path=monitor_path,message=f'Processing {event_source_real_path} {event_values}')
 			event_relative_path = os.path.relpath(path=event_source_real_path,start=monitor_path)
 			file_vault_target_path = os.path.join(backup_folder,event_relative_path)
@@ -20108,6 +20143,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			queued.update(pruned_entries(missing_entries,prepared))
 			not_copied = replay(prepared)
 			wait_for_async_commands(mcae)
+			if not GREEN_LIGHT.is_set():
+				return
 			# its line after the wait, counting what was copied, as 'Fixed N differences' counts the rows applied: an entry whose copy a rule
 			# refuses is none, and 'Copying 1' with nothing copied would be said before it. read once (applied_fixes() pops bound_left)
 			copy_fixes = list(applied_fixes(missing_entries, not_copied))
