@@ -22358,6 +22358,24 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
 	return False
 
+def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
+	'''
+	One line on stderr of a restore of rel from version where the job went by another path as it was made, as rel was another folder's place then: whose files are restored and,
+	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by a row outside today's.
+	'''
+	then, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
+	if then is None:
+		with contextlib.suppress(OSError):
+			if of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not row.path.startswith(within) for row in iter_change_list(change_list)), job_vault, version, reading):
+				print(shown(f"V{version.number} was made while the job went by another path: what is restored for {typed} may be another folder's"), file=sys.stderr)
+	elif another_path(then, rule.mon_path):
+		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
+		if walk_folder(job_vault, version.name, place).kind != 'missing':
+			# a place that begins with a - would be read as an option
+			line += f'; its {typed} is --job {rule.job_name} {shlex.quote("./" + place if place.startswith("-") else place)}'
+			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
+		print(shown(line), file=sys.stderr)
+
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
@@ -25302,7 +25320,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
@@ -25420,6 +25438,8 @@ def restore_command(args) -> int:
 			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
+			if not args.accept:
+				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:

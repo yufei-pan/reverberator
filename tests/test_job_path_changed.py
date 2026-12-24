@@ -101,6 +101,18 @@ def paths_named(job):
 	return [rv.made_under(job.job_vault, version, rv.vault_reading(job.job_vault)) for version in versions(job)]
 
 
+def whose_files(number, old, new, command='', rel='sub', in_place=''):
+	'''The line a restore of rel from version number, made by the path of old, says to the job that goes by new; command: how to get the files of the path typed, in_place: where that would put them in place.'''
+	return (f'V{number} was made while the job went by {old.monitor}: restoring its {os.path.join(old.monitor, rel)}' + (f'; its {os.path.join(new.monitor, rel)} is {command}' if command else '')
+		+ (f', into a folder (in place that would go to {in_place})' if in_place else '') + '\n')
+
+
+def command_for(job, old, new, rel='sub'):
+	'''The command a restore's line names for new's rel in a version made by the path of old; none where that lies outside the version.'''
+	place = os.path.relpath(os.path.join(new.monitor, rel), old.monitor)
+	return '' if place.startswith('..') else f'--job {job.job_name} {place}'
+
+
 # ---- the header
 
 def test_every_change_list_names_the_path_its_job_went_by(job):
@@ -180,6 +192,253 @@ def test_a_version_that_changed_the_other_folder_alone_is_told_from_one_that_cha
 	assert told(out) == {2: (f'attributes changed; {changed}', []), **({1: (changed + then, [])} if change == 'up' else {}), 0: ('oldest kept copy' + then, [])}
 
 
+def test_a_path_changed_twice(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no version says which path it was made by. V1 by a folder below, V2 by the first path again
+	low = on(job, 'data')
+	for number, by in enumerate((job, low, job)):
+		seed_monitor(job, {'sub/a': f'high {number}' + '+' * number})
+		seed_monitor(low, {'sub/a': f'low {number}' + '-' * 10 * number})
+		run_backup(by)
+	assert paths_named(job) == [job.monitor, low.monitor, job.monitor]
+	assert labels(job, 'sub/a', False) == {2: None, 1: f'{low.monitor}/sub/a', 0: None}
+	assert labels(low, 'sub/a', False) == {2: f'{job.monitor}/sub/a', 1: None, 0: f'{job.monitor}/sub/a'}
+	for now, other, numbers in ((job, low, (1,)), (low, job, (0, 2))):
+		write_rule(now)
+		for number in range(3):
+			mine = destination(tmp_path, f'{os.path.basename(now.monitor)}{number}')
+			code, out, err = restore(tmp_path, capsys, f'{now.monitor}/sub', mine, '--version', str(number))
+			assert (code, err) == (0, whose_files(number, other, now, command_for(job, other, now)) if number in numbers else ''), out
+
+
+# ---- restore
+
+@pytest.mark.parametrize('pick', ['version', 'at'])
+@pytest.mark.parametrize('change', CHANGES)
+def test_a_restore_says_whose_files_it_hands_out(change, pick, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: the files of the other folder, exit 0, with no line
+	old, new = by_two_paths(job, change)
+	command = command_for(job, old, new)
+	line = whose_files(1, old, new, command)
+	if pick == 'at':
+		# a day between two versions
+		real = rv.list_versions
+		monkeypatch.setattr(rv, 'list_versions', lambda job_vault: [kept._replace(timestamp=86400.0 * (kept.number + 1)) for kept in real(job_vault)])
+	asked = lambda number: ('--version', str(number)) if pick == 'version' else ('--at', f'1970-01-0{number + 2}_12-00-00_+0000')
+	for number, text, said in ((1, 'old 1, longer', line), (2, 'new 1, longer', ''), (3, 'new 3' + ', longer' * 3, '')):
+		mine = destination(tmp_path, f'mine{number}')
+		code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, *asked(number))
+		assert (code, err) == (0, said), out
+		assert tree(f'{mine}/sub')['a'] == text
+	if command:
+		# the command as it is printed gives the files of the path typed
+		mine, words = destination(tmp_path, 'by_the_command'), shlex.split(line.rpartition(' is ')[2])
+		code, out, err = restore(tmp_path, capsys, *words, mine, *asked(1))
+		assert code == 0 and tree(f'{mine}/sub') == {'a': 'new 1, longer', 'of_new': 'n'}, out + err
+
+
+def test_in_place_the_line_says_where_its_command_would_put_the_files(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line. The version's own data/sub cannot be put back in place at data/sub: with --in-place its command goes one level too deep, which the line says, and into a folder it is right
+	old, new = by_two_paths(job, 'down')
+	too_deep = f'{new.monitor}/data/sub'
+	said = whose_files(1, old, new, f'--job {job.job_name} data/sub', in_place=too_deep)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', '--in-place', '--version', '1')
+	assert (code, err) == (0, said), out
+	assert tree(f'{new.monitor}/sub') == {'a': 'old 1, longer', 'of_old': 'o'}
+	words = shlex.split(re.search(r' is (--job .*), into a folder \(', err)[1])
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, *words, mine, '--version', '1')
+	assert code == 0 and tree(f'{mine}/sub') == {'a': 'new 1, longer', 'of_new': 'n'}, out + err
+	os.mkdir(os.path.dirname(too_deep))
+	code, out, err = restore(tmp_path, capsys, *words, '--in-place', '--version', '1')
+	assert code == 0 and tree(too_deep) == {'a': 'new 1, longer', 'of_new': 'n'}, out + err
+
+
+@pytest.mark.parametrize('name', ['-x', '-x y', 'a b', "it's", '--version'])
+def test_the_command_names_any_place(name, job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line. A place that begins with a - would be read as an option
+	new = on(job, name)
+	seed_monitor(job, {'sub/a': 'high', f'{name}/sub/a': 'low'})
+	run_backup(job)
+	run_backup(new)
+	write_rule(new)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', destination(tmp_path), '--version', '0')
+	assert code == 0 and err.startswith(whose_files(0, job, new)[:-1] + '; its '), out + err
+	mine = destination(tmp_path, 'by_the_command')
+	code, out, err = restore(tmp_path, capsys, *shlex.split(err.rpartition(' is ')[2]), mine, '--version', '0')
+	assert code == 0 and tree(mine) == {'sub/': None, 'sub/a': 'low'}, out + err
+
+
+def test_the_lines_are_safe_to_print(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line. A folder's name can hold any character, and the lines go to a terminal
+	old, new = on(job, '\x1b[31mred'), on(job, '\x1b[32mgreen')
+	seed_monitor(old, {'sub/a': 'a'})
+	run_backup(old)
+	write(old, 'sub/a', 'a, longer')
+	run_backup(old)
+	write_rule(new)
+	red, green = (f'{job.monitor}/\\x1b[{name}' for name in ('31mred', '32mgreen'))
+	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub')
+	assert (code, told(out)) == (0, {1: (f'0 created, 1 modified, 0 deleted  (as {red}/sub)', []), 0: (f'oldest kept copy  (as {red}/sub)', [])})
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', destination(tmp_path), '--version', '1')
+	assert (code, err) == (0, f'V1 was made while the job went by {red}: restoring its {red}/sub\n'), out
+	as_an_older_release_wrote(*versions(job))
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', destination(tmp_path, 'older'), '--version', '1')
+	assert (code, err) == (0, f"V1 was made while the job went by another path: what is restored for {green}/sub may be another folder's\n"), out
+
+
+def test_the_picker_and_a_whole_job_say_it_too_and_accept_does_not(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: no line. The whole job in place is asked about after it, and --accept copies nothing
+	old, new = by_two_paths(job, 'down')
+	monkeypatch.setattr(sys, 'stdin', Terminal('3\n'))
+	mine = destination(tmp_path, 'one')
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub/a', mine)
+	assert code == 0 and tree(mine) == {'a': 'old 1, longer'}, out + err
+	assert re.search(r'^  3  V1  .*  \(as ' + re.escape(f'{old.monitor}/sub/a') + r'\)$', err, re.MULTILINE)
+	assert err.endswith(whose_files(1, old, new, f'--job {job.job_name} data/sub/a', 'sub/a'))
+	whole = f'V1 was made while the job went by {old.monitor}: restoring its {old.monitor}; its {new.monitor} is --job {job.job_name} data'
+	mine = destination(tmp_path, 'whole')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		code, out, err = restore(tmp_path, capsys, new.monitor, mine, '--version', '1')
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(whole + '\n'), out + err
+	code, out, err = restore(tmp_path, capsys, new.monitor, mine, '--version', '1', '--accept')
+	assert (code, err) == (0, ''), out
+	shutil.rmtree(new.monitor)
+	os.mkdir(new.monitor)
+	monkeypatch.setattr(sys, 'stdin', Terminal('no\n'))
+	code, out, err = restore(tmp_path, capsys, new.monitor, '--in-place', '--version', '1')
+	whole += f', into a folder (in place that would go to {new.monitor}/data)\n'
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(whole) and len(err) > len(whole) and os.listdir(new.monitor) == [], out + err
+
+
+def test_the_old_folder_typed_after_a_change_to_the_one_above(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line. The version holds the folder typed as its top one, and one named like it below that
+	low = on(job, 'data')
+	seed_monitor(low, {'a': 'a', 'data/b': 'b'})
+	run_backup(low)
+	run_backup(job)
+	write_rule(job)
+	mine = destination(tmp_path)
+	said = whose_files(0, low, job, f'--job {job.job_name} .', 'data')
+	code, out, err = restore(tmp_path, capsys, low.monitor, mine, '--version', '0')
+	assert (code, err, tree(mine)) == (0, said, {'data/': None, 'data/b': 'b'}), out
+	mine = destination(tmp_path, 'by_the_command')
+	code, out, err = restore(tmp_path, capsys, '--job', job.job_name, '.', mine, '--version', '0')
+	[top] = os.listdir(mine)
+	assert code == 0 and tree(f'{mine}/{top}') == {'a': 'a', 'data/': None, 'data/b': 'b'}, out + err
+	code, out, err = restore(tmp_path, capsys, low.monitor, '--in-place', '--version', '0')
+	assert (code, err) == (0, said[:-1] + f', into a folder (in place that would go to {job.monitor})\n'), out
+
+
+def test_the_command_is_named_only_where_the_version_holds_that_place(job, tmp_path, capsys):
+	# FAILS on 0.56.4: no line. The files were moved into the folder the job goes by now, which the version does not hold: what is restored is what was asked for
+	seed_monitor(job, {'sub/a': 'a'})
+	run_backup(job)
+	write(job, 'sub/a', 'a 1, longer')
+	run_backup(job)
+	os.mkdir(f'{job.monitor}/data')
+	os.rename(f'{job.monitor}/sub', f'{job.monitor}/data/sub')
+	now = on(job, 'data')
+	run_backup(now)
+	write_rule(now)
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{now.monitor}/sub', mine, '--version', '1')
+	assert (code, err, tree(mine)) == (0, whose_files(1, job, now), {'sub/': None, 'sub/a': 'a 1, longer'}), out
+
+
+@pytest.mark.parametrize('change', CHANGES)
+def test_a_path_changed_right_after_the_first_backup_is_told_too(change, job, tmp_path, capsys):
+	# FAILS on 0.56.4: V0 gives the old folder's files with no word. The likeliest change of all: the path was put right. V0's list holds no row, so its header alone tells
+	old, new = (on(job, rel) for rel in CHANGES[change])
+	seed_monitor(old, {'sub/a': 'old 0'})
+	seed_monitor(new, {'sub/a': 'new 0, longer'})
+	run_backup(old)
+	run_backup(new)
+	write_rule(new)
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', '0')
+	assert (code, err) == (0, whose_files(0, old, new, command_for(job, old, new))), out
+	assert tree(f'{mine}/sub') == {'a': 'old 0'}
+	assert labels(new, 'sub/a', False) == {1: None, 0: f'{old.monitor}/sub/a'}
+
+
+@pytest.mark.parametrize('now', ['data', 'root'])
+def test_a_job_that_went_or_goes_by_the_root_folder(now, job, tmp_path, capsys):
+	# FAILS on 0.56.4: V0 has no name of then, and its files are handed out with no word. / is the one path that ends in a slash
+	old, new = by_the_root_folder(job, now)
+	typed = f'{new.monitor.rstrip("/")}/sub'
+	code, out, err = history(tmp_path, capsys, typed, '--files')
+	assert (code, err) == (0, '')
+	assert told(out) == {1: ('0 created, 1 modified, 0 deleted', ['modify a']), 0: (f'oldest kept copy  (as {old.monitor.rstrip("/")}/sub)', [])}
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, typed, mine, '--version', '0')
+	assert (code, err, tree(mine)) == (0, whose_files(0, old, new, command_for(job, old, new)), {'sub/': None, 'sub/a': 'of data' if now == 'root' else 'of /'}), out
+
+
+def the_one_version_left_after_a_prune(job):
+	'''Keep 1: nothing is below the version to compare it with, and a file of that name is in both folders. (old, new, the version, whether it holds new's sub too)'''
+	seed_monitor(job, {'sub/a': 'old', 'data/sub/a': 'new'})
+	run_backup(job)
+	write(job, 'data/sub/a', 'new, longer')
+	write(job, 'sub/a', 'old, longer')
+	run_backup(job, keep_n_versions=1)
+	return job, on(job, 'data'), 1, True
+
+
+def a_first_version_that_holds_an_entry_named_like_its_folder(job):
+	old = on(job, 'proj')
+	seed_monitor(old, {'proj/k': 'k', 'sub/a': 'old'})
+	run_backup(old)
+	return old, job, 0, False
+
+
+def one_row_of_many_that_would_fit_the_later_path(job):
+	'''The job on data, which holds a data of its own: its path goes up, and one of 31 changes is of a place that the version holds under the new path too.'''
+	old = on(job, 'data')
+	seed_monitor(old, {**{f'sub/f{number}': 'old' for number in range(30)}, 'data/sub/f1': 'inner'})
+	run_backup(old)
+	for number in range(30):
+		write(old, f'sub/f{number}', 'old, longer')
+	write(old, 'data/sub/f1', 'inner, longer')
+	run_backup(old)
+	return old, job, 1, False
+
+
+@pytest.mark.parametrize('shape', [the_one_version_left_after_a_prune, a_first_version_that_holds_an_entry_named_like_its_folder, one_row_of_many_that_would_fit_the_later_path])
+def test_a_version_whose_rows_would_fit_two_paths_is_told_by_its_header(shape, job, tmp_path, capsys):
+	# FAILS on 0.56.4: another folder's files with no word. Told from the rows and the version, each of these got no line, or one that named a wrong path
+	old, new, number, held = shape(job)
+	write_rule(new)
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', str(number))
+	assert (code, err) == (0, whose_files(number, old, new, command_for(job, old, new) if held else '')), out
+	assert set(tree(f'{mine}/sub').values()) <= {'old', 'old, longer'}
+
+
+# ---- what counts as another path
+
+@pytest.mark.parametrize('link', ['ones_own', 'not_ones_own'])
+def test_a_link_of_ones_own_to_the_jobs_folder_is_no_other_path(link, job, tmp_path, capsys):
+	# FAILS on 0.56.4: V1 says that what changed cannot be told. A daemon started before the disk of a link was there goes by the path as the row has it, and its lists name that one;
+	# a command, once the disk is there, by where the link leads: one folder. Of a link that is not one's own nothing tells where it led as the version was made
+	os.makedirs(f'{tmp_path}/shared')
+	os.chmod(f'{tmp_path}/shared', 0o777 if link == 'not_ones_own' else 0o755)
+	os.symlink(job.monitor, f'{tmp_path}/shared/link')
+	by_link = job._replace(monitor=f'{os.path.realpath(tmp_path)}/shared/link')
+	seed_monitor(job, {'sub/a': 'a'})
+	run_backup(by_link)
+	write(job, 'sub/a', 'a 1, longer')
+	run_backup(by_link)
+	write_rule(job)
+	another = link == 'not_ones_own'
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/sub', '--files')
+	then = f'  (as {by_link.monitor}/sub)' if another else ''
+	assert (code, err, told(out)) == (0, '', {1: ('0 created, 1 modified, 0 deleted' + then, ['modify a']), 0: ('oldest kept copy' + then, [])})
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine, '--version', '1')
+	assert (code, err, tree(f'{mine}/sub')) == (0, whose_files(1, by_link, job) if another else '', {'a': 'a 1, longer'}), out
+
+
 # ---- the lists of older releases
 
 @pytest.fixture(scope='module')
@@ -229,6 +488,30 @@ def test_history_reads_the_lists_of_an_older_release_as_that_release_did(change,
 	if change == 'beside':
 		assert told(ours()[1][1]) == {3: ('0 created, 1 modified, 0 deleted', ['modify a']), 2: ('attributes changed; 1 created, 1 modified, 1 deleted', ['create of_new', 'delete of_old', 'modify a']),
 			1: (UNTOLD, []), 0: ('oldest kept copy', [])}
+
+
+@pytest.mark.parametrize('rows, said', [
+	([('sub/a', 'modify', None)], True),
+	([('data/sub/a', 'modify', None), ('sub/a', 'modify', None)], True),
+	([('data/sub/a', 'modify', None)], False),
+	([('data2/a', 'modify', None)], True),
+	([], False)], ids=['outside', 'one_of_two_outside', 'inside', 'a_name_that_begins_like_todays_path', 'no_row'])
+def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: no line. The path was the top folder and is data in it. Where every name of the list lies inside today's path nothing tells (docs/limitations.md)
+	now = on(job, 'data')
+	write_committed_version(job, 0, {'sub/a': 'high', 'data/sub/a': 'low'}, '2021-01-01_00-00-00_-0800', rows=rows)
+	write_rule(now)
+	os.makedirs(now.monitor)
+	line = f"V0 was made while the job went by another path: what is restored for {now.monitor}/sub may be another folder's\n" if said else ''
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{now.monitor}/sub', mine, '--version', '0')
+	assert (code, err, tree(mine)) == (0, line, {'sub/': None, 'sub/a': 'high'}), out
+	mine = destination(tmp_path, 'stopped')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		assert restore(tmp_path, capsys, f'{now.monitor}/sub', mine, '--version', '0')[0] == rv.EXIT_COMMAND_FAILED
+	code, out, err = restore(tmp_path, capsys, f'{now.monitor}/sub', mine, '--version', '0', '--accept')
+	assert (code, err) == (0, ''), out
 
 
 # names that repeat at every depth, so that a place under one path is often a place under another one
@@ -348,3 +631,82 @@ def test_an_older_release_reads_these_lists_and_goes_on(release_0564, job, tmp_p
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
 	assert paths_named(job) == [job.monitor if number < 2 else None for number in numbers]
 	assert ask(rv)[0] == ask(release_0564)[0]
+
+
+# ---- a list that is damaged, gone or not to be read
+
+PATH = b'path under "%s"'
+# {what became of the list: (what it holds in place of its first line and the rest, whether the path is still told)}
+DAMAGES = {
+	'an_older_releases_header': (lambda path, rest: b'path' + COLUMNS + rest, False),
+	'cut_inside_the_words': (lambda path, rest: b'path un', False),
+	'cut_inside_the_name': (lambda path, rest: (PATH % path)[:-5], False),
+	'cut_right_after_the_name': (lambda path, rest: PATH % path, True),
+	'zeros_from_inside_the_name_on': (lambda path, rest: (PATH % path)[:-5] + bytes(4096), False),
+	'zeros_from_the_name_on': (lambda path, rest: PATH % path + bytes(4096), True),
+	'zeros_alone': (lambda path, rest: bytes(4096), False),
+	'empty': (lambda path, rest: b'', False),
+	'line_ends_of_two_bytes': (lambda path, rest: (PATH % path + COLUMNS + rest).replace(b'\n', b'\r\n'), True),
+	'no_quotes': (lambda path, rest: b'path under ' + path + COLUMNS + rest, False),
+	'not_utf_8': (lambda path, rest: PATH % (path + b'\xff') + COLUMNS + rest, False),
+	'a_number': (lambda path, rest: b'path under 5' + COLUMNS + rest, False),
+	'null': (lambda path, rest: b'path under null' + COLUMNS + rest, False),
+	'an_object': (lambda path, rest: b'path under {"a": 1}' + COLUMNS + rest, False),
+	'an_array': (lambda path, rest: b'path under ["x"]' + COLUMNS + rest, False),
+	'no_name': (lambda path, rest: b'path under ""' + COLUMNS + rest, False),
+	'a_relative_path': (lambda path, rest: b'path under "srv"' + COLUMNS + rest, False),
+	'more_after_the_name': (lambda path, rest: PATH % path + b' x' + COLUMNS + rest, False),
+}
+
+
+@pytest.mark.parametrize('damage', DAMAGES)
+def test_a_damaged_header_stops_no_command(damage, job, tmp_path, capsys):
+	# FAILS on 0.56.4 where the path is still told. Else the list is read as an older release's: V1's row lies outside today's path
+	old, new = by_two_paths(job, 'beside')
+	written, still_told = DAMAGES[damage]
+	relist(versions(job)[1].change_list, lambda first, rest: written(os.fsencode(old.monitor), rest))
+	rows = list(rv.iter_change_list(versions(job)[1].change_list))
+	assert paths_named(job) == [old.monitor, old.monitor if still_told else None, new.monitor, new.monitor]
+	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub', '--files')
+	assert (code, err) == (0, '')
+	changed = {'told': ('0 created, 1 modified, 0 deleted' + f'  (as {old.monitor}/sub)', ['modify a']), 'untold': (UNTOLD, [])}
+	assert told(out).get(1) == (changed['told' if still_told else 'untold'] if rows else None)
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', '1')
+	said = whose_files(1, old, new) if still_told else f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n" if rows else ''
+	assert (code, err, tree(f'{mine}/sub')) == (0, said, {'a': 'old 1, longer', 'of_old': 'o'}), out
+
+
+@pytest.mark.parametrize('failing', [0, 1])
+def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing, release_0564, job, tmp_path, capsys, monkeypatch):
+	# pin: the oldest version's list, which 0.56.4 never opened, and one whose rows a history needs
+	old, new = by_two_paths(job, 'down')
+	lost = versions(job)[failing].change_list
+	def opened(path, *args, **kwargs):
+		if path == lost:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return open(path, *args, **kwargs)
+	for module in (rv, release_0564):
+		monkeypatch.setattr(module, 'open', opened, raising=False)
+	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub')
+	theirs = said_by(release_0564, new, tmp_path, capsys, 'history', f'{new.monitor}/sub')
+	assert (code, err) == (theirs[0], theirs[2]) and code == (rv.EXIT_COMMAND_FAILED if failing else 0)
+	if not failing:
+		assert told(out)[0] == ('oldest kept copy', [])
+	ours, theirs = (restored_by(module, new, tmp_path, capsys, f'{new.monitor}/sub', '--version', str(failing)) for module in (rv, release_0564))
+	assert ours == theirs and ours[0][0] == 0
+
+
+def test_a_list_renamed_while_a_version_is_picked_is_found(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: no line. A commit renames the list of the version before it, and the picker can stand open meanwhile
+	old, new = by_two_paths(job, 'down')
+	version = versions(job)[1]
+	class Slow(Terminal):
+		def readline(self):
+			os.rename(version.change_list, rv.change_list_path(version.path, 1 << 30, 7))
+			return super().readline()
+	monkeypatch.setattr(sys, 'stdin', Slow('3\n'))
+	mine = destination(tmp_path)
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine)
+	assert code == 0 and tree(f'{mine}/sub')['a'] == 'old 1, longer' and not os.path.exists(version.change_list), out + err
+	assert err.endswith(whose_files(1, old, new, f'--job {job.job_name} data/sub'))
