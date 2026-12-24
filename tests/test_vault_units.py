@@ -3029,6 +3029,7 @@ def test_a_staged_link_whose_readlink_fails_stops_the_scan(r_job, monkeypatch, w
 	rv.get_vault_info(r_job.job_vault)
 	assert os.readlink(os.path.join(previous, 'd')) == text
 
+@pytest.mark.unit
 def test_a_cut_between_two_renames_on_a_vault_that_lists_links_as_files_puts_the_staged_link_back(r_job, monkeypatch):
 	# FAILS on 0.56.4: the version before keeps nothing at d, and the folder's files are in no version, with no line. On a CIFS vault, which takes two renames and lists its links as files
 	# (links_listed_as(), for the scan, reached), a batch that removes d moves the version before's link to d to staging, is cut before d is in its place, and the vault database is lost. The
