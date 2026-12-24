@@ -384,6 +384,13 @@ def an_empty_second_folder(vault):
 def two_folders(vault):
 	vault.write({'sub/In': 'I', 'sub/in': 'other', 'sub/k': 'kk', 'sub/d/k': 'dk', 'sub/D/m': 'm'})
 	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
+	# what changes in it makes no version
+	made = vault.versions()
+	vault.write({'sub/in': 'other2'})
+	vault.backup(('modify', 'sub/in'), told=['sub'])
+	os.chmod(os.path.join(vault.job.monitor, 'sub/D'), 0o700)
+	vault.backup(('attrib', 'sub/D/'), told=['sub'])
+	assert vault.versions() == made
 	# one line for the folder, whatever is met in it
 	vault.write({'sub/In': 'II', 'k': '2', 'sub/d/k': 'dkk'})
 	vault.backup(('modify', 'sub/In'), ('modify', 'k'), ('modify', 'sub/d/k'), told=['sub'])
@@ -424,6 +431,15 @@ def a_folder_above_two_moved(vault):
 	vault.backup(('move', 'new/', 'top/'), out={'new/sub': 'new/Sub'}, told=['new/sub'])
 	vault.remove('new/Sub/')
 	vault.backup(('delete', 'new/Sub/'), out={})
+
+
+@state(tree={'d/a': 'a', 'd/s/a': 'b', 'k': 'k'})
+def a_second_name_in_a_folder_that_moves(vault):
+	# which of the two the vault holds is told by the rows as the move brought them, not as they were when the batch began
+	vault.move('d', 'e')
+	vault.write({'e/A/x': 'x', 'e/s/A': 'B'})
+	vault.backup(('move', 'e/', 'd/'), ('create', 'e/A/'), ('create', 'e/s/A'), out={'e/A': 'e/a', 'e/s/A': 'e/s/a'}, told=['e/A', 'e/s/A'])
+	vault.backup()
 
 
 @state(tree={'SUB/x': 'x', 'd/Sub/k': 'k', 'd/k': 'k'})
@@ -667,7 +683,7 @@ def test_a_name_that_goes_while_the_batch_runs_keeps_its_place_until_its_own_bat
 
 def test_a_name_gone_by_a_comparison_of_scanned_folders_frees_the_other(job, monkeypatch, mode):
 	# FAILS where the names beside one that goes are looked for in a batch of events alone: a batch of scans, whose entries are a comparison's, has no scopes
-	vault = Vault(job, monkeypatch, mode, {'Sub/k': 'k', 'k': 'k'})
+	vault = Vault(job, monkeypatch, mode, {'Sub/k': 'k', 'k': 'k', 'd/In/l': 'l'})
 	vault.write({'sub/l': 'l'})
 	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
 	vault.remove('Sub/')
@@ -675,6 +691,11 @@ def test_a_name_gone_by_a_comparison_of_scanned_folders_frees_the_other(job, mon
 	info, manifest, whole = rv.compare_scanned_folders(entries, [os.path.join(job.monitor, 'Sub')], job.job_name, job.monitor, job.vault)
 	assert [values.event for values in entries.values()] == ['delete', 'delete'] and not whole
 	vault.out = {}
+	assert run_do_backup(job, entries, vault.options, vaultInfo=info, manifest=manifest) is True
+	# a folder renamed in case alone, found by a scan of the one it is in
+	vault.move('d/In', 'd/in')
+	entries = OrderedDict()
+	info, manifest, _ = rv.compare_scanned_folders(entries, [os.path.join(job.monitor, 'd')], job.job_name, job.monitor, job.vault)
 	assert run_do_backup(job, entries, vault.options, vaultInfo=info, manifest=manifest) is True
 	vault.look()
 	vault.right()
