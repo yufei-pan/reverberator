@@ -82,7 +82,7 @@ The round after 0.56.4 (0.56.5 proposed), rows P28 to P31. Source: the deferred 
 
 **P29. History and restore after a change of a job's path.** Each version is read by the path its job went by then; a restore says whose files it hands out, where today it hands out another folder's with no word. State: BUILDING on `r0566b`.
 
-**P30. A restore run again onto a filesystem that takes `Sub` and `sub` for one folder; a read-only file restored alone onto a Windows share.** State: BUILDING on `r0566c`.
+**P30. A restore run again onto a filesystem that takes `Sub` and `sub` for one folder; a read-only file restored alone onto a Windows share.** State: MERGED on `r0566` (2026-12-24), reviewed twice; its tests on real filesystems wait for the test VM. Q180, Q182.
 
 **P31. A lighter comparison of the whole tree, and its look on a CIFS vault.** The newest version's folders are read once a start, not at each comparison (Q175 (a), chief's decision); links that a share lists as files are told apart; the monitor thread's wake-ups (Q176 (a), chief's decision). State: BUILDING on `r0566d`.
 
@@ -113,6 +113,20 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
 **Q171 (round 0.56.4). Roll out 0.56.4 now?** Its reviews and gates are through (`docs/progress/r0565.md`). What you get: a large batch takes a fraction of the memory (a first version of 300,000 files peaks at 65 MiB in place of 473); a stop is heard within 3 seconds while a backup runs; a restore onto a pool keeps the files of a disk that is mounted back meanwhile; files missing from the newest version are told and copied again; new vaults and a new log folder are closed to other users. The roll-out: the rule file backed up, main fast-forwarded, one restart, whose first pass compares every tree once, a health check, then the push. Going back to 0.56.3 was run in five states. What waits on it: the push, and rows P26 and P27.
 - (a) Roll out now (Recommended).
 - (b) With the host's next reboot: one restart fewer, the push a day later.
+
+The round after 0.56.4 again: three from its reviews. None holds the build.
+
+**Q180. An accepted limit gets a clause: two folders whose names differ in case alone, restored onto a filesystem that takes them for one, become one folder "with the files of both".** They do, and with the owner and mode of the one met first (run in the container on a stand-in; 0.56.3 and 0.56.4 the same). The entry (approved 2026-12-23) does not say that. Their words: "easy browse / restore" (2026-11-04).
+- (a) Add "and the owner and mode of one of them" (Recommended).
+- (b) Refuse the second folder: its files are then not restored there, with a line for each.
+
+**Q181. Q175's limit is a little wider than it said: not only a hand takes files out of the newest version unseen.** A vault on a file server (SMB, NFS) lies behind one mount here: when the server itself loses one of its disks, nothing on this machine shows it, and from this round on the next start tells what is missing, where 0.56.4 tells it at the next comparison of the whole tree (reasoned). For a vault on a disk or a mergerfs pool of this machine nothing changes. None of the user's vaults is on a file server.
+- (a) Say it in the entry (Recommended).
+- (b) Look at each comparison where the vault is on a network filesystem: the program would have to know such filesystems by a list of their names.
+
+**Q182. A read-only file restored alone onto a Windows share can, in two rare moments, replace a file that another machine made there while it copied, with no line: a known limitation?** One whose name differs in case alone, where a program here lists the folder just as the copy ends; or any name made in the few milliseconds of the last step itself (read in the kernel's source; the outcome run on a stand-in). 0.56.4 leaves that file and says so, but there every read-only file restored alone comes out hidden and writable (run in the test VM). Every other file goes as in 0.56.4. The entry this round mends was a deferred one ("Fixes round (Recommended)", 2026-11-14).
+- (a) Yes (Recommended).
+- (b) Leave the fault as it is in 0.56.4: hidden and writable, and nothing is ever replaced; its way out is a restore of the folder the file lies in.
 
 ## Candidates, never agreed
 
