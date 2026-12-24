@@ -1024,7 +1024,7 @@ def test_a_large_delete_wipes_no_freed_page(job):
 def test_a_kill_between_the_emptying_and_the_listing_costs_nothing(job, root_records, monkeypatch, how):  # Review Focus 5
 	# FAILS: the database holds V0's rows and names V0 after the kill, as the emptying was rolled back with the listing. V0 and V1 with the vault
 	# database of V0 put back, which the attempt lists anew: from V1, or [a_roll_forward] from the tree of a V2 cut before its commit. Killed as the
-	# listing begins, the database holds no row and names V0 marked as being listed anew, a name no folder has (on 49ea593 none, so the scan's
+	# listing begins, the database holds no row and names V0 marked as being listed anew, a name no folder has (on a draft of round 0.56.4 none, so the scan's
 	# refusals on a pool had nothing to read), and every version reads as before; the next attempt makes no version of it, or finishes V2
 	# (current_version says that V2 is a cut backup's), with a record in every row. The commands read V0, the mark left off
 	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0'})

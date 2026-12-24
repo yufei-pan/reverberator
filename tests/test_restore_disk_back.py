@@ -353,7 +353,7 @@ def a_disk_back_at_the_second_copy(monkeypatch, disk):
 @pytest.mark.unit
 @pytest.mark.parametrize('run', ['first', 'again'])
 def test_a_folder_of_a_pool_put_back_on_a_disk_the_pool_has_keeps_what_it_holds(run, job, tmp_path, capsys, monkeypatch, fake_pool):
-	# FAILS on 51cff91, which goes on past it: [again] the version's files take the place of those of their names that the folder held, exit 0, nothing said. The pool
+	# FAILS on a draft of round 0.56.4, which goes on past it: [again] the version's files take the place of those of their names that the folder held, exit 0, nothing said. The pool
 	# lists two folders of one disk, and one of them is not there as the restore begins: put back while it copies, it stops the restore as another disk would
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, None)
@@ -371,7 +371,7 @@ def test_a_folder_of_a_pool_put_back_on_a_disk_the_pool_has_keeps_what_it_holds(
 @pytest.mark.unit
 @pytest.mark.parametrize('how', ['its_place_not_there', 'its_place_gone_as_it_is_asked', 'a_link_to_a_known_filesystem', 'added_to_the_list'])
 def test_a_disk_that_comes_while_a_restore_copies_stops_it_whatever_its_place_is(how, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a, and but for the known filesystem's on 0a42114. A disk that was not there as the restore began, or not in the pool's list, stops it at the next look, which
+	# FAILS on a draft of round 0.56.4, and but for the known filesystem's on a draft of round 0.56.4. A disk that was not there as the restore began, or not in the pool's list, stops it at the next look, which
 	# asks for the disk's own folder alone: the folder elsewhere keeps its files and modes, though the disk is listed first and so the pool shows what it holds; the one line names
 	# that disk, and the same restore again is what the summary says to run
 	seed_monitor(job, TREE)
@@ -431,7 +431,7 @@ def test_a_disk_that_comes_while_a_restore_copies_stops_it_whatever_its_place_is
 @pytest.mark.unit
 @pytest.mark.parametrize('when', ['before_the_first_folder', 'among_the_folders'])
 def test_a_disk_mounted_back_as_the_folders_get_their_owners_stops_the_hand_over(when, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a: the hand-over's looks read no pool list. Now the look before the next folder finds the disk and stops there, the marker kept, nothing in
+	# FAILS on a draft of round 0.56.4: the hand-over's looks read no pool list. Now the look before the next folder finds the disk and stops there, the marker kept, nothing in
 	# the folder off the pool changed, and the way out printed ends with everything handed over
 	seed_monitor(job, TREE)
 	os.chmod(os.path.join(job.monitor, 'proj', 'sub', 'deep'), 0o701)
@@ -477,7 +477,7 @@ def test_a_disk_mounted_back_as_the_folders_get_their_owners_stops_the_hand_over
 
 @pytest.mark.unit
 def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_over(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 51cff91, which goes on with the folders it had met by then. Now the look that finds the disk ends it: nothing is handed over, nothing elsewhere changes,
+	# FAILS on a draft of round 0.56.4, which goes on with the folders it had met by then. Now the look that finds the disk ends it: nothing is handed over, nothing elsewhere changes,
 	# the marker stays, and --accept again, once what the disk holds there is moved away, gives every folder its own
 	seed_monitor(job, TREE)
 	folders = ('docs', 'sub', 'sub/deep')
@@ -524,7 +524,7 @@ def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_ove
 @pytest.mark.parametrize('holds', ['nothing', 'folders_alone', 'files'])
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
 def test_accept_goes_on_after_a_disk_came_in_its_walk(form, holds, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 0a42114, but for an empty disk below the pool's root: the marker recorded a failed sync, though --accept had copied nothing, and --accept was refused for good. Now
+	# FAILS on a draft of round 0.56.4, but for an empty disk below the pool's root: the marker recorded a failed sync, though --accept had copied nothing, and --accept was refused for good. Now
 	# --accept again ends it: at once, or, where the disk holds something at the target, once that is moved away, as the refusal says
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out(form, job, tmp_path, fake_pool, other_filesystem)
@@ -559,7 +559,7 @@ def test_accept_goes_on_after_a_disk_came_in_its_walk(form, holds, job, tmp_path
 
 @pytest.mark.unit
 def test_a_disk_mounted_back_before_a_files_copy_goes_in_place_stops_its_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a: a file's restore had no look before its copy went in place. Now the look stops it: nothing is put there, and nothing in the folder off the pool is
+	# FAILS on a draft of round 0.56.4: a file's restore had no look before its copy went in place. Now the look stops it: nothing is put there, and nothing in the folder off the pool is
 	# replaced or left behind
 	backed_up_tree(job)
 	elsewhere = elsewhere_of(tmp_path)
@@ -737,7 +737,7 @@ def test_a_kill_between_the_link_and_the_removal_of_the_copys_name_leaves_what_a
 @pytest.mark.unit
 @pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool'])
 def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
-	# FAILS [off_a_pool]: 803ae6a links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
+	# FAILS [off_a_pool]: a draft of round 0.56.4 links each copy into place off a pool too, and removes the copy's own name after. In the restore's own folder, which no other user
 	# can write in, a look and a rename do: nothing is replaced, no hard link is made and no name removed
 	held = every_kind(job)
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
@@ -766,7 +766,7 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 @pytest.mark.unit
 @pytest.mark.parametrize('form', ['a_folder', 'a_file'])
 def test_a_copys_own_name_that_cannot_be_removed_is_named(form, job, tmp_path, capsys, monkeypatch, fake_pool):
-	# FAILS: 803ae6a says nothing where it cannot remove it, and the restore says done: the entry is there under a second, hidden name, which a job restored in
+	# FAILS: a draft of round 0.56.4 says nothing where it cannot remove it, and the restore says done: the entry is there under a second, hidden name, which a job restored in
 	# place backs up as a file of its own
 	every_kind(job)
 	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
@@ -792,7 +792,7 @@ def test_a_copys_own_name_that_cannot_be_removed_is_named(form, job, tmp_path, c
 @pytest.mark.unit
 @pytest.mark.parametrize('kind', ['a.txt', 'link', 'pipe'])
 def test_a_folder_at_a_copys_own_name_stays_with_all_it_holds(kind, job, tmp_path, capsys, monkeypatch):
-	# FAILS on 51cff91. What a restore copies is never a folder, so one at a copy's own name is not the restore's: the copy fails, named, and the folder stays with all it holds
+	# FAILS on a draft of round 0.56.4. What a restore copies is never a folder, so one at a copy's own name is not the restore's: the copy fails, named, and the folder stays with all it holds
 	every_kind(job)
 	out, command = destination(tmp_path), rv.copy_command
 
@@ -809,7 +809,7 @@ def test_a_folder_at_a_copys_own_name_stays_with_all_it_holds(kind, job, tmp_pat
 
 @pytest.mark.unit
 def test_a_stop_leaves_a_folder_at_a_copys_own_name_with_all_it_holds(job, tmp_path, capsys, monkeypatch):
-	# FAILS on 0a42114. What a restore copies is never a folder, so one at a copy's own name stays with all it holds where a signal stops the restore too. The restore's own
+	# FAILS on a draft of round 0.56.4. What a restore copies is never a folder, so one at a copy's own name stays with all it holds where a signal stops the restore too. The restore's own
 	# copies go, and the same restore again goes on to its end
 	held = every_kind(job)
 	out, command, copied = destination(tmp_path), rv.copy_command, []
@@ -846,7 +846,7 @@ def followed_links(monkeypatch, top):
 
 @pytest.mark.unit
 def test_a_restored_link_is_never_followed(job, tmp_path, capsys, monkeypatch, fake_pool):
-	# FAILS: 803ae6a removes each copy's own name by remove_entry(), which asked os.path.isdir() first: a stat of wherever a restored link leads, which on a
+	# FAILS: a draft of round 0.56.4 removes each copy's own name by remove_entry(), which asked os.path.isdir() first: a stat of wherever a restored link leads, which on a
 	# dead NFS or sshfs mount holds the restore, and mounts an autofs one
 	seed_monitor(job, {'proj/a.txt': 'a'})
 	os.symlink(str(tmp_path), os.path.join(job.monitor, 'proj', 'link'))
@@ -862,7 +862,7 @@ def test_a_restored_link_is_never_followed(job, tmp_path, capsys, monkeypatch, f
 @pytest.mark.unit
 @pytest.mark.parametrize('verb', ['remove_now', 'discard_temp'])
 def test_a_batch_removes_a_link_without_following_it(verb, tmp_path, monkeypatch):
-	# FAILS: 803ae6a asks os.path.isdir() before os.path.islink(): a stat of wherever the link leads, the daemon's too
+	# FAILS: a draft of round 0.56.4 asks os.path.isdir() before os.path.islink(): a stat of wherever the link leads, the daemon's too
 	link = tmp_path / 'link'
 	os.symlink(str(tmp_path), link)
 	followed = followed_links(monkeypatch, str(tmp_path))
@@ -1209,7 +1209,7 @@ def goes_on_with_the_first_batch_kept(job, tmp_path, capsys, what, argv, target,
 @pytest.mark.parametrize('came', ['added', 'mounted_back'])
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
 def test_once_a_late_disk_is_out_again_the_restore_goes_on_from_its_marker(form, came, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on c0e0d6c, whose run again is refused: the marker it wrote again after the stop went to the disk that came, and was out with it. The marker stays on
+	# FAILS on a draft of round 0.56.4, whose run again is refused: the marker it wrote again after the stop went to the disk that came, and was out with it. The marker stays on
 	# the disk that holds it
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out(form, job, tmp_path, fake_pool, other_filesystem)
@@ -1258,7 +1258,7 @@ def test_the_marker_stays_on_the_disk_that_holds_it(holds, listed, new_files, jo
 
 @pytest.mark.unit
 def test_the_marker_in_which_accept_records_a_failed_sync_stays_on_the_disk_that_holds_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on c0e0d6c: the record goes to the disk that came, and with it out again the run again is refused
+	# FAILS on a draft of round 0.56.4: the record goes to the disk that came, and with it out again the run again is refused
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
 	one = next(disk for disk in fake_pool.pools[os.path.realpath(pool)] if disk != branch)
@@ -1292,7 +1292,7 @@ def test_the_marker_in_which_accept_records_a_failed_sync_stays_on_the_disk_that
 
 @pytest.mark.unit
 def test_the_marker_of_a_disk_taken_out_of_the_list_is_written_where_the_pool_shows_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# pin, c0e0d6c passes: the disk that holds the marker is taken out of the pool's list while the restore copies. Written on that disk alone, the failed sync's
+	# pin, a draft of round 0.56.4 passes: the disk that holds the marker is taken out of the pool's list while the restore copies. Written on that disk alone, the failed sync's
 	# record would be out of the pool's view and the run again refused: it goes through the pool, to a disk the pool still lists
 	backed_up_tree(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
@@ -1315,7 +1315,7 @@ def test_the_marker_of_a_disk_taken_out_of_the_list_is_written_where_the_pool_sh
 @pytest.mark.unit
 @pytest.mark.parametrize('state', ['an_entry_failed', 'the_vault_may_be_incomplete', 'copying_everything_again'])
 def test_a_disk_mounted_back_as_the_last_batch_goes_in_place_is_named(state, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 52e84e0, whose look after that batch stopped a walk that was whole: --accept was no longer offered [an_entry_failed, the_vault_may_be_incomplete], and a
+	# FAILS on a draft of round 0.56.4, whose look after that batch stopped a walk that was whole: --accept was no longer offered [an_entry_failed, the_vault_may_be_incomplete], and a
 	# run that copies everything again kept its record of that [copying_everything_again]. The disk is named once, by the look of the hand-over or, where none follows,
 	# by one after the sync, and nothing else is changed by it
 	backed_up_tree(job)
@@ -1380,7 +1380,7 @@ def test_a_folder_found_moved_by_the_look_after_the_sync_is_to_be_back_before_th
 
 @pytest.mark.unit
 def test_a_signal_takes_every_copy_of_its_batch_away(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on c0e0d6c, which leaves some: a signal's stop takes each copy by its own name, as a look's stop does
+	# FAILS on a draft of round 0.56.4, which leaves some: a signal's stop takes each copy by its own name, as a look's stop does
 	backed_up_tree(job)
 	elsewhere = elsewhere_of(tmp_path)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, True)
@@ -1405,7 +1405,7 @@ def test_a_signal_takes_every_copy_of_its_batch_away(job, tmp_path, capsys, monk
 @pytest.mark.parametrize('listed', ['listed_last', 'listed_first'])
 @pytest.mark.parametrize('place', ['on_another_filesystem', 'on_a_known_filesystem'])
 def test_a_disk_mounted_at_a_bare_mount_point_while_the_restore_ran_stops_it_at_the_next_look(place, listed, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 52e84e0, but listed first on a known filesystem: a listed disk is not mounted as the restore begins, its mount point a folder, and it is mounted while the
+	# FAILS on a draft of round 0.56.4, but listed first on a known filesystem: a listed disk is not mounted as the restore begins, its mount point a folder, and it is mounted while the
 	# restore copies. The next look stops the restore, whatever filesystem the restore's folder on that disk is on, and the marker stays on the disk that holds it
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, listed == 'listed_first')
@@ -1440,7 +1440,7 @@ def test_a_disk_mounted_at_a_bare_mount_point_while_the_restore_ran_stops_it_at_
 
 @pytest.mark.unit
 def test_a_run_again_whose_markers_disk_takes_no_write_moves_the_marker(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# pin: passes on 52e84e0. The disk that holds the marker is full at the run again. The marker its claim writes goes through the pool, to a disk with room, and the
+	# pin: passes on a draft of round 0.56.4. The disk that holds the marker is full at the run again. The marker its claim writes goes through the pool, to a disk with room, and the
 	# restore ends. Written on the disk that holds it, as each one after the claim's is, it would not move, and no run again would start
 	backed_up_tree(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
@@ -1468,7 +1468,7 @@ def test_a_run_again_whose_markers_disk_takes_no_write_moves_the_marker(job, tmp
 
 @pytest.mark.unit
 def test_every_disk_that_holds_the_marker_gets_its_record(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# pin: passes on 52e84e0. Where two disks hold the marker, as one that 0.56.3 wrote anew on a disk that joined can leave them, each gets the record of a failed sync:
+	# pin: passes on a draft of round 0.56.4. Where two disks hold the marker, as one that 0.56.3 wrote anew on a disk that joined can leave them, each gets the record of a failed sync:
 	# with one of them out, the pool shows the other's, which is to say the same
 	backed_up_tree(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)

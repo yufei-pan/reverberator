@@ -2581,7 +2581,7 @@ def everything_in(version):
 
 @pytest.mark.parametrize('held', ['file_spelled_longer', 'folder_past_a_digit', 'folder_at_the_limit'])
 def test_a_batch_killed_at_any_step_goes_on_beside_an_entry_past_the_limit(job, monkeypatch, held):
-	# FAILS on 80edeac: [file_spelled_longer] [folder_past_a_digit] 16 of the 24 kills stop the job, from the new version's folder to the commit: each later
+	# FAILS on a draft of round 0.56.4: [file_spelled_longer] [folder_past_a_digit] 16 of the 24 kills stop the job, from the new version's folder to the commit: each later
 	# start asks for the entry by its path ("cannot give back the folder times of <V>", a raw OSError, "cannot place the change list of <V>"). [folder_at_the_limit]
 	# 4 of 24, the first of those lines: a folder of exactly 4,095 bytes, within the limit, asked for with a / after it. The newest version holds
 	# the entry and the batch changes one file elsewhere. Killed before each of its steps, the next start's attempt commits, and every version held
@@ -2671,7 +2671,7 @@ def test_a_batch_killed_at_any_step_goes_on_beside_an_entry_past_the_limit(job, 
 
 
 def test_the_walks_count_nothing_of_an_entry_past_the_limit(job):
-	# FAILS on 80edeac: "[Errno 36] File name too long" at the first walk, measure_previous() (each of the three raises it). Two version folders, each with a
+	# FAILS on a draft of round 0.56.4: "[Errno 36] File name too long" at the first walk, measure_previous() (each of the three raises it). Two version folders, each with a
 	# file and a folder holding one past the limit, made through their folder's handle: every sum is the one of the same folders without them. The
 	# file's row in the vault database has no record, which is what makes tree_totals() look
 	folder = rel_of(job, deep_folder(job, 4000))
@@ -2712,7 +2712,7 @@ def test_the_walks_count_nothing_of_an_entry_past_the_limit(job):
 
 
 def test_a_scan_says_nothing_of_entries_past_the_limit_in_a_vault_copied_to_a_longer_path(job, monkeypatch, capsys):
-	# FAILS on b704acb: a WARNING that a folder cannot be read, as the walk of the newest version lists the folder past the limit by its path; and where the look at that version takes
+	# FAILS on a draft of round 0.56.4: a WARNING that a folder cannot be read, as the walk of the newest version lists the folder past the limit by its path; and where the look at that version takes
 	# an entry that no call reaches for one that is gone: a WARNING that counts it. Its rows stay as they are, and no version is made
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
@@ -2774,7 +2774,7 @@ def past_the_limit(path, number):
 
 @pytest.mark.parametrize('held', ['by_each_version', 'by_none', 'by_older_ones_within_the_limit'])
 def test_history_and_restore_of_a_path_past_the_limit_say_that_no_look_reaches_it(job, monkeypatch, capsys, held):
-	# FAILS on b704acb: no word of it: "was never backed up", of a file that V0 and V1 hold as of one left out for its path; and, where an older release crossed a
+	# FAILS on a draft of round 0.56.4: no word of it: "was never backed up", of a file that V0 and V1 hold as of one left out for its path; and, where an older release crossed a
 	# digit with a file, history lists it deleted and a restore takes an older copy, though the newest version holds a newer one past the limit
 	if held == 'by_older_ones_within_the_limit':
 		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
@@ -2805,7 +2805,7 @@ def test_history_and_restore_of_a_path_past_the_limit_say_that_no_look_reaches_i
 
 
 def test_restore_of_a_folder_above_an_entry_past_the_limit_fails_it_until_the_vaults_path_is_shorter(job, monkeypatch, capsys):
-	# FAILS on b704acb: "is not in V1--..." and no more, though V1 lists it. The folder keeps its marker, so the same restore through a shorter link
+	# FAILS on a draft of round 0.56.4: "is not in V1--..." and no more, though V1 lists it. The folder keeps its marker, so the same restore through a shorter link
 	# copies it
 	job, short, rel = past_limit_entry(job, monkeypatch, 'file')
 	top = rel.split('/')[0]
@@ -2820,7 +2820,7 @@ def test_restore_of_a_folder_above_an_entry_past_the_limit_fails_it_until_the_va
 
 @pytest.mark.parametrize('kind', ['folder', 'link'])
 def test_a_lost_database_with_no_staging_folder_scans_past_a_folder_or_link_past_the_limit(job, monkeypatch, capsys, kind):
-	# FAILS on b704acb: with no layout in the database and no staging folder, first_version_link() lists the folder past the limit, or reads
+	# FAILS on a draft of round 0.56.4: with no layout in the database and no staging folder, first_version_link() lists the folder past the limit, or reads
 	# the link there, by its path: every scan fails, "cannot read <path> to tell the layout of <job vault>"
 	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 	seed_monitor(job, {'a': 'a'})
@@ -2840,7 +2840,7 @@ def test_a_lost_database_with_no_staging_folder_scans_past_a_folder_or_link_past
 
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 def test_a_full_comparison_compares_no_attributes_of_an_entry_past_the_limit(job, monkeypatch, capsys, kind):
-	# FAILS on b704acb: a change of the entry's ctime alone (a chmod to the same mode) has the comparison read its attributes in the vault by
+	# FAILS on a draft of round 0.56.4: a change of the entry's ctime alone (a chmod to the same mode) has the comparison read its attributes in the vault by
 	# its path: "Error comparing <path>: [Errno 36] ..." and then "NOT BACKED UP: <path>: ...; left out of this version", though the version
 	# holds it
 	job, _, rel = past_limit_entry(job, monkeypatch, kind)

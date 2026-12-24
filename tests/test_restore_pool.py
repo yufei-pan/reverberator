@@ -4406,7 +4406,7 @@ def test_the_walk_up_the_mounts_ends_at_the_root(root, tmp_path, fake_pool):
 @pytest.mark.parametrize('ended', ['it_stops', 'it_is_killed'])
 def test_a_disk_added_while_it_runs_is_refused_and_goes_on_once_its_part_is_moved_away(ended, job, tmp_path, capsys, fake_pool, monkeypatch, other_filesystem):
 	# a disk added to the pool while the restore copies, a copy landing on it, was never asked: it is not named, so the run again refuses it once. That costs no copying: a
-	# restore that a look stopped for it put nothing in place there (fails on 0a42114, which recorded a failed sync), and after a kill everything is copied again anyway
+	# restore that a look stopped for it put nothing in place there (fails on a draft of round 0.56.4, which recorded a failed sync), and after a kill everything is copied again anyway
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	owners, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
@@ -4803,7 +4803,7 @@ def test_a_disk_back_with_its_old_tree_is_refused_until_its_things_are_moved_awa
 
 @pytest.mark.parametrize('where', ['in the pool', 'under a disk of the pool'])
 def test_in_place_onto_a_pool_with_something_mounted_inside_the_folder_is_refused_before_the_move(where, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS on 803ae6a: a disk mounted inside the folder, as the pool shows it or below its place on a disk, moves aside with the folder, and the restore says done.
+	# FAILS on a draft of round 0.56.4: a disk mounted inside the folder, as the pool shows it or below its place on a disk, moves aside with the folder, and the restore says done.
 	# Now the mount is named and nothing is moved
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	point = fake_pool.add_mount(os.path.join(target if where == 'in the pool' else os.path.join(b, 'proj'), 'inner'))

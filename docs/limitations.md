@@ -3109,32 +3109,28 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the mount at its root" (deferred by chief's decision of 2026-12-15, Q103 (a)), fixed in round 0.56.2 by Q118 (a) (chief's decision,
   2026-12-17); its other residue is a clause of "Vault disks mounted outside fstab" (Q120 (a)).
 
-### A vault disk that is full just as a backup is finished stops the job until some space is freed
+### A full vault disk can stop its jobs until a person frees a little
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** the disk that holds the vault database has some KB free and no more when a backup is finished. The backup fails with
   `database or disk is full`, and so does every attempt after it, until a person frees on that disk some 30 KiB plus up to about 6% of the vault
   database's size (reasoned: some 5 MiB for one of 800,000 entries, whose database is 84 MiB), and 100 to 200 bytes more for each file that backup
   added (more with long paths); the next attempt then goes on by itself. No version is lost. 0.56.3 and older releases need at least the vault
   database's own size there (some hundred KB for a few thousand files, 84 MiB for 800,000 entries).
+  And once, at an upgrade from 0.56.2 or older: a vault's disk with no free space at all when 0.56.3 or later first opens a job's vault database that an older release made: the job's attempts fail with
+  `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
+  state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: keep some space free on the vault's disk).
 - **Why:** the version's change list has its name by then, so the next attempt's scan keeps the version, and that attempt's first comparison
   lists the vault database anew from the vault. SQLite writes nothing without its journal beside the database (21 KiB at 3,000 entries, 105 at
   800,000), and the database grows by the rows of what the backup added and, where it grew over many backups, by a few percent of its size (run on a
   full tmpfs: one of 3.6 MiB grown over 20 backups went on with 256 KiB free and not with 192; one of 308 KiB after a backup that added 1,500 files
   with 256 KiB and not with 128, after 15,000 with 2 MiB and not with 1). A prune before the listing would not
   end it by itself: the backup that failed had already pruned for its limits (run), so it would have to take a version that Keep N or the size limit keeps.
-- **Revisit when:** its question in round 0.56.4 is answered, or a job meets it.
-
-### A vault disk with no free block when 0.56.3 first starts stops its jobs until a few KB are free
-
-- **Kind:** known limitation.
-- **What the operator sees:** a vault's disk with no free space at all when 0.56.3 first opens a job's vault database that an older release made: the job's attempts fail with
-  `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
-  state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: keep some space free on the vault's disk).
-- **Why:** 0.56.3 writes two small things into the vault database before its first prune: a column for the room a sparse file's copy takes, and the number of the folder that holds the
+  At the upgrade: 0.56.3 writes two small things into the vault database before its first prune (0.56.4 the first alone): a column for the room a sparse file's copy takes, and the number of the folder that holds the
   newest version's files. Doing without them until they can be written needs a second form of every statement that names them, about 12 lines, for one moment in a vault's life.
 - **Revisit when:** a job meets it.
-- **Approved:** chief's decision, 2026-12-22 (Q136 (a)); undo words: "fix Q136 of round 0.56.3 instead".
+- **Approved:** the full disk as a backup ends: chief's decision, 2026-12-23 (Q157 (a)); undo words: "when a vault disk is full, drop the oldest version and go on". The one at the upgrade: chief's decision,
+  2026-12-22 (Q136 (a)); undo words: "fix Q136 of round 0.56.3 instead".
 
 ### Versions made by 0.56.2 or older keep the sizes they were named with
 
@@ -3260,16 +3256,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** with `--journal`, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
   rows alone. No version, restore or history reads that file (read from tsvz 3.39's source, not run).
 - **Why:** tsvz takes any look that fails for "not there" and may then make the file. The fix is tsvz's: only a file that is not there may be made.
-- **Revisit when:** a tsvz release that tells the two apart, whose version this program then asks for.
+- **Revisit when:** the next round: tsvz 5.21 makes the file only where none is there, and this program asks for 3.39.
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 
-- **Kind:** deferred.
-- **What the operator sees:** a job backs nothing up, with the `FAILED: waiting` line for a mergerfs pool inside its monitored folder that root cannot list (`the disks of pool <pool> cannot be listed: <error>`), for as long as a mount of
-  another user's stands over that pool or in the place of one (run in the container on the running backuper; 0.56.2 too). 0.56.3 leaves out a user's own mount that root cannot look at (README line 82); this is what is
-  left. Unmount it, or leave its folder out by the job's skip list and restart reverberator.
-- **Why:** the wait, and its end, ask by the mount point alone; asking whose mount it is belongs in one place, with the next round's work.
-- **Revisit when:** the round after 0.56.3.
+- **Kind:** known limitation.
+- **What the operator sees:** a job backs nothing up, with a `FAILED: waiting` line that names the mount, for as long as a user who can mount inside its monitored folder keeps one of three mounts there: one of a pool's type that gives no
+  list of its disks (`the disks of pool <pool> cannot be listed: <error>`), one over root's own pool, or one that lists a disk that is not there (run in the container on the running backuper; 0.56.2 too). A user's mount that root
+  cannot look at is left out (README line 82). Unmount it, or leave its folder out by the job's skip list and restart reverberator.
+- **Why:** whatever such a mount is asked, that user answers. Going on where it gives no list was tried: over root's own pool the next version then records every file of that pool as deleted, with no line (run). A job waits as a whole.
+- **Revisit when:** a job meets it.
+- **Approved:** chief's decision, 2026-12-23 (Q159 (a)); undo words: "another user's mount must never hold a job".
 
 ### A cut backup with a part of its folder on a disk out at the daemon's first look is finished without that part
 

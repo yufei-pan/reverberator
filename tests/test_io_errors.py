@@ -362,7 +362,7 @@ def test_copies_run_cp_with_the_c_locale(job, monkeypatch):
 
 
 def test_a_copy_does_not_take_on_the_environments_posix_mode():
-	# fails on 51cff91: with POSIXLY_CORRECT set where the daemon or a restore runs, cp goes by other rules than the ones copy_command() counts on
+	# fails on a draft of round 0.56.4: with POSIXLY_CORRECT set where the daemon or a restore runs, cp goes by other rules than the ones copy_command() counts on
 	command = rv.copy_command('source', 'dest')
 	seen = subprocess.run([*command[:command.index('cp')], 'env'], env={'PATH': os.environ['PATH'], 'POSIXLY_CORRECT': '1', 'LC_ALL': 'de_DE.UTF-8'}, capture_output=True, text=True, check=True).stdout
 	assert 'LC_ALL=C' in seen.splitlines() and 'POSIXLY_CORRECT' not in seen
@@ -370,7 +370,7 @@ def test_a_copy_does_not_take_on_the_environments_posix_mode():
 
 @pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])
 def test_a_copy_writes_through_nothing_at_its_hidden_name(stands, tmp_path):
-	# nothing that stands at a copy's hidden name is written through or into (fails on 803ae6a): cp makes the copy's own file or fails
+	# nothing that stands at a copy's hidden name is written through or into (fails on a draft of round 0.56.4): cp makes the copy's own file or fails
 	source, there, outside = tmp_path / 'source', tmp_path / 'there', tmp_path / 'outside'
 	for folder in (source, there, outside):
 		folder.mkdir()

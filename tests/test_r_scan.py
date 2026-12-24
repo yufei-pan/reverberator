@@ -2508,7 +2508,7 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 
 @pytest.mark.parametrize('hidden', ['every_version', 'the_newest_two_of_three', 'the_newest_and_the_named_versions_list'])
 def test_a_listing_anew_that_did_not_commit_keeps_a_pools_refusal_of_hidden_versions(job, fake_pool, root_records, monkeypatch, hidden):
-	# FAILS on 49ea593: a listing anew forgot the version the database named in its first commit, so a disk out of the pool's list at the next
+	# FAILS on a draft of round 0.56.4: a listing anew forgot the version the database named in its first commit, so a disk out of the pool's list at the next
 	# daemon's first look was not refused: current_version went and a second V0 was committed, or a second V1 over V0 (round 0.56.4, spec E3).
 	# The database of the version before the newest put back, as a commit that a full disk refused leaves it; the listing anew stopped twice by a
 	# disk that leaves the pool; then a new daemon with that disk out at its first look, which hides every version, the two newest of three, or the

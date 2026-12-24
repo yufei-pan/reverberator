@@ -317,7 +317,7 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')
 	assert (code, stdout) == (rv.EXIT_USAGE, ''), err
-	# AT_NO_AUTOMOUNT too (fails on 51cff91): a look at a name mounts nothing, and without it an SMB client can answer for up to a second that a name just made is not there
+	# AT_NO_AUTOMOUNT too (fails on a draft of round 0.56.4): a look at a name mounts nothing, and without it an SMB client can answer for up to a second that a name just made is not there
 	assert 'already exists' in err and asked == [(rv.STATX_NLINK, rv.AT_SYMLINK_NOFOLLOW | 0x800 | rv.AT_STATX_FORCE_SYNC)]
 	assert tree(out) == {'a.txt': 'mine'}
 
@@ -401,7 +401,7 @@ def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_
 
 
 def test_a_restore_without_hard_links_takes_the_fresh_look_over_the_cached_one(tmp_path, monkeypatch):
-	# FAILS on 803ae6a: the fallback asked an lstat, which a FUSE filesystem can answer from the kernel's cache: a name free there and renamed over, though it
+	# FAILS on a draft of round 0.56.4: the fallback asked an lstat, which a FUSE filesystem can answer from the kernel's cache: a name free there and renamed over, though it
 	# is on disk. The fresh look (there_now()) decides
 	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'target')
 	for path, text in ((temp, 'restored'), (dest, 'mine')):

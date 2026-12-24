@@ -882,7 +882,7 @@ def test_in_place_root_weighs_free_space_against_the_whole_tree(job, tmp_path, c
 @pytest.mark.parametrize('case', ['a_sparse_file_that_fits', 'a_file_that_does_not_fit', 'files_that_cannot_be_looked_at'])
 def test_in_place_root_counts_what_the_newest_versions_files_take_where_its_name_would_refuse(case, job, tmp_path, capsys, monkeypatch):
 	# FAILS: [a_sparse_file_that_fits] 0.56.3 refuses, exit 2: the version's name counts the file by its length, 64 MiB, more than the 16 MiB free, though the copy takes 1 MiB. Now what
-	# the files take decides the refusal; the warning that it may not fit goes on being judged by the recorded sizes (fails on 803ae6a, which said the files' take in
+	# the files take decides the refusal; the warning that it may not fit goes on being judged by the recorded sizes (fails on a draft of round 0.56.4, which said the files' take in
 	# place of them and no warning). [the other two] refused as before, with what the files take, or, where that cannot be told, the size in the name
 	seed_monitor(job, {'small.txt': 's'})
 	with open(f'{job.monitor}/image', 'wb') as f:
@@ -3552,7 +3552,7 @@ def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch,
 
 @pytest.mark.parametrize('inside', [('disk',), ('sub/disk',), ('sub', 'sub/disk')], ids=['disk', 'sub_disk', 'one_in_another'])
 def test_a_folder_with_something_mounted_inside_it_is_refused_before_it_is_moved(inside, job, tmp_path, capsys, fake_pool):
-	# FAILS on 803ae6a, as on 0.56.3: the move aside takes the mount along, the disk then mounted under the folder moved aside, where removing that folder empties
+	# FAILS on a draft of round 0.56.4, as on 0.56.3: the move aside takes the mount along, the disk then mounted under the folder moved aside, where removing that folder empties
 	# it, and the restore says done. Now the last mount is named, which can be unmounted, and nothing is moved; with each unmounted, the restore goes on
 	seed_monitor(job, {'proj/a.txt': 'a-v0', f'proj/{inside[-1]}/': None})
 	run_backup(job)
@@ -3573,7 +3573,7 @@ def test_a_folder_with_something_mounted_inside_it_is_refused_before_it_is_moved
 
 
 def test_in_place_root_counts_the_newest_versions_files_through_its_forward_links(tmp_path, monkeypatch):
-	# FAILS on 803ae6a: the newest version's folder was counted by tree_usage(), which takes a forward link for nothing, and a folder a batch handed over, or one
+	# FAILS on a draft of round 0.56.4: the newest version's folder was counted by tree_usage(), which takes a forward link for nothing, and a folder a batch handed over, or one
 	# cut past that, holds mostly links: a job that does not fit went on with no word
 	names = [f'V{n}--2021-01-0{n}_00-00-00_-0800' for n in (1, 2)]
 	vault = tmp_path / 'vault'
@@ -3593,7 +3593,7 @@ def test_in_place_root_counts_the_newest_versions_files_through_its_forward_link
 
 @pytest.mark.parametrize('case', ['folders', 'an_unreadable_entry', 'no_folder_at_its_top'])
 def test_in_place_root_counts_folders_and_goes_by_the_recorded_size_where_the_walk_cannot_tell(case, tmp_path, monkeypatch):
-	# FAILS: [folders] 51cff91 counts files alone, and goes on where the folders of a job, each a block of its own as the recorded sizes count them, take more than is free.
+	# FAILS: [folders] a draft of round 0.56.4 counts files alone, and goes on where the folders of a job, each a block of its own as the recorded sizes count them, take more than is free.
 	# [the other two] pins: an entry that cannot be read, or a version whose own folder is not there, tells nothing, so the size in the name decides
 	name = 'V1--2021-01-01_00-00-00_-0800'
 	top = tmp_path / 'vault' / name
