@@ -3324,7 +3324,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of the whole tree says so, and each version made until the daemon's next start lacks them, but for what changes in the monitored folder meanwhile, which is copied as ever. That start, or the attempt
   after a failed one, tells the loss in one WARNING, and the next backup copies what is missing (run in the container). A file put into the newest version by hand stays there as long. Way out: restart
   the daemon after a change made by hand in the newest version. What goes in another way is told as before: a cut backup's folder, a disk of the vault's pool, another filesystem in the vault's place.
+  What the server of a share or of NFS loses behind its one mount (a disk of a pool of its own gone, or a restored copy in the disk's place) is told at the next start too, as what a hand took out.
 - **Why:** 0.56.4 looked before each comparison, which reads every folder of the newest version at each full comparison interval: 7 to 8.5 s for 100,000 from a cold disk (run in the test VM, 2026-12-24, one f2fs
-  disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault can have taken anything out. 0.56.3 never looked for files.
+  disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault, or a file server behind its one mount, can have taken anything out. 0.56.3 never looked for files.
 - **Revisit when:** files taken out so were missed.
-- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison".
+- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: asked (Q181).

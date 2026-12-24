@@ -2191,7 +2191,8 @@ def test_a_vault_disk_full_as_a_backup_ends_goes_on_once_64_kib_are_free(tmp_pat
 def test_what_the_vaults_f2fs_lacks_once_it_is_back_is_told_by_the_running_job(process_env, run_reverberator, how):
 	# pin: passes on 0.56.4, which looks at each comparison (the test VM's to run, on both). The vault's disk, an f2fs alone, goes under a running job and is back with files of the newest version missing: itself, pulled and
 	# found again (a disk of scsi_debug; the job waits for its signature), or a copy of its image or of its files, on another loop device, put there while the daemon is held still. The old mount leaves by umount -l, as the daemon has its database open there. The loss
-	# is told within two minutes, at most one attempt fails and the next version is whole (told_by_the_running_job_and_copied_again()). Where it is not told, one look does not stand for another filesystem
+	# is told within two minutes, at most one attempt fails and the next version is whole (told_by_the_running_job_and_copied_again()). The copy of the image keeps the inode numbers SQLite goes by, so the database stays writable and the running attempt's own look
+	# says the loss: where that state is not told, a look stands for another filesystem than the database's. In the other two the attempt can fail at the database, and the next one's first look says it whatever the running one kept, so neither shows that
 	from tests.test_process import told_by_the_running_job_and_copied_again, held_still, with_files_missing
 	lacking = missing('mkfs.f2fs', 'mount', 'umount', *(('modprobe', 'modinfo') if how == 'the_disk_itself_found_again' else ('losetup',)))
 	if not lacking and how == 'the_disk_itself_found_again' and subprocess.run(['modinfo', 'scsi_debug'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:

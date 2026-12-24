@@ -169,3 +169,37 @@ def test_the_monitor_returns_from_its_wait_once_a_recheck_and_at_once_for_a_moun
 		stop_fs_signature_monitor(monitor)
 		os.close(changed_r)
 		os.close(changed_w)
+
+
+@pytest.mark.unit
+def test_a_pass_that_outlasts_the_time_to_the_recheck_is_followed_by_it(tmp_path, monkeypatch, counted_signatures):
+	# FAILS where the wait is the time left to the recheck with no floor of 0: a pass that outlasts it hands poll() a negative time, which waits for ever, and a pair that failed is not asked again until a mount
+	# changes. The pass a wake() starts before the recheck is due takes twice FS_RECHECK_SECONDS (a stand-in around check_changed(), as a df that spins a disk up can): the recheck comes by itself
+	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.5)
+	mountinfo = str(tmp_path / 'mountinfo')
+	write_mountinfo(mountinfo)
+	# [(whether the pass took long, whether it asked the failed pairs again)]
+	passes, slow = [], []
+	real = rv.fs_signature_monitor.check_changed
+	def check_changed(monitor, recheck_failed=False):
+		long = bool(slow) and not recheck_failed
+		if long:
+			slow.clear()
+			time.sleep(1)
+		real(monitor, recheck_failed)
+		passes.append((long, recheck_failed))
+	monkeypatch.setattr(rv.fs_signature_monitor, 'check_changed', check_changed)
+	monitor = rv.fs_signature_monitor(mountinfo_path=mountinfo)
+	try:
+		monitor.register(str(tmp_path), 'sig')
+		# the second recheck: what register() woke is done with
+		wait_until(lambda: sum(again for _, again in passes) >= 2, timeout=5, message='no recheck')
+		slow.append(True)
+		# once, as a byte left in the pipe would end the next wait by itself: just after a recheck, so the pass it starts is before the next one
+		monitor.wake()
+		wait_until(lambda: (True, False) in passes, timeout=5, message='no pass before a recheck')
+		at = passes.index((True, False))
+		wait_until(lambda: len(passes) > at + 1, timeout=5, message='the monitor waits for ever')
+		assert passes[at + 1] == (False, True), passes
+	finally:
+		stop_fs_signature_monitor(monitor)

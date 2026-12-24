@@ -7827,10 +7827,10 @@ def test_a_roll_forward_whose_look_failed_is_exact_all_the_same(r_job, root_reco
 	assert a_daemons_start(r_job, capsys) == [] and walks == [tree]
 
 
-def links_listed_as(what, monkeypatch, vault):
+def links_listed_as(what, monkeypatch, vault, failing = None):
 	"""
 	From here on os.scandir() lists each link of the vault as what: 'files', as an SMB client does with the links it keeps in files (mfsymlinks), which it corrects at a stat alone, or 'links',
-	as any filesystem of Linux does. {'links': the links listed, 'stats': the entries asked by stat()}, lists that grow.
+	as any filesystem of Linux does. {'links': the links listed, 'stats': the entries asked by stat()}, lists that grow. The stat of the path failing fails with EIO.
 	"""
 	seen, real = {'links': [], 'stats': []}, os.scandir
 	class Entry:
@@ -7844,6 +7844,8 @@ def links_listed_as(what, monkeypatch, vault):
 			return what == 'files' and self.entry.is_symlink() or self.entry.is_file(follow_symlinks=follow_symlinks)
 		def stat(self, follow_symlinks=True):
 			seen['stats'].append(self.path)
+			if self.path == failing:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), self.path)
 			return self.entry.stat(follow_symlinks=follow_symlinks)
 	class Listing(contextlib.closing):
 		def __enter__(self):
@@ -7906,6 +7908,26 @@ def test_of_two_folders_on_a_vault_that_lists_links_as_files_the_one_led_into_st
 	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3] and kept_versions_wrong(r_job, expected) == []
 
 
+def test_a_file_whose_stat_fails_on_a_vault_that_lists_links_as_files_is_told_and_looked_at_again(r_job, root_records, monkeypatch, capsys):
+	# FAILS where a file that cannot be asked passes for one that is no link: no line, and the look counts as made. On a vault that lists links as files (links_listed_as()), the stat of V2's a/x.txt
+	# fails with EIO (a stand-in, reached): the WARNING names it, its row stays, and the next comparison looks again; the one after it looks no more
+	a_change_backed_up(r_job, two_versions(r_job), 2)
+	newest = folder_of(r_job, 2)
+	failing = os.path.join(newest, 'a/x.txt')
+	compared, manifest = compared_over_one_database(r_job, capsys)
+	walks = walks_counted(monkeypatch)
+	# (the stand-in is for the comparison alone: the test's own reading of the vault asks each file's stat too)
+	with monkeypatch.context() as patched:
+		seen = links_listed_as('files', patched, r_job.job_vault, failing)
+		listed_as_files = os.scandir
+	with monkeypatch.context() as patched:
+		only_while_comparing(patched, scandir=listed_as_files)
+		assert compared() == [cannot_be_told(failing, os.strerror(errno.EIO), os.path.basename(newest))] and failing in seen['stats'] and walks == [newest]
+	assert compared() == [] and compared() == [] and walks == [newest] * 2
+	manifest.close()
+	assert kept_versions_wrong(r_job, {2: snapshot_tree(r_job.monitor)}) == []
+
+
 def compared_over_one_database(job, capsys):
 	"""
 	(compared, manifest): compared() compares the whole tree over the open database manifest and backs up what differs, as a running job does at its full comparison
@@ -7948,7 +7970,8 @@ def test_files_gone_from_inside_the_newest_version_are_told_and_copied_again(r_j
 		assert compared() == (loss if pooled else []) and compared() == []
 		# the ground truth's lines off a pool: V0's change list counts what was removed by hand
 		assert not view_truth.ENABLED or pooled or (view_truth.WRONG and all(line.startswith(f'{os.path.basename(newest)}: its list should be ') for line in view_truth.WRONG)), view_truth.WRONG
-		view_truth.WRONG.clear()
+		if not pooled:
+			view_truth.WRONG.clear()
 	manifest.close()
 	if when == 'at_the_next_start' or not pooled:
 		assert committed_versions(r_job) == [newest] and the_next_backup_is_exact(r_job, capsys, 1) == loss

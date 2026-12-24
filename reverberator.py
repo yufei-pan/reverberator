@@ -15739,7 +15739,8 @@ class VaultManifest:
 		'''
 		Asked before each comparison of the whole tree, and each roll-forward, trusts these rows over folder, the one that holds the files of the version they
 		describe, or the tree of a cut batch it was handed over to. Off a pool one look stands for every later call over this connection while the folder stays on the filesystem
-		the database was opened on: there nothing but a hand inside the vault takes anything out of it unseen, and the database, open on that one, keeps it alive, so no other has its number
+		the database was opened on: there nothing but a hand inside the vault, or a file server behind its one mount, takes anything out of it unseen (either is told at the next start), and the
+		database, open on that one, keeps it alive, so no other has its number
 		(st_dev, disk). A folder on another, as after the vault's disk was replaced, is looked at by each call until the database is opened anew, as nothing keeps that one's number from a third.
 		On a pool, whose disks can come and go behind one number, each call looks, and so does the one after a look that could not read a folder or tell a name.
 		The look: the rows and the folder's entries are gone through side by side, both in the order of the stored paths, by one walk that opens no file

@@ -528,8 +528,9 @@ def test_a_new_log_folder_is_for_the_daemons_user_alone(there, tmp_path):
 	assert list(folder.rglob('*.log*'))
 
 
-# ---- the vault's disk, off a pool, goes while its job runs, and it or a copy of it comes back with files of the newest version missing (round 0.56.5): the job runs on over the vault database
-# it has open on the disk that went, and at a comparison of its Full Comparison Interval it looks at the newest version again, as that is on another filesystem (VaultManifest.hold_to_folder())
+# ---- the vault's disk, off a pool, goes while its job runs, and it or a copy of it comes back with files of the newest version missing (round 0.56.5). The job runs on over the vault database it has open on the disk that went, and at a
+# comparison of its Full Comparison Interval it looks at the newest version again, as that is on another filesystem (VaultManifest.hold_to_folder()). What that look finds is said only once its writes commit: where SQLite refuses the first one,
+# as the file at the database's path is not the one it opened (a traceback, FAILED, a retry), the new attempt's first look says the loss, which every attempt makes; only where the database stays writable does the running attempt say it
 
 def with_files_missing(vault):
 	"""b/ and c.txt removed from the newest version of the job vault in vault: its folder's name."""
@@ -551,7 +552,7 @@ def held_still(daemon):
 
 def told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, signature):
 	"""
-	A daemon with a Full Comparison Interval of 2 s, its first look at the newest version made, over a vault with the filesystem signature given; replace(daemon) puts the vault's disk, or a copy of it,
+	A daemon with a Full Comparison Interval of 2 s, its first look at the newest version made and two comparisons at the interval done, over a vault with the filesystem signature given; replace(daemon) puts the vault's disk, or a copy of it,
 	in its place with_files_missing(). Within two minutes the WARNING tells the loss, at most one attempt fails, and the next version is whole.
 	"""
 	tree = {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'}
@@ -563,7 +564,8 @@ def told_by_the_running_job_and_copied_again(job, process_env, run_reverberator,
 	def said():
 		return ''.join(daemon._out_buf + daemon._err_buf)
 	try:
-		wait_until(lambda: said().count('has passed since the last one: comparing the whole tree') >= 2, timeout=60, message='no comparison at the interval')
+		# (two comparisons done, not begun: a disk replaced while one runs is another state, and the next is 2 s away)
+		wait_until(lambda: said().count('No differences after delta') >= 2, timeout=60, message='no comparison at the interval')
 		newest = replace(daemon)
 		wait_until(lambda: 'are gone from' in said(), timeout=120, message='the loss was not told')
 		assert f'3 entries of {newest}, b/ the first, are gone from {job.job_vault}: ' in said()
@@ -571,7 +573,7 @@ def told_by_the_running_job_and_copied_again(job, process_env, run_reverberator,
 	finally:
 		daemon.terminate()
 		daemon.wait(60)
-	assert said().count('Job failed: ') <= 1, said()
+	assert said().count('; retrying in ') <= 1, said()
 	for rel, text in tree.items():
 		with open(os.path.join(made, rel), encoding='utf-8') as f:
 			assert f.read() == text
@@ -579,7 +581,8 @@ def told_by_the_running_job_and_copied_again(job, process_env, run_reverberator,
 
 
 def test_what_a_copy_in_the_vaults_place_lacks_is_told_by_the_running_job(job, process_env, run_reverberator, other_filesystem):
-	# pin: passes on 0.56.4, which looks at each comparison. A copy of the vault on another filesystem in its place at one stroke (a link to it and the folder exchanged), so with no root. The test VM does it with
+	# pin: passes on 0.56.4, which looks at each comparison. A copy of the vault on another filesystem in its place at one stroke (a link to it and the folder exchanged), so with no root. SQLite refuses the running attempt's first write there, so
+	# the next attempt's look says the loss, and the test pins that, not which looks stand. The test VM does it with
 	# a disk pulled and found again, a copy of its image and a copy of its files (tests/test_privileged.py)
 	def replace(daemon):
 		with held_still(daemon):
