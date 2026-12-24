@@ -909,7 +909,7 @@ def test_the_second_of_two_names_that_differ_in_case_alone_is_named_where_the_ta
 		missing.add(path)
 		return look(os.path.join(tmp_path, 'gone', 'gone'))
 	# the fresh look (statx) finds a name under any case too, as on such a filesystem
-	monkeypatch.setattr(rv, 'there_now', lambda path, call=rv.there_now: told_missing(path, call))
+	monkeypatch.setattr(rv, 'there_now', lambda path, call=rv.there_now, **_: told_missing(path, call))
 	real ={name: getattr(os, name) for name in ('link', 'rename', 'replace', 'lstat')}
 	for name in ('link', 'rename', 'replace'):
 		monkeypatch.setattr(os, name, lambda src, dst, call=real[name], **kwargs: call(src, there(dst), **kwargs))
@@ -1182,9 +1182,9 @@ def one_copy_fails(patched):
 	patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('f03.txt') else command(source, dest))
 
 
-def stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv):
-	'''One run of the restore in batches of BATCH, the disk back once the first batch is in place: its output, once it failed.'''
-	copy, copied = rv.cp_af_copy_path, []
+def stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv, copied = None):
+	'''One run of the restore in batches of BATCH, the disk back once the first batch is in place: its output, once it failed. copied takes one entry a copy started.'''
+	copy, copied = rv.cp_af_copy_path, [] if copied is None else copied
 
 	def coming(*args, **kwargs):
 		copied.append(True)
@@ -1427,9 +1427,12 @@ def test_a_disk_mounted_at_a_bare_mount_point_while_the_restore_ran_stops_it_at_
 	disk.back = mounted
 	show = markers_on_disks(monkeypatch, fake_pool, pool, lambda: one)
 	before = files_at(home)
-	stdout = stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv)
+	copies = []
+	stdout = stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv, copies)
 	moved = place == 'on_a_known_filesystem' and listed == 'listed_first'
 	assert failed_lines(stdout) == [filesystem_line(target) if moved else unmounted_line(branch)], stdout
+	# the look after the second batch stopped the walk: a sync at the walk's end alone fails with the same line, once every copy is made
+	assert len(copies) == 2 * BATCH
 	assert files_at(home) == before and shot(branch) == disk.holds and os.path.lexists(os.path.join(one, 'out', 'proj', rv.RESTORE_MARKER_NAME))
 	taken_out(disk, show)
 	os.rename(branch + '.bare', branch)

@@ -3497,6 +3497,8 @@ def test_a_failed_look_at_a_private_folder_is_no_absence_of_the_list(r_job, root
 			with pytest.raises(rv.VaultScanError) as refused:
 				door()
 			assert refused.value.reason.startswith(f'cannot finish the last commit of {vault}: [Errno {errno.EACCES}]'), refused.value.reason
+			# V3's folder stands with no list in place, so the line says to keep it (FAILS on a draft of round 0.56.4)
+			assert refused.value.reason.endswith(rv.KEEP_CUT_FOLDER), refused.value.reason
 		assert 'Removing' not in capsys.readouterr().out
 	finally:
 		os.chmod(folder, 0o700)
@@ -8813,9 +8815,10 @@ def test_a_row_past_the_path_limit_stays_and_one_at_it_is_looked_at(tmp_path):
 		return [rel[:end + 1] for end, char in enumerate(rel) if char == '/']
 	above, deep = folders(at), 'k' + past[1:] + '/below'
 	there = ['kept', *folders(deep), deep]
-	said, after, found = held_by_hand(tmp_path, {'kept': 'k'} | dict.fromkeys(above[:3]), [*there, *above, at, at[:-1] + 'y/', past, past + '/', past + '/below', odd], deep=deep)
-	assert set(after) == {*there, *above[:3]} and all(after[rel] == found[rel] for rel in after)
-	assert said == [gone_from(str(tmp_path), f'V1--{STAMP}', len(above) - 3 + 6, above[3])]
+	# every folder above the rows at and past the limit is there, so those are asked by their names; one more past it lies below a folder that is gone, and goes with it
+	said, after, found = held_by_hand(tmp_path, {'kept': 'k'} | dict.fromkeys(above), [*there, *above, at, at[:-1] + 'y/', past, past + '/', past + '/below', odd, 'gone/', 'gone/' + past], deep=deep)
+	assert set(after) == {*there, *above, past, past + '/', past + '/below'} and all(after[rel] == found[rel] for rel in after)
+	assert said == [gone_from(str(tmp_path), f'V1--{STAMP}', 5, 'gone/')]
 
 
 def test_a_row_below_a_folder_whose_place_on_a_disk_is_past_the_limit_stays(tmp_path, monkeypatch):

@@ -238,6 +238,34 @@ def test_at_the_trim_nothing_of_the_batch_is_alive(job, root_records, monkeypatc
 	assert held == [[], []]
 
 
+def test_the_starts_scan_is_let_go_with_the_first_batch(job, root_records, monkeypatch):
+	# FAILS on a draft of round 0.56.4: backuper() held the start's scan, with the paths a cut batch had recorded, until the daemon ended. V0, then a batch killed as its
+	# change list is written, so the start's scan finds a tree to finish. At the release after the first batch, which finished it, no VaultInfo with a tree is alive
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'b': 'b'})
+	def cut(*args, **kwargs):
+		raise Cut
+	with monkeypatch.context() as patched, pytest.raises(Cut):
+		patched.setattr(rv, 'prepare_change_list', cut)
+		run_backup(job)
+	found_trees, held = [], []
+	scan = rv.get_vault_info
+	def scanning(*args, **kwargs):
+		info = scan(*args, **kwargs)
+		found_trees.append(info.tree)
+		return info
+	def release(manifest):
+		gc.collect()
+		held.append([found.tree for found in gc.get_objects() if isinstance(found, rv.VaultInfo) and found.tree])
+	monkeypatch.setattr(rv, 'get_vault_info', scanning)
+	monkeypatch.setattr(rv, 'release_idle_memory', release)
+	with a_running_backuper(job):
+		pass
+	assert found_trees and found_trees[0]
+	assert held == [[]]
+
+
 @pytest.mark.parametrize('batch, collections', [('a_first_version', [1]), ('one_folder_moved_in', [0, 1]), ('a_roll_forward', [1]), ('a_small_batch', [1, 0]),
 	('a_small_batch_after_a_comparison', [1, 0])])
 def test_a_collection_follows_what_a_batch_wrote(job, root_records, monkeypatch, batch, collections):

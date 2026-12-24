@@ -18,7 +18,7 @@ import reverberator as rv
 from tests.harness import create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 
 as_another_user = pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')
-CLOSED = '; it is closed to this user and open to root: run this command as root'
+CLOSED = '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root'
 
 
 def mode_of(path):

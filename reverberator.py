@@ -5243,7 +5243,7 @@ def links_now(path:str) -> int:
 	# struct statx: stx_nlink at 16
 	return int.from_bytes(buffer.raw[16:20], sys.byteorder)
 
-def there_now(path:str) -> bool:
+def there_now(path:str, raising:bool = False) -> bool:
 	'''
 	Whether anything is at path, not followed and nothing mounted for the look, as the filesystem says at this moment: one statx the kernel takes to it, as
 	links_now() makes it. The kernel keeps a FUSE filesystem's names and attributes for the times it gives (mergerfs's cache.entry
@@ -5258,6 +5258,7 @@ def there_now(path:str) -> bool:
 	be gone is there, so the start refuses it or moves it aside, where os.path.lexists(), 0.55.8's look, read it as absent.
 	A name or a path too long to be looked at answers False too, which for a whole path says nothing of what is there, as an entry
 	can lie past what a call reaches: a caller with such a path to ask looks with lstat first (hold_to_folder()).
+	With raising, a look that fails and would count as there raises its own error instead, for a caller that says why (place_new_entry()).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -5280,6 +5281,8 @@ def there_now(path:str) -> bool:
 		return False
 	except OSError as e:
 		# a look that fails is no answer that the name is gone: when unsure, it is there
+		if raising and e.errno not in HELD_NAME_ERRORS:
+			raise
 		return e.errno not in HELD_NAME_ERRORS
 	return True
 
@@ -7590,6 +7593,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		full_comparison = True
 		# the start's scan: the first batch does not scan again
 		vaultInfo = scanned
+		# the scan, with the paths a cut batch had recorded, is let go with the first batch
+		scanned = None
 		# to_process: ChangeEventQueue of ChangeEvent(monotonic_time, is_dir, event, path, moved_from), oldest first
 		while running():
 			# the inner mounts the monitor's tables show the job from here on, the look whose table the batch takes among them: one seen and
@@ -8447,7 +8452,7 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 
 # the end of each failure's line that names the folder of a backup stopped before its change list was in place: with none that folder looks like a leftover,
 # while the files of the versions before were moved into it: removed by hand, they are gone from those versions. The line of a first backup stopped as it
-# copies goes without it: no version is before that one, and the next scan removes its folder
+# copies, or as its copies are flushed, goes without it: no version is before that one, and the next scan removes its folder
 KEEP_CUT_FOLDER = '; do not remove that folder by hand: it can hold the only copy of files that older versions show'
 
 def do_backup(backup_entries:dict,
@@ -9249,7 +9254,9 @@ def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
 	`status --json`, outside this repo) cuts a reason short, when a sync failed: the caller commits nothing.
 	'''
-	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk{KEEP_CUT_FOLDER}')
+	# none for a first version: no version is before it
+	kept = KEEP_CUT_FOLDER if vault_version_number(os.path.basename(version_path)) else ''
+	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk{kept}')
 
 def flush_or_fail(job_vault:str, job_name:str, stopped:str) -> None:
 	'''flush_vault_disks(), for a step that must not go on past a disk not written out: JobFailure, the disk first as a status card cuts a reason short, ending in stopped, when a sync failed. The pool's own check (PoolNotReady) goes through as it is.'''
@@ -11753,7 +11760,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if finish_r_commit(job_vault, manifest, listing, pooled):
 			listing = read_vault_whole(job_vault, guard)
 	except OSError as e:
-		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}')
+		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}{KEEP_CUT_FOLDER}')
 	# the orphan step, from the newest listed version on. Where it places a private list [Q105], whatever the database names (Q113 (a)), the
 	# listing is read again and the step run again from it, carrying nothing over from the pass before, whose newest and orphan are the old
 	# listing's (a first backup's newest of None would take the placed V0 for a skeleton and remove it, its list left behind): the placed
@@ -21255,7 +21262,7 @@ def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 
 def closed_to_this_user(e:OSError) -> str:
 	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
-	return '; it is closed to this user and open to root: run this command as root' if e.errno == errno.EACCES and os.geteuid() != 0 else ''
+	return '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root' if e.errno == errno.EACCES and os.geteuid() != 0 else ''
 
 def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dict:
 	'''
@@ -22608,8 +22615,9 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 	'''
 	Put temp_path at dest_path only while nothing is there, never replacing what is. With link, as a hard link of temp_path itself
 	(a symlink too), which leaves temp_path for the caller to remove, answering True; where the link fails for any other cause than a
-	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there counts
-	as taken, but for a name the filesystem cannot hold (there_now()), whose rename fails by its own error, as a rename would replace what it could not look at. FileExistsError when something is there. A link is what a mergerfs
+	name taken, and without link, by a rename once there_now() finds dest_path free, answering False: a look that fails there raises
+	its own OSError, as a rename would replace what it could not look at, but for a name the filesystem cannot hold (there_now()), whose rename fails by its own
+	error. FileExistsError when something is there. A link is what a mergerfs
 	pool needs: it changes no disk but the one holding temp_path, where a rename deletes the new name on every other disk too, seen or
 	not (read from the source of 2.42.0). In a restore's own private folder off a pool no other user can make a name, so a look and a
 	rename do there.
@@ -22624,7 +22632,7 @@ def place_new_entry(temp_path:str, dest_path:str, link:bool = True) -> bool:
 			# filesystems without hard links answer by many errnos, and a disk that fails gives the rename its own error too. the name could
 			# still be taken between the look and the rename, which only a link rules out
 			pass
-	if there_now(dest_path):
+	if there_now(dest_path, raising=True):
 		raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
 	os.rename(temp_path, dest_path)
 	return False
@@ -24599,7 +24607,7 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 	if not os.path.isdir(folder):
 		if dest is not None:
 			raise CommandError(f'{named} is not a folder: give an existing folder to restore into')
-		raise CommandError(f'Not restoring in place: {folder} is not a folder now; restore the folder it was in place first, or restore into a folder')
+		raise CommandError(f'Not restoring in place: {folder} is not a folder now; make that folder, or restore it in place first, or restore into a folder')
 	unsafe = unsafe_folder_on_path(folder)
 	on_disk = unsafe is None
 	if on_disk:
@@ -24865,7 +24873,8 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 	if point is not None:
 		gone = f'take its line out of {FSTAB_PATH}, if that disk is gone for good'
 		# with fills it is a point below the place, as the question without it, asked just before, passed: mounted now, a folder restored in place with that disk
-		# inside is refused (refuse_pool_split()), and a destination needs a folder there that must not be there yet
+		# inside is refused (refuse_pool_split()), and a destination needs a folder there that must not be there yet; a run that picks an unfinished restore up
+		# would replace what the disk itself holds under the same names, so mounting it is no way out there either
 		way = f'restore into a folder elsewhere, or {gone}, and run the restore again' if fills else f'mount it (or {gone}) and run the restore again, or restore into a folder elsewhere'
 		raise CommandError(f'Not restoring to {target}: {point} is not mounted ({FSTAB_PATH} names it), so what is restored in it would be hidden once it is. '
 			f'This run changed nothing: {way}', EXIT_COMMAND_FAILED)

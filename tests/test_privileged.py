@@ -18,7 +18,7 @@ import pytest
 import reverberator as rv
 from tests.harness import (JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
 	reads_the_file_before, write_rule, write_tree)
-from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS, ScratchTmpfs
+from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS, needs_mount, ScratchTmpfs
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
 	BACKSLASH_LINE, L1_MTIME_NS, LINK_READ_BACK_LINE, changes, l1_tree, writes_to_the_version)
 from tests.vault_oracle import check_vault, landing, snapshot_tree
@@ -2147,6 +2147,7 @@ def free_bytes(path) -> int:
 	return found.f_bavail * found.f_frsize
 
 
+@needs_mount
 def test_a_vault_disk_full_as_a_backup_ends_goes_on_once_64_kib_are_free(tmp_path, poll_fast, monkeypatch):
 	# FAILS: 'database or disk is full' again with 64 KiB free, as the next attempt lists the vault database anew (its version, whose change list
 	# was whole, is kept) in one transaction, whose journal takes about 340 KiB at 3,000 files, the database's size. The vault on a tmpfs of its

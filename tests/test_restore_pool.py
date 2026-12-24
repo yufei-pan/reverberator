@@ -780,8 +780,8 @@ def test_a_restore_onto_a_pool_with_a_listed_disk_not_mounted_is_refused_and_eac
 		assert fake_pool.pools[pool.pool] == [a]
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
 	if form == 'a_file_whose_folder_was_on_that_disk' and way == 'taken_out':
-		assert (code, out, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {os.path.dirname(target)} is not a folder now; restore the folder it was in place first, or '
-			'restore into a folder\n')
+		assert (code, out, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {os.path.dirname(target)} is not a folder now; make that folder, or restore it in place '
+			'first, or restore into a folder\n')
 		return
 	assert code == 0, (code, out, err)
 	# the whole job says on stderr where it writes, as before

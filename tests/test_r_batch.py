@@ -22,7 +22,7 @@ from tests import crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import failing_copy_command, in_child
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
-from tests.test_r_scan import hand_made_054, not_on_r
+from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
 
 pytestmark = pytest.mark.unit
@@ -1012,7 +1012,7 @@ def test_a_roll_forward_copies_the_cut_batchs_copy_again_and_flushes_before_its_
 	assert check_vault(r_job.job_vault, {**expected, 3: wanted}, set()) == []
 
 
-def test_a_failed_flush_of_a_first_version_commits_nothing(r_job, monkeypatch):
+def test_a_failed_flush_of_a_first_version_commits_nothing(r_job, root_records, monkeypatch):
 	put_text(r_job.monitor, 'a.txt', 'a')
 	wanted = snapshot_tree(r_job.monitor)
 	with monkeypatch.context() as patched:
@@ -1020,8 +1020,17 @@ def test_a_failed_flush_of_a_first_version_commits_nothing(r_job, monkeypatch):
 		with pytest.raises(rv.JobFailure) as failed:
 			run_backup(r_job, OrderedDict(), **KEPT)
 	assert 0 <= failed.value.reason.index('/dev/fake') < failed.value.reason.index('no version of this job') < failed.value.reason.index('look at')
+	# FAILS on a draft of round 0.56.4: no version is before a first one, whose folder the next scan removes, so the line does not say to keep it
+	assert rv.KEEP_CUT_FOLDER not in failed.value.reason
 	run_backup(r_job, OrderedDict(), **KEPT)
 	assert check_vault(r_job.job_vault, {version_number(os.path.basename(newest_version(r_job))): wanted}, set()) == []
+	# from the second version on the line says to keep the folder: the version before can lead into it
+	put_text(r_job.monitor, 'b.txt', 'b')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'sync_vault_filesystems', failing_flush({'/dev/fake': OSError(errno.EIO, 'input/output error')}))
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(r_job, OrderedDict(), **KEPT)
+	assert failed.value.reason.endswith(rv.KEEP_CUT_FOLDER), failed.value.reason
 
 
 # ---- a record made by a copy, where hard links are refused, is a copy not yet flushed

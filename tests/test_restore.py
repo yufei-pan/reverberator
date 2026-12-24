@@ -275,7 +275,7 @@ def test_a_name_only_a_cache_holds_is_not_taken_for_the_target(job, tmp_path, mo
 			made.append(path)
 		return mkdir(path, *args, **kwargs)
 
-	def fresh(path):
+	def fresh(path, **_):
 		if path == target:
 			asked.append(path)
 			return False
@@ -355,10 +355,11 @@ def test_there_now_reads_a_look_that_fails_as_there(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('link', [True, False], ids=['no_hard_links', 'without_asking_for_one'])
 def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_at(link, tmp_path, monkeypatch):
-	# FAILS on cefbb25: place_new_entry() on a filesystem with no hard links (vfat, exFAT: link answers EPERM) asked os.path.lexists(), which
-	# reads a failed lstat as free, and renamed the copy over the file there: data lost, the restore reporting success. Now a look that fails
-	# (EIO) counts as taken and the file stays as it was, with the copy left for the caller to discard; one that finds a name raises
-	# FileExistsError too, and a free name is renamed into. So with no link asked for, as inside a restore's own folder off a pool
+	# place_new_entry() on a filesystem with no hard links (vfat, exFAT: link answers EPERM) once asked os.path.lexists(), which
+	# reads a failed lstat as free, and renamed the copy over the file there: data lost, the restore reporting success. A look that fails
+	# (EIO) raises its own error and the file stays as it was, with the copy left for the caller to discard; one that finds a name raises
+	# FileExistsError, and a free name is renamed into. So with no link asked for, as inside a restore's own folder off a pool.
+	# FAILS on a draft of round 0.56.4, which raised FileExistsError for the look that failed
 	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'target')
 	for path, text in ((temp, 'restored'), (dest, 'mine')):
 		with open(path, 'w') as f:
@@ -385,8 +386,9 @@ def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_
 	monkeypatch.setattr(os, 'link', linking)
 	monkeypatch.setattr(os, 'lstat', lstat)
 	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
-	with pytest.raises(FileExistsError):
+	with pytest.raises(OSError) as refused:
 		rv.place_new_entry(temp, dest, link)
+	assert refused.value.errno == errno.EIO
 	with open(dest) as f:
 		assert f.read() == 'mine'
 	assert os.path.exists(temp)
@@ -472,6 +474,47 @@ def a_restore_of_proj(job, tmp_path):
 	write_rule(job)
 	out = destination(tmp_path)
 	return out, os.path.join(out, 'proj')
+
+
+def test_a_look_that_fails_as_a_copy_goes_in_place_is_a_failed_line_that_the_next_run_ends(job, tmp_path, monkeypatch, capsys):
+	# FAILS on a draft of round 0.56.4: the look at a copy's name, failing once with EIO, was told as 'appeared while restoring', final: the error lost, and the same restore again
+	# refused as the target is there. Now the line names the error, the marker stays, and the same restore again copies what is left. The failure is armed as the file is placed,
+	# and takes the statx and the lstat of that one look
+	out, target = a_restore_of_proj(job, tmp_path)
+	name = os.path.join(target, 'a.txt')
+	real_lstat, real_statx, real_place = os.lstat, rv.LIBC_STATX, rv.place_new_entry
+	failing, placed = [], []
+
+	def place(temp_path, dest_path, link=True):
+		if dest_path == name and not placed:
+			placed.append(dest_path)
+			failing.append(True)
+		return real_place(temp_path, dest_path, link)
+
+	def lstat(path, *args, **kwargs):
+		if os.fspath(path) == name and failing:
+			failing.clear()
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+
+	def statx(dirfd, path, flags, mask, buffer):
+		if path == os.fsencode(name) and failing:
+			ctypes.set_errno(errno.EIO)
+			return -1
+		if real_statx is None:
+			ctypes.set_errno(errno.ENOSYS)
+			return -1
+		return real_statx(dirfd, path, flags, mask, buffer)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'place_new_entry', place)
+		patched.setattr(os, 'lstat', lstat)
+		patched.setattr(rv, 'LIBC_STATX', statx)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert placed and not failing and code == rv.EXIT_COMMAND_FAILED, stdout + err
+	assert f"FAILED proj/a.txt: [Errno {errno.EIO}] {os.strerror(errno.EIO)}: '{name}'" in stdout.split('\n'), stdout
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert tree(target) == {'a.txt': 'a', 'sub/': None, 'sub/b.txt': 'b'}
 
 
 @pytest.mark.parametrize('look', [1, 2], ids=['first_look', 'second_look'])
@@ -1492,13 +1535,12 @@ def test_more_than_forty_links_or_a_loop_are_refused(form, job, tmp_path, capsys
 		dest = chain(top, 41, real)
 		if form == 'theirs_behind_forty_of_ones_own':
 			another_users(monkeypatch, f'{top}/link0')
-	assert rv.resolve_through_own_links(dest) == (dest, too_many_links(dest))
-
 	def late(*_):
 		raise AssertionError('no answer in 20 s')
 	before = signal.signal(signal.SIGALRM, late)
 	signal.alarm(20)
 	try:
+		assert rv.resolve_through_own_links(dest) == (dest, too_many_links(dest))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', dest, '--version', '1')
 	finally:
 		signal.alarm(0)
@@ -1717,7 +1759,7 @@ def test_a_path_typed_otherwise_goes_as_before(typed, job, tmp_path, capsys, mon
 	if typed == 'in_place_with_the_monitored_folder_gone':
 		shutil.rmtree(job.monitor)
 		code, stdout, err = restore(tmp_path, capsys, path, dest, '--version', '0')
-		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {job.monitor} is not a folder now; restore the folder it was in place first, or restore into a folder\n')
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {job.monitor} is not a folder now; make that folder, or restore it in place first, or restore into a folder\n')
 		code, stdout, err = restore(tmp_path, capsys, job.monitor, dest, '--version', '0', '--yes')
 		assert code == 0 and tree(job.monitor) == {'proj/': None, 'proj/a.txt': 'v0', 'b.txt': 'b'}, (code, stdout, err)
 		return
