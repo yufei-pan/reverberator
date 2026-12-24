@@ -1513,7 +1513,7 @@ COPY_STOP_GRACE_SECONDS = 2
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk of the pool that was not there or not
 # listed at the claim, or a place of one that was and that is unmounted or replaced since, still so at that look, or cannot be
 # looked at now, stops it there, for one statx of the folder per batch and on a pool one getxattr and two statx (the place and its branch) per place
-# recorded. A file's restore looks so before its one copy goes in place. A folder restore looks so at the end of its walk too, and, where no hand-over follows, once more after its sync. Its hand-over, and
+# recorded. A file's restore looks so before its one copy goes in place. A folder restore looks so at the end of its walk too, and once more where no hand-over follows a sync that went through (not after a stop, nor in a recopy held for a vault that may be incomplete). Its hand-over, and
 # --accept, look the same way before the first folder they write in, once per that many after, and a hand-over again just before the target's own step (folder_looks())
 RESTORE_COPY_BATCH = 1000
 # copies a restore runs at once unless --threads says otherwise: enough to keep a disk busy, not so many that the
@@ -1636,8 +1636,8 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 
 class MonitorGate:
 	'''
-	For a rule kept because its monitored path was missing at parse time, with no filesystem signature to gate on.
-	resolve() waits until the path exists and has a signature, then registers that pair with FS_SIGNATURE_MONITOR in
+	For a rule kept because its monitored path was missing at parse time, or led into the job's own vault (own_vault_problem()), with no filesystem signature to gate on.
+	resolve() waits until the path exists, leads elsewhere and has a signature, then registers that pair with FS_SIGNATURE_MONITOR in
 	place of the ungated one, so the job never reads or watches the tree before its disk is identified.
 	'''
 	def __init__(self, path:str, flag:threading.Event, signature:str):
@@ -10784,7 +10784,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	2. With remove_made, what the batch made goes: each entry of a recorded folder of the tree, or of its root, whose name the
 	   previous version's folder does not list (a create, a move's target, a partial copy). That rests on the previous version listing
 	   every entry the tree should keep, a forward link a cut left in staging given back: by the manifest's rows
-	   (put_back_forward_links()), or, over a manifest that does not describe previous, as a lost one, by the link's own text before
+	   (put_back_forward_links()) and by the link's own text before
 	   staging is emptied (put_back_staged_links()). Off a pool that is all, so the caller passes True whatever the manifest (spec
 	   section 6, item 3). On a pool over such a manifest it passes False: a cut can leave a folder's record on one disk and not
 	   another, and with no rows the repair cannot tell a removed entry from a new one (the known limitation "A manifest lost in the
@@ -11044,7 +11044,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before its rename (a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
-				# batch with no tree, and the next scan, finding none, empties staging
+				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one
 				continue
 			rel = staged_forward_rel(text, name)
 			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_at(),
@@ -11586,7 +11586,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	has that number (empty_staging()), as where the manifest's rows do not name it it is the
 	entry's only record, and a disk gone or a cut can make a scan judge it wrong or stop it half way; once the tree is committed, after the
 	roll-forward's flush, the next scan removes it. A tree found is given that link back when it is made ready (prepare_roll_forward()): by
-	the manifest's rows, or, over a manifest that does not describe the newest version, as a lost one, by the link's text. Of the one orphan
+	the manifest's rows where it describes the newest version, and then by the link's text, whatever it says. Of the one orphan
 	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), its list is placed first, whatever the
 	manifest or current_version names (after the finish of the commit the manifest names, whose refusals T-A and T-B come first: where it
 	names a newer version whose folder does not show and no version shows, T-B's step moves that orphan and the private folders holding a
@@ -11636,7 +11636,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	list of a refused folder to move out with it, first (refused_privates(), round 0.56.2, spec section 2: the removal of the private folders
 	would take its whole list once the step is done; fix round 1: and a retry between the two moves, with the folder gone and a private
 	folder still there, would take it at once), and, from round 0.56.4, each kept list of a refused folder's number (its own, renamed by hand for
-	another timestamp, say), which the next scan off a pool would remove once that folder is out; there the step says first to give that list its
+	another timestamp, say), which, once that folder is out, the next scan off a pool removes (below the oldest version) or refuses the vault for; there the step says first to give that list its
 	name back, where it is the folder's own, which keeps the version.
 	Then a stale list below the oldest version goes (off a pool; on one it is kept, read_job_vault()) and current_version moves
 	forward. A vault with no version and no orphan is one started over (round 0.56.1, spec section 1.1 step 4): off a pool, whatever the
@@ -11801,7 +11801,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			if folders:
 				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of {"it" if len(listing.orphans) == 1 else "them"}, and '
 			# a kept list of a refused folder's number (its own, renamed by hand for another timestamp, say) goes out with it too, before it: once no
-			# folder there carries that number, the scan takes the list, off a pool, for what a cut prune left, and removes it
+			# folder there carries that number, the scan, off a pool, removes the list below the oldest version, as what a cut prune left, and else refuses the vault for it
 			# refused folders each carry a number of their own, as two of one are refused before this (read_job_vault())
 			of_number = {vault_version_number(os.path.basename(path)): os.path.basename(path) for path in refused}
 			beside = [name for name in listing.kept if vault_version_number(name) in of_number and parse_change_list_name(name) is not None]
@@ -18887,7 +18887,7 @@ class TreeWriter:
 
 		On two renames the link is moved to staging first, then the folder in: the previous version holds nothing at rel between
 		them, and a cut there has the scan put the link back, as the tree still holds what it led to: by the manifest's rows
-		(put_back_forward_links()), or by the text of the link in staging when the manifest is lost (put_back_staged_links()).
+		(put_back_forward_links()) and by the text of the link in staging (put_back_staged_links()).
 		When the second rename raises (a disk refusing the name, spec §4), the link is renamed back to rel, so the previous version is
 		whole, and the folder holding it gets its times back (the renames bumped them), and the error is raised; a rename back that fails too
 		leaves the cut above for the put-backs, and the first error is raised.
@@ -23629,14 +23629,14 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 	'''
 	A restore's look once a batch of its copies (RESTORE_COPY_BATCH), or the one copy of a file's restore, is made, before they are put in place, so that what would
 	fail its sync, or could take the place of what a disk holds, stops it there with none of them in place; at the end of a folder's walk, for the folders made since;
-	and, where no hand-over follows, once more after the marker's rewrite, for a disk that came as the last batch went in place. RestoreStopped once the failure is said;
+	and, where no hand-over follows a folder restore's sync that went through, once more after the marker's rewrite (not after a stop, nor in a recopy held for the vault), for a disk that came as the last batch went in place. RestoreStopped once the failure is said;
 	whoever catches it hands nothing over. A state that came and went before the look is not seen (docs/limitations.md). folder is the restore's (the folder holding a file target).
 	- folder must still be on the filesystem the run opened it on (restore_moved(), else say_moved()): a pool unmounted, or its mergerfs dead (ENOTCONN), fails here.
 	- On a mergerfs pool (disks.pool) its list is read again; one that cannot be read stops the restore.
 	- A disk that was not there at the claim, or not in the list, and is there now stops it (DISK_JOINED), whatever it holds: a copy put in place could replace a file
 	  of the disk's own, and what the pool put on it has no handle opened before. The disk's own folder is asked, and nothing on it. The same restore run again claims
 	  that disk with the others.
-	- Each other place of the claim's (disks.found) is judged as the sync judges it (place_replaced()): its disk unmounted or replaced since, or not to be
+	- Each other place of the claim's (disks.found) that the pool still lists is judged as the sync judges it (place_replaced()): its disk unmounted or replaced since, or not to be
 	  looked at now, stops it with the sync's line, which the sync after the stop does not say again (report.look_lines). One the claim could not look at (None) is
 	  passed over, as it warned of it, or its handle failed, which fails each sync.
 	Each failure but a moved folder's is one a run again
@@ -23707,7 +23707,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	again, and each branch the claim listed and found there (disks.held, disks.found) is asked, by its name, for its place: a disk that was not there, or not
 	listed, at the claim is asked nothing, as a look that finds it stops the restore, with no copy put in place and no folder handed over after it (restore_look(): before
 	each batch and at the end of a folder's walk, before the first folder handed over, once each RESTORE_COPY_BATCH of them after, and before the target's own step, or,
-	where no hand-over follows, once after this sync); what it holds is asked by a run again's claim (claim_parts()). One rule judges a
+	where no hand-over follows, once after a folder restore's sync that went through, but in a recopy held for the vault); what it holds is asked by a run again's claim (claim_parts()). One rule judges a
 	place (place_replaced(), each look's too): it, or its branch, not reached through the filesystem and mount the claim found there (place_identity(), st_dev and from
 	6.8 the unique mount id; a branch gone since counts), its disk was unmounted since (lazily: its mount point, bare, shows the folder made under it or not, on the
 	filesystem under it, which can be one another branch's handle is of; or mounted again at the same point, which keeps its st_dev and hides what the pool put in
@@ -23844,8 +23844,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
 	as --accept's does (folder_looks(): the same look, the pool's list too, the last just before the target's own step): found moved or stopped for a disk of the pool,
 	or its marker not found at the target's step (hand_over_folders(): moved, or the marker removed), it stops there, the target
-	(handed over last) and its marker as they were, and the sync after it fails; stopped among the folders, the summary says to
-	finish it with --accept once the folder is back. A folder its hand-over finds not where it was made (gone, or anything but a
+	(handed over last) and its marker as they were, and the sync after it fails for what it still finds (a disk that joined it asks nothing); stopped among the folders, the summary says to
+	finish it with --accept once what the FAILED line names is put right. A folder its hand-over finds not where it was made (gone, or anything but a
 	folder in its place) is a failure of that folder. While
 	anything failed that a run again may fix, or a sync failed before the hand-over, or when the restore stops, or while the
 	vault may be incomplete (below), the marker stays and every folder is left as this restore made it, the target 0700, for a
@@ -24177,7 +24177,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.left_private = True
 			return
 		# looked at as --accept's hand-over looks, from its first folder and again just before the target's own step: found
-		# moved, or stopped for a disk of the pool, the target, handed over last, keeps its marker for a later --accept, and the sync below fails
+		# moved, or stopped for a disk of the pool, the target, handed over last, keeps its marker for a later --accept, and the sync below fails for what it still finds (a disk that joined it asks nothing)
 		look = folder_looks(disks, target, report, rel)
 		def stop_or_look(at_target:bool = False):
 			check_stop()
@@ -24193,7 +24193,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		raise
 	finally:
 		try:
-			# however the restore ends, no copy is left writing into target, nor a partial file in it, nor beside a file target, short of a kill, a crash or a power cut
+			# however the restore ends, no copy is left writing into target, nor a partial file in it, nor beside a file target, short of a kill, a crash, a power cut or a disk of the pool that comes back meanwhile
 			# (a copy that outlives stop_copies()'s wait was signalled to die and has its temporary name unlinked: no partial file is expected, and
 			# the restore's logger says nothing of it)
 			stop_copies(mcae, pending, None)

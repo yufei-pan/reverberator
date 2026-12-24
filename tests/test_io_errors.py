@@ -2845,7 +2845,7 @@ def _no_version_after(job, versions:list, full, times:int = 3):
 def _the_outside_changes_lines(version:str, shape):
 	# the change lists name the sizes of what the rows hold, which the test's own change to a version took out of it: the version view
 	# oracle's lines on that (and only those) are this test's own, looked at and taken out. They name V1, the version made after the one the
-	# test changed (the middle one where the test makes a V2: dumped), whose recorded counts the test's outside change to the one before
+	# test changed, whose recorded counts the test's outside change to the one before
 	# leaves unlike what the oracle counts, so the lines cannot be pinned to the version the test changed (the final review's t9-1 asked for
 	# that; its premise, that they name the changed one, is wrong). shape is (size, inodes), what version's one listed record holds beyond
 	# what the oracle counts, by the case: (+4096, +2) for the mkdir

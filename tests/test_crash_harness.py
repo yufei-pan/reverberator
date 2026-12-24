@@ -619,7 +619,7 @@ def test_every_kill_point_on_r(r_vault, lost_manifest):
 
 @pytest.mark.parametrize('exchange', [True, False], ids=['exchange', 'two_renames'])
 def test_every_kill_point_with_parts_of_one(plain_r_vault, exchange):
-	# pin: no kill leaves a version that reads wrong where a batch's copies are put in place in parts (round 0.56.4, spec E1, item 6), here a part
+	# no kill leaves a version that reads wrong where a batch's copies are put in place in parts (round 0.56.4, spec E1, item 6), here a part
 	# of one copy or removal, in the batch cut and in its retry: each is in place before the next is queued, so a cut between any two leaves
 	# copies in place in a folder that the version before does not list. On a vault with an exchange of two names, and on one without. That the
 	# parts were of one is asked in the child: a wait that meets two copies or removals fails the run, as every wait does with today's constant

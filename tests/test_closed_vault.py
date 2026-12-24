@@ -145,7 +145,7 @@ CHMOD, CHOWN = 'chmod 700 {0}', 'chown root {0}; chmod 700 {0}'
 	pytest.param(0o755, 0o755, 1234, '', None, id='a_daemon_that_is_not_roots'),
 ])
 def test_a_start_names_a_vault_other_users_can_get_into_once(open_job, monkeypatch, poll_fast, capsys, own, above, uid, theirs, told):
-	# FAILS where told: no line. One WARNING a start, over its three attempts here, that names the command; pin elsewhere. An owner can open its own folder
+	# FAILS on 0.56.3, which has no command_to_close(). Where `told`, one WARNING a start, over its three attempts here, that names the command; else none. An owner can open its own folder
 	if own is not None:
 		os.mkdir(open_job.job_vault)
 		os.chmod(open_job.job_vault, own)
@@ -183,7 +183,7 @@ def command_line(job, command, *more):
 
 @pytest.mark.unit
 def test_a_vault_is_asked_after_by_the_effective_ids(open_job, monkeypatch):
-	# FAILS: by the real ids, which pass over an effective uid and, for a user who is not root, a capability, a process that may read the vault is stopped
+	# pin, 0.56.3 passes: by the real ids, which pass over an effective uid and, for a user who is not root, a capability, a process that may read the vault would be stopped
 	os.mkdir(open_job.job_vault)
 	real = os.access
 	monkeypatch.setattr(os, 'access', lambda path, mode, effective_ids=False, **kwargs: effective_ids and real(path, mode, **kwargs))
@@ -206,7 +206,7 @@ def test_an_error_that_is_not_a_closed_door_names_nobody(open_job, capsys, monke
 @as_another_user
 @pytest.mark.unit
 def test_a_command_stops_at_a_vault_it_may_list_and_not_enter(open_job, capsys):
-	# pin: listing it is not enough, and the line is the vault's
+	# FAILS on 0.56.3, whose line is of its staging folder. Listing it is not enough, and the line is the vault's
 	run_backup(open_job)
 	write_rule(open_job)
 	os.chmod(open_job.job_vault, 0o600)

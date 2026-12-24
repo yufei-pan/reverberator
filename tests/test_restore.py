@@ -1551,7 +1551,7 @@ def test_more_than_forty_links_or_a_loop_are_refused(form, job, tmp_path, capsys
 
 
 def test_every_link_of_a_chain_is_judged(job, tmp_path, capsys, monkeypatch):
-	# pin of the walk: 40 links in a row, as many as the kernel follows, and the last of them another user's
+	# FAILS on 0.56.3. 40 links in a row, as many as the kernel follows, and the last of them another user's
 	three_versions(job)
 	top = os.path.realpath(tmp_path)
 	real = destination(tmp_path, 'real')

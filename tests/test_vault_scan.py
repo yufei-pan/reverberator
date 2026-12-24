@@ -820,7 +820,7 @@ def test_a_refusals_step_leads_on_with_every_version(tmp_path, root_records, sta
 		os.mkdir(in_vault(entry))
 		text = f"{entry} in {vault} has a change list's name but is no regular file; move it out of the job vault, keeping it"
 	elif state in ('two_lists', 'three_lists'):
-		# V1's own list holds its rows and stays [two_lists, three_lists]: the others, made empty by hand, go, one of them sorting before it
+		# V1's own list holds its rows and stays [two_lists, three_lists]: the others, made empty by hand, go, one of them sorting before it in [three_lists]
 		others = [os.path.basename(rv.change_list_path(folder_of(job, 1), size, 0)) for size in ((9 << 40,) if state == 'two_lists' else (0, 9 << 40))]
 		for name in others:
 			open(in_vault(name), 'x').close()

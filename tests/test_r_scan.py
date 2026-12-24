@@ -6165,11 +6165,10 @@ def time_zone():
 
 @pytest.mark.parametrize('pooled, zone_moved', [(False, False), (True, False), (False, True)], ids=['off_a_pool', 'on_the_stand_in_pool', 'the_time_zone_moved_west'])
 def test_of_two_folders_the_version_before_leads_into_both_the_earliest_stays(r_job, root_records, fake_pool, time_zone, pooled, zone_moved):
-	# FAILS (each): the line names the first V3 and its list to move out, as the first forward link that V2 holds, at its top, leads into the later
-	# one. V0 to V2; todo.txt moved away, V3; V3, its list and the database away (an empty file in the database's place on the pool), todo.txt back
+	# FAILS on 0.56.3 (each): its line names no folder to move out. V0 to V2; todo.txt moved away, V3; V3, its list and the database away (an empty file in the database's place on the pool), todo.txt back
 	# with its old content and time, V3 made anew; the first V3 and its list back. V2 leads into the later V3 for todo.txt alone, at the top, and
 	# into the first for the rest, one folder down: the earlier stays, and of V0 to V2 todo.txt alone reads short, as the line says it can
-	# [the_time_zone_moved_west] FAILS: the later V3 stays, whose name is the earlier one by its text, as a name holds the local time, and most of V0 to V2 reads short
+	# [the_time_zone_moved_west]: the later V3's name is the earlier one by its text, as a name holds the local time, and the first V3 still stays
 	vault = r_job.job_vault
 	monitor = r_job.monitor
 	if zone_moved:
@@ -6376,8 +6375,7 @@ def test_two_folders_the_later_cut_right_after_its_hand_over(r_job, root_records
 
 @pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_the_stand_in_pool'])
 def test_of_two_folders_the_private_folder_of_one_that_goes_is_named_first(r_job, root_records, fake_pool, capsys, pooled):
-	# FAILS (each): the line names the cut V0 alone, and the next scan then removes the private folder holding its whole list (Removing unfinished
-	# change list). A first backup cut once its list had its name, its folder and private folder away, V0 made anew, both back: neither V0 is led
+	# FAILS on 0.56.3 (each): its line names no folder to move out. A first backup cut once its list had its name, its folder and private folder away, V0 made anew, both back: neither V0 is led
 	# into, so the one with a list stays; the cut one goes, its private folder named before it, and both keep what they held
 	vault = r_job.job_vault
 	if pooled:
@@ -6440,7 +6438,7 @@ def test_of_two_folders_a_list_an_older_release_left_is_not_moved_to_its_name(r_
 def test_off_a_pool_a_whole_list_whose_folder_does_not_show_is_removed_and_the_scan_goes_on(r_job, root_records, capsys):  # Task 1b
 	# off a pool the list is removed (no disk there can hide a folder, so its list is an unfinished attempt's, removed as on 0.56.1), and the folder it
 	# was of held V2's files: the scan asks nothing of those (from round 0.56.4), and the next backup, whose comparison would trust the database's rows, tells once
-	# that they are gone and copies them (round 0.56.3, spec D1: FAILS before it, no WARNING; the rest passes on Task 1's code and after it). The state of
+	# that they are gone and copies them (round 0.56.3, spec D1). FAILS on 0.56.3, whose scan says a line of its own. The state of
 	# test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_refused off a pool (asserted): the scan logs the removal (Removing
 	# unfinished change list: <private folder>), refuses nothing, and returns V0 to V2 and no tree, no private folder left
 	vault = r_job.job_vault
@@ -7527,8 +7525,7 @@ def a_start_ends_before_its_version(job, monkeypatch, capsys):
 
 @pytest.mark.parametrize('cut', CUTS)
 def test_the_folder_a_cut_backup_left_removed_by_hand_is_told_and_copied_again(r_job, root_records, capsys, cut):
-	# FAILS: [each] the scan says nothing and the database keeps naming V2, whose rows the next comparison trusts: b/y.txt and c.txt, which V2
-	# reached through V3, are then missing in the next version, with no line for c.txt. V3 cut (cut_off()), its folder removed by hand: the scan lists V0 to V2,
+	# FAILS on 0.56.3: [each] its scan says a line of its own. V3 cut (cut_off()), its folder removed by hand: the scan lists V0 to V2,
 	# no tree, no private folder left, and asks nothing of V2's files; the comparison after it tells what is gone in one WARNING, and the next version is exact
 	_, gone = cut_off(r_job, cut)
 	newest = os.path.basename(folder_of(r_job, 2))
@@ -7544,8 +7541,7 @@ def test_the_folder_a_cut_backup_left_removed_by_hand_is_told_and_copied_again(r
 
 @pytest.mark.parametrize('state', ['emptied', 'removed_and_an_empty_folder_made'])
 def test_the_folder_a_cut_backup_left_emptied_by_hand_is_told_too(r_job, root_records, capsys, state):
-	# FAILS: [each] the scan finds the folder's name on a folder with no change list and says nothing of the loss, removes that
-	# folder as an incomplete version, and the next version lacks b/y.txt and c.txt. V3 cut in its replay, then everything in it removed by hand
+	# FAILS on 0.56.3: [each] its scan says a line of its own. V3 cut in its replay, then everything in it removed by hand
 	# ([removed_and_an_empty_folder_made]: the folder removed and an empty one made at its name): the emptied folder goes at the scan, the comparison tells the loss in one WARNING,
 	# and the next version is exact
 	_, gone = cut_off(r_job, 'in_the_replay')
@@ -7623,7 +7619,7 @@ def test_the_loss_is_told_whatever_folder_holds_the_version(r_job, root_records,
 def test_what_the_scan_leaves_as_it_was(r_job, root_records, capsys, state):
 	# pin: [put_back_before_a_scan], [a_copy_put_back_before_a_scan] (V3's own folder, or a copy, at its name again before any
 	# scan: its tree is rolled forward) and [no_cut]: no line, and the database as it was.
-	# FAILS: [beside_a_folder_the_count_rule_refuses] no line at the end: V3 removed while a V7 with no list meets the count rule's refusal: the
+	# FAILS on 0.56.3: [beside_a_folder_the_count_rule_refuses] its scan says a line of its own at the end. V3 removed while a V7 with no list meets the count rule's refusal: the
 	# refusal says nothing of V3 and leaves the database as it was; with V7 moved out the next backup tells the loss, and its version is exact
 	vault = r_job.job_vault
 	if state == 'no_cut':
@@ -7764,7 +7760,7 @@ def failing_look(real, failing, reached, due = lambda: True):
 
 
 def test_a_folder_that_cannot_be_listed_keeps_its_rows_and_hides_no_other_loss(r_job, root_records, monkeypatch, capsys):
-	# FAILS: no line. V3, cut in its replay, removed, and V2's a/, which holds what its rows name, cannot be listed as the comparison looks (os.scandir() fails
+	# FAILS on 0.56.3: its scan says a line of its own. V3, cut in its replay, removed, and V2's a/, which holds what its rows name, cannot be listed as the comparison looks (os.scandir() fails
 	# with EIO, a stand-in, reached): what V2 led to in V3 is told and copied, the rows of a/ are trusted, one WARNING says that the look at it failed, and
 	# V3 is exact, a/x.txt the file it was
 	vault = r_job.job_vault

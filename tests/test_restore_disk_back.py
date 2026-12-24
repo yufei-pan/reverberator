@@ -325,7 +325,7 @@ def test_a_disk_that_joins_while_a_batch_is_copied_and_goes_once_it_is_in_place_
 
 
 def elsewhere_of(tmp_path):
-	'''A folder off the pool that a restore must leave as it is: its folder deep and its file.'''
+	'''A folder that a restore must leave as it is: its folder deep and its file.'''
 	top = tmp_path / 'elsewhere'
 	write_tree(str(top), {'conf.txt': 'the one there', 'deep/kept': 'x'})
 	os.chmod(top / 'deep', 0o755)
@@ -371,7 +371,7 @@ def test_a_folder_of_a_pool_put_back_on_a_disk_the_pool_has_keeps_what_it_holds(
 @pytest.mark.unit
 @pytest.mark.parametrize('how', ['its_place_not_there', 'its_place_gone_as_it_is_asked', 'a_link_to_a_known_filesystem', 'added_to_the_list'])
 def test_a_disk_that_comes_while_a_restore_copies_stops_it_whatever_its_place_is(how, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on a draft of round 0.56.4, and but for the known filesystem's on a draft of round 0.56.4. A disk that was not there as the restore began, or not in the pool's list, stops it at the next look, which
+	# FAILS on two drafts of round 0.56.4. A disk that was not there as the restore began, or not in the pool's list, stops it at the next look, which
 	# asks for the disk's own folder alone: the folder elsewhere keeps its files and modes, though the disk is listed first and so the pool shows what it holds; the one line names
 	# that disk, and the same restore again is what the summary says to run
 	seed_monitor(job, TREE)
@@ -1066,7 +1066,7 @@ def through_a_real_pool(form, run, policy, first, things, job, tmp_path, capsys,
 @pytest.mark.parametrize('run', ['first', 'again'])
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
 def test_a_real_disk_mounted_back_while_a_restore_copies_keeps_what_it_holds(form, run, listed, policy, job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
-	# FAILS on 0.56.3 (run in the test VM). The stand-in's test above on a real mergerfs, the disk holding some of each
+	# FAILS on 0.56.3 at the disk's line (run in the test VM). The stand-in's test above on a real mergerfs, the disk holding some of each
 	things = {'f00.txt': 'newer', 'f01.txt/mine.txt': 'a folder of its own', 'f02.txt': ('->', 'elsewhere'), 'f03.txt': FIFO, 'f11.txt': 'newer too', 'docs/conf.txt': 'newer-conf', 'mine.txt': 'its own'}
 	through_a_real_pool(form, run, policy, listed == 'listed_first', things, job, tmp_path, capsys, monkeypatch, off_the_root)
 
@@ -1077,7 +1077,7 @@ def test_a_real_disk_mounted_back_while_a_restore_copies_keeps_what_it_holds(for
 @pytest.mark.parametrize('listed', ['listed_last', 'listed_first'])
 @pytest.mark.parametrize('run', ['first', 'again'])
 def test_nothing_is_put_where_a_link_on_a_real_disk_mounted_back_while_a_restore_copies_leads(run, listed, job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
-	# FAILS on 0.56.3 (run in the test VM)
+	# FAILS on 0.56.3 at the disk's line (run in the test VM)
 	elsewhere = tmp_path / 'elsewhere'
 	write_tree(str(elsewhere), {'conf.txt': 'the one there', 'other': 'x'})
 	through_a_real_pool('a_destination', run, 'pfrd', listed == 'listed_first', {'docs': ('->', str(elsewhere)), 'f00.txt': 'newer'}, job, tmp_path, capsys, monkeypatch, off_the_root)
@@ -1089,7 +1089,7 @@ def test_nothing_is_put_where_a_link_on_a_real_disk_mounted_back_while_a_restore
 @needs_ext4
 @pytest.mark.parametrize('where', ['off_a_pool', 'below_a_disk_of_the_pool'])
 def test_a_disk_fstab_names_inside_what_is_restored_is_refused_until_it_is_mounted_or_its_line_goes_on_real_mounts(where, job, tmp_path, capsys, monkeypatch, off_the_root):  # noqa: F811
-	# FAILS (reasoned, not run): 0.56.3 exits 0 at the first run with fstab naming the point, proj/sub/deep/x.txt in its bare folder. The stand-in's test in
+	# FAILS on 0.56.3 (run in the test VM): exit 0 at the first run with fstab naming the point. The stand-in's test in
 	# tests/test_restore_pool.py on the kernel's own mount table: a point inside the target, or inside its place on a disk of a real pool, with nothing mounted there. A run
 	# again of an unfinished restore, whose folder for it is there, goes on once a disk is mounted there too, and off a pool puts the file on it
 	backed_up_tree(job)

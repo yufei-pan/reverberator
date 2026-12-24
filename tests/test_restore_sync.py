@@ -1700,7 +1700,7 @@ def test_a_failed_sync_whose_record_cannot_be_written_leaves_the_claims_record(j
 
 
 # the failures no run again can fix: RESTORE_FINAL_KINDS, and a path the target's filesystem refuses as too long (ENAMETOOLONG)
-# at each step of restoring an entry: its copy by cp, its folder, the step of its copy into place (a link) and, as a run again
+# at each step of restoring an entry: its copy by cp, its folder, the step of its copy into place and, as a run again
 # picking up an earlier run's output looks at what is there, a look at it
 FINAL_KINDS = ['referenced', 'too_long', 'folder', 'rename', 'lstat']
 # the look at what is there is made only by a run picking up an earlier run's output
@@ -1814,14 +1814,14 @@ def test_a_run_again_after_a_kill_over_such_a_failure_that_stops_in_its_hand_ove
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and whole(target)
 
 
-# a name no UTF-16 filesystem (NTFS) can store: the target refuses it with EINVAL (ntfs3) or EILSEQ (ntfs-3g), at the link of its copy into
+# a name no UTF-16 filesystem (NTFS) can store: the target refuses it with EINVAL (ntfs3) or EILSEQ (ntfs-3g), at the step of its copy into
 # place, or at the mkdir of its folder, whatever is tried again (run in the test VM for a create in the vault on both drivers, 2026-12-08 and
-# 2026-12-09; the link and the mkdir of a restore onto an NTFS target are reasoned from those creates, not run: the refusals here are stand-ins)
+# 2026-12-09; a copy's step into place and a folder's mkdir in a restore onto an NTFS target are reasoned from those creates, not run: the refusals here are stand-ins)
 UNSTORED_NAME = os.fsdecode(b'caf\xe9')
 
 
 def refusing_the_name(monkeypatch, code):
-	'''A target that refuses UNSTORED_NAME at the link of a copy into place and at a folder's mkdir, with code; the paths it was refused, in the list returned.'''
+	'''A target that refuses UNSTORED_NAME at the step of a copy into place and at a folder's mkdir, with code; the paths it was refused, in the list returned.'''
 	refused = []
 	place_new_entry, make_restore_folder = rv.place_new_entry, rv.make_restore_folder
 
@@ -2417,7 +2417,7 @@ def test_a_restore_whose_folder_a_look_found_moved_fails_its_sync_though_it_is_b
 @pytest.mark.unit
 @pytest.mark.parametrize('then', ['unmounted_with_the_folder_under_it', 'still_there'])
 def test_a_disk_that_stopped_the_restore_is_asked_nothing_by_the_sync(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, then):
-	# fails on b041372 for unmounted_with_the_folder_under_it (says done), pin for still_there: a disk joins the pool as the restore's
+	# fails on b041372: [unmounted_with_the_folder_under_it] says done, [still_there] says another line. A disk joins the pool as the restore's
 	# second copy starts, with the restore's folder on it, and the look after that batch lists it. As the sync begins its disk is
 	# unmounted lazily while the pool still lists it, and the pool made the folder under its bare mount point, on the filesystem branch
 	# one is on: b041372 passed it over as synced by branch one's handle, and what was copied onto the disk is out of the pool's view.
@@ -2571,7 +2571,7 @@ def test_a_pool_whose_disks_cannot_be_listed_at_a_look_of_the_hand_over_stops_it
 @pytest.mark.unit
 @pytest.mark.parametrize('way', ['run_again', 'put_right', 'taken_out', 'its_folder_is_back'])
 def test_a_file_whose_restore_a_look_stops_is_told_the_way_on(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, way):
-	# fails on a draft of round 0.56.4, which said no way on, and by its words on a draft of round 0.56.4: a disk joins the pool as the copy starts, or one of the pool's answers no look at the file's
+	# fails on a first draft of round 0.56.4, and, but for [its_folder_is_back], on a later one, by its words: a disk joins the pool as the copy starts, or one of the pool's answers no look at the file's
 	# folder from then on, or, off a pool, another filesystem is mounted over that folder. The look stops the restore, with nothing put in place, and each way that the
 	# summary names, followed, ends with the file there
 	backed_up(job)
@@ -3149,8 +3149,8 @@ def test_a_place_the_user_could_not_open_that_went_before_the_claim_looked_at_it
 	# same). d33df21 recorded it as a place that could not be looked at (None) and never looked at it again; from Task 15's fix round 5
 	# it is not there yet (BRANCH_ABSENT), as a place whose open found it gone is: a disk mounted at the branch as the second copy starts
 	# (a symlink to a folder on /dev/shm stands in) is found by the look before that batch goes in place, which from round 0.56.4 stops the
-	# restore for it as for any disk that comes late (fails on a draft of round 0.56.4, which left it to the sync), and gone again at the sync it is asked
-	# nothing (fails on a draft of round 0.56.4, which said a second line)
+	# restore for it as for any disk that comes late (fails on a first draft of round 0.56.4, which left it to the sync), and gone again at the sync it is asked
+	# nothing (fails on a later one, which said a second line)
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
 	target = os.path.join(out, 'proj')
@@ -3371,8 +3371,8 @@ def test_an_eperm_of_the_syncs_own_stat_of_a_place_fails_the_restore_saying_so(j
 def test_a_disk_that_joined_with_a_folder_the_user_cannot_search_above_the_place_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
 	# fails on f16593b (says done): a disk joins the pool as the first copy starts, holding out/proj under out of mode 000, its owner's (the restoring user can neither read
 	# nor search it), where mergerfs, as root, could put copies that no handle syncs. From round 0.56.4 the look before that copy goes in place (a batch of 1) stops the
-	# restore for the disk, as for any that joins (fails on a draft of round 0.56.4, which went on), and the sync asks nothing of it (fails on a draft of round 0.56.4, which said a second line, that it could
-	# not be told whether the place is on that disk, and recorded a failed sync)
+	# restore for the disk, as for any that joins (fails on a first draft of round 0.56.4, which went on), and the sync asks nothing of it (fails on a later one, which said a second line, that it could
+	# not be told whether the place is on that disk)
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
@@ -3908,9 +3908,9 @@ def test_a_mount_made_beyond_a_shut_branch_fails_the_restore_where_a_handle_sync
 @needs_unreadable
 def test_a_folder_the_user_cannot_search_on_a_branch_that_comes_late_leaves_nothing_said_of_its_markers_folder(job, tmp_path, capsys, monkeypatch, fake_pool):
 	# fails on 4bbdb22 (WARNING proj: could not sync <one-b>/out/proj: [Errno 13] ..., exit 0): a branch of disk one, one-b, holding out of mode 000, its owner's, joins the
-	# pool as the first copy starts. From round 0.56.4 the look after it (a batch of 1) stops the restore for that branch, as for any that comes late (fails on a draft of round 0.56.4, which
-	# went on to its end). The marker is written again after the sync, and its folder on that branch cannot be synced by its path: nothing restored is on a branch the claim did
-	# not list, so nothing is synced for it (fails on a draft of round 0.56.4, which synced branch one's disk for it) and nothing said, and the run again goes on to its end
+	# pool as the first copy starts. From round 0.56.4 the look after it (a batch of 1) stops the restore for that branch, as for any that comes late (fails on a first draft of round 0.56.4, which
+	# went on to its end, and on a later one). The marker is written again after the sync, and its folder on that branch cannot be synced by its path: nothing restored is on a branch the claim did
+	# not list, so nothing is synced for it and nothing said, and the run again goes on to its end
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
 	target = os.path.join(out, 'proj')

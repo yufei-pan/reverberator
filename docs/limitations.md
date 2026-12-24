@@ -1984,7 +1984,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pool, was run on a real mergerfs: each file copied onto it failed at its rename).
   A disk that comes back in the moment that one batch of a restore run again goes in place, after its look, has its files of
   that batch's names replaced: a run again puts its copies over what is there, and through the pool that takes the name off
-  every other disk. The restore then fails for that disk. (Run on the tests' stand-in pool: 3 of the disk's 20 files, with a
+  every other disk. The restore then fails for that disk; where that was the last batch of a run again that copies everything anew over a vault that may be
+  incomplete, it fails for the vault alone and does not name the disk. (Run on the tests' stand-in pool: 3 of the disk's 20 files, with a
   batch of 4; a first run replaces nothing.) So where a disk of the pool is out as you run a restore again, mount none back until the restore is done.
 - **Why:** a look per copy would narrow the window, not close it, and a look the kernel refuses sees nothing beyond it: a
   user other than root cannot look beyond a folder they cannot search, and a FUSE mount another user made without
@@ -3287,8 +3288,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** the monitored folder holds `Makefile` and `makefile`, the vault is on a share or in a case-folding folder: the vault keeps
-  one file for both, the one copied last, with no line, and each comparison of the whole tree can make a version that holds the other. (Read in the code,
-  not run.) Way out: rename one, or keep that vault on a filesystem that tells them apart.
+  one file for both, under the first name with the second's contents in every version, with no line. (Run on a Samba share in the test VM, 2026-12-24, on
+  0.56.4's code and on 0.56.3 alike.) Way out: rename one, or keep that vault on a filesystem that tells them apart.
 - **Why:** nothing asks whether a new name finds another entry's file.
 - **Revisit when:** the next round.
 
@@ -3298,4 +3299,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a backup cut part way, its folder then removed by hand or lost: the next start's WARNING does not count the files (it does
   the folders), and versions made from then on lack them until they change. (Read in the source of Linux 7.0, fs/smb/client/readdir.c, not run.)
 - **Why:** the share's client lists the links of `mfsymlinks` as plain files, and the look opens nothing.
+- **Revisit when:** the next round.
+
+### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
+
+- **Kind:** deferred.
+- **What the operator sees:** the disk of a mergerfs pool that holds the restore's marker is full to the last block: exit 1, `its marker could not be
+  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there, and the same restore run again copies everything
+  again. (Run in the test VM.)
+- **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs keeps `minfreespace`
+  (4 GB by default) free on a disk it creates a file on.
 - **Revisit when:** the next round.
