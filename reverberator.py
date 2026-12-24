@@ -7152,17 +7152,20 @@ def drop_entries_under(backup_entries:dict, folder_paths:list) -> int:
 			backup_entries.setdefault(values.source_path, BackupEntryValues(values.iso_time, 'delete', None))
 	return len(dropped)
 
-def drop_names_alike(backup_entries:dict, monitor_path:str, vault_names:'VaultNames') -> set:
+def drop_names_alike(backup_entries:dict, monitor_path:str, vault_names:'VaultNames', touched:'TouchedScopes | None') -> set:
 	'''
 	What the comparison of the touched places decides in place of the replay, on a vault that takes two names that differ in case alone for one (VaultManifest.folds), as rels with no trailing /:
 	- the names of the batch, a move's source among them, that are one name to the vault (mv readme README, or mv readme old and a new README), and beside one that goes a folder of its name above
 	  another (mv Photos album, and a change of photos/a). Replayed, one would land on the other's entry, so the entries at or under either are dropped (drop_entries_under()); the comparison finds
 	  what they changed, and its deletes come first. Every other entry stays as it is, a move a move;
-	- the names of the monitored tree that are one name to the vault with one that a delete or a move takes away: left out beside it until now, one of them can be held (VaultNames.second_name()).
+	- a place that an entry moved to and left again (mv k d/A; mv d e): nothing in the monitored folder tells any more whether that name was the second of two there, so what is at or under it is dropped too;
+	- the names of the monitored tree that are one name to the vault with one that went: left out beside it until now, one of them can be held (VaultNames.second_name()). What went is what a delete or a
+	  move of the batch takes away, and what the batch touched (touched) that is gone, as the collapse of its events can leave no entry for it (mv Sub one; mv one two; rm -r two).
 	One listing of each monitored folder that a name left.
 	'''
 	names = {name.rstrip('/') for path, values in backup_entries.items() for name in (path, values.source_path) if name}
 	went = {(values.source_path or path).rstrip('/') for path, values in backup_entries.items() if values.event in ('delete', 'move')}
+	went.update(name for rel in (() if touched is None else (*touched.subtrees, *touched.paths)) if not os.path.lexists(name := os.path.join(monitor_path, rel.rstrip('/'))))
 	spelled, listings, going = {}, {}, {name.casefold() for name in went}
 	for name in names:
 		above = name
@@ -7171,6 +7174,7 @@ def drop_names_alike(backup_entries:dict, monitor_path:str, vault_names:'VaultNa
 				spelled.setdefault(above.casefold(), set()).add(above)
 			above = above.rpartition('/')[0]
 	compared = {name for alike in spelled.values() if len(alike) > 1 for name in alike}
+	compared.update(path.rstrip('/') for path, values in backup_entries.items() if values.event == 'move' and not os.path.lexists(path.rstrip('/')))
 	drop_entries_under(backup_entries, [name + '/' for name in compared])
 	for name in went:
 		folder, _, last = name.rpartition('/')
@@ -8846,9 +8850,10 @@ def do_backup(backup_entries:dict,
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
-			if tree is None and backup_entries and manifest.folds:
-				# before anything judges the entries, a delete of a name left out, which the vault does not track, among them. a batch of scans alone, whose entries are a comparison's, has no scopes
-				compared = drop_names_alike(backup_entries,monitor_path,vault_names)
+			if tree is None and (backup_entries or touched is not None) and manifest.folds:
+				# before anything judges the entries, a delete of a name left out, which the vault does not track, among them, and with no entry left too, as the scopes tell more. a batch of scans alone, whose
+				# entries are a comparison's, has no scopes
+				compared = drop_names_alike(backup_entries,monitor_path,vault_names,touched)
 				if compared:
 					touched = touched or TouchedScopes([],[])
 					touched = touched._replace(subtrees=sorted({*touched.subtrees,*(rel + '/' for rel in compared)}),paths=sorted({*touched.paths,*compared}))

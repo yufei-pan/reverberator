@@ -705,6 +705,44 @@ def test_a_name_gone_by_a_comparison_of_scanned_folders_frees_the_other(job, mon
 	vault.right()
 
 
+GONE = {
+	# by way of two places, and removed: the entries of the batch say nothing of it, what the batch touched does
+	'in_no_entry': [('one/', 'Sub/'), ('two/', 'one/')],
+	# into a folder of the other name, and removed there: the batch has no entry left at all
+	'and_no_entry_left': [('one/', 'Sub/'), ('sub/x/', 'one/')]}
+
+
+@pytest.mark.parametrize('way', GONE)
+def test_one_that_goes_by_way_of_other_places_frees_the_other_name(job, monkeypatch, mode, way):
+	# FAILS where the names that went are taken from the entries alone: the one left out stays out of every new version, with no line, until it changes or the daemon starts
+	vault = Vault(job, monkeypatch, mode, {'Sub/k': 'k', 'k': 'k'})
+	vault.write({'sub/k': 'kk'})
+	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
+	collapsed, real = [], rv.do_backup
+	for target, source in GONE[way]:
+		vault.move(source.rstrip('/'), target.rstrip('/'))
+	vault.remove(target)
+	more = ()
+	if way == 'in_no_entry':
+		vault.write({'k': '2'})
+		more = ('modify', 'k'),
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'do_backup', lambda entries, *args, **kwargs: collapsed.append(sorted(entries)) or real(entries, *args, **kwargs))
+		vault.backup(*(('move', target, source) for target, source in GONE[way]), ('delete', target), *more, out={})
+	assert not any(path.startswith(os.path.join(job.monitor, 'Sub')) for path in collapsed[0]) and (collapsed == [[]]) == (way == 'and_no_entry_left')
+
+
+@pytest.mark.parametrize('kind', ['a_file', 'a_folder'])
+def test_a_second_name_moved_into_a_folder_that_moves_on_is_left_out_there(job, monkeypatch, mode, kind):
+	# FAILS where a place that an entry left again is replayed as a move: the monitored folder no longer says that another name is there, and the one held loses its contents to the other, with no line
+	slash = '' if kind == 'a_file' else '/'
+	vault = Vault(job, monkeypatch, mode, {'d/a': 'a', **({'other': 'o'} if kind == 'a_file' else {'other/x': 'x'})})
+	vault.move('other', 'd/A')
+	vault.move('d', 'e')
+	vault.backup(('move', 'd/A' + slash, 'other' + slash), ('move', 'e/', 'd/'), out={'e/A': 'e/a'}, told=['e/A'])
+	vault.backup()
+
+
 def test_a_monitored_folder_that_cannot_be_listed_costs_no_older_version(job, monkeypatch, mode):
 	# pins what is left where nothing tells that a name is the second of two: it goes over the other in the newest version, no older one changes, and the next start puts it right
 	vault = Vault(job, monkeypatch, mode, {'d/Makefile': 'M', 'k': 'k'})
@@ -980,12 +1018,18 @@ def test_a_listing_that_fails_costs_the_command_its_line_alone(job, monkeypatch,
 	assert failed and code == 0 and ' holds ' not in err and (tmp_path / 'out' / 'makefile').read_text() == 'M'
 
 
-def test_a_link_of_ones_own_that_says_what_the_vaults_link_of_another_name_says_stays_a_link(tmp_path):
+def test_a_link_of_ones_own_that_says_what_the_vaults_link_of_another_name_says_stays_a_link(tmp_path, monkeypatch):
 	# pins that a link is another name's only where no folder lists it under its own: on a vault that tells the cases apart both are there
 	text = rv.forward_text('d/readme', version_name(1))
 	write_version(str(tmp_path), 0, {'d/readme': FORWARD, 'd/README': Link(text)})
 	write_version(str(tmp_path), 1, {'d/readme': 'r', 'd/README': Link(text)})
 	assert [(walked.kind, walked.detail) for walked in (rv.walk_version(str(tmp_path), 0, rel) for rel in ('d/README', 'd/readme'))] == [('symlink', text), ('file', '')]
+	# and on one that takes them for one, a link whose text is that of an entry of other letters
+	text = rv.forward_text('other', version_name(1))
+	write_version(str(tmp_path), 0, {'other': FORWARD, 'mine': Link(text)})
+	write_version(str(tmp_path), 1, {'other': 'o', 'mine': Link(text)})
+	Folding(monkeypatch, os.path.realpath(tmp_path), 'casefold')
+	assert [(walked.kind, walked.detail) for walked in (rv.walk_version(os.path.realpath(tmp_path), 0, rel) for rel in ('MINE', 'OTHER'))] == [('symlink', text), ('file', '')]
 
 
 def test_accept_says_nothing_of_the_name_as_it_copies_nothing(job, monkeypatch, tmp_path, capsys):
