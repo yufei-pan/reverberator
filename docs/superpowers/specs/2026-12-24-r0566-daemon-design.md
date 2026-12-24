@@ -1,184 +1,166 @@
-# Round 0.56.5, the daemon's parts: one look a start, idle waits, names that differ in case alone, and three deferred entries
+# Round 0.56.5, the daemon's parts
 
-For the round after 0.56.4 ("0.56.5" is proposed), on branch `r0566`. Line numbers are of reverberator.py at ce526b2 (0.56.4 as gated), a guide only.
+For the release after 0.56.4 ("0.56.5" is provisional), on branch `r0566`. History and restore have their own spec. Line numbers: reverberator.py at ce526b2 (0.56.4 as gated), a guide only.
 
-**Run** means run by this spec's writer in the container, on that code or on a prototype; **read** means from the code; **reasoned** is neither. **[added]** marks what the user never asked for. Prototypes and probes: `.superpowers/r0566/daemon/`.
+**Run**: by this round's spec writers and checkers in the container, on that code or a trial copy. **Run in the VM**: on real filesystems, 2026-12-24. **Read**: from the code. **Reasoned**: neither. **[added]** marks what the user never asked for. Trial copies: `.superpowers/r0566/daemon/`, `check-d3/` (D3) and `rev/` (D1, D5); not to be pasted: each condition gets the test that fails without it, then its line.
 
 ## The user's words
 
 - 2026-11-03: "I want this to be as light and as fast as possible... cause it is an backup solution, so it is designed to always in run the background. so every little bit will sum up to a lot over days month years." and "simpler and smarter is better"
 - 2026-11-04: "one of the core for reverberator is reuse existing linux features and easy browse / restore"; "Support pools with a limitation"
-- 2026-11-09, on an entry the vault cannot hold: "Accept: leave it out, warn (Recommended)"; 2026-11-14: "Fixes round (Recommended)" (deferred entries are the next round's planned work)
-- 2026-12-22, twice against a larger redesign: "Fill it in place, as today" and "Close it itself, as today"
+- 2026-11-09, on an entry the vault cannot hold: "Accept: leave it out, warn (Recommended)"
 
-What the user runs: four jobs, every vault an f2fs disk mounted alone; two monitored folders on a mergerfs pool; one job of 600,000 to 800,000 entries. None of these vaults is on a share or a pool: D1 and D2 are what they would notice; D3 is the gravest for whoever has such a vault.
+What the user runs: four jobs, every vault an f2fs disk mounted alone. They would notice D1 at most, where a job has a Full Comparison Interval; D3 is the gravest for others.
 
 ## Summary
 
 | Part | Bucket | What changes | Code lines |
 |---|---|---|---|
-| D1 | Fix now; what is told later: QD1 | The newest version's folders are read once for each time the vault database is opened, not at each comparison | 4 |
-| D2 | A question (QD2): nobody asked for it | The main and the monitor thread sleep until something comes or is due: a third of the wake-ups. All waits of an idle job: 7 in 10 | +6, or +37 |
-| D3 | Fix now, after a design check; the words: QD3 | Worse than its entry says: a rename of case alone takes the file or folder out of **every** version. The second name is left out with its line, and nothing of the first is touched | some 50 |
-| D4 | Known limitation (QD4) | Nothing | 0 |
-| D5 | Fix now, inside D1's look | The look asks for a link where the vault lists links as files | 5 |
-| D6 | Fix now, in this program | The journal is made only where none is there; the floor of tsvz stays | 5 |
-
-**What they share.** D1, D5 and a part of D3 are one look: `VaultManifest.hold_to_folder()` (:15731), which goes through the rows and the newest version's folder side by side. D3 needs one more answer of the vault's filesystem at the open of the database, an lstat. Nothing new is kept on the disk, and no table of filesystem types is added.
-
-## D1. Each comparison of the whole tree reads the newest version's folders
-
-**What the operator sees:** the deferred entry of that name. **Run** (3,031 folders, a comparison at the interval, nothing changed): 0.56.3 reads no folder of the vault, 0.56.4 all 3,031 (one `scandir` each, no stat). Besides that both make 7 lstats, one open of the database file and one getxattr.
-**Cause:** `delta_generate_backup_entries()` (:17001) calls the look at each comparison of the whole tree.
-
-**What the look finds, and when it can have come about** (read):
-
-| What took entries out | When | Told today | After the change |
-|---|---|---|---|
-| A cut backup, its folder then gone | before a start or a retry | at that attempt's first comparison | the same: each attempt opens the database anew |
-| A disk of the vault's pool that went, came or was mounted again | while the daemon runs | at once: the job drops the database and begins again (:7646) | the same |
-| The same on a kernel before 6.8, where the change does not show | while it runs | at the next comparison | the same: on a pool the look stays at each comparison |
-| A hand or another program inside the vault, off a pool | while it runs | at the next comparison of the whole tree | at the next start of the daemon, or after the job's next failed attempt |
-
-**Can something the daemon has tell it instead?** No (read): it keeps no watch on the vault, and one for each folder of a version would cost more than the look; a flush tells of writes that failed, not of files removed; the database knows only what the daemon wrote. A record of the folder was tried in three shapes in round 0.56.4 and each could be wrong over a loss.
-
-**Change,** 4 lines: `VaultManifest.held`, False at the open and at `rollback()`; `hold_to_folder()` sets it where no folder failed to be read, so a look that failed is made again; the call becomes `elif not scope_rel and (manifest.pool is not None or not manifest.held)`. The roll-forward's own look (:11193) stays.
-**Run** on the prototype: the first comparison after an open reads 3,031 folders, each later one none.
-**Cost:** an idle job's disk is left alone at the interval again; a start costs what it does today.
-
-**Test** (container, tests/test_r_scan.py): the backuper with an interval: two comparisons on one open database walk the version once off a pool and twice on the stand-in pool; after a failed attempt once more; after a look that met an unreadable folder, again. Fails today at the first.
-`test_files_gone_from_inside_the_newest_version_are_told_and_copied_again[off_a_pool-at_the_next_comparison_of_the_same_attempt]` turns: nothing is said there, and the next start says it. (Run: it and one test of D3's are all that turns in the four files that ask this look.)
-**Docs:** README line 91 ("before a backup compares the whole tree (at each start, at the full comparison interval, after lost events)" becomes "at each start and after a failed attempt, on a pool before each comparison of the whole tree"; "taken out again by the next comparison of the whole tree" gets "after a start"); the docstrings of the two functions. The entry goes, or becomes QD1's.
-
-## D2. What wakes an idle daemon
-
-**The brief's two loops are a third of it.** An idle job has three more threads that end their wait every 3 s: its supervisor (`time.sleep()`, :1610), its backuper (:7772) and its watcher (:3922). **Run** (120 s idle, 20 s after the first backup; voluntary context switches and CPU time of every thread):
-
-| | One job: wake-ups, CPU a minute | Four jobs | An idle daemon ends after a stop in |
-|---|---|---|---|
-| today | 119; 4.1 ms | 398; 9.7 ms | 1.0 s (up to 3) |
-| (a) main and monitor | 61; 2.7 ms | 272; 7.6 ms | 1.1 s (up to 3) |
-| (b) and the three of each job | 22; 0.7 ms | 116; 1.5 ms | 0.03 s |
-
-In a year today's 9.7 ms are 1.4 hours of one core; (a) saves 0.3 of them, (b) 1.2.
-
-**(a), 14 lines in, 8 out.**
-- `fs_signature_monitor.run()` (:7344): one `poller.poll()` for the time left to the next recheck, in place of the loop of 3 s. A mount change and `wake()` end it already; at a stop the thread is a daemon thread that nothing waits for.
-- `run_daemon()`: a pipe given to `signal.set_wakeup_fd()`, and `while GREEN_LIGHT.is_set() and None in results: os.read(woken, 4096)` before the join of the supervisors, which stays as it is for the stop itself. Python writes a byte for each signal whichever thread the kernel gave it to; `supervise_job()` writes one as it ends, for a daemon whose every job is stopped.
-- **0.56.4's promise** (a stop heard within 3 s while a backup runs) is kept: the main thread hears it at once, and a backup's own loops look at `GREEN_LIGHT` as they do now. `test_a_stop_the_kernel_gives_another_thread_is_acted_on` and all of test_process.py, test_jobs.py and test_fs_monitor.py pass on it (run).
-
-**(b), 48 lines in, 11 out,** (a) among them.
-- An idle job's three waits last a minute (20 times `POLL_WAIT_SECONDS`) in place of 3 s, the backuper's no longer than to its next comparison, the watcher's only with no event queued, no half of a move pending and no watch to settle; `JobControl.nudge()` ends them at a stop, a failure of the job and a new mount table (an event for the supervisor, an eventfd beside the inotify handle for the watcher, the flag for the backuper).
-- What it can break: a wait that nothing ends takes a minute where it takes 3 s. So an idle job shows `waiting` for a disk that went up to a minute later, and a thread that ends with no word is met up to a minute later. A wake-up cannot be lost otherwise (reasoned: each of the three stays set until its thread has taken it, and the thread looks at its state after that).
-- **Run:** nine test files of the jobs, the watcher, the pauses and the process: 485 pass, 8 fail for a stand-in of inotify that has no file handle.
-
-**Test** (container): the daemon as a process, two idle windows of 10 s after its first backup: the main and the monitor thread each wake at most once; a stop to another thread, 50 times beside a job that copies: every exit in under 5 s; a daemon whose every job is stopped exits 3 at once.
-**Docs:** the two candidates in docs/progress.md; the comment at :1905.
+| D3 A | Fix now, first | A second name that differs in case alone takes nothing out of an older version | 17 |
+| D3 B | Q179; a task of its own | The second name is left out, with its line; `history` and `restore` say whose entry they show | 46, and some 12 |
+| D1 | Fix now; a rest to accept (Q175) | The newest version's folders are read once a start, not at each comparison of the whole tree | 5 |
+| D5 | Fix now | Links that a share lists as files are told apart | 3 |
+| D2 | Q176 [added] | The monitor thread sleeps until its next look is due | 1 for 3 |
+| D4, D6 | Known limitations (Q177, Q178) | Nothing | - |
 
 ## D3. Two names that differ in case alone, on a vault that takes them for one
 
-**What the operator sees is worse than the entry.** A stand-in finds a name under any case in the vault, for each call of the program and for its `cp` and `rm` (`folding.py`; it has the two ways a filesystem can answer a rename onto its own name). **Run** on 0.56.4's code, on 0.56.3 alike:
+**Which vaults:** an SMB share, unless its server tells the cases apart; a folder of ext4 or f2fs with casefold (`chattr +F`); HFS+, some ZFS and XFS (reasoned).
 
-| | What the versions hold after it |
-|---|---|
-| `Makefile` and `makefile` both there at the first backup | V0 has one file, with `makefile`'s contents, for both |
-| `makefile` comes later, or changes | `Makefile` reads `makefile`'s contents in **every version there is**, the ones made before too |
-| `mv readme README`, or `mv Photos photos`, while the daemon runs | the file, or the folder with all in it, is in **no version**, older ones included, the new one under neither name. A WARNING says "as removed by hand". The next start copies it into a new version |
-| `mkdir sub` beside a folder `Sub` | all of `Sub` is gone from **every version**, with no line; the next start copies it again (0.56.4) or not (0.56.3) |
-| the two renames while the daemon is down | right |
+**What the operator sees** on 0.56.4, the daemon running (run in the VM):
 
-What was run on a real share so far is the first row alone. The others need the VM (step 1 below) before the code is written.
+| | ext4 and f2fs with casefold | a Samba share |
+|---|---|---|
+| `mv Photos photos`, `mv readme README` | in no version any more, the older ones included; a WARNING, "as removed by hand" | not in the new version, the one before keeps it; for the folder an ERROR with a traceback |
+| `mkdir sub` beside `Sub` | Sub's files are gone from every version, with no line | the same |
+| the next start | copies what is there into a new version; the older ones stay short | the same |
 
-**Cause** (read): the replay reaches a version by path. A name with no row finds another row's entry there: `TreeWriter.rename()` (:19342) removes "what stands at" the new name, which is the source itself; `record()` compares a forward link's exact text, finds none for the other spelling, and keeps nothing for the older versions; the sweep (:16785) removes an entry "no row tracks".
+A second file: `makefile` made beside `Makefile`, and every version reads `makefile`'s contents under both names (run on the share).
 
-**What folds, and how, is the filesystem's answer, never a list of ours.** An SMB share folds unless both ends speak the POSIX extensions or the server says otherwise (0.56.4's Samba share did); ext4 and f2fs by folder (`chattr +F` on an empty one), and a folder made in such a one inherits it (read for ext4 in Linux 7.0's `EXT4_FL_INHERITED`), so every version folder folds where the job's folder does; HFS+, some ZFS and XFS too (reasoned).
-exFAT and FAT hold no symlink, so no vault. So the probe is one lstat at the open of the vault database: is it found under its name in upper case? It writes nothing and holds for as long as the database is open.
+**Cause.** The replay reaches entries by path, and a name with no row finds another row's. `TreeWriter.rename()` (:19342) removes what stands at the new name, which is the source itself. `record()` (:19143) keeps an entry for the older versions only where `forwards()` (:18779) finds the link of that very spelling. The sweep (:16785) removes what no row tracks.
 
-**The rule: the user's pick of 2026-11-09, by the path that exists.** A name the vault cannot hold is refused by `VaultNames.refused()` (:14136), which every place that writes, removes or estimates asks already, with one line a backup, no version made for it alone, and `history` showing it as never backed up. It gets one step, asked only where the vault folds:
-1. **Which of the two is held:** of names in one *monitored* folder that are equal but for case, the one the version holds already, else the first by name. Told by one listing of that monitored folder a backup, kept for the batch. The vault is not looked at: an SMB client that was once told a name is missing can go on saying so after the other case of it came (0.56.4's finding on the restore).
-2. **A name the batch removes that has no row is refused too** (`held`, as pools use it today): its removal would take the other's entry. So a change, a delete or a rename of the one left out touches nothing.
-3. The line: `NOT BACKED UP: <path>: a name in its path differs in case alone from that of <the other>, and the vault's filesystem takes both for one; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells upper case from lower, it is backed up at its next change or the next full comparison`.
+### A. The older versions never lose anything
 
-**Three more places** (all behind the same answer):
-- **A rename of case alone** (`do_backup()`, before the entries are judged): where two names of a batch are equal but for case, its entries are dropped and the places it touched are compared instead, as is done today for a batch whose events cancel out. That gives deletes, then copies: every version right, at the price of a copy of what was renamed. The names of the batch are enough, as the watcher queues the old name's end before the new name's start (reasoned).
-- **The sweep** looks at a touched folder only where the version lists it under that spelling (`named_so()`, 9 lines).
-- **The look of D1** drops a row whose name finds another row's entry, so a vault that 0.56.4 or older wrote is put right at the first start: the first name is copied again, the second gets its line.
+With no probe of the vault, and no question.
+1. **`TreeWriter.forwards()` gives the name whose link it found,** in place of yes or no: `rel` by the link's exact text, as today; or, where the filesystem found another name's link at `rel`, the name in that link's text. `record()` and `ensure_real()` go on with that name, so the record stands where the version lists the entry. Another name is believed only where all three hold:
+   - the text is a forward link of this batch by `staged_forward_rel()`'s strict parse;
+   - the two are one name to such a filesystem: the same letters but for case or for how an accent is written. For a filesystem with a rule of its own the same inode will do;
+   - no folder of the version lists `rel` itself.
+   Without them a link of the monitored tree that happens to have such a text would name another entry.
+2. **The sweep removes nothing that no folder lists under that name:** it is another name's entry.
+3. **`put_back_recorded()`** (:10827) leaves in the cut tree what the version before finds under another spelling. Else the start after a cut folder rename can fail once: `cannot make the tree ... ready` (10 of 37 cuts, run).
 
-**Run** on the prototype, ten such states, both kinds of rename: every version reads what the tree held but for the names left out, each with its line; a plain folder rename keeps its files with no copy. The batch, manifest and writer tests and the doctests fail nothing that they do not fail today (166 that need root).
+**Not a yes or no in `forwards()`:** links would be written under the second spelling, and `restore`, which follows a link by its exact text, gives a broken one (run). **Not a rename through a temporary name:** on a share the client can answer "done" to the second rename without doing it (read). So such a rename is a copy, with today's WARNING (`Not renaming ...; copying it instead`).
 
-**What stays:**
-- Versions made before keep what they lost.
-- "Equal but for case" is Python's `casefold()`: two names it takes for one and the server tells apart (`straße`, `STRASSE`) lose the second, with its line; two it tells apart and the vault takes for one (accents composed and decomposed, on ext4 and f2fs with casefold and on HFS+) stay as today.
-- A pool that has such a disk beside others: the answer is that of the disk that holds the vault database (reasoned).
+**Run** on the trial copy, in each way such a filesystem answers a rename: what the VM ran is right in every version; no older version changed in any state; none of 140 cuts left a version wrong or a start failing.
+**Cost** on a vault that tells the cases apart: a listing for an entry the sweep would remove. To be measured with 10,000 deletes in one folder and in 1,000: over 5% of the batch, it becomes one listing a folder.
 
-**Cost:** nothing on a vault that tells the cases apart but the one lstat an open. On one that does not: a listing of each monitored folder a batch writes in, and a dictionary entry for each.
+**What the newest version still does after A alone** (run):
+- Of `Makefile` and `makefile` it keeps one file, the one written last, under one name, with no line. The same with a folder `Sub` and a file `sub`.
+- One of the two deleted or renamed, the other is in no new version until the next start, which tells it as gone and copies it.
+- `mv readme old` and a new `README` in one batch: `old` holds the new file's contents, with no line, until it changes again.
+- With three such names each start makes a version, and Keep N Versions pays for it with a real one.
 
-**Test** (container, on the stand-in, as `tests/folding.py`): the ten states of `d3_states.py`, each version read through the links as such a filesystem reads them; the stand-in asserted reached. Eight of ten fail today. `test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss` turns: of its pair one row goes. In the VM as root, step 1.
-**Docs:** README line 78's last sentence, line 64 (the names left out) and a line beside 104; the deferred entry goes into "A name the vault's filesystem can't hold is left out" (QD3); a line in docs/lessons.md: a name with no row is never looked up by path on a filesystem that folds case.
+**Tests** (container; `tests/folding.py` stands in for such a vault: with and without RENAME_EXCHANGE, each way a rename onto its own name can go, accents). Each state reads each version twice, by the filesystem and by `iter_version_entries()`, and compares the older ones with what they read as the newest:
+- the table's renames and `mkdir sub`; a second file; a second folder made, changed and removed; `mv readme old` with a new `README`. Each leaves a version wrong today;
+- **a test for each of the three conditions:** a link of the monitored tree whose text names another version's folder; one that names an entry of other letters; and, on a vault that tells the cases apart, `README` a link of the tree's own with the text of `readme`'s forward link. Each stays the entry it is, in every version;
+- a kill at each step of `mv Photos photos`, then a start: every version right, no failed attempt.
 
-## D4. A cut backup finished without the part of its folder on a disk that is out
+**Docs after A.** README line 78, its last sentence: "On a share that does not tell upper case from lower the newest version keeps one file for two names that differ in case alone, the last one written, with no line; the versions before it keep what they held." The entry (deferred while Q179 is open; with (b) a known limitation) is named "On a vault that does not tell upper case from lower, the newest version keeps one file for two names that differ in case alone", and holds the four points above, the way out (rename one, then restart the daemon; or a vault that tells them apart), and that a restore of either name gives that one file, exit 0. One lesson: what a look by path finds can be another name's entry; before it is removed or recorded, ask what the folder lists.
 
-**Known limitation, no change.** It takes a vault on a mergerfs pool, a backup cut part way, and one of the pool's disks out of its list from before the daemon's first look in that boot until the retry. It is the cut backup's case of an accepted limitation ("A disk already out of a pool's list when the daemon first looks is not seen"), one WARNING counts what is gone, and the version itself is whole. What is lost is in older versions, on the disk that is out.
-**The fix looked at** (read): `roll_forward_entries()` refuses on a pool where its look finds entries gone (3 lines). The scan's steps before it only add what they see and are done again by the next scan. But the refusal would stop the job for a disk nobody can name, also where a person removed files from that folder; and where the disk is gone for good, the only step there is today is the vault database set aside with an empty file in its place, which leads on to further refusals, each with a step. A way out in one step is a new kind of file in the vault.
-**Docs:** the entry's kind, and its last sentence as the reason.
+### B. The second name is left out, with its line (Q179)
+
+On A, a door missed here costs the second name or the newest version, never an older one. It goes by the path that exists: `VaultNames.refused()` (:14136), which every place that writes, removes or estimates asks already. Its new first step is asked only where the vault folds.
+1. **Whether it folds:** `VaultManifest.folds`, one lstat at the open: the vault database is found under its name in upper case (right on Samba, ext4 and f2fs, no on plain ext4; run in the VM). Never of a folder: a second spelling of one makes the SMB client number it anew (read).
+2. **Which of the two is held:** the one with a row; of new names the first by name. "Two names" are entries of one *monitored* folder, equal by `casefold()`, that the skip list leaves in. A name with a row asks nothing more; for a new one the folder is listed once, and anew for the replay and for its verification, as a second name can come during the batch.
+3. **A name the batch removes that has no row is refused** (`held`), so a change, a delete or a move of the one left out touches nothing. `exchange_in()` (:18948) asks of a name the version holds, so it says so.
+4. **`do_backup()`, before it judges the entries:** where two names of the batch are equal but for case, `drop_entries_under()` takes out what is at or under either, and the comparison of the touched places finds it, deletes first. The rest of the batch keeps its moves.
+5. **A held name that goes frees its twin in the same batch:** the names left out are remembered while the database is open, and compared then.
+6. **A folder's times** are given only to a folder with a row, else `sub`'s land on `Sub`.
+7. **One line a backup for each name left out,** not one for each file below it: `NOT BACKED UP: <path>: the vault's filesystem takes two names that differ in case alone for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells upper case from lower, it is backed up at its next change or the next full comparison`. `<path>` is the first entry met at or under it.
+8. **[added] A vault that an older release wrote** (3 lines in `hold_to_folder()`): a row whose name is not listed and finds the entry of another row goes, and does not count as gone. Else the second name has a row and never gets its line.
+9. **The note of `history` and `restore`** (some 12 lines, an estimate; not built). Both walk by path, so for a name left out they give the held one's versions and bytes, exit 0 (run). One line on stderr: `V5 holds Makefile there, not makefile: the vault's filesystem takes both names for one`. `restore` asks it of the version picked, where its line on another path is said (R1); `history` of the newest version that lists the path under another spelling. Only where the vault folds, by the listings on the way down. Nothing is refused: whoever types `photos` for `Photos` wants the folder. None with `--accept`.
+
+**Run** on the trial copy: A's states and more (three names, a folder and a file, hard links, Only Sync Attributes on and off, skip lists, Keep N 2, an older vault): the first name right in every version, the second out with its line, back once the first goes. Two tests turn, named here and in D1.
+**Cost:** one lstat an open; where the vault folds, a listing of each monitored folder with a new name.
+
+**What stays, for the entry** (no older version loses in any, by A): two names that `casefold()` takes for one and the server tells apart (`straße`, `STRASSE`): the second is left out. Two spellings of an accent on ext4 and f2fs with casefold, and a pool whose disk with the database tells the cases apart while another does not: as after A. A monitored folder that folds too, and a program that writes a file under another spelling: a second row until the next start.
+
+**Tests** (container): those states; a listing that fails; the line once for a folder of many files; 0.56.4's rows over one file; the note, of a version that holds the other name and of one that does not. `test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss` turns: of its pair one row goes.
+**Docs after B.** README line 78's sentence: "On a share that does not tell upper case from lower, of two names that differ in case alone one is left out, with its NOT BACKED UP line (line 64)"; line 64: such a name among those left out, with what frees it; a row beside 104 for the line; 131 and 132: the note. The entry of A goes into "A name the vault's filesystem can't hold is left out", as a point with "What stays".
+
+## D1. Each comparison of the whole tree reads the newest version's folders
+
+**What the operator sees:** the deferred entry of that name, at each Full Comparison Interval (off by default): with nothing changed 0.56.3 lists no folder of the vault, 0.56.4 all of them (run), 7 to 8.5 s for 100,000 from a cold disk (run in the VM).
+**Cause:** `delta_generate_backup_entries()` (:17002) asks `hold_to_folder()` (:15731) each time.
+
+**Change,** 5 lines, all in `VaultManifest`: `held`, the number (`st_dev`) of the filesystem that the version's folder was on at the last look; None at the open and after a look that could not read a folder. `rollback()` needs nothing: after a look it ends the attempt. Off a pool `hold_to_folder()` looks no further where that number is the folder's now. A roll-forward (:11193), an attempt's first batch, always looks.
+
+| What took entries out of the newest version | Told by 0.56.4 | After the change |
+|---|---|---|
+| A cut backup, its folder then gone | at the attempt's first comparison | the same: each attempt opens the database anew |
+| The vault's disk, off a pool, went and came back, or another is in its place, while the daemon runs | at the next comparison | the same: that is another filesystem, with another number |
+| A disk of the vault's pool went, came or was mounted again | at once: the job drops the database and begins again (:7646) | the same |
+| The same on a kernel before 6.8, where it does not show | at the next comparison | the same: on a pool each comparison looks |
+| A hand or a program inside the vault, off a pool | at the next comparison | at the next start, or after a failed attempt (Q175) |
+
+**The second row** is the user's own layout. A flag alone could miss it (read): the job waits while the disk is away and goes on once its signature is back, the database still open on the old one, and only a write to it that fails would end the attempt. The number does not: while that file is open its filesystem lives, so no other has its number (reasoned; VM, 3).
+
+**What it saves:** the listing of every folder of the newest version, for one lstat. **What not:** a comparison that finds nothing still records its time (`record_matched()`), one commit, so the disk is not left alone; and a start looks as today.
+**Run** on the change: each point of the test; of four test files one id turns.
+
+**Test** (container, tests/test_r_scan.py, by `walks_counted()`): two comparisons on one open database walk the version once off a pool, twice on the stand-in pool; again after an unreadable folder, and with the folder's `st_dev` stood in as another. Fails today at the first. `test_files_gone_from_inside_the_newest_version_are_told_and_copied_again[off_a_pool-at_the_next_comparison_of_the_same_attempt]` turns: nothing is said there, the next start says it.
+**Docs:** README line 91: the look comes "before the first comparison of the whole tree after each start and each failed attempt, again where another filesystem is mounted in the vault's place, and on a mergerfs pool before each one"; a file put in by hand is taken out "by the first comparison after the next start". The entry becomes Q175's: the versions made until that start lack the file.
 
 ## D5. On a CIFS vault, files moved out of the newest version stay missing with no line
 
-**Cause.** With `mfsymlinks` the client lists its links as files and corrects itself only at a stat (read, Linux 7.0, fs/smb/client/readdir.c: `couldbe_mf_symlink()` marks the entry for revalidation, "just call those regular files for now"). `version_entries()` (:18503) goes by the listing, so a forward link into a folder that is gone passes for the file.
-**Change,** 5 lines, in D1's look alone: before it walks, `hold_to_folder()` lists the job's folder once and asks whether `current_version`, which every commit makes, is listed as the link it is. Where it is not, `version_entries()` asks each entry listed as a file by `DirEntry.stat()` too. No mount option or type is read, so a pool or another client that does the same is covered.
-**Cost:** one listing of the job's own folder a look. On such a share a stat for each file, once a start thanks to D1; the client answers from the listing just made but for files of a link's size (read). To be timed in the VM.
-**Run** (a stand-in for `os.scandir` whose entries give links as files; a cut backup's folder removed, four files in it): 0.56.4 counts 3 entries of 5 and the next version lacks the two files at the top; the change counts 5 and lacks none. That is the test (container), and it fails today. **Docs:** the entry goes.
+**Cause.** With `mfsymlinks` the client lists its links as files and corrects itself only at a stat (read, Linux 7.0, fs/smb/client/readdir.c). `version_entries()` (:18503) goes by the listing, so a forward link into a folder that is gone passes for the file.
+**Change,** 3 lines, in `version_entries()` itself: it first lists the folder the version lies in, the job's own, and asks whether `current_version`, which every commit makes, is listed as the link it is. Where it is not, each entry listed as a file is asked by `DirEntry.stat(follow_symlinks=False)` too. No mount option or type is read.
+**Its second caller** gets the same answer: `read_job_vault()` (:10313) goes by these links to tell which of two folders of one number stays. On such a share it sees none today, so its step can have a person move out the folder that the version before leads into (read).
+**Cost:** one listing of the job's folder a look; on such a share a stat for each file, once a start thanks to D1.
+**Test** (container, `os.scandir` stood in so that entries give links as files): a cut backup's folder removed: 0.56.4 counts 3 entries of 5 and the next version lacks two files, the change counts 5 and lacks none (run). And two folders of one number: the one led into stays. **Docs:** the entry goes.
 
-## D6. A failed look at the journal starts it anew
+## D2. The monitor thread wakes every 3 seconds for a look due once a minute (Q176)
 
-**Run,** the released tsvz from PyPI, one look that fails with EIO as a row is added: 3.39 leaves the header and the later rows alone; 5.24 keeps every row. 5.21 brought it: the file is made by an exclusive create, which a file that is there refuses (read).
-**Raising the floor** to 5.21, where the user's own tool has the fix, costs every daemon, with `--journal` or not: tsvz went from 2,459 lines in 3.39 to 12,933 in 5.24, and its import takes 7.4 MiB of memory in place of 1.7, for good (run). Against "as light as possible" that is a poor price for a file nothing reads. 5.20 to 5.24 came out within 29 hours.
-**So this program makes the file itself,** 5 lines: one helper for the two calls (:8420, :8429) opens `journal.tsv` with `x`, writes the header, passes over an OSError, and appends with `createIfNotExist=False`, as `prepare_change_list()` does from its second part on. **Run** on both releases: no row but the failed look's own is lost, and with 5.24 none.
-**A thing to know beside it:** `tsvz>=3.39` gives a new install 5.24 today, which no gate of ours has run. Six test files that read rule files and write and read change lists pass on it, 372 of 372, as on 3.39 (run). The gates should run once on the newest release of each dependency. A ceiling is not proposed.
-**Test** (container): `os.stat` of the journal fails once: the rows before it are there. Fails today. **Docs:** docs/deps.md's line on the look; the entry goes.
+**Change:** in `fs_signature_monitor.run()` (:7344) one `poller.poll()` for the time left to the next recheck, in place of the loop. A mount change and `wake()` end it at once, as now; at a stop nothing waits for this thread.
+**Test** (container, tests/test_fs_monitor.py): with nothing changed, one return of `poll()` a recheck; a mount change and an `invalidate()` heard at once. Fails today at the first.
+The main thread's wait of 3 s stays: it hears a stop given to another thread, and a pipe in its place, with this change, saved 0.1 hours of one core a year (run). So do the waits of the jobs' threads: 37 lines for some 1.2 hours a year.
 
-## Order
+## D4. A cut backup finished without the part of its folder on a disk that is out: not built (Q177)
 
-1. D1, then D5: the same two functions, one builder. D6 beside them: it touches nothing else.
-2. D3 after D1 (it adds to the same look), after its VM step and a design check.
-3. D2 last or beside D3: `run_daemon()`, `supervise_job()` and the monitor, (b) also the watcher and `JobControl`; no function is shared with the others.
+A refusal would stop the job for a disk nobody can name, and need a way out for one gone for good. The entry becomes a known limitation and gains a sentence: "Once the disk is listed again its part still holds the old copy of a file that was copied again. The pool shows the copy of the disk listed first (mergerfs's default search policy), so where that disk comes first, a file that changed meanwhile reads as it was at the cut backup, in that version and those after it, with no line, until it changes again." (Such a pair was run in the VM for "A disk already out of a pool's list when the daemon first looks is not seen", this state not: VM, 5.)
 
-**A design check by a fresh agent first:** D3 (it asks at every door of a write); D2 only if (b) is picked. **From this spec at once:** D1, D5, D6, D2 (a).
+## D6. A failed look at the journal starts it anew: not built (Q178)
 
-## For the test VM (as root)
+The fix is tsvz's own, in 5.21 (run: 3.39 loses the rows, 5.24 keeps them), and every new install brings it. The entry becomes a known limitation of an install that keeps an older tsvz, its way out `pip install -U tsvz`. docs/deps.md's line on the look says from which release on it holds.
 
-1. **D3, before any code.** A Samba share mounted `nobrl,mfsymlinks,nounix`; an ext4 image made with `-O casefold` and an f2fs one with `-O casefold -C utf8`, the job's own folder made by hand, empty, with `chattr +F`. On each, 0.56.4's daemon running, a job with `Photos/a`, `Sub/k` and `readme`:
-   - `stat` of the vault database's name in upper case: found on all three, not found on a plain ext4. Found nowhere on the share: the probe needs another form.
-   - `mv Photos photos`, `mv readme README`, `mkdir sub`, a version after each; then every version read. Gone as the stand-in says: D3 is built first of the round. Not gone: its rank falls to the entry's, and the stand-in is corrected before the tests are written on it.
-   - After the build: the ten states on the three filesystems, with the daemon running and with it down, and the share listed by another program meanwhile.
-2. **D5.** On that share, a backup killed after its hand-over, its folder removed: 0.56.4's WARNING lacks the files, the change counts them. The first look at 10,000 files timed: more than 10 s, and the stat goes to files alone whose row could be a link's.
-3. **D1** on f2fs, 100,000 folders, the page cache dropped before a comparison at the interval: the disk's reads (`/sys/block/<disk>/stat`): 0.56.4 some 7 s of them, the change none but the database's.
-4. **D2:** a stop given to another thread, 300 times right after a start and 40 beside a running backup, as in round 0.56.4: every daemon exits 0. With (b): a disk mounted inside the monitored folder of an idle job is watched at once; one pulled shows as `waiting` within a minute.
+## The gates
 
-Not run here: anything on a real share, a casefold folder, a real pool or as root; the whole suite on the prototypes.
+Beside the gates as they are, the whole suite runs once on the newest release of each dependency, and the record names each. On 2026-12-24: tsvz 5.25, multiCMD 1.83, tee-logger 6.54 (six test files pass, run in the VM).
 
-## Questions
+## Order, with the restore's spec
 
-**QD1 (D1). Files taken out of the vault by hand while the daemon runs are told at its next start. A known limitation?** From 0.56.4 a job looks at the newest version's folders before each comparison of the whole tree; 0.56.3 never looked. With the change it looks once a start, so a file you or a program remove from the newest version meanwhile is told and copied again after the next start, not at the next daily comparison. In return a comparison leaves the vault's disk alone again. Your words: "as light and as fast as possible" (2026-11-03). You never asked for the look.
-- (a) Yes (Recommended): once a start.
-- (b) Look at each comparison, as 0.56.4 does: told within a day; 7 to 8.5 s of disk reads a comparison for 100,000 folders, minutes on a hard disk.
+1. **D3 A** first; R1, and R2 then R3, beside it. No function is shared, but R3 gives `rename_exchange()` an argument, which `tests/folding.py` stands in for.
+2. **D1, D5 and D2** by one builder, beside or after A (`hold_to_folder()`, `version_entries()`, the monitor). D2 only with Q176 (a).
+3. **D3 B** last, with Q179 (a): it adds to `hold_to_folder()` and the database's open after D1, to `history_command()` and `restore_command()` after R1, and to `do_backup()`, where R1's item 4 changes one line.
 
-**QD2 (D2) [added]. Should an idle daemon sleep until something comes?** Nothing you would see: it is CPU, and little. With four jobs an idle daemon wakes some 400 times a minute, for 1.4 hours of one core a year. Your words: "every little bit will sum up to a lot over days month years" (2026-11-03) and "simpler and smarter is better".
-- (a) The two waits that need no new part (Recommended): 6 lines more; a third of the wake-ups go.
-- (b) All waits of an idle job too: 37 lines more, in the watcher and the job's supervisor; 7 in 10 go, and an idle daemon stops at once in place of within 3 s. In return an idle job can show a missing disk a minute later.
-- (c) Leave it.
+No design check is left. **A security review reads** D3's A, `forwards()` first, then B, and R2 and R3: they decide what is moved, removed or replaced, and under which name.
 
-**QD3 (D3). On a vault that takes `Makefile` and `makefile` for one name, the second is left out, with its line. In the words of your pick for what a vault cannot hold?** "Accept: leave it out, warn (Recommended)" (2026-11-09). The one the vault holds already stays; at a first backup it is the first by name. Each full comparison names the other again, which alerts. A folder renamed in case alone is copied whole there. None of your vaults is such a one; shares are, by default.
-- (a) Yes (Recommended).
-- (b) Only stop the losses in older versions, and let the vault keep one file for both, as today: some 30 lines in place of 50; one of the two is then never backed up, with no line.
+## For the test VM (as root), on the built code
 
-**QD4 (D4). A cut backup on a pool, finished while a disk with a part of it is out: a known limitation?** Older versions then lack what was on that disk, also once it is back; one WARNING counts it. It takes a vault on a mergerfs pool (none of yours is), a cut backup, and a disk already out when the machine started. Your words: "Support pools with a limitation" (2026-11-04). Looked at again if it is met.
-- (a) Yes (Recommended), no code.
-- (b) The job stops there until every disk is listed, with a way out for a disk gone for good: some 10 lines and a state more in the vault. It also stops where someone removed files from that folder by hand.
+1. **D3 after A, and again after B.** A Samba share (`nobrl,mfsymlinks,nounix`), ext4 and f2fs with casefold (the job's folder made by hand, empty, `chattr +F`), plain ext4; the daemon running, a version after each step of the table, then a start.
+   - Every version reads as its tree was, by hand and restored whole by `restore`, which finds a misread link. An older one that does not: back to A's design.
+   - The daemon killed during `mv Photos photos` of 2,000 files, then started: no `cannot make the tree`.
+   - On the share after `mkdir sub`: `serverino` still in /proc/mounts, nothing new in `dmesg`.
+   - After B: its states with the daemon running and down, and the note of both commands.
+2. **D5** on that share: a backup killed after its hand-over, its folder removed: the WARNING counts the files, the next version has them. The start's look at 10,000 files is timed: if it takes longer than the comparison after it, back to the design.
+3. **D1, the vault's disk replaced** under a running job (f2fs alone, an interval of a minute): pulled (`/sys/block/<disk>/device/delete`) and found again; `umount -l`, then in its place a copy of its image with a file of the newest version removed, then such a `cp -a` copy. The loss is told within two minutes, the next version is whole, at most one attempt fails. Not told: the look is asked after each wait for the vault's disk too.
+4. **D1, cold:** 100,000 folders on f2fs, the caches dropped before a comparison at the interval: 0.56.4 reads for some 7 s, the change the database alone.
+5. **D4's sentence:** a real pool of two disks, a backup cut with a part of its folder on the first, that disk out at the daemon's first look, a file of it changed, the backup finished, the disk listed again first, then last: the old contents, then the new. Only the entry's words hang on it.
 
 ## Calls to confirm
 
-- D1: on a pool the look stays at each comparison, for kernels before 6.8.
-- D3: which of the two names is held is told from the monitored folder, by `casefold()`, not by asking the vault for each pair; the entry's own words are too mild, and its line in README should say what is lost until the fix is out.
-- D5: the vault's own `current_version` tells how links are listed, not the mount options.
-- D6: the floor of tsvz stays at 3.39 though the fix is in 5.21; the gates run once on the newest dependencies.
+- D3 A goes in without a question.
+- D3 B: which name is held is told from the monitored folder, by `casefold()`; an older release's vault is put right at the first start **[added]**.
+- D1: on a pool the look stays at each comparison, for kernels before 6.8; off one the filesystem's number, not a flag, says that it was made.
+- D6: the floor of tsvz stays at 3.39. Beside it, for the user's own tsvz: its import takes 7.4 MiB of memory in 5.24 and 1.7 in 3.39 (run), which every new install of the daemon pays for good.
