@@ -100,7 +100,9 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
 
 Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, and Q167 decided that day too (all Closed).
 
-None is open.
+**Q168 (the round after 0.56.3). A backup vault mounted over the folder it backs up: written down as a limit, or caught?** From this round a job whose lost folder was replaced by a link into its own vault waits, where it backed the vault up into itself until, with a limit on versions or size, the good ones were pruned. Two rarer ways to do the same are still not seen: the vault, or a version, mounted at the folder's place with `mount --bind`, and a link to the vault's place on ONE disk of a mergerfs pool (`/mnt/disk1/...`). 0.56.3 does all of it. (Reasoned from the code; the test VM runs both before anything is written down.) What waits on it: the entry in `docs/limitations.md`, not the release.
+- (a) A known limitation (Recommended): the entry says what happens, not to put the vault in the folder's place, and the way back. No one rule catches both at no more code, and both take a deliberate act of root's.
+- (b) Catch them in the next round: the daemon looks at what the folder holds (a version's own mark, the pool's disks) at each batch, some ten to fifteen lines.
 
 ## Candidates, never agreed
 
