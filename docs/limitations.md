@@ -3307,14 +3307,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** nothing asks whether a new name finds another entry's file.
 - **Revisit when:** the next round.
 
-### On a vault on a CIFS share, files a cut backup had moved out of the newest version can stay missing with no line
-
-- **Kind:** deferred.
-- **What the operator sees:** a backup cut part way, its folder then removed by hand or lost: the next start's WARNING does not count the files (it does
-  the folders), and versions made from then on lack them until they change. (Read in the source of Linux 7.0, fs/smb/client/readdir.c, not run.)
-- **Why:** the share's client lists the links of `mfsymlinks` as plain files, and the look opens nothing.
-- **Revisit when:** the next round.
-
 ### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
 
 - **Kind:** deferred.

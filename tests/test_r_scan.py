@@ -7827,6 +7827,85 @@ def test_a_roll_forward_whose_look_failed_is_exact_all_the_same(r_job, root_reco
 	assert a_daemons_start(r_job, capsys) == [] and walks == [tree]
 
 
+def links_listed_as(what, monkeypatch, vault):
+	"""
+	From here on os.scandir() lists each link of the vault as what: 'files', as an SMB client does with the links it keeps in files (mfsymlinks), which it corrects at a stat alone, or 'links',
+	as any filesystem of Linux does. {'links': the links listed, 'stats': the entries asked by stat()}, lists that grow.
+	"""
+	seen, real = {'links': [], 'stats': []}, os.scandir
+	class Entry:
+		def __init__(self, entry):
+			self.entry, self.name, self.path, self.inode, self.is_dir = entry, entry.name, entry.path, entry.inode, entry.is_dir
+		def is_symlink(self):
+			if self.entry.is_symlink():
+				seen['links'].append(self.path)
+			return what == 'links' and self.entry.is_symlink()
+		def is_file(self, follow_symlinks=True):
+			return what == 'files' and self.entry.is_symlink() or self.entry.is_file(follow_symlinks=follow_symlinks)
+		def stat(self, follow_symlinks=True):
+			seen['stats'].append(self.path)
+			return self.entry.stat(follow_symlinks=follow_symlinks)
+	class Listing(contextlib.closing):
+		def __enter__(self):
+			return self
+		def __iter__(self):
+			return map(Entry, self.thing)
+	monkeypatch.setattr(os, 'scandir', lambda path='.': Listing(real(path)) if str(path).startswith(vault) else real(path))
+	return seen
+
+
+@pytest.mark.parametrize('pointer', ['current_version_there', 'current_version_gone'])
+@pytest.mark.parametrize('what', ['files', 'links'])
+def test_a_vault_that_lists_links_as_files_tells_what_a_cut_backup_took(r_job, root_records, monkeypatch, capsys, what, pointer):
+	# FAILS on 0.56.4 [files]: the WARNING counts two entries of three, b/ and b/y.txt, and V3 lacks c.txt with no line, as the link to it passes for the file. V3, cut in its replay, removed by hand, on a
+	# vault that is a CIFS share (links_listed_as(), reached): V2's links into it are told apart, all three entries are told and copied again. The vault's own current_version, which every commit makes,
+	# says how the vault lists links: where it is not listed as one, or is not there, each entry listed as a file is asked by a stat; where it is, none
+	_, gone = cut_off(r_job, 'in_the_replay')
+	shutil.rmtree(gone)
+	newest = folder_of(r_job, 2)
+	info, said = scanned(r_job, capsys)
+	assert said == [] and list(info.vault_info_dict) == [0, 1, 2]
+	if pointer == 'current_version_gone':
+		os.remove(os.path.join(r_job.job_vault, 'current_version'))
+	put_text(r_job.monitor, 'new.txt', 'new')
+	manifest = opened_manifest(r_job)
+	with monkeypatch.context() as patched:
+		seen = links_listed_as(what, patched, r_job.job_vault)
+		manifest.begin()
+		told_gone = manifest.hold_to_folder(newest)
+	manifest.commit()
+	assert told_gone == [gone_from(r_job.job_vault, os.path.basename(newest), 3, 'b/', os.path.basename(gone))]
+	assert os.path.join(newest, 'c.txt') in seen['links']
+	assert sorted(seen['stats']) == ([] if (what, pointer) == ('links', 'current_version_there') else [os.path.join(newest, rel) for rel in (['a/x.txt', 'b', 'c.txt'] if what == 'files' else ['a/x.txt'])])
+	run_backup(r_job, vaultInfo=info, manifest=manifest)
+	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == []
+
+
+def test_of_two_folders_on_a_vault_that_lists_links_as_files_the_one_led_into_stays(r_job, root_records, monkeypatch):
+	# FAILS on 0.56.4: the line has the first V3, which V2 leads into, moved out, and V0 to V2 then read short. V3 cut as its list is written, then V3 made anew with the first and the database
+	# away; both there, on a vault that lists links as files (links_listed_as(), reached): the later one goes, and every version reads as it was
+	vault = r_job.job_vault
+	expected = cut_in_its_lists_write(r_job)
+	cut_one = os.path.basename(folder_of(r_job, 3))
+	away = [cut_one, *privates(r_job)]
+	hidden = move_out(r_job, lambda name: name in away or name.startswith(MANIFEST))
+	the_next_second()
+	put_text(r_job.monitor, 'b/y.txt', 'changed meanwhile')
+	run_backup(r_job)
+	later, its_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
+	for name in os.listdir(hidden):
+		os.replace(os.path.join(hidden, name), os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = two_folders_of(vault, '3', [(cut_one, later)], [later, its_list], empty=cut_one)
+	with monkeypatch.context() as patched:
+		seen = links_listed_as('files', patched, vault)
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+	assert refused.value.reason == text and any(path.startswith(folder_of(r_job, 2) + '/') for path in seen['links'])
+	done_as_printed(r_job, text)
+	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3] and kept_versions_wrong(r_job, expected) == []
+
+
 def compared_over_one_database(job, capsys):
 	"""
 	(compared, manifest): compared() compares the whole tree over the open database manifest and backs up what differs, as a running job does at its full comparison
@@ -7910,16 +7989,16 @@ def test_over_one_open_database_the_newest_version_is_looked_at_once_off_a_pool(
 	assert committed_versions(r_job)[-1] == newest and a_daemons_start(r_job, capsys) == [] and walks[-2:] == [newest] * 2
 
 
-@pytest.mark.parametrize('fails', ['a_folder_of_it', 'its_own_folder', 'its_own_folder_after_a_whole_look'])
+@pytest.mark.parametrize('fails', ['a_folder_of_it', 'its_own_folder', 'the_jobs_folder', 'its_own_folder_after_a_whole_look'])
 def test_after_a_look_that_failed_the_next_comparison_of_the_attempt_looks_again(r_job, root_records, monkeypatch, capsys, fails):
 	# FAILS where the look counts as made though it could not read a folder: files gone from there are never told while the daemon runs, though the line says that the next comparison looks
-	# again. The look fails with EIO (a stand-in, reached) as it lists a/ or the version's folder, or, after a look that read everything, as it asks which filesystem that folder is on; then
+	# again. The look fails with EIO (a stand-in, reached) as it lists a/, the version's folder or the job's, which tells how the vault lists links, or, after a look that read everything, as it asks which filesystem that folder is on; then
 	# b/ and c.txt are removed by hand: the next comparison tells them, and the one after it looks no more
 	a_change_backed_up(r_job, two_versions(r_job), 2)
 	newest, reached = folder_of(r_job, 2), []
 	compared, manifest = compared_over_one_database(r_job, capsys)
 	walks = walks_counted(monkeypatch)
-	failing = os.path.join(newest, 'a') if fails == 'a_folder_of_it' else newest
+	failing = {'a_folder_of_it': os.path.join(newest, 'a'), 'the_jobs_folder': r_job.job_vault}.get(fails, newest)
 	if fails == 'its_own_folder_after_a_whole_look':
 		assert compared() == [] and compared() == [] and walks == [newest]
 	with monkeypatch.context() as patched:

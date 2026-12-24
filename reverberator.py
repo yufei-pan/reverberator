@@ -18521,8 +18521,10 @@ def version_entries(version:str, errors:list = None):
 	folder it leads into, and '' for a link with no text, which f2fs can keep after a power cut and in a version is a put-back's own
 	(remove_shadowed_links()). The newest version holds such a link only after a hand-over gave its files to another folder (or in place of what such a
 	folder held, as releases before 0.56.4 could commit it on a mergerfs pool), but for a user's link of exactly that text. An entry past PATH_LIMIT, which no
-	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, goes into errors, where given, as
-	(its rel, the error), what was listed of it before that yielded; for version itself, and with no errors given, the OSError is raised.
+	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, or a file that cannot be asked, goes into errors, where given, as
+	(its rel, the error), what was listed of it before that yielded; for version itself or the folder it lies in, the job's own, and with no errors given, the OSError is raised.
+	An SMB client lists the links it keeps in files (mfsymlinks) as files, and corrects itself at a stat alone. The job's folder tells: where current_version, a link that every commit
+	makes, is not listed as one there, each entry listed as a file is asked by a stat, where it is not there at all too, as then nothing tells.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -18533,6 +18535,8 @@ def version_entries(version:str, errors:list = None):
 		...     list(version_entries(path))
 		[('a/', None), ('a/b', 'V2--2021-01-02_00-00-00_-0800'), ('a/users', None), ('top', 'V1--2021-01-03_00-00-00_-0800')]
 	'''
+	with os.scandir(os.path.dirname(version)) as entries:
+		links_listed = any(entry.name == 'current_version' and entry.is_symlink() for entry in entries)
 	# the rels to come, the next one last, as a tree may be deeper than the interpreter's stack, and what a link of them leads to
 	pending, links = [''], {}
 	while pending:
@@ -18551,7 +18555,7 @@ def version_entries(version:str, errors:list = None):
 					rel = above + entry.name
 					if entry.is_dir(follow_symlinks=False):
 						rel += '/'
-					elif entry.is_symlink():
+					elif entry.is_symlink() or not links_listed and stat.S_ISLNK(entry.stat(follow_symlinks=False).st_mode):
 						try:
 							text = os.readlink(entry.path)
 						except FileNotFoundError:
