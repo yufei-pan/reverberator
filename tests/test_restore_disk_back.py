@@ -20,7 +20,7 @@ import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_fstab, write_rule, write_tree
 from tests.scratch_images import LoopImage, needs_ext4, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
-from tests.test_restore_sync import _fast, a_disk_joins, destination, marker_of, needs_unreadable, off_the_root, pooled, restore  # noqa: F401
+from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
 # fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
 TREE = {**{f'proj/f{n:02}.txt': f'v0-{n}' for n in range(12)}, 'proj/docs/conf.txt': 'v0-conf', 'proj/docs/new.txt': 'v0-new', 'proj/sub/deep/x.txt': 'v0-x'}
@@ -210,7 +210,7 @@ def cut_after_two_batches(tmp_path, capsys, monkeypatch, target, what, argv):
 
 
 def joined_line(rel, disk):
-	return f'FAILED {rel}: the disk {disk} joined the pool while the restore ran: what was restored onto it is not known to be on disk'
+	return f'FAILED {rel}: the disk {disk} joined the pool while the restore ran: this run put no file on it'
 
 
 @pytest.mark.unit
@@ -258,7 +258,8 @@ def test_a_disk_mounted_back_while_a_restore_copies_keeps_what_it_holds(form, ru
 @pytest.mark.parametrize('links', ['hard_links', 'no_hard_links'])
 def test_a_disk_mounted_back_right_before_a_first_runs_batch_goes_in_place_keeps_what_it_holds(links, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
 	# FAILS: 0.56.3 renames the batch into place, deleting the names on the disk. The disk comes back after the look: only the link itself, or where the disks
-	# have no hard links the look at each name before its rename, keeps its files. Each name taken is a failure of that entry, and the sync fails for the disk
+	# have no hard links the look at each name before its rename, keeps its files. Each name taken is a failure of that entry, and the next look stops the restore
+	# for the disk
 	backed_up_tree(job)
 	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
 	disk = DiskBack(monkeypatch, pool, branch, {os.path.join('out/proj', rel): thing for rel, thing in HOLDS['newer_files'](None).items()}, False)
@@ -280,7 +281,7 @@ def test_a_disk_mounted_back_right_before_a_first_runs_batch_goes_in_place_keeps
 	*taken, last = failed_lines(stdout)
 	assert last == joined_line('proj', branch)
 	assert taken and all(line.endswith('appeared while restoring; left untouched; restore that entry alone into another folder') for line in taken), stdout
-	assert partials(target) == [] and marker_of(target)['recopy'] == 'sync failed'
+	assert partials(target) == [] and 'recopy' not in marker_of(target)
 
 
 @pytest.mark.unit
@@ -367,83 +368,63 @@ def test_a_folder_of_a_pool_put_back_on_a_disk_the_pool_has_keeps_what_it_holds(
 
 
 @pytest.mark.unit
-@needs_unreadable
-@pytest.mark.parametrize('run', ['first', 'again'])
-def test_a_disk_mounted_back_whose_place_refuses_its_look_stops_the_restore(run, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a, which went on past a look that was refused. Now it stops the restore: nothing the disk holds, and nothing in the folder off the pool, is
-	# written or removed
-	backed_up_tree(job)
-	elsewhere = elsewhere_of(tmp_path)
-	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
-	disk = DiskBack(monkeypatch, pool, branch, {'out/proj/docs': ('->', elsewhere)}, False)
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', BATCH)
-	if run == 'again':
-		cut_after_two_batches(tmp_path, capsys, monkeypatch, target, what, argv)
-	copied = a_disk_back_at_the_second_copy(monkeypatch, disk)
-	look = rv.restore_look
-
-	def refusing(*args):
-		above = os.path.join(branch, 'out')
-		if not disk.is_back:
-			return look(*args)
-		os.chmod(above, 0)
-		try:
-			return look(*args)
-		finally:
-			os.chmod(above, 0o755)
-	monkeypatch.setattr(rv, 'restore_look', refusing)
-	before = told(elsewhere)
-	code, stdout, err = restore(tmp_path, capsys, what, *argv)
-	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
-	# stopped at the look before the first batch went in place, not only by the sync at the end
-	assert told(elsewhere) == before and shot(branch) == disk.holds and partials(target) == [] and len(copied) == BATCH
-	assert failed_lines(stdout)[-1] == joined_line('proj', branch)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize('how', ['its_place_not_there', 'a_link_to_a_known_filesystem', 'added_to_the_list'])
+@pytest.mark.parametrize('how', ['its_place_not_there', 'its_place_gone_as_it_is_asked', 'a_link_to_a_known_filesystem', 'added_to_the_list'])
 def test_a_disk_that_comes_while_a_restore_copies_stops_it_whatever_its_place_is(how, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# FAILS on 803ae6a, which went on, and but for the known filesystem's on 51cff91. A disk that was not there as the restore began, or not in the pool's list, stops it at the
-	# next look: the folder elsewhere keeps its files and modes
+	# FAILS on 803ae6a, and but for the known filesystem's on 0a42114. A disk that was not there as the restore began, or not in the pool's list, stops it at the next look, which
+	# asks for the disk's own folder alone: the folder elsewhere keeps its files and modes, though the disk is listed first and so the pool shows what it holds; the one line names
+	# that disk, and the same restore again is what the summary says to run
 	seed_monitor(job, TREE)
 	os.chmod(os.path.join(job.monitor, 'proj', 'sub', 'deep'), 0o701)
 	run_backup(job)
 	write_rule(job)
-	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
-	added = how == 'added_to_the_list'
-	elsewhere = elsewhere_of(pathlib.Path(pool, 'home') if added else tmp_path)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, True)
+	listed = fake_pool.pools[os.path.realpath(pool)]
+	# the other disk's part of the target, which the stand-in keeps in the pool's view alone: the sync looks for it on that disk
+	os.makedirs(os.path.join(listed[1], 'out', 'proj'), 0o700)
+	elsewhere = elsewhere_of(pathlib.Path(pool, 'home') if how == 'added_to_the_list' else tmp_path)
 	if how != 'its_place_not_there':
 		# folders of the version's names
 		for folder in ('docs', 'sub', 'sub/deep'):
 			os.makedirs(os.path.join(elsewhere, folder))
 			os.chmod(os.path.join(elsewhere, folder), 0o755)
-	disk = DiskBack(monkeypatch, pool, branch, {'out/proj/sub' if how == 'its_place_not_there' else 'out/proj': ('->', elsewhere)}, added)
+	disk = DiskBack(monkeypatch, pool, branch, {'out/proj/sub' if how == 'its_place_not_there' else 'out/proj': ('->', elsewhere)}, True)
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', BATCH)
 	copied = a_disk_back_at_the_second_copy(monkeypatch, disk)
-	if added:
-		listed, back = fake_pool.pools[os.path.realpath(pool)], disk.back
+	place = os.path.join(branch, 'out', 'proj')
+	if how == 'added_to_the_list':
+		back = disk.back
 		listed.remove(branch)
 		disk.back = lambda: (back(), listed.insert(0, branch))
-	if how == 'its_place_not_there':
-		place, hidden = os.path.join(branch, 'out', 'proj'), os.path.join(branch, 'out', '.moved')
+	elif how == 'its_place_gone_as_it_is_asked':
+		identity = rv.place_identity
 
-		def away(call):
-			def calling(*args, **kwargs):
-				if not disk.is_back:
-					return call(*args, **kwargs)
-				disk.real['rename'](place, hidden)
-				try:
-					return call(*args, **kwargs)
-				finally:
-					disk.real['rename'](hidden, place)
-			return calling
-		monkeypatch.setattr(rv, 'restore_look', away(rv.restore_look))
+		def asking(where):
+			if disk.is_back and where == place:
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), where)
+			return identity(where)
+		monkeypatch.setattr(rv, 'place_identity', asking)
+	elif how == 'its_place_not_there':
+		look, hidden = rv.restore_look, os.path.join(branch, 'out', '.moved')
+
+		def looking(*args):
+			if not disk.is_back:
+				return look(*args)
+			disk.real['rename'](place, hidden)
+			try:
+				return look(*args)
+			finally:
+				disk.real['rename'](hidden, place)
+		monkeypatch.setattr(rv, 'restore_look', looking)
 	before = told(elsewhere)
 	code, stdout, err = restore(tmp_path, capsys, what, *argv)
 	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
-	# stopped at the look before the first batch went in place, not only by the sync at the end
+	# stopped at the look before the first batch went in place, not only by the sync at the end. partials(target) is of what the pool shows at the target by then,
+	# which the disk's own entry covers but in its_place_not_there
 	assert told(elsewhere) == before and partials(target) == [] and len(copied) == BATCH
-	assert joined_line('proj', branch) in failed_lines(stdout), stdout
+	*taken, last = failed_lines(stdout)
+	assert last == joined_line('proj', branch), stdout
+	assert taken == [] or how == 'its_place_not_there' and all('proj/sub' in line and 'a symlink is in its place, which is not followed' in line for line in taken), stdout
+	assert stdout.splitlines()[-1].startswith('The restore stopped before it finished: run the same restore again to go on.')
 
 
 @pytest.mark.unit
@@ -482,7 +463,8 @@ def test_a_disk_mounted_back_as_the_folders_get_their_owners_stops_the_hand_over
 	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert told(elsewhere) == before
 	assert failed_lines(stdout) == [joined_line('proj', branch)] and os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
-	way = 'run the same restore again to retry them, or again with --accept' if when == 'before_the_first_folder' else 'Once what the FAILED line names is put right, run the same restore again with --accept to finish it.'
+	way = ('run the same restore again to retry them, or again with --accept' if when == 'before_the_first_folder' else
+		f'Once what the FAILED line names is put right (a disk that joined may stay, if it holds nothing at {target}), run the same restore again with --accept to finish it.')
 	assert way in stdout, stdout
 	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
 	assert code == rv.EXIT_COMMAND_FAILED and os.path.join(branch, 'out', 'proj') in err, (stdout, err)
@@ -506,8 +488,8 @@ def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_ove
 	for folder in folders:
 		os.makedirs(os.path.join(elsewhere, folder))
 		os.chmod(os.path.join(elsewhere, folder), 0o755)
-	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
-	disk = DiskBack(monkeypatch, pool, branch, {'out/proj': ('->', elsewhere)}, False)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, True)
+	disk = DiskBack(monkeypatch, pool, branch, {'out/proj': ('->', elsewhere)}, True)
 	command = rv.copy_command
 	with monkeypatch.context() as patched:
 		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('f03.txt') else command(source, dest))
@@ -525,12 +507,53 @@ def test_a_disk_mounted_back_while_accept_looks_at_the_folders_hands_nothing_ove
 	before, kept, marker = told(elsewhere), told(target), marker_of(target)
 	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
 	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
-	assert (told(elsewhere), told(target), marker_of(target)) == (before, kept, marker) and len(looks) == 1 + len(folders)
+	# listed first, the disk's link covers the target in the pool's view
+	covered = os.path.join(os.path.dirname(pool), 'covered-0')
+	assert (told(elsewhere), told(covered), marker_of(covered)) == (before, kept, marker) and len(looks) == 1 + len(folders)
 	assert stdout.startswith('Did not keep ') and failed_lines(stdout) == [joined_line('proj', branch)]
 	disk.real['rename'](os.path.join(branch, 'out', 'proj'), os.path.join(branch, 'moved'))
+	disk.real['unlink'](target)
+	disk.real['rename'](covered, target)
 	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
 	assert (code, failed_lines(stdout)) == (0, []) and told(elsewhere) == before, stdout + err
 	assert {stat.S_IMODE(os.lstat(os.path.join(target, folder)).st_mode) for folder in folders} == {0o711} and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('holds', ['nothing', 'folders_alone', 'files'])
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+def test_accept_goes_on_after_a_disk_came_in_its_walk(form, holds, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on 0a42114, but for an empty disk below the pool's root: the marker recorded a failed sync, though --accept had copied nothing, and --accept was refused for good. Now
+	# --accept again ends it: at once, or, where the disk holds something at the target, once that is moved away, as the refusal says
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out(form, job, tmp_path, fake_pool, other_filesystem)
+	below = 'out/proj' if form == 'a_destination' else ''
+	disk = DiskBack(monkeypatch, pool, branch, {os.path.join(below, rel): thing for rel, thing in {'nothing': {}, 'folders_alone': {'docs': None}, 'files': {'mine.txt': 'its own'}}[holds].items()}, False)
+	command, argv = rv.copy_command, [arg for arg in argv if arg != '--yes']
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('f03.txt') else command(source, dest))
+		assert restore(tmp_path, capsys, what, *argv, *(() if form == 'a_destination' else ('--yes',)))[0] == rv.EXIT_COMMAND_FAILED
+	look, looks = rv.restore_look, []
+
+	def looking(*args):
+		looks.append(True)
+		if len(looks) == 2:
+			disk.back()
+		return look(*args)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+		patched.setattr(rv, 'restore_look', looking)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+	assert code == rv.EXIT_COMMAND_FAILED and stdout.startswith('Did not keep ') and len(looks) == 2, stdout
+	assert failed_lines(stdout) == [joined_line('proj' if form == 'a_destination' else '.', branch)] and 'recopy' not in marker_of(target)
+	if holds != 'nothing':
+		code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+		assert code == rv.EXIT_COMMAND_FAILED and f'{os.path.normpath(os.path.join(branch, below))}, what {target} is on a disk of its pool, holds something' in err, (stdout, err)
+		assert shot(branch) == disk.holds
+		disk.moved_away(target)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+	assert (code, failed_lines(stdout)) == (0, []) and stdout.startswith('Kept '), stdout + err
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
 @pytest.mark.unit
@@ -699,6 +722,31 @@ def test_a_folder_at_a_copys_own_name_stays_with_all_it_holds(kind, job, tmp_pat
 	(name,) = os.listdir(out)
 	assert code == rv.EXIT_COMMAND_FAILED and line.startswith(f'FAILED proj/{kind}: cp: ') and name in line, stdout
 	assert shot(os.path.join(out, name)) == {'mine.txt': 'mine', 'deep': 'folder', 'deep/more.txt': 'more'}
+
+
+@pytest.mark.unit
+def test_a_stop_leaves_a_folder_at_a_copys_own_name_with_all_it_holds(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0a42114. What a restore copies is never a folder, so one at a copy's own name stays with all it holds where a signal stops the restore too. The restore's own
+	# copies go, and the same restore again goes on to its end
+	held = every_kind(job)
+	out, command, copied = destination(tmp_path), rv.copy_command, []
+
+	def copying(source, dest):
+		copied.append(dest)
+		if len(copied) == 3:
+			put(dest, {'mine.txt': 'mine', 'deep/more.txt': 'more'})
+			rv.RESTORE_STOP.set()
+		return command(source, dest)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', copying)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	target = os.path.join(out, 'proj')
+	assert code == rv.EXIT_COMMAND_FAILED and len(copied) == 3 and 'Interrupted: ' in err, (stdout, err)
+	assert partials(target) == [os.path.relpath(copied[-1], target)]
+	assert shot(copied[-1]) == {'mine.txt': 'mine', 'deep': 'folder', 'deep/more.txt': 'more'}
+	shutil.rmtree(copied[-1])
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 0 and same_entries(target, held), stdout
 
 
 def followed_links(monkeypatch, top):
@@ -941,3 +989,367 @@ def test_a_disk_fstab_names_inside_what_is_restored_is_refused_until_it_is_mount
 			assert code == 0, (code, stdout, err)
 			assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
 			assert where == 'below_a_disk_of_the_pool' or os.path.isfile(os.path.join(inner.folder, 'deep', 'x.txt'))
+
+
+def markers_on_disks(monkeypatch, fake_pool, at, picks=None):
+	'''
+	Where the stand-in pool at at, which keeps every file and folder in its view alone, keeps a restore's marker, as mergerfs 2.42.0 does (read from its
+	fuse_mkdir.cpp and fuse_rename.cpp, not run on one; the marker itself is made by create, whose source was not read: taken to place a new file as mkdir places
+	a folder): written through the pool it goes to the disk picks() gives (or the disks: no create policy of mergerfs makes a file on more than one), or to the first listed, in its folders
+	there, and the rename takes the name off each other listed disk; written on a disk's own place it is that disk's. The pool shows the first listed disk's:
+	the function returned shows it anew.
+	'''
+	pool, write, copy, remove, folders, name = os.path.realpath(at), rv.write_restore_marker, shutil.copy2, os.unlink, set(), rv.RESTORE_MARKER_NAME
+
+	def listed():
+		return [os.path.realpath(disk) for disk in fake_pool.pools[pool]]
+
+	def show():
+		for rel in folders:
+			view = os.path.normpath(os.path.join(pool, rel, name))
+			if os.path.realpath(os.path.dirname(view)) != os.path.dirname(view):
+				continue
+			held = [place for disk in listed() if os.path.lexists(place := os.path.join(disk, rel, name))]
+			if held:
+				copy(held[0], view)
+			elif os.path.lexists(view):
+				remove(view)
+
+	def writing(folder, *args, **kwargs):
+		if not (folder + '/').startswith(pool + '/'):
+			write(folder, *args, **kwargs)
+		else:
+			rel, disks = os.path.relpath(os.path.realpath(folder), pool), listed()
+			picked = picks() if picks else disks[0]
+			picked = [os.path.realpath(disk) for disk in ([picked] if isinstance(picked, str) else picked)]
+			for disk in picked:
+				os.makedirs(os.path.join(disk, rel), 0o700, exist_ok=True)
+				write(os.path.join(disk, rel), *args, **kwargs)
+			for other in disks:
+				if other not in picked and os.path.lexists(os.path.join(other, rel, name)):
+					remove(os.path.join(other, rel, name))
+			folders.add(rel)
+		show()
+		return os.path.join(folder, name)
+	monkeypatch.setattr(rv, 'write_restore_marker', writing)
+	return show
+
+
+def taken_out(disk, show):
+	'''The disk that came back is out again, and the pool shows what it did before it came, its marker as the listed disks hold it.'''
+	covered = os.path.join(os.path.dirname(disk.pool), 'covered-0')
+	if os.path.isdir(covered):
+		disk.real['unlink'](os.path.join(disk.pool, 'out'))
+		disk.real['rename'](covered, os.path.join(disk.pool, 'out'))
+	disk.real['rename'](disk.branch, disk.branch + '.gone')
+	disk.is_back = False
+	show()
+
+
+def files_at(top):
+	return {rel: what for rel, what in shot(top).items() if what != 'folder'}
+
+
+def one_copy_fails(patched):
+	command = rv.copy_command
+	patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('f03.txt') else command(source, dest))
+
+
+def stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv):
+	'''One run of the restore in batches of BATCH, the disk back once the first batch is in place: its output, once it failed.'''
+	copy, copied = rv.cp_af_copy_path, []
+
+	def coming(*args, **kwargs):
+		copied.append(True)
+		if len(copied) == BATCH + 2:
+			disk.back()
+		return copy(*args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'RESTORE_COPY_BATCH', BATCH)
+		patched.setattr(rv, 'cp_af_copy_path', coming)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
+	return stdout
+
+
+def goes_on_with_the_first_batch_kept(job, tmp_path, capsys, what, argv, target, below):
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert (code, failed_lines(stdout)) == (0, []) and f'keeping {BATCH} already there' in stdout, stdout + err
+	assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, below))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('came', ['added', 'mounted_back'])
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+def test_once_a_late_disk_is_out_again_the_restore_goes_on_from_its_marker(form, came, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on c0e0d6c, whose run again is refused: the marker it wrote again after the stop went to the disk that came, and was out with it. The marker stays on
+	# the disk that holds it
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out(form, job, tmp_path, fake_pool, other_filesystem)
+	listed = fake_pool.pools[os.path.realpath(pool)]
+	one = next(disk for disk in listed if disk != branch)
+	disk = DiskBack(monkeypatch, pool, branch, {}, False)
+	if came == 'added':
+		back = disk.back
+		listed.remove(branch)
+		disk.back = lambda: (back(), listed.append(branch))
+	show = markers_on_disks(monkeypatch, fake_pool, pool, lambda: branch if disk.is_back else one)
+	stdout = stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv)
+	assert failed_lines(stdout)[-1] == joined_line('proj' if form == 'a_destination' else '.', branch), stdout
+	below = 'out/proj' if form == 'a_destination' else ''
+	assert os.path.lexists(os.path.join(one, below, rv.RESTORE_MARKER_NAME)) and shot(branch) == {}
+	if came == 'added':
+		listed.remove(branch)
+	taken_out(disk, show)
+	goes_on_with_the_first_batch_kept(job, tmp_path, capsys, what, argv, target, 'proj' if form == 'a_destination' else '')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('new_files', ['to_the_disk_that_was_there', 'to_the_disk_that_came'])
+@pytest.mark.parametrize('listed', ['listed_last', 'listed_first'])
+@pytest.mark.parametrize('holds', ['empty', 'not_empty', 'not_empty_marked'])
+def test_the_marker_stays_on_the_disk_that_holds_it(holds, listed, new_files, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# a restore stops for a disk that comes back: the marker it writes again stays on the disk that holds it, and once that disk is out again the same restore goes
+	# on there
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, listed == 'listed_first')
+	one = next(disk for disk in fake_pool.pools[os.path.realpath(pool)] if disk != branch)
+	home = os.path.join(pool, 'home')
+	write_tree(os.path.join(home, 'proj'), {'f00.txt': 'its own', 'mine.txt': 'its own',
+		**({rv.RESTORE_MARKER_NAME: '{"job": "another", "path": "", "version": "V9"}'} if holds == 'not_empty_marked' else {})})
+	disk = DiskBack(monkeypatch, pool, branch, {} if holds == 'empty' else {'out': ('->', home)}, listed == 'listed_first')
+	show = markers_on_disks(monkeypatch, fake_pool, pool, lambda: branch if disk.is_back and new_files == 'to_the_disk_that_came' else one)
+	before = files_at(home)
+	stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv)
+	assert os.path.lexists(os.path.join(one, 'out', 'proj', rv.RESTORE_MARKER_NAME)) and files_at(home) == before and shot(branch) == disk.holds
+	if holds != 'empty':
+		code, stdout, err = restore(tmp_path, capsys, what, *argv)
+		assert code != 0 and files_at(home) == before, stdout + err
+	taken_out(disk, show)
+	goes_on_with_the_first_batch_kept(job, tmp_path, capsys, what, argv, target, 'proj')
+
+
+@pytest.mark.unit
+def test_the_marker_in_which_accept_records_a_failed_sync_stays_on_the_disk_that_holds_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on c0e0d6c: the record goes to the disk that came, and with it out again the run again is refused
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
+	one = next(disk for disk in fake_pool.pools[os.path.realpath(pool)] if disk != branch)
+	disk = DiskBack(monkeypatch, pool, branch, {}, False)
+	show = markers_on_disks(monkeypatch, fake_pool, pool, lambda: branch if disk.is_back else one)
+	with monkeypatch.context() as patched:
+		one_copy_fails(patched)
+		assert restore(tmp_path, capsys, what, *argv)[0] == rv.EXIT_COMMAND_FAILED
+	look, looks = rv.restore_look, []
+
+	def looking(*args):
+		looks.append(True)
+		if len(looks) == 2:
+			disk.back()
+		return look(*args)
+
+	def failing(fd, path=None):
+		raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+		patched.setattr(rv, 'restore_look', looking)
+		patched.setattr(rv, 'syncfs_fd', failing)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv, '--accept')
+	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED and len(looks) == 2, stdout
+	assert marker_of(os.path.join(one, 'out', 'proj')).get('recopy') == 'sync failed' and shot(branch) == {}
+	taken_out(disk, show)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
+
+
+@pytest.mark.unit
+def test_the_marker_of_a_disk_taken_out_of_the_list_is_written_where_the_pool_shows_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# pin, c0e0d6c passes: the disk that holds the marker is taken out of the pool's list while the restore copies. Written on that disk alone, the failed sync's
+	# record would be out of the pool's view and the run again refused: it goes through the pool, to a disk the pool still lists
+	backed_up_tree(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	pool, target = os.path.dirname(out), os.path.join(out, 'proj')
+	show = markers_on_disks(monkeypatch, fake_pool, pool)
+
+	def leaving():
+		fake_pool.leave(pool, branches['one'])
+		show()
+	with monkeypatch.context() as patched:
+		made = at_the_copy(patched, 2, leaving)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert len(made) > 1 and code == rv.EXIT_COMMAND_FAILED and 'left the pool' in stdout, stdout
+	assert marker_of(target).get('recopy') == 'sync failed'
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('state', ['an_entry_failed', 'the_vault_may_be_incomplete', 'copying_everything_again'])
+def test_a_disk_mounted_back_as_the_last_batch_goes_in_place_is_named(state, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on 52e84e0, whose look after that batch stopped a walk that was whole: --accept was no longer offered [an_entry_failed, the_vault_may_be_incomplete], and a
+	# run that copies everything again kept its record of that [copying_everything_again]. The disk is named once, by the look of the hand-over or, where none follows,
+	# by one after the sync, and nothing else is changed by it
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem)
+	disk = DiskBack(monkeypatch, pool, branch, {}, False)
+	failed = '1 failed: run the same restore again to retry them'
+	if state == 'copying_everything_again':
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'RESTORE_COPY_BATCH', BATCH)
+			cut_after_two_batches(tmp_path, capsys, patched, target, what, argv)
+	finish = rv.finish_restore_copies
+
+	def finishing(pending, *rest):
+		if pending and not disk.is_back:
+			disk.back()
+		return finish(pending, *rest)
+	with monkeypatch.context() as patched:
+		if state == 'an_entry_failed':
+			one_copy_fails(patched)
+			failed = '2 failed: run the same restore again to retry them'
+		elif state == 'the_vault_may_be_incomplete':
+			patched.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+			failed = f'1 failed. The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here'
+		patched.setattr(rv, 'finish_restore_copies', finishing)
+		code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout
+	line = joined_line('proj', branch)
+	assert failed_lines(stdout)[-1] == line and failed_lines(stdout).count(line) == 1 and err.splitlines().count(line) == 1, stdout + err
+	assert f'{failed}, or again with --accept to keep the result as it is.' in stdout, stdout
+	assert not {'unsynced', 'recopy'} & set(marker_of(target))
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert (code, failed_lines(stdout)) == (0, []) and 'already there' in stdout, stdout + err
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('state', ['an_entry_failed', 'the_vault_incomplete'])
+def test_a_folder_found_moved_by_the_look_after_the_sync_is_to_be_back_before_the_run_again(state, job, tmp_path, capsys, monkeypatch):
+	# FAILS where the line says to run the restore again at once, or says nothing of the vault: with an entry failed, or the vault incomplete, no hand-over follows, the
+	# look after the sync finds the folder on another filesystem, and a run again before it is back would start afresh on what is there, or be refused
+	backed_up_tree(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	synced, sync, moved = [], rv.sync_restore, rv.restore_moved
+
+	def syncing(*args, **kwargs):
+		done = sync(*args, **kwargs)
+		synced.append(True)
+		return done
+	monkeypatch.setattr(rv, 'sync_restore', syncing)
+	monkeypatch.setattr(rv, 'restore_moved', lambda *args: True if synced else moved(*args))
+	if state == 'an_entry_failed':
+		one_copy_fails(monkeypatch)
+		says = f'1 failed: once {target} is on its own filesystem again, run the same restore again to retry them'
+	else:
+		monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		says = (f'The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: once {target} is on its own filesystem again, '
+			'run the same restore again once that is fixed')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and failed_lines(stdout)[-1] == filesystem_line(target), stdout
+	assert says in stdout, stdout
+
+
+@pytest.mark.unit
+def test_a_signal_takes_every_copy_of_its_batch_away(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on c0e0d6c, which leaves some: a signal's stop takes each copy by its own name, as a look's stop does
+	backed_up_tree(job)
+	elsewhere = elsewhere_of(tmp_path)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, True)
+	disk = DiskBack(monkeypatch, pool, branch, {'out/proj/docs': ('->', elsewhere)}, True)
+	copy = rv.cp_af_copy_path
+
+	def coming(source, *args, **kwargs):
+		if not disk.is_back and '/docs/' in source:
+			disk.back()
+		return copy(source, *args, **kwargs)
+
+	def signalled(*args):
+		raise KeyboardInterrupt
+	monkeypatch.setattr(rv, 'cp_af_copy_path', coming)
+	monkeypatch.setattr(rv, 'restore_look', signalled)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert disk.is_back and code == rv.EXIT_COMMAND_FAILED, stdout + err
+	assert partials(elsewhere) == [] and partials(target) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('listed', ['listed_last', 'listed_first'])
+@pytest.mark.parametrize('place', ['on_another_filesystem', 'on_a_known_filesystem'])
+def test_a_disk_mounted_at_a_bare_mount_point_while_the_restore_ran_stops_it_at_the_next_look(place, listed, job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# FAILS on 52e84e0, but listed first on a known filesystem: a listed disk is not mounted as the restore begins, its mount point a folder, and it is mounted while the
+	# restore copies. The next look stops the restore, whatever filesystem the restore's folder on that disk is on, and the marker stays on the disk that holds it
+	backed_up_tree(job)
+	what, argv, target, pool, branch = a_pool_with_a_disk_out('a_destination', job, tmp_path, fake_pool, other_filesystem, listed == 'listed_first')
+	one = next(disk for disk in fake_pool.pools[os.path.realpath(pool)] if disk != branch)
+	home = os.path.join(pool if place == 'on_another_filesystem' else other_filesystem, 'home')
+	write_tree(os.path.join(home, 'proj'), {'f00.txt': 'its own', 'mine.txt': 'its own', rv.RESTORE_MARKER_NAME: '{"job": "another", "path": "", "version": "V9"}'})
+	# the disk has a filesystem of its own, as a real one has, another than its mount point's: a folder there, reached by a link at the branch
+	own = tmp_path / 'own'
+	own.mkdir()
+	os.rmdir(branch)
+	os.symlink(own, branch)
+	disk = DiskBack(monkeypatch, pool, branch, {'out': ('->', home)}, listed == 'listed_first')
+	os.mkdir(branch)
+	back = disk.back
+
+	def mounted():
+		disk.real['rename'](branch, branch + '.bare')
+		back()
+	disk.back = mounted
+	show = markers_on_disks(monkeypatch, fake_pool, pool, lambda: one)
+	before = files_at(home)
+	stdout = stopped_after_a_batch(tmp_path, capsys, monkeypatch, disk, what, argv)
+	moved = place == 'on_a_known_filesystem' and listed == 'listed_first'
+	assert failed_lines(stdout) == [filesystem_line(target) if moved else unmounted_line(branch)], stdout
+	assert files_at(home) == before and shot(branch) == disk.holds and os.path.lexists(os.path.join(one, 'out', 'proj', rv.RESTORE_MARKER_NAME))
+	taken_out(disk, show)
+	os.rename(branch + '.bare', branch)
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
+
+
+@pytest.mark.unit
+def test_a_run_again_whose_markers_disk_takes_no_write_moves_the_marker(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# pin: passes on 52e84e0. The disk that holds the marker is full at the run again. The marker its claim writes goes through the pool, to a disk with room, and the
+	# restore ends. Written on the disk that holds it, as each one after the claim's is, it would not move, and no run again would start
+	backed_up_tree(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	pool, target, one = os.path.dirname(out), os.path.join(out, 'proj'), branches['one']
+	full, picked, open_ = [], [one], os.open
+	markers_on_disks(monkeypatch, fake_pool, pool, lambda: picked[0])
+
+	def opening(path, flags, *args, **kwargs):
+		if full and flags & os.O_CREAT and str(path).startswith(one + '/'):
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+		return open_(path, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	what, argv = f'{job.monitor}/proj', (out, '--version', '0')
+	with monkeypatch.context() as patched:
+		one_copy_fails(patched)
+		assert restore(tmp_path, capsys, what, *argv)[0] == rv.EXIT_COMMAND_FAILED
+	assert os.path.lexists(os.path.join(one, 'out', 'proj', rv.RESTORE_MARKER_NAME))
+	# that disk is full now, so the pool puts new files on the other
+	full.append(True)
+	picked[0] = branches['two']
+	code, stdout, err = restore(tmp_path, capsys, what, *argv)
+	assert (code, failed_lines(stdout)) == (0, []), stdout + err
+	assert shot(target) == shot(os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj'))
+
+
+@pytest.mark.unit
+def test_every_disk_that_holds_the_marker_gets_its_record(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# pin: passes on 52e84e0. Where two disks hold the marker, as one that 0.56.3 wrote anew on a disk that joined can leave them, each gets the record of a failed sync:
+	# with one of them out, the pool shows the other's, which is to say the same
+	backed_up_tree(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	markers_on_disks(monkeypatch, fake_pool, os.path.dirname(out), lambda: list(branches.values()))
+
+	def failing(fd, path=None):
+		raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+	monkeypatch.setattr(rv, 'syncfs_fd', failing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED, stdout
+	assert {name: marker_of(os.path.join(place, 'out', 'proj')).get('recopy') for name, place in branches.items()} == {'one': 'sync failed', 'two': 'sync failed'}

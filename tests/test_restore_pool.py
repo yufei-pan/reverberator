@@ -4256,6 +4256,8 @@ def test_the_marker_accept_writes_after_a_failed_sync_names_the_disks(job, tmp_p
 	name_disks(target, a)
 	monkeypatch.setattr(rv, 'sync_restore', lambda *args, **kwargs: False)
 	restoring(job, tmp_path, capsys, *argv)
+	# written on the disk that holds it
+	pool.show()
 	assert sorted(marker_record(target)['disks']) == sorted([a, b]) and marker_record(target)['recopy'] == 'sync failed'
 
 
@@ -4401,10 +4403,10 @@ def test_the_walk_up_the_mounts_ends_at_the_root(root, tmp_path, fake_pool):
 	assert rv.unsafe_folder_on_disks(str(tmp_path), str(tmp_path / 'not_there')) == found
 
 
-@pytest.mark.parametrize('ended', ['its_sync_fails', 'it_is_killed'])
+@pytest.mark.parametrize('ended', ['it_stops', 'it_is_killed'])
 def test_a_disk_added_while_it_runs_is_refused_and_goes_on_once_its_part_is_moved_away(ended, job, tmp_path, capsys, fake_pool, monkeypatch, other_filesystem):
-	# a disk added to the pool while the restore copies, a copy landing on it, was never asked: it is not named, so the run again refuses it once. That costs no
-	# copying, as that run copies everything again either way (the sync failed, or never came)
+	# a disk added to the pool while the restore copies, a copy landing on it, was never asked: it is not named, so the run again refuses it once. That costs no copying: a
+	# restore that a look stopped for it put nothing in place there (fails on 0a42114, which recorded a failed sync), and after a kill everything is copied again anyway
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
 	owners, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
@@ -4423,9 +4425,9 @@ def test_a_disk_added_while_it_runs_is_refused_and_goes_on_once_its_part_is_move
 				os._exit(77)
 		return copy(*args, **kwargs)
 	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
-	if ended == 'its_sync_fails':
+	if ended == 'it_stops':
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
-		assert code == rv.EXIT_COMMAND_FAILED and marker_record(target)['recopy'] == 'sync failed', (code, out, err)
+		assert code == rv.EXIT_COMMAND_FAILED and 'recopy' not in marker_record(target), (code, out, err)
 	else:
 		child = os.fork()
 		if not child:
@@ -4497,7 +4499,7 @@ def test_each_way_of_running_a_refused_accept_again_does_what_the_text_says_of_i
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
 def test_a_joined_disks_part_of_another_users_with_the_marker_is_given_to_root_and_emptied_but_for_it(form, again, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: told, at a disk's own root, to move what it holds, hidden names too, off it, and below it to move it away there: either takes the marker, so no run
-	# could pick the restore up. The disk joined while the restore copied, its folder another user's, and the stop wrote the marker anew on it
+	# could pick the restore up. The disk joined while the restore copied, its folder another user's, and 0.56.3's stop wrote the marker anew on it
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
 	union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
@@ -4512,7 +4514,7 @@ def test_a_joined_disks_part_of_another_users_with_the_marker_is_given_to_root_a
 	stopped_at_the_first_copy(monkeypatch, joins)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, out, err)
-	# the marker as the stop wrote it anew, where the pool put it: on the disk that joined (on a real pool the only copy; the stand-in keeps one in its view)
+	# the marker as 0.56.3's stop wrote it anew, where the pool put it: on the disk that joined (on a real pool the only copy; the stand-in keeps one in its view)
 	shutil.copy2(os.path.join(target, rv.RESTORE_MARKER_NAME), part)
 	more = ['--accept'] if again == 'accept' else []
 	with monkeypatch.context() as patched:
@@ -4561,7 +4563,7 @@ def test_a_disk_added_while_it_copied_with_the_marker_written_on_it_goes_on(form
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, out, err)
 	assert sorted(marker_record(target)['disks']) == sorted([a, b])
-	# the marker as the stop wrote it anew, where the pool put it: on the disk that joined (on a real pool the only copy; the stand-in keeps one in its view)
+	# the marker as 0.56.3's stop wrote it anew, where the pool put it: on the disk that joined (on a real pool the only copy; the stand-in keeps one in its view)
 	shutil.copy2(os.path.join(target, rv.RESTORE_MARKER_NAME), part)
 	more = ['--accept'] if again == 'accept' else []
 	code, out, err = restoring(job, tmp_path, capsys, *argv, *more)

@@ -10,7 +10,7 @@ entry. The Python packages are pyproject.toml's, with the version the tests ran 
 A union filesystem over several disks (branches), which a vault or a monitored folder can sit on. Run on 2.42.0.
 
 **What we use.** The control file `.mergerfs` at the pool's root, through extended attributes:
-- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`; by a restore onto a pool too: for its questions, before each 1,000 copies go in place, before each 1,000 folders get their owners, and at its syncs), and `user.mergerfs.branches` beside it at a look of a
+- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`; by a restore onto a pool too: for its questions, before each 1,000 copies go in place, as a folder's walk ends, before each 1,000 folders get their owners, as it writes its marker again (`marker_places()`), at its syncs, and once after them where no hand-over follows), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
   `RO` or `NC`; run on 2.42.0 (VM (2), on 68ffb80, during round 0.56's design), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
   mode is exactly `RO`); `user.mergerfs.category.create`, where it may keep paths `user.mergerfs.ignorepponrename`, and from
@@ -28,6 +28,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   passes over. The pool's own calls come last, so nothing has to be forgotten: its answer to a change is a new look at the first disk's part
   (`fuse_lib_setattr()`; the source, not run). It makes a missing folder on a disk with the mode the pool shows (`fs_clonepath.cpp`; so the 0700 of a new job's vault, from round 0.56.4, is on each disk that gets a part of it, the VM tests' to read, tests/test_pool_writer.py) and takes a name that is there as that folder, a link too (EEXIST counts as done), so a restore asks the way to its folder on every disk first (`unsafe_folder_on_path()`), by the names the pool lists, where any link refuses it: mergerfs lists real paths but for a disk that was not there when the pool was mounted; and the setgid
   bit of the folder it is made in;
+- so is a restore's marker written again after its claim, from round 0.56.4 (`marker_places()`): on the disk that holds it, under the live pool, so that it stays
+  on a disk the restore began on (not run on a real mergerfs);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
   the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and

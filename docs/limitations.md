@@ -89,8 +89,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   lacks them, older versions keep them, and they are copied again at the latest by the first full comparison after the
   disk is back (reasoned). And a restore on such a kernel does not see three lazy unmounts made while it runs: a disk of
   the pool, or the restore's own folder when that is a mount point, unmounted lazily and mounted again at the same point
-  between two of the restore's looks (before each 1,000 copies go in place, at its syncs, and before each 1,000 folders
-  get their owners), as the disk mounted again
+  between two of the restore's looks (before each 1,000 copies go in place, as its walk ends, at its syncs, and before
+  each 1,000 folders get their owners), as the disk mounted again
   keeps the device number the restore recorded (its superblock, which the restore's open folder keeps alive, is used
   again); and a disk of the pool that is a bind mount, unmounted lazily and left so, whose bare mount point is on the
   filesystem it was bound from. A copy made while one of the first two was out fails as it is put in place, once the disk is
@@ -1762,8 +1762,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   that run has finished and synced. A stopped one (Ctrl-C, SIGTERM, SIGHUP) first writes what it restored out to disk,
   saying so, and waits for the disk, which nothing cuts short; the same restore run again keeps that, unless it was itself
   copying everything again, or its write-out failed. A run again that keeps failing for a cause it may fix can never
-  finish while the cause stays: the summary and `--accept`'s refusal say to fix the cause and run again, or to remove the
-  target and restore it fresh (only for a target a restore made; otherwise to restore into a new folder instead). The
+  finish while the cause stays: the summary and `--accept`'s refusal say to fix the cause and run again, or to move the
+  target aside and restore it fresh (only for a target a restore made; otherwise to restore into a new folder instead). The
   README's restore paragraph says so.
 - **Why:** no run can tell afterwards whether the copies reached the disk. A writeback error is reported to a sync through
   a newly opened handle only if no other sync of that disk met it first, and the daemon's own vault flush is one. Keeping
@@ -1970,12 +1970,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 
 - **Kind:** known limitation.
-- **What the operator sees:** a folder restore into a folder on a mergerfs pool reads the pool's list at its start, before
-  each 1,000 copies go in place, before each 1,000 folders get their owners, and at its sync, and looks then at the restore's folder's place on each disk the pool
-  lists. A disk mounted into the pool, or added to it, while a restore runs stops the restore at the next of those looks; run it again.
-  It fails at its sync when a disk one of those looks listed has left the pool with the restore's folder on it, and
-  stops at a batch's look, or fails at the sync, when such a disk was unmounted since, or another disk was mounted at it
-  or over the restore's folder on it since. A disk added through mergerfs's control file, or mounted at a disk the pool lists (one not mounted at the
+- **What the operator sees:** a folder restore into a folder on a mergerfs pool looks at the pool before each 1,000 copies go in
+  place, as its walk ends, and before each 1,000 folders get their owners. A disk mounted into the pool, or added to it, while it
+  runs stops it at the next of those looks; run it again. One that comes after the last of them stops nothing, and holds nothing of
+  the restore. Of each disk the pool listed at the start, those looks and the sync ask whether it was unmounted since, or another
+  mounted at it or over the restore's folder on it, and the sync whether it has left the pool with the restore's folder on it: each
+  fails the restore. A disk added through mergerfs's control file, or mounted at a disk the pool lists (one not mounted at the
   start, or over one that was) or over the restore's folder on one, and taken out or unmounted again between two of those
   looks, within one batch of copies, is still not seen. Every entry but a folder is copied under a temporary name and
   put in place at the end of its batch, just after the look, so an entry copied onto that disk fails (FAILED,
@@ -2025,7 +2025,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a restore, on a pool or off one, looks at its folder (the folder it restores into, or the
-  folder holding a restored file): a restore before each 1,000 copies go in place, a file's one copy too; every restore at its syncs
+  folder holding a restored file): a restore before each 1,000 copies go in place, a file's one copy too, and as a folder's walk ends; every restore at its syncs
   (before a folder restore's hand-over and after it); and a folder restore's hand-over before the first folder it gives
   its metadata, once each 1,000 after, and just before the target's own step (its marker's removal and its metadata).
   Found on another filesystem or mount than the one it began on, or not to be looked at, the restore stops there, or

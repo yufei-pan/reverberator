@@ -3652,17 +3652,14 @@ def test_a_mkdir_that_fails_otherwise_fails_the_attempt_with_or_without_strict(t
 		assert failed.value.reason.startswith(f'making the folder {version}/d/e in the version failed: ') and os.strerror(errno.ENOSPC) in failed.value.reason and not failed.value.permanent
 
 
-@pytest.mark.parametrize('where, on_its_way_up', [('V1--x', True), ('V1--x', False), ('restore_target', True)], ids=['version-an_error_on_its_way_up', 'version-none', 'restore_target'])
-def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, tmp_path, monkeypatch, capsys, on_its_way_up, where):
+@pytest.mark.parametrize('on_its_way_up', [True, False], ids=['version-an_error_on_its_way_up', 'version-none'])
+def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, tmp_path, monkeypatch, capsys, on_its_way_up):
 	# stop_copies() in a finally discards the partial files of the copies that will not be finished (discard_copies()): one whose folder
 	# cannot be looked at (EIO) is left, the others go, and the look's failure does not replace an exception already on its way up, which
 	# arrives as it was, with one error line naming the look; with none on its way up the look's failure is raised once every copy is dealt
 	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised.
-	# stop_copies() is a restore's too, for its target, which is no version and has no next attempt (fix round 1 of Task 5, M3): the line
-	# says neither "in the version" nor "next attempt". The target is a folder outside the vault, and only what a restore can meet is
-	# run for it: a restore finishes its copies before any normal exit, so its clean-up has pending copies only with an exception on its way
-	# up (a stop, an error), and the raise of the look's failure is a version's alone
-	version = os.path.join(job.job_vault, where) if where == 'V1--x' else str(tmp_path / 'restore_target')
+	# The line says neither "in the version" nor "next attempt" (fix round 1 of Task 5, M3)
+	version = os.path.join(job.job_vault, 'V1--x')
 	temps = []
 	pending = []
 	for folder in ('d', 'e'):

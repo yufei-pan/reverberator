@@ -693,7 +693,7 @@ def test_a_held_recopy_with_a_disk_out_names_the_left_text(job, fake_pool, monke
 	assert code == rv.EXIT_COMMAND_FAILED and err.count(f'Warning: {problem}: {job.job_vault} may be incomplete') == 1, (stdout, err)
 	assert stdout.splitlines()[-1] == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So '
 		f'entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. '
-		f'{rv.unfinished_note(target)}. If V0 is pruned before then, no run can finish it: remove {target} and restore it fresh.')
+		f'{rv.unfinished_note(target)}. If V0 is pruned before then, no run can finish it: move {target} aside and restore it fresh.')
 	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert rv.POOL_BRANCHES is None
 	fake_pool.come_back(job.vault, b)
@@ -748,7 +748,7 @@ def held_line(problem, target, failed=0, accept=True, made=True):
 	if accept:
 		line += ', or again with --accept to keep the result as it is'
 	# the way out as a literal, so a change of its words fails these tests (held_way_out()'s doctests pin it too)
-	fresh = f'remove {target} and restore it fresh' if made else 'restore into a new folder instead'
+	fresh = f'move {target} aside and restore it fresh' if made else 'restore into a new folder instead'
 	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}. If V0 is pruned before then, no run can finish it: {fresh}.'
 
 
