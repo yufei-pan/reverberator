@@ -34,13 +34,13 @@ An idle daemon and a batch pay nothing.
 **Cause.** A change list names whole paths, `path_history()` reads each by the job's path of today, and nothing stored says the path of its time.
 
 **Change.**
-1. **Each change list's header names the path the job went by:** its first cell, `path`, is `path under "/srv/data"`, JSON with `<` as `\u003c`, so that tsvz writes any name as given (`prepare_change_list()`, which takes the path with no default). A first version's list too, which holds no row. Every reader of a list's rows skips the first line, in this program and in 0.54.1, 0.56.3 and 0.56.4 (read).
-2. **`history`** reads each list by that path (`made_under()`). A line of a version made under another one ends with the entry's name of then: `(as /srv/sub)`, in the picker too. A list that names no path, an older release's or a damaged one, is read as 0.56.4 reads it, its `cannot be told` line included.
+1. **Each change list's header names the path the job went by:** its first cell, `path`, is `path under "/srv/data"`, and, where a link leads elsewhere from that path as the list is written, `path under "/photos", "/disk/photos"`: the path the rows lie below, then where it led; each name JSON with `<` as `\u003c`, so that tsvz writes any name as given (`prepare_change_list()`, which takes the path with no default). A first version's list too, which holds no row. Every reader of a list's rows skips the first line, in this program and in 0.54.1, 0.56.3 and 0.56.4 (read).
+2. **`history`** reads each list by the first of those names (`made_under()`). A line of a version made under another one ends with the entry's name of then: `(as /srv/sub)`, in the picker too. A list that names no path, an older release's or a damaged one, is read as 0.56.4 reads it, its `cannot be told` line included.
 3. **`restore`,** once a version is picked, whichever way, and before the question of a whole job in place, says on stderr where it was made under another path:
    `V1 was made while the job went by /srv: restoring its /srv/sub; its /srv/data/sub is --job J data/sub`
    The second half only where the version holds that place; `./` before a place that begins with `-`; with `--in-place` it ends `, into a folder (in place that would go to /srv/data/data/sub)`, as no command puts that place of the version at `/srv/data/sub`. No line with `--accept`, which copies nothing. The restore goes on with the place typed: whoever moved the files into `/srv/data` before the edit wants `sub`, and nothing tells which.
    Of a list that names no path: `V1 was made while the job went by another path: what is restored for /srv/data/sub may be another folder's`, where a row of it lies outside today's path.
-4. **Another path** is one that no link of one's own leads from to the same folder (`another_path()`): a daemon started before the disk of such a link was there goes by the path as the row has it.
+4. **Another path:** the path of today is none of the names the header gives, compared as text (label and line alike); no command looks at what is at the former path. So a daemon started before the disk of a link was there makes no other path of it, its lists naming the link and where it led; and after the data was moved to another disk and a link left in its place, label and line are said of files that are the same folder's (a true line that need not be). As first built the links of today were asked: no line once a link was left at the old path to the new folder, and each command looked at the former path.
 
 **Out:** the guess, its first rows, its walks; a row of version 0's own.
 
@@ -50,7 +50,7 @@ An idle daemon and a batch pay nothing.
 
 **Left as it is:** a history runs from one folder into the other, now labelled. After a change from `/srv/data` to `/srv`, `restore /srv/data/sub --version 1` is refused as today; `--job J sub` reaches it.
 
-**Cost** (run, warm, 300 versions of 20 changed files, against 0.56.4): `history` of the job 150 ms and 150, of a file 158 and 162; under another path 166 and 152, 179 and 166; where a link of one's own leads from the path named to today's 213 and 150, as the link is looked at for each version. `restore --version 0` of a file 12.5 and 12.6. A restore of a version with an older release's list reads that one list to its first row outside today's path: 0.7 s for a million rows inside it. Cold is not measured (VM, 4).
+**Cost** (run, warm, 300 versions of 20 changed files, against 0.56.4): `history` of the job 150 ms and 150, of a file 158 and 162; under another path 166 and 152, 179 and 166 (measured before item 4 was simplified, which takes looks away and adds none). `restore --version 0` of a file 12.5 and 12.6. A restore of a version with an older release's list reads that one list to its first row outside today's path: 0.7 s for a million rows inside it. Cold is not measured (VM, 4).
 
 **Tests:** tests/test_job_path_changed.py. **These turn:** the forms of test_restore.py's and test_process.py's on a path the records name, which are told now.
 

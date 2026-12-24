@@ -98,7 +98,7 @@ def labels(job, rel, folder=True):
 
 
 def paths_named(job):
-	'''The path each version's change list names, oldest first.'''
+	'''The names of the job's path that each version's change list gives, oldest first.'''
 	return [rv.made_under(job.job_vault, version, rv.vault_reading(job.job_vault)) for version in versions(job)]
 
 
@@ -126,24 +126,40 @@ def test_every_change_list_names_the_path_its_job_went_by(job):
 		with open(version.change_list, 'rb') as f:
 			assert f.readline() == b'path under "' + os.fsencode(job.monitor) + b'"' + COLUMNS
 			assert len(f.readlines()) == rows
-	assert paths_named(job) == [job.monitor] * 2
+	assert paths_named(job) == [[job.monitor]] * 2
+	# where the path leads elsewhere, through a link, the line names that too, after the one the rows lie below
+	link = f'{job.root}/link'
+	os.symlink(job.monitor, link)
+	write(job, 'a', 'a, longer still')
+	run_backup(job._replace(monitor=link))
+	with open(versions(job)[-1].change_list, 'rb') as f:
+		assert f.readline() == b'path under "' + os.fsencode(link) + b'", "' + os.fsencode(job.monitor) + b'"' + COLUMNS
+		assert f.readline().startswith(os.fsencode(link) + b'/a\0')
 
 
 @pytest.mark.parametrize('parts', [False, True])
+@pytest.mark.parametrize('linked', [False, True], ids=['its_folder', 'a_link_to_it'])
 @pytest.mark.parametrize('name', ['new\nline', 'a<LF>b', 'a<sep>b', 'a</sep/>b</LF/>', 'a\tb', ' blank at both ends ', '"quoted\\u003c\\', 'path under "x"', '#', os.fsdecode(b'bad\xff'),
 	'é ☃ 😀', os.fsdecode('😀'.encode() + b'\xff'), 'a\u0085b\u2028c', '\\ud83d'])
-def test_any_name_of_the_jobs_folder_is_named_exactly(name, parts, job, monkeypatch):
+def test_any_name_of_the_jobs_folder_is_named_exactly(name, linked, parts, job, monkeypatch):
 	# FAILS on 0.56.4: no path is named. In parts: tsvz checks the header it is given against the first line for each part after the first, and a name it writes otherwise than given would fail every backup
+	# a_link_to_it: the line names two paths, the link and the folder it leads to, each with the name
 	if parts:
 		monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', 2)
 	made = on(job, name)
 	seed_monitor(made, {f'f{number}': 'f' for number in range(5)})
+	names = [made.monitor]
+	if linked:
+		os.symlink(made.monitor, f'{made.monitor} link')
+		names.insert(0, f'{made.monitor} link')
+		made = made._replace(monitor=names[0])
 	run_backup(made)
 	for number in range(5):
 		write(made, f'f{number}', 'f, longer')
 	run_backup(made)
-	assert paths_named(made) == [made.monitor] * 2
-	assert labels(made, 'f0', False) == {1: None, 0: None}
+	assert paths_named(made) == [names] * 2
+	for name_today in names:
+		assert labels(made._replace(monitor=name_today), 'f0', False) == {1: None, 0: None}
 	assert set(labels(on(job, 'elsewhere'), 'f0', False).values()) == {f'{made.monitor}/f0'}
 
 
@@ -200,7 +216,7 @@ def test_a_path_changed_twice(job, tmp_path, capsys):
 		seed_monitor(job, {'sub/a': f'high {number}' + '+' * number})
 		seed_monitor(low, {'sub/a': f'low {number}' + '-' * 10 * number})
 		run_backup(by)
-	assert paths_named(job) == [job.monitor, low.monitor, job.monitor]
+	assert paths_named(job) == [[job.monitor], [low.monitor], [job.monitor]]
 	assert labels(job, 'sub/a', False) == {2: None, 1: f'{low.monitor}/sub/a', 0: None}
 	assert labels(low, 'sub/a', False) == {2: f'{job.monitor}/sub/a', 1: None, 0: f'{job.monitor}/sub/a'}
 	for now, other, numbers in ((job, low, (1,)), (low, job, (0, 2))):
@@ -419,9 +435,9 @@ def test_a_version_whose_rows_would_fit_two_paths_is_told_by_its_header(shape, j
 # ---- what counts as another path
 
 @pytest.mark.parametrize('link', ['ones_own', 'not_ones_own'])
-def test_a_link_of_ones_own_to_the_jobs_folder_is_no_other_path(link, job, tmp_path, capsys):
-	# FAILS on 0.56.4: V1 says that what changed cannot be told. A daemon started before the disk of a link was there goes by the path as the row has it, and its lists name that one;
-	# a command, once the disk is there, by where the link leads: one folder. Of a link that is not one's own nothing tells where it led as the version was made
+def test_a_link_to_the_jobs_folder_as_a_version_was_made_is_no_other_path(link, job, tmp_path, capsys):
+	# FAILS on 0.56.4: V1 says that what changed cannot be told. A daemon started before the disk of a link was there goes by the path as the row has it: its lists name that one and,
+	# the disk there by then, where it led, so a command that goes by either knows the folder. Whose link it is makes no difference
 	os.makedirs(f'{tmp_path}/shared')
 	os.chmod(f'{tmp_path}/shared', 0o777 if link == 'not_ones_own' else 0o755)
 	os.symlink(job.monitor, f'{tmp_path}/shared/link')
@@ -431,13 +447,46 @@ def test_a_link_of_ones_own_to_the_jobs_folder_is_no_other_path(link, job, tmp_p
 	write(job, 'sub/a', 'a 1, longer')
 	run_backup(by_link)
 	write_rule(job)
-	another = link == 'not_ones_own'
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/sub', '--files')
-	then = f'  (as {by_link.monitor}/sub)' if another else ''
-	assert (code, err, told(out)) == (0, '', {1: ('0 created, 1 modified, 0 deleted' + then, ['modify a']), 0: ('oldest kept copy' + then, [])})
+	assert (code, err, told(out)) == (0, '', {1: ('0 created, 1 modified, 0 deleted', ['modify a']), 0: ('oldest kept copy', [])})
 	mine = destination(tmp_path)
 	code, out, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine, '--version', '1')
-	assert (code, err, tree(f'{mine}/sub')) == (0, whose_files(1, by_link, job) if another else '', {'a': 'a 1, longer'}), out
+	assert (code, err, tree(f'{mine}/sub')) == (0, '', {'a': 'a 1, longer'}), out
+
+
+def looks_at(monkeypatch, path):
+	'''The names at and below path that the os functions that look at a name are asked for from now on, filled as they are.'''
+	looked = []
+	def counting(real):
+		def look(asked='.', *args, **kwargs):
+			if isinstance(asked, (str, bytes, os.PathLike)) and f'{os.fsdecode(asked)}/'.startswith(f'{path}/'):
+				looked.append(os.fsdecode(asked))
+			return real(asked, *args, **kwargs)
+		return look
+	for name in ('access', 'listdir', 'lstat', 'open', 'readlink', 'scandir', 'stat', 'statvfs'):
+		monkeypatch.setattr(os, name, counting(getattr(os, name)))
+	return looked
+
+
+def test_a_link_left_at_the_former_path_hides_no_change_of_path(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.4: V0's file is the old site's, handed out with no word. The job went by www, its row was turned to www2, made beside it, and later a link was left at www: both
+	# names lead to one folder today, and did not as V0 was made. And no command looks at the former path, which can lie on a mount whose server is gone
+	old, new = on(job, 'www'), on(job, 'www2')
+	seed_monitor(old, {'index': 'old site'})
+	seed_monitor(new, {'index': 'new site, longer'})
+	run_backup(old)
+	run_backup(new)
+	write_rule(new)
+	os.rename(old.monitor, f'{old.monitor}.old')
+	os.symlink('www2', old.monitor)
+	mine = destination(tmp_path)
+	looked = looks_at(monkeypatch, old.monitor)
+	code, out, err = history(tmp_path, capsys, f'{new.monitor}/index')
+	assert (code, err) == (0, '')
+	assert told(out) == {1: (f'modified  {rv.show_size(len("new site, longer"))}', []), 0: (f'oldest kept copy  {rv.show_size(len("old site"))}  (as {old.monitor}/index)', [])}
+	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/index', mine, '--version', '0')
+	assert (code, err, tree(mine)) == (0, whose_files(0, old, new, rel='index'), {'index': 'old site'}), out
+	assert looked == []
 
 
 # ---- the lists of older releases
@@ -608,8 +657,16 @@ def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, rel
 	assert picked[0] == picked[1] and picked[0][0][0] == 0
 
 
-def test_an_older_release_reads_these_lists_and_goes_on(release_0564, job, tmp_path, capsys, monkeypatch):
-	# pin: it skips a list's first line. Its commands say the same with this release's lists as with its own, its daemon scans, backs up and prunes the vault, and this release reads what that leaves
+@pytest.mark.parametrize('by', ['its_folder', 'a_link_to_it'])
+def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, tmp_path, capsys, monkeypatch):
+	# pin: it skips a list's first line, which names one path or, for a job that goes through a link, two. Its commands say the same with this release's lists as with its own, its daemon
+	# scans, backs up and prunes the vault, and this release reads what that leaves
+	# the commands are asked by the folder itself, the job's path as it is or where its link leads
+	folder, names = job.monitor, [job.monitor]
+	if by == 'a_link_to_it':
+		os.symlink(folder, f'{tmp_path}/link')
+		names.insert(0, f'{tmp_path}/link')
+		job = job._replace(monitor=names[0])
 	seed_monitor(job, {'d/a': 'a0', 'b': 'b0', 'e/f': 'f'})
 	run_backup(job)
 	states = {0: snapshot_tree(job.monitor)}
@@ -618,8 +675,8 @@ def test_an_older_release_reads_these_lists_and_goes_on(release_0564, job, tmp_p
 	run_backup(job)
 	states[1] = snapshot_tree(job.monitor)
 	write_rule(job)
-	asked = [('history', job.monitor, '--files'), ('history', f'{job.monitor}/d', '--files'), ('history', f'{job.monitor}/d/a'), ('status', '--json')]
-	ask = lambda module: ([said_by(module, job, tmp_path, capsys, *argv) for argv in asked], [restored_by(module, job, tmp_path, capsys, f'{job.monitor}/d', '--version', str(number)) for number in (0, 1)])
+	asked = [('history', folder, '--files'), ('history', f'{folder}/d', '--files'), ('history', f'{folder}/d/a'), ('status', '--json')]
+	ask = lambda module: ([said_by(module, job, tmp_path, capsys, *argv) for argv in asked], [restored_by(module, job, tmp_path, capsys, f'{folder}/d', '--version', str(number)) for number in (0, 1)])
 	whole = []
 	for version in versions(job):
 		with open(version.change_list, 'rb') as f:
@@ -639,8 +696,10 @@ def test_an_older_release_reads_these_lists_and_goes_on(release_0564, job, tmp_p
 	assert 0 not in numbers and {1, 4} <= set(numbers)
 	# the record of the top folder's attributes is read as root alone
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
-	assert paths_named(job) == [job.monitor if number < 2 else None for number in numbers]
-	assert ask(rv)[0] == ask(release_0564)[0]
+	assert paths_named(job) == [names if number < 2 else None for number in numbers]
+	# 0.56.4 reads every list by where a link leads, so through one it cannot tell of V1 what this release can
+	if by == 'its_folder':
+		assert ask(rv)[0] == ask(release_0564)[0]
 
 
 # ---- a list that is damaged, gone or not to be read
@@ -676,7 +735,7 @@ def test_a_damaged_header_stops_no_command(damage, job, tmp_path, capsys):
 	written, still_told = DAMAGES[damage]
 	relist(versions(job)[1].change_list, lambda first, rest: written(os.fsencode(old.monitor), rest))
 	rows = list(rv.iter_change_list(versions(job)[1].change_list))
-	assert paths_named(job) == [old.monitor, old.monitor if still_told else None, new.monitor, new.monitor]
+	assert paths_named(job) == [[old.monitor], [old.monitor] if still_told else None, [new.monitor], [new.monitor]]
 	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub', '--files')
 	assert (code, err) == (0, '')
 	changed = {'told': ('0 created, 1 modified, 0 deleted' + f'  (as {old.monitor}/sub)', ['modify a']), 'untold': (UNTOLD, [])}

@@ -2600,8 +2600,9 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, monitor_path:str
 	four copies of what it is given. The whole list and those copies were a large batch's peak in memory (round 0.56.4, spec E1).
 	Only the first part's call may make the file: tsvz takes a look that fails (EIO, ESTALE) for "not there", and would make the list anew
 	without the parts before, so a later part raises FileNotFoundError instead, as any failure of the write.
-	monitor_path: the path the job goes by, which the rows' names lie below and the header's first cell names, `path under "/srv/data"`, as the job's row can be edited
-	later (made_under()). It is JSON, any name one line of ASCII, with a < as its number, as tsvz would write a <sep> or <LF> in a name otherwise than given.
+	monitor_path: the path the job goes by, which the rows' names lie below. The header's first cell names it and, where a link leads elsewhere from it as the list is
+	written, that too, `path under "/photos", "/disk/photos"`, as the job's row and the links on the way can be changed later (made_under()). Each name is JSON, one
+	line of ASCII whatever it holds, with a < as its number, as tsvz would write a <sep> or <LF> in a name otherwise than given.
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	# [Q105] the marked folder (made by the caller, or here), the temporary name, its fsync, the rename, the folder's flush
@@ -2609,7 +2610,7 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, monitor_path:str
 		private = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
 	temp_path = os.path.join(private,CHANGE_LIST_TEMP_NAME)
 	list_path = os.path.join(private,os.path.basename(content_file_name))
-	header = ['path under ' + json.dumps(monitor_path).replace('<','\\u003c')] + BACKUP_ENTRY_VALUES_HEADER
+	header = ['path under ' + ', '.join(json.dumps(name) for name in dict.fromkeys((monitor_path,real_path(monitor_path)))).replace('<','\\u003c')] + BACKUP_ENTRY_VALUES_HEADER
 	rows = iter(rows)
 	first = True
 	try:
@@ -21452,7 +21453,7 @@ def status_command(args) -> int:
 	print(json.dumps(view) if args.json else status_text(view))
 	return 0
 
-# made_as: what the entry was called as the version was made, where the job went by another path then (another_path()), else None
+# made_as: what the entry was called as the version was made, where the job's path of today is none of those its list names (made_under()), else None
 HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'counts', 'files', 'made_as'], defaults=[None])
 
 # what a change list row can record, as a folder's history counts them
@@ -21576,21 +21577,18 @@ def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReadin
 			elif not wait_for_backup(reading.job, reading.state_dir):
 				raise
 
-def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'str | None':
+def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'list | None':
 	'''
-	The path the job went by as version was made, which the header of its change list names (prepare_change_list()): version holds each file at its place below it. None where
-	the header names none, as in a list of a release before 0.56.5, or is damaged or cannot be read: no command stops for it.
+	The names of the path the job went by as version was made, which the header of its change list gives (prepare_change_list()): first the one the list's rows lie below,
+	version holding each file at its place below it, then, where a link led elsewhere from it, that. None where the header gives none, as in a list of a release before 0.56.5,
+	or is damaged or cannot be read: no command stops for it. Told by the list alone, whatever is at those names today.
 	'''
-	def named(change_list:str) -> 'str | None':
+	def named(change_list:str) -> 'list | None':
 		with open(change_list, 'rb') as f:
-			cell = f.readline().split(b'\0')[0]
-		return json.loads(cell.removeprefix(b'path under ')) if cell.startswith(b'path under "/') else None
+			cell = f.readline().split(b'\0', 1)[0]
+		return json.loads(b'[' + cell.removeprefix(b'path under ') + b']') if cell.startswith(b'path under "/') else None
 	with contextlib.suppress(OSError, ValueError):
 		return of_change_list(named, job_vault, version, reading)
-
-def another_path(then:str, now:str) -> bool:
-	'''Whether then, the path a job went by, is another one than now, its path of today. Not where links of one's own lead from both to one folder.'''
-	return then != now and resolve_through_own_links(then) != resolve_through_own_links(now)
 
 def same_landing(first:Walked, second:Walked) -> bool:
 	'''
@@ -21626,7 +21624,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	reading says (the command's one read of the vault, vault_reading(), made here with no job when None), and a version's
 	change list is read only when that version or the one below it holds the path. A folder's list is read even when its walk
 	lands where the one below does: an attribute change under Only Sync Attributes is recorded nowhere else.
-	Each list is read by the path its header names (made_under()), or, where it names none, by monitor_path, today's.
+	Each list is read by the path its header names (made_under(), the first of the names it gives), or, where it names none, by monitor_path, today's.
 	'''
 	if not versions:
 		return
@@ -21635,9 +21633,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	below = read_walked(job_vault, versions[-1].number, rel, reading)
 	for index in range(len(versions) - 1, -1, -1):
 		version = versions[index]
-		then = made_under(job_vault, version, reading) or monitor_path
+		then, *also = made_under(job_vault, version, reading) or [monitor_path]
 		path = os.path.join(then, rel) if rel else then
-		made_as = path if another_path(then, monitor_path) else None
+		made_as = None if monitor_path in (then, *also) else path
 		# walking down, the entry of the version below is the next one's own
 		walked = below
 		held = walked.kind != 'missing'
@@ -22360,15 +22358,16 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 
 def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
 	'''
-	One line on stderr of a restore of rel from version where the job went by another path as it was made, as rel was another folder's place then: whose files are restored and,
+	One line on stderr of a restore of rel from version where the job went by another path as it was made (today's is none of those its list names), as rel was another folder's place then: whose files are restored and,
 	where the version holds the path typed at its own place, the command for those. A list that names no path (made_under()) tells no more than that, by a row outside today's.
 	'''
-	then, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
-	if then is None:
+	names, typed = made_under(job_vault, version, reading), os.path.join(rule.mon_path, rel) if rel else rule.mon_path
+	if names is None:
 		with contextlib.suppress(OSError):
 			if of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not row.path.startswith(within) for row in iter_change_list(change_list)), job_vault, version, reading):
 				print(shown(f"V{version.number} was made while the job went by another path: what is restored for {typed} may be another folder's"), file=sys.stderr)
-	elif another_path(then, rule.mon_path):
+	elif rule.mon_path not in names:
+		then = names[0]
 		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
 		if walk_folder(job_vault, version.name, place).kind != 'missing':
 			# a place that begins with a - would be read as an option
