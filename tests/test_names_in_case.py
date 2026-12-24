@@ -8,6 +8,7 @@ import errno
 import os
 import shutil
 import stat
+import subprocess
 import time
 from collections import OrderedDict
 
@@ -16,7 +17,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
-from tests.crash_child import run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
 from tests.folding import MODES, by_case, by_case_and_accents, Folding
 
 pytestmark = pytest.mark.unit
@@ -470,3 +471,87 @@ def test_a_listing_that_fails_fails_the_attempt_and_every_version_stays(job, mon
 	assert failing
 	vault.backup()
 	assert vault.newest() == ({'Sub/k': 'k', 'README': 'r'} if listing == 'of_the_version_before' else {'Sub/k': 'k', 'readme': 'r'})
+
+
+# ---- a batch cut at each of its steps, as tests/test_crash_harness.py cuts one
+
+
+def in_case(vault):
+	# a version more, as a hand-over cut over the only one is refused once the database is lost
+	vault.write({'k': '2'})
+	vault.backup(('modify', 'k'))
+	vault.move('Photos', 'photos')
+	vault.move('readme', 'README')
+	return ('move', 'photos/', 'Photos/'), ('move', 'README', 'readme')
+
+
+def first_of_two(vault):
+	vault.write({'makefile': 'mm'})
+	vault.backup(('create', 'makefile'))
+	vault.remove('Makefile')
+	vault.write({'makefile': 'mmm'})
+	return ('delete', 'Makefile'), ('modify', 'makefile')
+
+
+def in_two_folders(vault):
+	vault.write({'Sub/k': 'kk', 'Sub/d/l': 'l'})
+	vault.backup(('create', 'Sub/'))
+	vault.write({'sub/k': '2', 'Sub/d/l': 'll', 'Sub/K': 'K'})
+	return ('modify', 'sub/k'), ('modify', 'Sub/d/l'), ('create', 'Sub/K')
+
+
+def a_folder_goes(vault):
+	vault.write({'d/makefile': 'mm'})
+	vault.backup(('create', 'd/makefile'))
+	vault.remove('d/Makefile')
+	# the newest version lacks d/makefile now, which has a row
+	vault.backup(('delete', 'd/Makefile'))
+	vault.remove('d/')
+	# moved out of the monitored folder, so it goes in one event, and into the version before in one exchange
+	return ('delete', 'd/'),
+
+
+# {name: (the tree, what makes the batch, whether the newest version then holds what the monitored folder holds)}
+CUTS = {'renamed_in_case': ({'Photos/a': 'a', 'Photos/s/b': 'b', 'readme': 'r', 'k': 'k'}, in_case, True),
+	'first_of_two_goes': ({'Makefile': 'M', 'k': 'k'}, first_of_two, True),
+	# the names the other way round than the rows' order: the folder is listed as sub
+	'two_folders': ({'sub/k': 'k', 'sub/d/m': 'm', 'k': 'k'}, in_two_folders, False),
+	'a_folder_goes': ({'d/Makefile': 'M', 'd/k': 'k', 'k': 'k'}, a_folder_goes, True)}
+
+
+@pytest.mark.parametrize('database', ['kept', 'lost'])
+@pytest.mark.parametrize('name', CUTS)
+def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_was(job, tmp_path, monkeypatch, mode, name, database):
+	# FAILS: a version made before lacks what the batch reached under another spelling; and with that mended the start after the cut fails (cannot make the tree ... ready for its
+	# roll-forward), or gives that version a name it did not have: what it holds under another spelling was removed from the tree as the batch's own; a link moved to staging was put back
+	# for each of two rows, the first under its row's spelling; and a row with no file was looked for behind the link that a cut exchange leaves in the tree, which leads to itself
+	tree, change, right = CUTS[name]
+	vault = Vault(job, monkeypatch, mode, tree)
+	events = change(vault)
+	# a folder's time is given back by its row: a lost database has none, and one folder with two rows takes the time of the one it is listed as
+	vault.folder_times = right and database == 'kept'
+	first = {version: vault.read(version) for version in vault.versions()}
+	kept = str(tmp_path / 'kept')
+	subprocess.run(['cp', '-a', job.vault, kept], check=True)
+	def cut(point):
+		return in_child(job, point, lambda: vault.attempt(*events), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+	uncut, wrong = cut(None), []
+	assert uncut.committed is True, uncut.error
+	for point in range(1, uncut.steps + 1):
+		subprocess.run(['rm', '-rf', job.vault], check=True)
+		subprocess.run(['cp', '-a', kept, job.vault], check=True)
+		assert cut(point).killed
+		if database == 'lost':
+			for file in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
+				if os.path.lexists(os.path.join(job.job_vault, file)):
+					os.remove(os.path.join(job.job_vault, file))
+		vault.first = dict(first)
+		start = in_child(job, None, vault.attempt, kind='retry', deadline=CHILD_ANSWER_SECONDS)
+		try:
+			assert start.committed is True, start.error
+			vault.look()
+			if right:
+				vault.right()
+		except AssertionError as e:
+			wrong.append((point, str(e)))
+	assert wrong == [], f'{len(wrong)} of {uncut.steps} cuts wrong, the first: {wrong[0]}'

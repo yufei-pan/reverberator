@@ -10782,7 +10782,8 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	   of the tree stays; anything else there goes and a folder is made, which its entries, recorded names of their own (record()
 	   recorded such a folder whole), then fill.
 	2. With remove_made, what the batch made goes: each entry of a recorded folder of the tree, or of its root, whose name the
-	   previous version's folder does not list (a create, a move's target, a partial copy). That rests on the previous version listing
+	   previous version's folder does not list (a create, a move's target, a partial copy), nor holds under another spelling, where the vault's filesystem takes names
+	   that differ in case alone for one: pass 1 put version n's entries in that one. That rests on the previous version listing
 	   every entry the tree should keep, a forward link a cut left in staging given back: by the manifest's rows
 	   (put_back_forward_links()) and by the link's own text before
 	   staging is emptied (put_back_staged_links()). Off a pool that is all, so the caller passes True whatever the manifest (spec
@@ -10824,7 +10825,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	if remove_made:
 		for folder in [''] + [rel.rstrip('/') for rel in recorded if rel.endswith('/')]:
 			listed = set(os.listdir(os.path.join(previous, folder)))
-			made = [name for name in os.listdir(os.path.join(tree, folder)) if name not in listed]
+			made = [name for name in os.listdir(os.path.join(tree, folder)) if name not in listed and not os.path.lexists(os.path.join(previous, folder, name))]
 			if made:
 				guard.require()
 			for name in made:
@@ -10969,7 +10970,8 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 	'''
 	A cut between two renames leaves the previous version with nothing at a path whose link was moved to staging (TreeWriter.exchange_in()):
 	each row of that version under a real folder of it, with no entry there, gets its forward link again when the tree holds the entry, which
-	is unchanged, as its record never ended. The folder's time is give_back_folder_times()'s. On a pool "no entry there" is an absence, which a
+	is unchanged, as its record never ended. The folder's time is give_back_folder_times()'s. Of two rows that are one entry there, as names that differ in case alone
+	can be, the one the tree lists says how the link was written. On a pool "no entry there" is an absence, which a
 	disk that is gone makes true of what it holds: a link written beside that entry stays when the check at the end of the repair then fails the
 	scan, and a restore run by hand while the disk is out follows it to the cut batch's bytes. So the links due are judged first, and
 	guard.require() runs before the first is written: PoolNotReady, with nothing written. A link with no text there (textless_link(), spec 5)
@@ -10996,7 +10998,9 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 			continue
 		place = os.path.join(previous, rel)
 		kind = kind_at(place)
-		if (kind is None or kind == 'l' and textless_link(place)) and kind_at(os.path.join(tree, rel)) is not None:
+		# in the tree a folder above it can be the link a cut exchange left there, which leads to itself
+		if ((kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and kind_at(os.path.join(tree, rel)) is not None
+				and listed_in_version(tree, rel)):
 			due.append((rel, kind is not None))
 	if due:
 		guard.require()
