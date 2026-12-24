@@ -534,7 +534,7 @@ def test_a_read_only_file_restored_alone_keeps_its_mode_on_a_share(job, tmp_path
 	assert tree(out) == {'a.txt': 'a'} and stat.S_IMODE(os.lstat(target).st_mode) == 0o444
 
 
-# the ways in place of a file restored alone, in their order; and what a filesystem answers that has not the first (EINVAL: NFS, sshfs and ntfs-3g) or, besides, no hard links
+# the ways in place of a file restored alone that nobody may write, in their order; and what a filesystem answers that has not the first (EINVAL: NFS, sshfs and ntfs-3g) or, besides, no hard links
 WAYS = ('renameat2', 'link', 'rename')
 LACKING = {'none': {}, 'the_flag': {'renameat2': errno.EINVAL}, 'the_call': {'renameat2': errno.ENOSYS}, 'the_flag_by_another_errno': {'renameat2': errno.ENOTSUP},
 	'the_flag_and_links': {'renameat2': errno.EINVAL, 'link': errno.EPERM}, 'the_call_and_links': {'renameat2': errno.ENOSYS, 'link': errno.ENOSYS}}
@@ -545,7 +545,7 @@ LACKING = {'none': {}, 'the_flag': {'renameat2': errno.EINVAL}, 'the_call': {'re
 def test_a_file_restored_alone_goes_in_place_by_the_first_way_its_filesystem_has(lacking, comes, job, tmp_path, monkeypatch, capsys):
 	# FAILS: the link first, always. Another program's file that comes once the restore has looked is left and named by the rename that refuses a name taken and by the link; the
 	# rename that is left where a filesystem has neither replaces it, as before
-	out, target = a_file_to_restore_alone(job, tmp_path)
+	out, target = a_file_to_restore_alone(job, tmp_path, 0o444)
 	way = next(way for way in WAYS if way not in LACKING[lacking])
 	called = placed_by(monkeypatch, target, LACKING[lacking], way if comes else None)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
@@ -557,31 +557,39 @@ def test_a_file_restored_alone_goes_in_place_by_the_first_way_its_filesystem_has
 		assert (code, err, tree(out)) == (0, '', {'a.txt': 'a'}), stdout
 
 
-def test_a_file_there_as_the_copy_is_done_is_left_though_no_rename_would_refuse_it(job, tmp_path, monkeypatch, capsys):
-	# pin (0.56.4 links): a share does not refuse every name taken by the flag (names that differ in case alone, while another program lists the folder; run in the test VM, stood in for),
-	# so the look before it decides
-	out, target = a_file_to_restore_alone(job, tmp_path)
-	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', lambda a_folder, a, b_folder, b, flags: os.replace(a, b) or 0)
-	copy = rv.cp_af_copy_path
+@pytest.mark.parametrize('name', ['a.txt', 'link', 'pipe'])
+def test_an_entry_that_may_be_written_goes_in_place_by_a_link_when_restored_alone(name, job, tmp_path, monkeypatch, capsys):
+	# pin (0.56.4 links every file restored alone): the rename that refuses a name taken is for a copy that nobody may write. A share's client asks its server to replace on a rename and
+	# not on a link, so a link is refused there for a taken name that this machine does not know of too
+	seed_monitor(job, {'a.txt': 'a'})
+	os.chmod(os.path.join(job.monitor, 'a.txt'), 0o644)
+	os.symlink('nowhere', os.path.join(job.monitor, 'link'))
+	os.mkfifo(os.path.join(job.monitor, 'pipe'), 0o640)
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	called = placed_by(monkeypatch, os.path.join(out, name))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/{name}', out, '--version', '0')
+	assert (code, err, called) == (0, '', ['link']), stdout
+	assert os.listdir(out) == [name]
 
-	def copying(*args, **kwargs):
-		done = copy(*args, **kwargs)
-		with open(target, 'w', encoding='utf-8') as f:
-			f.write('mine')
-		return done
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+
+def test_a_rename_that_is_refused_goes_on_to_the_link_and_a_copy_name_that_stays_is_named(job, tmp_path, monkeypatch, capsys):
+	# FAILS on a draft of round 0.56.5, which ends at the rename's error. A folder that lets names be made and none removed (chattr +a) refuses the rename with EPERM, and after the link
+	# the removal of the copy's hidden name (both stood in for): the file is in place with 0.56.4's warning
+	out, target = a_file_to_restore_alone(job, tmp_path, 0o444)
+	unlink = os.unlink
+
+	def keeping(path, *args, **kwargs):
+		if os.fspath(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return unlink(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'unlink', keeping)
+	called = placed_by(monkeypatch, target, {'renameat2': errno.EPERM})
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED and f'FAILED a.txt: {target} appeared while restoring; left untouched' in stdout.split('\n'), stdout
-	assert tree(out) == {'a.txt': 'mine'}
-
-
-def test_a_file_alone_whose_rename_fails_is_a_failed_line_with_its_error(job, tmp_path, monkeypatch, capsys):
-	# FAILS: exit 0, by the link. A failure that is not a filesystem without the flag is the entry's own: no other way is tried after it, and no copy is left
-	out, target = a_file_to_restore_alone(job, tmp_path)
-	called = placed_by(monkeypatch, target, {'renameat2': errno.EIO})
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED and re.search(rf"^FAILED a\.txt: \[Errno {errno.EIO}\] .*'{re.escape(target)}'$", stdout, re.M), stdout
-	assert called == ['renameat2'] and tree(out) == {}
+	left = partial_files(out)
+	assert (code, called, len(left)) == (0, ['renameat2', 'link'], 1), stdout + err
+	assert (f'WARNING a.txt: restored, but the hidden name it was copied under stays beside it ({os.strerror(errno.EPERM)}): remove {os.path.join(out, left[0])}') in stdout.split('\n'), stdout
 
 
 def a_restore_of_proj(job, tmp_path):
@@ -1172,17 +1180,16 @@ def test_restore_file_never_replaces_what_appeared(job, tmp_path, capsys, monkey
 	assert stdout.split('\n')[1] == f'FAILED a.txt: {target} appeared while restoring; left untouched'
 	assert tree(out) == {'a.txt': 'theirs'} and partial_files(out) == []
 	monkeypatch.setattr(rv, 'finish_restore_copies', finish_restore_copies)
-	# put in place under one name, a symlink as the symlink itself
+	# put in place as a hard link of the copy, a symlink as the symlink itself
 	out = destination(tmp_path, 'links')
 	assert restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')[0] == 0
 	assert restore(tmp_path, capsys, f'{job.monitor}/l', out, '--version', '2')[0] == 0
 	assert tree(out) == {'a.txt': 'v1', 'l': ('->', 'a.txt')} and partial_files(out) == []
 	assert os.lstat(os.path.join(out, 'a.txt')).st_nlink == 1
-	# where the filesystem has neither the rename that refuses a name taken nor hard links, a rename once the name is still free
+	# where the filesystem has no hard links, a rename once the name is still free
 
 	def no_links(*args, **kwargs):
 		raise PermissionError(1, 'Operation not permitted')
-	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', no_flagged_rename)
 	monkeypatch.setattr(os, 'link', no_links)
 	out = destination(tmp_path, 'renamed')
 	assert restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')[0] == 0

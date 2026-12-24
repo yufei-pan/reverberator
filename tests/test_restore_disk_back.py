@@ -23,7 +23,7 @@ from tests.harness import run_backup, seed_monitor, wait_until, write_fstab, wri
 from tests.scratch_images import LoopImage, missing, needs_ext4, nfs_mount, nfs_serves, SambaShare, SCRATCH, ScratchTmpfs, SFTP_SERVER, sshfs_mount
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs
 from tests.test_privileged import E1_PROBE_FILESYSTEMS, loop_filesystem
-from tests.test_restore import a_file_to_restore_alone, another_users, no_flagged_rename, placed_by, turned_reason
+from tests.test_restore import a_file_to_restore_alone, another_users, placed_by, turned_reason
 from tests.test_restore_sync import VAULT_PROBLEM, _fast, a_disk_joins, at_the_copy, destination, filesystem_line, marker_of, off_the_root, pooled, restore, unmounted_line  # noqa: F401
 
 # fifteen files, so at least three batches of four; which files are in which batch is the order the filesystem lists them in
@@ -689,8 +689,7 @@ def same_entries(target, held):
 def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, tmp_path, capsys, monkeypatch, fake_pool):
 	# FAILS for ENOSYS, EINVAL, EIO, EMLINK and EACCES: 0.56.3 fails a restored file with the link's own error (FAILED ...: Function not implemented, on sshfs
 	# or rclone), so it can never be restored there; for EPERM and EOPNOTSUPP at the folder, which it put in place by a rename and asked no link for. Now a link
-	# is asked for a file restored alone, where the rename that refuses a name taken is not there, and for each entry of a folder restored onto a pool, and whatever a link fails
-	# with, a look and a rename take its place
+	# is asked for a file restored alone, and for each entry of a folder restored onto a pool, and whatever a link fails with, a look and a rename take its place
 	held = every_kind(job)
 	asked = []
 
@@ -698,7 +697,6 @@ def test_every_kind_is_restored_where_a_hard_link_fails_by_any_errno(code, job, 
 		asked.append(os.path.basename(dst))
 		raise OSError(getattr(errno, code), os.strerror(getattr(errno, code)), dst)
 	monkeypatch.setattr(os, 'link', link)
-	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', no_flagged_rename)
 	for name in ('a.txt', 'link', 'pipe'):
 		alone = tmp_path / f'alone-{name}'
 		alone.mkdir()
@@ -999,7 +997,7 @@ def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(j
 	write_rule(job)
 	out = destination(tmp_path)
 	target, other = os.path.join(out, 'proj'), {'Sub': 'sub', 'sub': 'Sub'}
-	make, meta, waited = rv.make_restore_folder, rv.restore_folder_meta, []
+	make, meta, waited, older = rv.make_restore_folder, rv.restore_folder_meta, [], []
 
 	def making(dest):
 		first = os.path.join(target, other.get(os.path.basename(dest), 'none'))
