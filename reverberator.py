@@ -7341,9 +7341,8 @@ class fs_signature_monitor:
 				# counted from the pass that re-checked them, so mount table changes coming more often cannot put it off
 				if recheck_failed:
 					recheck_at = time.monotonic() + FS_RECHECK_SECONDS
-				while GREEN_LIGHT.is_set() and not poller.poll(int(max(POLL_WAIT_SECONDS * 1000, 1))):
-					if time.monotonic() >= recheck_at:
-						break
+				# a mount change and wake() end the wait at once. a stop does not, and nothing waits for this thread then
+				poller.poll(max(recheck_at - time.monotonic(), 0) * 1000)
 				try:
 					while os.read(self.wake_r, 4096):
 						pass

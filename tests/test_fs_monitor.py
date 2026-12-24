@@ -1,7 +1,10 @@
 import os
+import select
 import subprocess
+import time
 import pytest
 import reverberator as rv
+from tests.conftest import stop_fs_signature_monitor
 from tests.harness import write_rule, seed_monitor, wait_for_committed_count, wait_until
 
 ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
@@ -118,3 +121,51 @@ def test_daemon_keeps_no_child_processes(job, run_reverberator):
 				found.extend(f.read().split())
 		return found
 	assert children() == []
+
+
+@pytest.mark.unit
+def test_the_monitor_returns_from_its_wait_once_a_recheck_and_at_once_for_a_mount_change_and_an_invalidate(tmp_path, monkeypatch, counted_signatures):
+	# FAILS on 0.56.4: an idle monitor's poll() returns every POLL_WAIT_SECONDS, 3 s as the daemon runs, for a look due once in FS_RECHECK_SECONDS, 60. With nothing changed poll() returns once a recheck, here 0.4 s
+	# after the one before, not every 0.05 s. Then, with the next recheck an hour off, a change of the mount table (a pipe stands in for it in the poll, reached) and an invalidate() are each heard at once
+	calls, _ = counted_signatures
+	monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 0.05)
+	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.4)
+	mountinfo, returns = str(tmp_path / 'mountinfo'), []
+	write_mountinfo(mountinfo)
+	changed_r, changed_w = os.pipe()
+	class Poll:
+		def __init__(self):
+			self.poller = real_poll()
+		def register(self, fd, mask):
+			# the mount table's own descriptor is the one polled for POLLPRI
+			self.poller.register(*((changed_r, select.POLLIN) if mask == select.POLLPRI else (fd, mask)))
+		def poll(self, timeout=None):
+			ready = self.poller.poll(timeout)
+			if (changed_r, select.POLLIN) in ready:
+				os.read(changed_r, 1)
+			returns.append((time.monotonic(), [fd for fd, _ in ready]))
+			return ready
+	real_poll = select.poll
+	monkeypatch.setattr(select, 'poll', Poll)
+	monitor = rv.fs_signature_monitor(mountinfo_path=mountinfo)
+	try:
+		flag = monitor.register(str(tmp_path), 'sig')
+		def rechecks():
+			return [at for at, ready in returns if not ready]
+		wait_until(lambda: len(rechecks()) >= 4, timeout=10, message='no recheck')
+		gaps = [later - earlier for earlier, later in zip(rechecks(), rechecks()[1:])]
+		assert min(gaps) >= 0.4, gaps
+		monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 3600)
+		# the wait under way ends once more
+		time.sleep(1)
+		assert flag.is_set() and len(calls) == 1
+		write_mountinfo(mountinfo, f'41 22 8:33 / {os.path.realpath(tmp_path)} rw - xfs /dev/sdc1 rw\n')
+		os.write(changed_w, b'x')
+		wait_until(lambda: len(calls) == 2, timeout=5, message='the mount change was not heard')
+		assert [changed_r] in [ready for _, ready in returns]
+		monitor.invalidate(str(tmp_path), 'sig')
+		wait_until(lambda: len(calls) == 3 and flag.is_set(), timeout=5, message='the invalidate was not heard')
+	finally:
+		stop_fs_signature_monitor(monitor)
+		os.close(changed_r)
+		os.close(changed_w)
