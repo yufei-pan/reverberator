@@ -44,7 +44,7 @@ A second file: `makefile` made beside `Makefile`, and every version reads `makef
 With no probe of the vault, and no question.
 1. **`TreeWriter.forwards()` gives the name whose link it found,** in place of yes or no: `rel` by the link's exact text, as today; or, where the filesystem found another name's link at `rel`, the name in that link's text. `record()` and `ensure_real()` go on with that name, so the record stands where the version lists the entry. Another name is believed only where all three hold:
    - the text is a forward link of this batch by `staged_forward_rel()`'s strict parse;
-   - the two are one name to such a filesystem: the same letters but for case or for how an accent is written. For a filesystem with a rule of its own the same inode will do;
+   - at each part of the way that differs, the folder lists the very entry found at `rel` under the text's name (`listed_as()`): by the inode number the listing gives, or, where it gives that number to none (a client of a share can number an entry anew under each name), by their letters, the same but for case or for how an accent is written;
    - no folder of the version lists `rel` itself.
    Without them a link of the monitored tree that happens to have such a text would name another entry.
 2. **The sweep removes nothing that no folder lists under that name:** it is another name's entry.

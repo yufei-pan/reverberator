@@ -417,12 +417,12 @@ def a_writer(tmp_path, entries: dict) -> tuple:
 
 def test_a_link_found_under_another_name_is_that_names_by_its_letters_or_its_inode(tmp_path, monkeypatch):
 	# FAILS: a link found under another spelling than its own was no forward link, so the change at that spelling was recorded nowhere. By its letters, as a client of a share
-	# can give an entry another inode number under each name it is asked for (stood in for: no two looks at one entry agree); else by its inode, as ext4 takes names for one that
-	# the letters tell apart (a heart with and without the character that asks for its picture)
+	# can give an entry another inode number under each name it is asked for (stood in for: a look gives a number that no listing has); else by its inode, as ext4 takes names for
+	# one that the letters tell apart (a heart with and without the character that asks for its picture)
 	writer, previous, _ = a_writer(tmp_path, {'Sub': None, 'caf\u00e9': 'c', '\u2764\ufe0f': 'h'})
 	Folding(monkeypatch, str(tmp_path / 'vault'), 'casefold', by_case_and_accents)
 	assert [writer.forwards(name) for name in ('Sub', '\u2764', 'gone')] == ['Sub', '\u2764\ufe0f', None]
-	monkeypatch.setattr(os.path, 'samestat', lambda a, b: False)
+	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
 	assert [writer.forwards(name) for name in ('sub', 'CAFE\u0301', '\u2764')] == ['Sub', 'caf\u00e9', None]
 
 
@@ -443,6 +443,28 @@ def test_a_users_link_with_a_forward_links_text_takes_no_other_entry_with_it(tmp
 	for name in ('MINE', 'LOST', 'UP', 'OLDER'):
 		writer.record(name, False)
 	assert sorted(os.listdir(tree)) == ['Sub', 'makefile', 'other'] and all(os.readlink(previous / name) == texts[name] for name in ('mine', 'lost', 'up', 'older'))
+
+
+@pytest.mark.parametrize('one_name', [by_case, by_case_and_accents])
+def test_a_link_is_taken_for_the_entry_its_folder_lists_and_not_for_any_its_text_names(tmp_path, monkeypatch, one_name):
+	writer, previous, tree = a_writer(tmp_path, {'caf\u00e9': 'c'})
+	previous.joinpath('round').symlink_to('round')
+	texts = {'long': 'n' * 300, 'through': 'round/x', 'below': 'below/x', 'one\u00e9': 'ONEE\u0301'}
+	if one_name is by_case:
+		texts.update({'cafe\u0301': 'caf\u00e9', 'onee\u0301': 'ONE\u00c9'})
+	for name, named in texts.items():
+		previous.joinpath(name).symlink_to(rv.forward_text(named, 'V2--new'))
+	Folding(monkeypatch, str(tmp_path / 'vault'), 'casefold', one_name)
+	assert writer.forwards('CAF\u00c9') == 'caf\u00e9'
+	for name in texts:
+		assert writer.forwards(name) is writer.forwards(name.upper()) is None
+		writer.record(name.upper(), False)
+		assert writer.ensure_real(name.upper()) is False
+	assert os.listdir(tree) == ['caf\u00e9']
+	# where a share's client numbers an entry anew under each name only the letters are left, among the names the folder lists: it ends there too
+	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
+	for name in texts:
+		assert writer.forwards(name) is None and writer.forwards(name.upper()) in (None, 'caf\u00e9')
 
 
 @pytest.mark.parametrize('listing', ['of_the_version_before', 'of_the_newest'])

@@ -13106,6 +13106,25 @@ def listed_in_version(version_path:str, rel:str) -> bool:
 		here = os.path.join(here, part)
 	return True
 
+def listed_as(version_path:str, rel:str, named:str) -> bool:
+	'''
+	Whether what a look at rel finds in a version is the entry its folders list as named, another name, where the vault's filesystem takes two names for one: at each part that differs the folder
+	lists named's and not rel's, and the two are one entry, by the inode number the listing gives, or, where it gives that number to none (a client of a share can number an entry anew under each
+	name), by their letters. named comes out of a link's text, so nothing is looked at by it: the way goes along rel, whose folders are real.
+	'''
+	parts, others = rel.split('/'), named.split('/')
+	for part, other in zip(parts, others):
+		if part != other:
+			names = look_in_version(os.listdir, version_path)
+			number = lstat_in_version(os.path.join(version_path, part)).st_ino
+			with look_in_version(os.scandir, version_path) as entries:
+				holder = {entry.inode(): entry.name for entry in entries}.get(number)
+			if part in names or other not in names or holder != other and (holder is not None
+					or unicodedata.normalize('NFD', other.casefold()) != unicodedata.normalize('NFD', part.casefold())):
+				return False
+		version_path = os.path.join(version_path, part)
+	return len(parts) == len(others)
+
 class NotARealFolder(OSError):
 	'''What a backup would write or remove in a version lies behind a link there (see real_folders_to()).'''
 
@@ -18810,8 +18829,7 @@ class TreeWriter:
 		nothing looser. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
 		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
-		where no folder of that version lists rel and both are one entry: by their letters (a client of a share can number an entry anew under each name), else by their inode (each filesystem
-		has a rule of its own: ext4 passes over a character that shows nothing).
+		where the folder lists the very entry found at rel under it (listed_as()).
 		'''
 		try:
 			text = os.readlink(self.kept_path(rel))
@@ -18822,14 +18840,7 @@ class TreeWriter:
 		if text == forward_text(rel, self.tree_name):
 			return rel
 		named = staged_forward_rel(text, self.tree_name)
-		if named is None or listed_in_version(self.previous, rel):
-			return None
-		if unicodedata.normalize('NFD', named.casefold()) == unicodedata.normalize('NFD', rel.casefold()):
-			return named
-		place, found = self.kept_path(named), self.kept_path(rel)
-		if kind_in_version(place) is not None and os.path.samestat(lstat_in_version(place), lstat_in_version(found)):
-			return named
-		return None
+		return named if named is not None and listed_as(self.previous, rel, named) else None
 
 	def give_back_times(self, folder:str) -> None:
 		'''The real folder of the previous version, in which something just changed, as its version had it.'''
