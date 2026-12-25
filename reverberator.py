@@ -5308,12 +5308,23 @@ def there_now(path:str, raising:bool = False) -> bool:
 		return e.errno not in HELD_NAME_ERRORS
 	return True
 
+def read_pool_attribute(mount_point:str, name:str) -> str:
+	'''
+	What the control file of the mergerfs pool mounted at mount_point answers for the attribute name, decoded: one getxattr, whose OSError is raised as it is. An answer with a NUL is
+	none of mergerfs's, as no path and no option holds one, and an OSError(EINVAL), a pool that cannot be read: os.path.realpath() would raise a ValueError for it, which no caller expects.
+	'''
+	path = os.path.join(mount_point, MERGERFS_CONTROL_FILE)
+	value = os.getxattr(path, name)
+	if b'\0' in value:
+		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+	return os.fsdecode(value)
+
 def read_pool_branches(mount_point:str) -> list:
 	'''
 	The branches (disks) of the mergerfs pool mounted at mount_point, as mergerfs lists them: expanded absolute paths.
-	Raises OSError as os.getxattr does (ENODATA, ENOTSUP, EIO).
+	Raises OSError as read_pool_attribute() does (ENODATA, ENOTSUP, EIO, EINVAL).
 	'''
-	value = os.fsdecode(os.getxattr(os.path.join(mount_point, MERGERFS_CONTROL_FILE), MERGERFS_BRANCHES_XATTR))
+	value = read_pool_attribute(mount_point, MERGERFS_BRANCHES_XATTR)
 	return [branch for branch in value.split(':') if branch]
 
 def parse_branch_modes(value:str) -> tuple:
@@ -5370,12 +5381,11 @@ def read_pool_option(mount_point:str, name:str) -> 'str | None':
 	decoded; None for ENODATA, mergerfs's answer to a name it does not know (a mergerfs older than the option). Raises any other OSError.
 	'''
 	try:
-		value = os.getxattr(os.path.join(mount_point, MERGERFS_CONTROL_FILE), f'user.mergerfs.{name}')
+		return read_pool_attribute(mount_point, f'user.mergerfs.{name}')
 	except OSError as e:
 		if e.errno == errno.ENODATA:
 			return None
 		raise
-	return os.fsdecode(value)
 
 def mergerfs_mount(mount_table:list, path:str) -> 'str | None':
 	'''

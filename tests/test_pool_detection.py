@@ -37,6 +37,30 @@ def test_read_pool_branches_reads_the_control_file_xattr(tmp_path):
 	assert rv.read_pool_branches(str(tmp_path)) == ['/a', '/b']
 
 
+# the real reader, for a test with a fake pool, whose fixture replaces it
+READ_POOL_BRANCHES = rv.read_pool_branches
+
+
+@pytest.mark.unit
+def test_an_answer_with_a_nul_is_a_pool_that_cannot_be_read(tmp_path, monkeypatch, fake_pool, pool):
+	# FAILS on 0.56.4: ValueError, embedded null byte, from os.path.realpath(), which no caller catches: it ended the job's attempts, and the look that all jobs share. A plain
+	# control file with the attributes answers here, as one below a pool's mount point does while the pool is unmounted
+	vault, a, b = pool
+	for folder in (str(tmp_path), vault):
+		control = os.path.join(folder, rv.MERGERFS_CONTROL_FILE)
+		with open(control, 'w'):
+			pass
+		for name in (rv.MERGERFS_BRANCHES_XATTR, 'user.mergerfs.branches'):
+			os.setxattr(control, name, b'/a\0b:' + os.fsencode(b))
+	monkeypatch.setattr(rv, 'read_pool_branches', READ_POOL_BRANCHES)
+	for read in (rv.read_pool_branches, rv.read_only_branches, lambda point: rv.read_pool_option(point, 'branches')):
+		with pytest.raises(OSError) as raised:
+			read(str(tmp_path))
+		assert (raised.value.errno, raised.value.filename) == (errno.EINVAL, str(tmp_path / rv.MERGERFS_CONTROL_FILE))
+	assert rv.pool_state(os.path.join(vault, 'job')).problem == f'the disks of pool {vault} cannot be listed: Invalid argument'
+	assert rv.watched_pool(vault, rv.read_mount_table(), None).ids == ()
+
+
 @pytest.mark.unit
 def test_a_path_off_any_pool_reads_no_branch_list(tmp_path, fake_pool, pool):
 	assert rv.pool_state(str(tmp_path)) is None
