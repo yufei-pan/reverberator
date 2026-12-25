@@ -1808,6 +1808,39 @@ def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, mo
 	assert len(versions) == 3 and read_in(versions[-1], job, target, 'g') == 'g2'
 
 
+@pytest.mark.parametrize('taken_by', ['a_link', 'a_folder_with_a_link_in_it', 'nothing'])
+def test_a_row_the_bound_leaves_out_goes_by_its_place_only_through_real_folders(job, monkeypatch, capsys, taken_by):
+	# FAILS where a row's place is taken out by its path alone (but for 'nothing', the plain rename, which is a pin): a deep folder renamed one byte longer, whose old name, or a name in a folder made
+	# anew there, the same batch gives to a link. Nothing of the rows is in the version by then, so they go alone, as a delete's do, and the version comes out as the monitored folder is
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	write(os.path.join(folder, 'f' * 100), 'kept')
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	top, second = rel_of(job, folder).split('/')[:2]
+	old, aside, new = (os.path.join(job.monitor, name) for name in (top, 'aside', top + 'x'))
+	os.rename(old, aside)
+	link = None if taken_by == 'nothing' else old if taken_by == 'a_link' else os.path.join(old, second)
+	made = []
+	if link:
+		if link != old:
+			os.mkdir(old)
+			made.append(('create', old + '/'))
+		os.symlink('nowhere', link)
+		made.append(('create', link))
+	os.rename(aside, new)
+	real, remove_queued = [], rv.TreeWriter.remove_queued
+	def looked_at(writer, rel, *args):
+		real.append(rv.real_folders_to(writer.tree, rel, missing_ok=True))
+		return remove_queued(writer, rel, *args)
+	monkeypatch.setattr(rv.TreeWriter, 'remove_queued', looked_at)
+	capsys.readouterr()
+	versions = watched(job, ('move', aside + '/', old), *made, ('move', new + '/', aside))
+	moved = os.path.join(new, os.path.relpath(folder, old))
+	assert all(real) and (link or real == [True]) and not_backed_up(capsys) == {os.path.join(moved, 'f' * 100): [LEFT_OUT]}
+	assert listed(versions[-1], job, moved) == ['g'] and (not link or os.readlink(os.path.join(versions[-1], rel_of(job, link))) == 'nowhere')
+
+
 def test_a_row_the_bound_leaves_out_reads_as_deleted_and_never_moved_to_the_target(job):
 	# fails on 2eb0edd: the change list held the folder's move alone, so history said the file the bound left out at its old place moved
 	# to the target, a place no version holds. Its delete comes first in the list (spec section 9): it reads as deleted, and the folder's

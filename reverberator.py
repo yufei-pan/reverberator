@@ -20964,8 +20964,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# ( leave, bound_left ). its line is the scan's ( growth_scan() ), or the verification's ( leave_out_moved() )
 		for rel in leave:
 			is_dir = rel.endswith('/')
-			written.wrote_in(rel)
-			writer.remove_queued(rel.rstrip('/'),is_dir,mcae,removals)
+			# the rows a move leaves out are looked at on their own way, as delete_path() asks: where a folder above one is none by now,
+			# nothing of it is in the version, and only its row goes
+			if real_folders_to(backup_folder,rel,missing_ok=True,strict=True):
+				written.wrote_in(rel)
+				writer.remove_queued(rel.rstrip('/'),is_dir,mcae,removals)
 			if is_dir:
 				manifest.remove_tree(rel)
 			else:
