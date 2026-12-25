@@ -779,7 +779,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 169). They judge no refusal of their own, so two states read
+  record (README line 170). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -976,7 +976,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 134). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 135). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1279,11 +1279,39 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     0.56 and before backed it up on ntfs3 too. One a version already holds is "On
     an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its
     last copy, and the versions before read it slashed".
+  - On a vault that takes two names that differ in case alone for one (a share, unless its server tells upper case from lower; an ext4 or f2fs folder with casefold, which takes two ways to write an
+    accent for one too), of two such names in one folder of the monitored one, `Makefile` and `makefile`, or a folder `Sub` and a file or a link `sub`, one is left out, a folder with all under it.
+    The vault's filesystem decides which names are one: of two that the server tells apart (`straße` and `STRASSE`) both are held. The one that the newest version holds already stays, a file saved
+    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held: a folder, made at once, before a file or a link whose copy is not yet in place (copies are put in place 10,000 at a time, and at a batch's end). A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
+    filesystem takes two names for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, it is
+    backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
+    it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
+    holds Makefile there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`). Such a rename copies
+    nothing; where it was made while the daemon was down, it is backed up as a new copy.
+    Of two new names both are copied once and counted by the Backup Size Limit, and one copy is let go: where both are large, older versions can go for the second. The first start on a vault that an
+    older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
+    - Two names that differ in a character that shows nothing (one that Unicode lists as ignorable: a soft hyphen, a zero-width space or joiner, U+FE0F, which asks for a heart's picture, among them), which
+      ext4 and f2fs with casefold take for one: one is left out with its line, but once the one held is removed or renamed, new versions lack the other until its next change or the next start. Of such a pair
+      that an older release backed up the newest version keeps one file for both, with no line, until one of them is removed and the daemon started again.
+    - On a vault whose server lists a name otherwise than it was written (one that takes an accent apart, as HFS+ does), a second name that the server lists as the held one is written over it, with no line
+      in that backup; from the next start the name held is the second one, and the line names the first. Older versions keep theirs (run on a stand-in only).
+    - A vault that takes two ways to write an accent for one and tells the cases apart (ZFS with normalization) is asked nothing of this: "A vault that takes two ways to write an accent for one and tells the
+      cases apart is not asked about two names" (deferred).
+    - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
+      can place a broken link, exit 0, with no line (reasoned).
+    - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
+      letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line.
+    - A folder renamed and removed in one batch reads `deleted`, with nothing below it counted or named by `--files`, as on a vault that tells the two names apart: the change list holds the folder's row
+      alone. The version before holds it all.
+
+    (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. On real folders with casefold, ext4's and f2fs's, the same
+    tests ran in the test VM, 2026-12-24, before the last changes to this; on a real share not since then.)
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
   cannot be held without a second name form (a shortened name and a map back), which every reader of a version would then
-  need. What a vault takes is its own answer, so off a pool it is asked by doing, as a link's text is: a lookup would not
+  need. The second of two names that the vault takes for one would need such a form too: over the first one's file it would put its own contents under that name, which a restore then hands out.
+  What a vault takes is its own answer, so off a pool it is asked by doing, as a link's text is: a lookup would not
   do, as vfat answers ENOENT to an lstat of an absent name past its limit and File name too long only to its create (run in
   the test VM, 2026-12-07); a name whose bytes are not UTF-8 is one NTFS refused at 8 and at 300 bytes in the run of
   2026-12-08, as it keeps names in UTF-16, while ext4 and the like are taken to store it as it is, so it is asked the same
@@ -1293,7 +1321,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   an ASCII one), but on a vault typed ntfs3 or fuseblk one per class of name NTFS reserves that a backup meets, four at
   most, and one search of each path for the four (about 1 µs for a path of 56 bytes, measured in a container in round
   0.56's build).
-- **Revisit when:** a NOT BACKED UP alert names a name that a monitored tree holds and its vault cannot, or a job's attempt
+- **Revisit when:** a NOT BACKED UP alert names a name that a monitored tree holds and its vault cannot, two such names on a vault that takes them for one among them, or a job's attempt
   fails at such a name (Q65's cases above), or ntfs3 keeps a link's backslash.
 - **Approved:** Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all
   under it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round
@@ -1315,8 +1343,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   The state of a held reserved name's move to a name the vault takes, with the option on, keeping both names in the newest
   version: chief's decision, 2026-12-15 (Q86 (2)); undo words: "drop the old name when a held reserved name moves to a name the vault
   takes".
+  The second of two names that differ in case alone, on a vault that takes the two for one, left out with its line: chief's decision, 2026-12-24 (Q179 (a)), on the user's pick of 2026-11-09, "Accept: leave it out,
+  warn (Recommended)"; undo words: "stop after the first step".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
+
+### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault such as ZFS with normalization, of two names that differ only in how an accent is written the second one's contents are read under the first one's name, with no line,
+  not at a start either. Of a folder and a link the backup at each start makes a version again, the folder in one and the link in the next, so under Keep N Versions the older versions go (run on a stand-in;
+  not on ZFS).
+- **Why:** whether a vault takes two names for one is asked by their case alone, and such a vault tells the cases apart.
+- **Revisit when:** such a vault is used; the vault's filesystem type, read from the same mount table as its time unit, can say it too.
 
 ### On a mergerfs pool, a name is judged by the pool's limit and its disks' filesystem types
 
@@ -1491,7 +1530,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 169; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 170; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -2967,7 +3006,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 149), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 150), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -3107,7 +3146,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   code, which judges a bind the same way: a file made through the pool landed on the folder beneath, not on the disk). Where the monitored
   tree holds the pool's root (the monitored folder is the pool's root, or the pool is mounted inside it), the marker file is an entry of the
   tree and is backed up with it (run in the test VM, 2026-12-20: V-A2's batch half, and V-A8), and a pool root emptied for a whole-job
-  restore in place (README line 135) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
+  restore in place (README line 136) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
   attribute never reaches a version, and neither form makes a version or an error line at a batch with nothing changed (run, V-A2's batch
   half). On a kernel before 6.8 a disk mounted again under a running step is not seen by that step, as for a disk at a mount point
   ("Kernels before 6.8 and the pool check"; reasoned from the code, not run).
@@ -3161,7 +3200,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A restore does not ask the disks of a pool that is itself a disk of the pool
 
 - **Kind:** known limitation.
-- **What the operator sees:** nothing. Before it writes, a restore asks on each disk of a mergerfs pool whether another user can change a folder on the way to it, and refuses where one can (README line 140). Where one of
+- **What the operator sees:** nothing. Before it writes, a restore asks on each disk of a mergerfs pool whether another user can change a folder on the way to it, and refuses where one can (README line 141). Where one of
   those disks is a mergerfs pool of its own, or is mounted on a folder of another pool, it asks that pool's view alone: a folder that another user can change on one of that pool's disks is not told, and what a
   restore run as root writes there can go to another place. Restore into a folder off such a pool where other users have rights on its disks. 0.56.2 asks no disk at all.
 - **Why:** it takes a pool built on a pool, and another user with rights on an inner disk; asking at every depth adds a part to each step of the restore.
@@ -3173,11 +3212,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** nothing. A folder restore onto a mergerfs pool notes in its marker the disks it began on, by their names in the pool's list; run again, or accepted, it refuses any other disk that holds something at the
-  restore's place (README line 146). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
+  restore's place (README line 147). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
   - a restore that 0.56.2 or an older release left unfinished names no disks, so each counts as one it began on, as on 0.56.2: a disk that was out then and came back before the restore is run again with 0.56.3
     is not refused, but where other users can write in its part and it holds something;
   - another disk mounted, between a stopped restore and its run again, under the name of one the restore began on; so too a disk that was out as the restore began where nothing told so (an unmarked folder of
-    another mounted disk: README line 148) and is mounted there again since.
+    another mounted disk: README line 149) and is mounted there again since.
 
   Before you run such a restore again, look that the pool's disks are the ones it began on; or restore into a new folder.
 - **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
@@ -3303,29 +3342,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the scan makes the version before ready for the roll-forward before anything asks whether the cut folder is whole. The look that the roll-forward makes would tell it there, but not on which
   disk the part is: the job would then wait for a disk it cannot name, and a way out for one that is gone for good has to come with it.
 - **Revisit when:** the round after 0.56.4.
-
-### On a vault that does not tell upper case from lower, the newest version keeps one file for two names that differ in case alone
-
-- **Kind:** deferred.
-- **What the operator sees:** the vault is on a share, or in an ext4 or f2fs folder with casefold (where the two ways to write an accent are one name too), and the monitored folder holds two such names. The versions
-  made before keep what they held. The newest one:
-  - holds, with no line, one file for `Makefile` and `makefile`, one of the two, under one name; of a folder `Sub` and a file `sub` one of the two; and for two such folders one, with what is in both, under the mode
-    (and, reasoned, the owner) of the one whose attributes were copied last. A restore of either name gives what is there, exit 0;
-  - lacks the other once one of the two is deleted or renamed: the next start tells it as gone and copies it. The one renamed can have taken the other's contents along (`mv Makefile other`, and `other` reads as
-    `makefile`), until it changes;
-  - has the new file's contents under `old` after `mv readme old` and a new `README` in one batch, until `old` changes, and likewise under `album/a` after `mv Photos album` and a new `photos/a`;
-  - is made anew by a start, once where two files or links have such names, twice for three, and at every start where a folder stands beside a file or a link of its name, with a WARNING that entries are gone:
-    Keep N Versions counts each, and so drops real versions for them;
-  - counts such a file twice in its size, once for each name, so a Backup Size Limit can drop an old version early.
-
-  Way out, with the daemon running: rename one of the two, `touch -h` both and all that is in them where they are folders, remake the renamed one (`ln -sfn`) where it is a link beside a file or another link, and
-  once a backup has run restart the daemon: the next version holds each as it is. Or keep that vault on a filesystem that tells them apart. A name that changes in case alone (`mv readme README`) is no such pair:
-  the new version has it under its new name, copied anew, with a WARNING (`Not renaming ...; copying it instead`). A restore from an older version of a name written the other way (`README` where that version
-  holds `readme`) can place a broken link, exit 0, with no line. After a cut backup the version before can show an entry it lacked in this way, with what the cut backup wrote there, and a version before can show
-  one of two such folders, or a folder inside, with the other's time (contents and modes stay). What versions lost under a release before this one stays lost. (Run in the container, on a stand-in for each of
-  these filesystems and with a cut at each step of a batch.)
-- **Why:** nothing asks yet whether the vault holds a new name under another spelling. To leave the second name out, with its line, is a step of its own.
-- **Revisit when:** the next round.
 
 ### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
 

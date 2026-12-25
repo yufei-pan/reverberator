@@ -1,0 +1,63 @@
+'''
+The size a batch is estimated at where a new name takes the place of one that goes in the same batch, on a vault that takes the two for one: what is counted is what the replay copies.
+'''
+import os
+
+import pytest
+
+import reverberator as rv
+from tests.folding import MODES
+from tests.test_names_in_case import Vault
+
+pytestmark = pytest.mark.unit
+
+KB = 1024
+
+
+@pytest.fixture(params=MODES)
+def mode(request):
+	return request.param
+
+
+@pytest.mark.parametrize('how', ['a_batch', 'a_start', 'renamed_and_changed'])
+@pytest.mark.parametrize('kind', ['a_folder', 'a_file'])
+def test_room_is_made_for_a_new_name_whose_holder_goes(job, monkeypatch, mode, kind, how):
+	# FAILS where the new name counts nothing, as the old one still stands in the version at the estimate: no version was pruned, the copy found no room, and every later attempt put the old one back and
+	# failed the same way, for good
+	held, second = ('Build/big', 'build/big') if kind == 'a_folder' else ('Big.iso', 'big.iso')
+	top, new = held.partition('/')[0], second.partition('/')[0]
+	end = '/' if kind == 'a_folder' else ''
+	vault = Vault(job, monkeypatch, mode, {held: 'a' * 800 * KB, 'k': 'k'}, backup_size_limit='2000KiB')
+	vault.two = True
+	vault.write({held: 'b' * 800 * KB})
+	vault.backup(('modify', held))
+	before = vault.versions()
+	assert len(before) == 2
+	# the disk has room for the new copy only once the oldest version is gone: cp answers as a full one does where the vault's files would pass its size
+	script = os.path.join(job.root, 'cp_full.sh')
+	with open(script, 'w') as f:
+		f.write('''#!/bin/sh
+size=$1; vault=$2; shift 2
+for word; do before=$last; last=$word; done
+if [ $(( $(du -sb "$vault" | cut -f1) + $(stat -c %s "$before") )) -gt "$size" ]; then echo "cp: error writing '$last': No space left on device" >&2; exit 1; fi
+exec "$@"
+''')
+	command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', script, str(2200 * KB), job.job_vault, *command(source, dest)])
+	if how == 'renamed_and_changed':
+		vault.move(top, new)
+		vault.write({second: 'c' * 800 * KB})
+		events = [('move', new + end, top + end), ('modify', second)]
+	else:
+		vault.remove(top + end)
+		vault.write({second: 'c' * 800 * KB})
+		events = [('delete', held), ('delete', 'Build/'), ('create', 'build/'), ('create', second)] if kind == 'a_folder' else [('delete', held), ('create', second)]
+	vault.lines.clear()
+	assert vault.attempt(*(() if how == 'a_start' else events)) is True
+	estimated = [line for line in vault.lines if line.startswith('Estimated backup size')]
+	assert int(estimated[0].split()[3]) >= 800 * KB, estimated
+	vault.look()
+	assert vault.versions()[0] != before[0], 'no version was pruned'
+	# the copy whole, of which the tests' reader reads the first 64 KiB
+	assert vault.newest()[second] == 'c' * (1 << 16)
+	assert os.path.getsize(os.path.join(job.job_vault, vault.versions()[-1], second)) == 800 * KB

@@ -283,6 +283,55 @@ def test_folder_history_boundary(job):
 	assert events(folder_hist(job, 'project')) == [(1, 'changed'), (0, 'oldest')]
 
 
+@pytest.mark.parametrize('way', ['swapped', 'moved_over', 'copied_again'])
+def test_a_folder_has_a_row_where_only_a_folder_above_it_was_swapped_or_made_anew(job, tmp_path, capsys, way):
+	# FAILS, swapped and copied_again: V0 alone, as neither the folder's own row nor its counts tell of it, so a restore at a terminal took that older copy without asking. moved_over was listed for the delete below it
+	m = job.monitor
+	seed_monitor(job, {'p/sub/x': 'A', 'keep': 'k', **({} if way == 'copied_again' else {'p.new/sub/x': 'B'})})
+	run_backup(job)
+	if way == 'swapped':
+		os.rename(f'{m}/p', f'{m}/p.old')
+		os.rename(f'{m}/p.new', f'{m}/p')
+		entries = [(True, 'move', 'p.old', 'p'), (True, 'move', 'p', 'p.new')]
+	elif way == 'moved_over':
+		shutil.rmtree(f'{m}/p')
+		os.rename(f'{m}/p.new', f'{m}/p')
+		entries = [(False, 'delete', 'p/sub/x', None), (True, 'delete', 'p/sub', None), (True, 'delete', 'p', None), (True, 'move', 'p', 'p.new')]
+	else:
+		os.rename(f'{m}/p', f'{m}/p.broken')
+		write(job, 'p/sub/x', 'B')
+		entries = [(True, 'move', 'p.broken', 'p'), (True, 'create', 'p', None)]
+	backup_events(job, entries)
+	row, said = ((1, 'changed', None), 'changed') if way == 'copied_again' else ((1, 'move', f'{m}/p.new/sub'), f'moved from {m}/p.new/sub')
+	if way == 'moved_over':
+		said += '; 0 created, 0 modified, 1 deleted'
+	assert moves(folder_hist(job, 'p/sub')) == [row, (0, 'oldest', None)]
+	# the picker offers both, so none is taken without asking
+	assert [found.version.number for found in rv.restore_candidates(job.job_vault, versions(job), m, 'p/sub', 'folder')] == [1, 0]
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{m}/p/sub')
+	assert (code, err, out.split('\n')[1:]) == (0, '', [f'V1  {at(job, 1)}  {said}', f'V0  {at(job, 0)}  oldest kept copy', ''])
+
+
+def test_a_folder_that_nothing_touched_has_no_row(job):
+	# pins that the row above comes of what the change list says of the folders above: a version holds a folder of its own wherever something below was recorded, and that is no change of the folder beside it
+	seed_monitor(job, {'p/sub/x': 'A', 'p/other/y': 'y', 'q/z': 'z', 'keep': 'k'})
+	run_backup(job)
+	write(job, 'keep', 'k1')
+	backup(job, ('keep', 'modify'))
+	write(job, 'p/sub/x', 'A2')
+	backup(job, ('p/sub/x', 'modify'))
+	assert events(folder_hist(job, 'p/sub')) == [(2, 'changed'), (0, 'oldest')]
+	assert events(folder_hist(job, 'p/other')) == events(folder_hist(job, 'q')) == [(0, 'oldest')]
+
+
+def test_a_folder_that_each_version_holds_anew_has_no_row_for_that(job):
+	# pins it for a vault that 0.54 wrote, converted: every version there is a plain tree, its folders real ones of its own
+	for number, (timestamp, text) in enumerate(((T0, 'v0'), (T1, 'v1'))):
+		write_committed_version(job, number, {'keep': text, 'p/sub/x': 'A'}, timestamp, rows=[('keep', 'modify', None)])
+	assert events(folder_hist(job, 'p/sub')) == events(folder_hist(job, 'p')) == [(0, 'oldest')]
+
+
 def test_a_version_whose_list_names_files_outside_the_jobs_path_is_shown(job):
 	# FAILS: left out of the folder's history, as no row of its list lies below the folder. The lists are an older release's, which name no path, and the job's is now a folder of the one it had, so
 	# they hold names of both kinds
@@ -998,7 +1047,7 @@ def test_a_move_whose_target_the_rule_leaves_out_reads_as_the_delete_of_its_sour
 	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
 	source = listed_changes(job, 'x')
 	assert (source.row.event, source.row.source_path, source.moved_to) == ('delete', None, None)
-	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False)
+	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False, False)
 
 
 def test_a_batch_of_only_left_out_entries_makes_no_version(job):

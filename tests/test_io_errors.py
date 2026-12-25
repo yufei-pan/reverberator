@@ -2342,7 +2342,7 @@ CASES = {
 	'own_xattr_0775': 'copy_xattrs',
 }
 # step 1's three places: V0's walk, and settle() of a folder a batch made (mkdir C), where the vault's C is new; at V0 it inherits
-# nothing from P, whatever P has (V0's walk makes every folder with os.makedirs() before it copies any folder's metadata, so the
+# nothing from P, whatever P has (V0's walk makes every folder with make_real_folder() before it copies any folder's metadata, so the
 # vault's P has nothing to give yet), and at settle() it inherits what the vault's P has (V0 copied P's metadata); and a batch's attrib
 # of C, where C is right in the vault and the test gives the monitored C what the case names (_give(): chmod g+s, a default ACL,
 # user.note) before the batch that reports it, which settle() copies too

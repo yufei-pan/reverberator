@@ -1315,6 +1315,33 @@ def test_a_member_of_the_group_of_a_child_that_ended_is_named_with_the_child(r_j
 	assert 1 <= took < 3, took
 
 
+def test_a_cut_waits_for_the_copies_the_batch_started(tmp_path, monkeypatch):
+	# FAILS where the child's own process group alone is waited for: multiCMD gives each command a group of its own, so a cp that the batch started wrote on after the cut, under the start that
+	# follows it, whose version then could hold the partial copy (a slow cp, stood in for)
+	job = create_job(str(tmp_path))
+	put_text(job.monitor, 'a', 'a')
+	assert crash_child.run_do_backup(job, OrderedDict()) is True
+	# several, as a batch goes on to queue the next while one is copied, and then waits
+	for name in ('b', 'c', 'd'):
+		put_text(job.monitor, name, name)
+	real, running, at_work_on = rv.copy_command, [], crash_child.at_work_on
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'sleep .3; exec "$@"', 'sh', *real(source, dest)])
+	monkeypatch.setattr(crash_child, 'at_work_on', lambda path: running.append(at_work_on(path)) or running[-1])
+	def vault():
+		return sorted(os.path.join(top, name) for top, folders, files in os.walk(job.job_vault) for name in folders + files)
+	kept = str(tmp_path / 'kept')
+	shutil.copytree(job.vault, kept, symlinks=True)
+	for point in range(1, 60):
+		assert in_child(job, point, lambda: crash_child.run_do_backup(job, OrderedDict()), kind='kill_run', deadline=crash_child.CHILD_ANSWER_SECONDS).killed, 'no cut met a copy'
+		left = vault()
+		if any(running):
+			break
+		shutil.rmtree(job.vault)
+		shutil.copytree(kept, job.vault, symlinks=True)
+	time.sleep(.5)
+	assert vault() == left and any(name.endswith(rv.PARTIAL_COPY_SUFFIX) for name in left)
+
+
 def test_a_crash_child_whose_failure_text_cannot_be_made_is_ended_and_no_second_session_runs_on(r_job):
 	# FAILS: on 4573973 the child's body has an except clause and a try and finally of the write after it, so an exception raised inside the except
 	# clause (traceback.format_exc() under memory pressure, stood in for below) leaves the child outside its os._exit(): it returns into the test

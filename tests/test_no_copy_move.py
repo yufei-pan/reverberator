@@ -1609,11 +1609,11 @@ def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	expected = first_version(job, {'big/a': os.urandom(5000)})          # one file: no other of the folder is linked
 	mv(job, 'big', 'n/big')
 	state, real, removed = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path, unit=1):
+	def old_copy(names, rel, st, version_path, unit=1, listings=None):
 		if state.on and not removed:
 			os.remove(at(job, rel))
 			removed.append(rel)
-		return real(names, rel, st, version_path, unit)
+		return real(names, rel, st, version_path, unit, listings)
 	monkeypatch.setattr(rv, 'old_copy', old_copy)
 	seen, made, compared = lines(monkeypatch), linking(monkeypatch), compares(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
@@ -1681,7 +1681,7 @@ def test_an_old_copy_the_tree_still_holds_is_copied_with_no_compare(job, renames
 	shutil.copy2(at(job, 'E/f.bin'), at(job, 'E/n/f.bin'))
 	monkeypatch.setattr(rv, 'released_names', lambda *args: {'f.bin': 'D/f.bin'})
 	state, real, found = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path, unit=1):
+	def old_copy(names, rel, st, version_path, unit=1, listings=None):
 		answer = real(names, rel, st, version_path, unit)
 		if state.on:
 			found.append((rel, answer))
