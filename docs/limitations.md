@@ -1425,7 +1425,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     that takes shorter names than the pool reports meets "A vault that reports a longer name limit than it takes stops the
     job at a longer name". A name whose bytes are not UTF-8 is judged on a pool by the filesystem types of its disks
     instead, whatever its length, as the encoding is each disk's filesystem's and a write lands on whichever disk the create
-    policy picks: the types are read from the mount table, once a backup that meets such a name, and nothing is written on
+    policy picks: the types are those of the mount table the backup has read, and nothing is written on
     any disk to ask. Where a disk of the pool, at the job vault's place on it (a disk mounted under a branch there counts),
     is of the type ntfs3 or fuseblk, the name is left out, at any length, with `reverberator job <name> NOT BACKED UP:
     <path>: the vault's filesystem cannot store a name in its path (its bytes are not UTF-8, which <type> on the pool's disk
@@ -1459,19 +1459,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     it there (pfrd, the default since mergerfs 2.41.0, picks a disk at random, weighted by free space; mfs the one with the most), until the name
     is renamed or removed in the monitored tree, as before 0.55.9: a known limit (Q61 (a), approved below), and the disk's
     type joins the list once such a disk is in a pool and its answer is measured; pools of ext4, XFS, f2fs or btrfs keep
-    backing such names up as 0.55.8 does. A mount table that cannot be read then fails the attempt (`the mount table cannot
-    be read, so the filesystems of the disks of the pool holding <job vault> cannot be told: <error>`), as does a pool whose
-    disks are not known (the pool's own problem). Run in the container with a fake pool (each disk a folder with its type in
-    a fake mount table), and in the test VM (above), but for the unreadable mount table, whose container test, run in the
-    test VM at 2b08ad0, failed (one version more than expected) and whose fix was checked in the container alone.
+    backing such names up as 0.55.8 does. Run in the container with a fake pool (each disk a folder with its type in
+    a fake mount table), and in the test VM (above).
   - A name of a class NTFS refuses with `windows_names` is not asked on a pool: its write on an NTFS disk mounted with the
     option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out"), but for one holding a backslash where a disk of the pool is ntfs3: it is left out with its line, as above.
 - **Why:** On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone, but for a backslash and an ntfs3 disk (a try's create
   would land on the disk the create policy picks, not always where a name is held, so its answer would not be exact); and
   for a name whose bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes
   what it needs there (its folders, which stay, on a disk that lacked them; a write on a disk the pool keeps writes off:
-  reasoned from the code, not run), while the encoding is the filesystem type's, which the mount table already names: one
-  read of it, and a look for each disk's place in what was read, once a backup that meets such a name. Reading types keeps a
+  reasoned from the code, not run), while the encoding is the filesystem type's, which the mount table already names: a
+  look for each disk's place in the table the backup has read. Reading types keeps a
   list: a type is added once its answer is measured.
 - **Revisit when:** such names are backed up onto a pool of disks that count names in UTF-16 units, or a disk of a type not
   measured that refuses names whose bytes are not UTF-8 is in a vault's pool (its type then joins the list once such a disk

@@ -8671,9 +8671,9 @@ def do_backup(backup_entries:dict,
 		if mount_table is None:
 			mount_table = current_mount_table()
 		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
-		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8; off one,
-		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3); and
-		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
+		# nothing open; and, from the types in the batch's table (the vault's own mount's, or on a pool its disks'), the mount that cannot store a
+		# name whose bytes are not UTF-8 ( VaultNames.disk: on a pool such a name is left out ), whether the classes of name NTFS reserves are asked
+		# ( VaultNames.reserved, off a pool, round 0.56, spec 3 ), and the mount that reads a backslash in a link back as a slash ( VaultNames.slashes,
 		# round 0.56.1, spec §3 [Q102] )
 		# with the job name and the batch's reported set, so the door that leaves out what the vault cannot keep ( cp_af_copy_path() ) logs its line once a batch
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported, manifest=manifest, monitor_path=monitor_path)
@@ -13471,8 +13471,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   the vault for each of the two counts; a move asks the manifest
 	   once, tracks(), and, on a pool, once more for a source the name rule would refuse, off a pool for one its backslash step would
 	   (refused()'s held; a delete of such a name asks twice, refused() and tracks()), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
-	   about costs its probe, once a batch, VaultNames.probe(), and on a pool the batch's first name whose bytes are not UTF-8 one read
-	   of the mount table, VaultNames.unstoring()), on the entries the replay takes: what a folder create above an entry copies
+	   about costs its probe, once a batch, VaultNames.probe()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
 	   or an attrib whose path, or its copy's temporary path when it is no folder, passes the limit (a file's attrib under
@@ -13946,7 +13945,7 @@ NAME_TAKEN_END = ("the vault keeps what it holds of it, and this version adds no
 # they refuse, a colon
 NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # [Q60] the filesystem types, as the mount table names them, of a disk that cannot store a name whose bytes are not UTF-8, as it keeps names in
-# UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.unstoring() ), with no
+# UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.disk ), with no
 # write on any disk to ask. ntfs3 answered EINVAL and ntfs-3g EILSEQ to the create of one (the test VM, 2026-12-08: for a name of 8 bytes, the
 # Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount on a block device shows as fuseblk, with no subtype (run in the test VM on 2026-12-09: the pool's
 # Q60 test asserts it, and passed), and fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
@@ -14319,7 +14318,7 @@ def unstoring_disk(mount_table:list, places:list, types:frozenset = NAMES_AS_UTF
 	'''
 	for place in places:
 		fingerprint = mount_fingerprint(mount_table, place)
-		# [Q102] the types asked, NAMES_AS_UTF16's or BACKSLASH_AS_SLASH's; the type read as VaultNames.reserved reads it (fingerprint[4:5]: a
+		# [Q102] the types asked, NAMES_AS_UTF16's or BACKSLASH_AS_SLASH's; the type read as the pool checks read it (fingerprint[4:5]: a
 		# fingerprint the table gives names its type fifth)
 		if fingerprint is not None and not types.isdisjoint(fingerprint[4:5]):
 			# the mount id makes a fingerprint the one of a single mount
@@ -14344,22 +14343,24 @@ class VaultNames:
 	there the probe's create lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8.
 	Off a pool the vault is asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
-	NTFS cannot store [Q60]. On a pool such a name is judged by the filesystem types of the pool's disks (unstoring()), as the encoding is each
+	NTFS cannot store [Q60]. On a pool such a name is judged by the filesystem types of the pool's disks (disk), as the encoding is each
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
 	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
 	staging: takes_no()). answers: the vault's answer for each name
-	asked this batch (probe()), and for each length (takes_no()); disk, unstoring()'s answer once disks_read.
+	asked this batch (probe()), and for each length (takes_no()).
+	disk [Q60]: (mount point, type) of the first mount, of a type of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), that cannot
+	store a name whose bytes are not UTF-8, over the places slashes reads and None where slashes has no table, state or disk to read (below).
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
-	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
-	of RESERVED_ASKED (NTFS's, a Windows share's, fuse), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
+	by one probe a batch for its class: off a pool, where the vault's own mount is of a type of RESERVED_ASKED (NTFS's, a Windows share's, fuse)
+	in mount_table, the batch's (do_backup()'s): the option is not in the table for ntfs-3g and the probe tells whether it is set.
 	Never on a pool, where the probe would land where the create policy puts it. Decided once, here: no table (None: the doctests' and the tests'
 	constructions), or one that could not be read (current_mount_table()'s []), which holds no mount, turns it off for the batch, as before.
 	slashes (round 0.56.1, spec §3) [Q102]: (mount point, type) of the first mount, of a type of BACKSLASH_AS_SLASH (ntfs3), that reads a backslash
 	in the text of the vault's own links (the hand-over's forward link, an unfold's, the scan's put-backs) back as a slash, so that a name holding
-	one, which such a vault stores, would be reached by a link to another path: off a pool the mount holding the job vault's real path (the one
-	reserved's fingerprint reads), on a pool the first disk of such a type at the job vault's place (pool_places() of the guard's state of the
+	one, which such a vault stores, would be reached by a link to another path: off a pool the mount holding the job vault's
+	real path, on a pool the first disk of such a type at the job vault's place (pool_places() of the guard's state of the
 	pool, as the step took it: nothing is read from the disks), by one unstoring_disk() call either way; None where it is no such type, and where
 	no table is given (the doctests' and the tests' constructions), the table is empty (unreadable), or on a pool no guard or no state of the
 	job vault is given or no disk is listed (the step's own pool check fails such a batch before a write). Decided once, here, from the batch's
@@ -14389,19 +14390,19 @@ class VaultNames:
 		self.going = frozenset()
 		self.job_vault = job_vault
 		self.pooled = pooled
-		self.guard = guard
 		self.job_name = job_name
 		self.reported = reported
-		root = real_path(job_vault) if mount_table else None
-		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
-		fingerprint = None if pooled or root is None else mount_fingerprint(mount_table, root)
-		self.reserved = fingerprint is not None and not RESERVED_ASKED.isdisjoint(fingerprint[4:5])
-		# [Q102] the mount whose type reads a link's backslash back as a slash: off a pool the vault's own, on a pool the first such disk at
-		# the job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
-		self.slashes = self.devices = None
-		if root is not None:
+		self.disk = self.slashes = self.devices = None
+		self.reserved = False
+		if mount_table:
+			root = real_path(job_vault)
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
 			places = [root] if not pooled else [] if state is None else pool_places(root, state)
+			# [Q60] the mount that cannot store a name whose bytes are not UTF-8: off a pool the vault's own, on a pool the first such disk at the
+			# job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
+			self.disk = unstoring_disk(mount_table, places)
+			self.reserved = not pooled and unstoring_disk(mount_table, places, types=RESERVED_ASKED) is not None
+			# [Q102] the mount whose type reads a link's backslash back as a slash, over the same places
 			self.slashes = unstoring_disk(mount_table, places, types=BACKSLASH_AS_SLASH)
 			# [Q126] the mount that reads a device node's number back as 0:0, over the same places
 			self.devices = unstoring_disk(mount_table, places, types=DEVICE_NUMBERS_LOST)
@@ -14420,7 +14421,6 @@ class VaultNames:
 				# reports: a name past 255 bytes is asked
 				self.threshold, self.asks = NAME_BYTES_WITHIN_UNITS, True
 		self.answers = {}
-		self.disks_read, self.disk = False, None
 
 	def refused(self, rel:str, held = None, itself:bool = False) -> 'str | None':
 		'''
@@ -14432,7 +14432,7 @@ class VaultNames:
 		refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
 		and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the error's words [Q60]. On a pool
 		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
-		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
+		(disk, which the line names with its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
 		removes (a delete, a move's source), the manifest's tracks(): on a pool such a name that the version holds is held back by neither the
 		encoding rule nor the limit, as a delete writes no new name (the entry's record renames the entry in the previous version on the disk that holds it) and the entry the version holds stays on that disk (a look, link,
 		rename and unlink of such a name through a pool, run for names past a fallen limit and for names that are not UTF-8): the caller's
@@ -14478,12 +14478,11 @@ class VaultNames:
 			("the vault's filesystem cannot store a name in its path (Invalid argument)", "the vault's filesystem cannot store a name in its path (Invalid or incomplete multibyte or wide character)", None)
 			>>> len(names.answers)
 			6
-			>>> # on a pool, with no disk of a type that cannot store a name whose bytes are not UTF-8 (unstoring()'s answer, given here, as its
-			>>> # read of the mount table would have it): such a name is judged by the pool's limit, taken within it, refused past it; with one,
+			>>> # on a pool, with no disk of a type that cannot store a name whose bytes are not UTF-8 (disk, None here and then given, as the
+			>>> # batch's table would have it): such a name is judged by the pool's limit, taken within it, refused past it; with one,
 			>>> # it is refused at any length, the disk named, and nothing is asked
 			>>> names = VaultNames(tempfile.gettempdir(), True)
 			>>> names.limit = names.threshold = 100
-			>>> names.disks_read = True
 			>>> names.refused(os.fsdecode(b'x\\xff')), names.refused(os.fsdecode(b'\\xe9' * 101))
 			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports")
 			>>> names.disk = ('/mnt/disk2', 'ntfs3')
@@ -14602,9 +14601,8 @@ class VaultNames:
 					answer = self.probe(name)
 				elif unstorable:
 					# [Q60] on a pool, the first disk of a type that cannot store it; with none, the limit as for any name
-					disk = self.unstoring()
-					if disk is not None:
-						return f'{NAME_UNSTORED} (its bytes are not UTF-8, which {disk[1]} on the pool\'s disk {disk[0]} does not store)'
+					if self.disk is not None:
+						return f'{NAME_UNSTORED} (its bytes are not UTF-8, which {self.disk[1]} on the pool\'s disk {self.disk[0]} does not store)'
 					if within:
 						answer = None
 				if answer is not None:
@@ -14663,32 +14661,6 @@ class VaultNames:
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
 				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
-
-	def unstoring(self) -> 'tuple | None':
-		'''
-		[Q60] On a pool, its first disk, in the pool's order, of a filesystem type that cannot store a name whose bytes are not UTF-8
-		(unstoring_disk(): (its mount point, its type)), else None: read once a batch, at the first such name refused() meets, and kept in disk.
-		The disks are the guard's state of the pool as the step began, each at the job vault's place on it (pool_places()); none listed fails
-		the attempt (PoolNotReady, with the pool's own problem where it has one). The mount table is read here, once: a read that fails fails
-		the attempt (JobFailure, not permanent), as the batch cannot tell what the disks are, and the next attempt reads it again. Nothing is
-		written and no disk is asked, so a disk that cannot take a write (read-only, full, failing) changes nothing here; a pool that changes
-		during the batch is the step's own check's (PoolGuard.require() before the commit). Cost: one read of the mount table, and a look
-		for each disk's place in what was read (no look at a disk), in a batch that meets such a name; none in any other batch.
-		'''
-		if not self.disks_read:
-			state = self.guard.state_of(self.job_vault)
-			places = pool_places(real_path(self.job_vault), state)
-			if not places:
-				# no disk is no answer that the disks store the name
-				raise PoolNotReady(state.problem or f'the pool holding {self.job_vault} lists no disks')
-			try:
-				mount_table = read_mount_table()
-			except OSError as e:
-				raise JobFailure(f'the mount table cannot be read, so the filesystems of the disks of the pool holding {self.job_vault} cannot be told: '
-					f'{e.strerror or e}') from e
-			self.disk = unstoring_disk(mount_table, places)
-			self.disks_read = True
-		return self.disk
 
 	def probe(self, name:bytes) -> 'int | None':
 		'''
