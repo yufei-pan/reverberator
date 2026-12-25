@@ -4,8 +4,8 @@ control-group kill or a power loss cuts the daemon. The child is forked from the
 kill point), under isolated_runtime()'s patches: no real syncfs can reach the filesystem under the vault.
 
 An audit hook counts each mutating call under the job vault; VaultManifest.commit and rename_exchange, which no audit
-event sees, count through wrappers. The kill goes to the child's own process group, so the cp and rm it started die with it,
-and the parent waits until the group is gone, so nothing races the retry.
+event sees, count through wrappers. The kill goes to the child's own process group. The cp and rm it started are in groups of their own (multiCMD),
+and the parent waits until the group is gone and none of them is at the vault any more, so nothing races the retry.
 '''
 import errno
 import itertools
@@ -176,6 +176,19 @@ def reset_module_state() -> None:
 	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
+def at_work_on(path: str) -> bool:
+	'''Whether a process other than this one has path, or a path below it, among its arguments: a cp or rm of a batch that was cut. One that ends while it is looked at has gone.'''
+	for pid in filter(str.isdigit, os.listdir('/proc')):
+		try:
+			with open(f'/proc/{pid}/cmdline', 'rb') as f:
+				words = f.read().split(b'\0')
+		except OSError:
+			continue
+		if int(pid) != os.getpid() and any((word + b'/').startswith(os.fsencode(path) + b'/') for word in words):
+			return True
+	return False
+
+
 def kernel_wait_of(pid: int) -> str:
 	'''The kernel function a process waits in (its /proc/<pid>/wchan), "unknown" where that cannot be read.'''
 	try:
@@ -305,20 +318,19 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			f'later, in the kernel at {kernel_wait_of(pid)}: most likely a FUSE request its filesystem has taken, which is waited out whatever the signal, '
 			'so the filesystem has to end first')
 	_, status = os.waitpid(pid, 0)
-	# until the group is gone: its cp or rm could still be writing into the vault
+	# until the group is gone, and the cp and rm it started, each in a group of its own, which could still be writing into the vault
 	waited = time.monotonic()
 	gone_by = waited + KILLED_GONE_SECONDS
 	while True:
 		try:
 			os.killpg(pid, 0)
-		except ProcessLookupError:
-			break
-		except PermissionError:
-			break
+		except (ProcessLookupError, PermissionError):
+			if not at_work_on(job.job_vault):
+				break
 		if time.monotonic() >= gone_by:
 			# recorded before the failure, as the reap's wait above is, so a wait that reached its bound is in the record too
 			note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
-			raise AssertionError(f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later')
+			raise AssertionError(f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later, or a command it started')
 		time.sleep(0.001)
 	note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
