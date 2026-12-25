@@ -12288,11 +12288,11 @@ def prune_entries_covered_by_dir_creates(backup_entries:dict, left_out = None) -
 	entry at or under one of them inside the create is kept (chmod n/d/y), unless a create below that destination copies
 	it (mkdir n/d/s; echo > n/d/s/f). Moves are kept, and so are deletes without left_out. The cost is the depth of each entry.
 
-	A folder's delete puts it into the version before whole, by one exchange (TreeWriter.record(); on a pool by hard links, then one rm), and drops every row under
-	it, where a delete below it replayed first has that version list the folder's entries, a link each, and puts each deleted
-	one in the place of its link. A delete below a folder a move takes away is kept, as the move would carry what it deletes
-	along (rm d/s/k; mv d/s e; rm -r d), and so is one left_out(path) says a rule keeps out of the replay: it is judged alone,
-	and the version keeps it where it keeps the folder.
+	A folder's delete puts it into the version before whole, by one exchange (TreeWriter.record(); on a pool by hard links,
+	then one rm), and drops every row under it, where a delete below it replayed first has that version list the folder's
+	entries, a link each, and puts each deleted one in the place of its link. A delete below a folder a move takes away is
+	kept, as the move would carry what it deletes along (rm d/s/k; mv d/s e; rm -r d), and so is one left_out(path) says a
+	rule keeps out of the replay: it is judged alone, and the version keeps it where it keeps the folder.
 	Returns a dict in the order of backup_entries.
 
 	Examples:
@@ -12304,16 +12304,11 @@ def prune_entries_covered_by_dir_creates(backup_entries:dict, left_out = None) -
 	dir_creates = {path for path, values in backup_entries.items() if values.event == 'create' and path.endswith('/')}
 	move_destinations = {path for path, values in backup_entries.items() if values.event == 'move'}
 	dir_deletes = set() if left_out is None else {path for path, values in backup_entries.items() if values.event == 'delete' and path.endswith('/')}
-	move_sources = {backup_entries[path].source_path.rstrip('/') for path in move_destinations}
+	moved_folders = {backup_entries[path].source_path.rstrip('/') + '/' for path in move_destinations}
 	pruned = {}
 	for path, values in backup_entries.items():
-		if values.event == 'delete' and dir_deletes:
-			# the nearest folder above it that a move takes away or the batch deletes
-			folder = path.rstrip('/').rpartition('/')[0]
-			while folder and folder not in move_sources and folder + '/' not in dir_deletes:
-				folder = folder.rpartition('/')[0]
-			if folder and folder not in move_sources and not left_out(path):
-				continue
+		if values.event == 'delete' and inside_folders(path, dir_deletes) and not inside_folders(path, moved_folders) and not left_out(path):
+			continue
 		if values.event in ('create', 'modify', 'attrib') and dir_creates:
 			# each folder above it, nearest first: a create there copies it unless its walk skipped a destination below
 			skipped = False
