@@ -932,7 +932,12 @@ def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> l
 	'''
 	import reverberator as rv
 	def told(view):
-		return None if view is None else view._replace(mtime_ns=view.mtime_ns if view.kind == 'f' else None)
+		if view is None:
+			return None
+		if view.kind == 'root' and view.mode is None:
+			# no record (root_record_view()), as in every version of a run that is not root's: its text names the version folder
+			return 'no record'
+		return view._replace(mtime_ns=view.mtime_ns if view.kind == 'f' else None)
 	names = os.listdir(job_vault)
 	lists = {match[1]: match[0] for match in map(VERSION_LIST.fullmatch, names) if match is not None}
 	folders = {version_number(name): name for name in names if name in lists}
