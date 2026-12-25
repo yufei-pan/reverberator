@@ -1317,7 +1317,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
     it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
     holds Makefile there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`). Such a rename copies
-    nothing; where it was made while the daemon was down, it is backed up as a new copy.
+    nothing, but on a share that shows other modes than the monitored files have, where what is renamed is copied again whole, as at every rename there ("A vault on a CIFS share keeps no owners"; run in the
+    test VM); where it was made while the daemon was down, it is backed up as a new copy.
     Of two new names both are copied once and counted by the Backup Size Limit, and one copy is let go: where both are large, older versions can go for the second. The first start on a vault that an
     older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
     - Two names that differ in a character that shows nothing (one that Unicode lists as ignorable: a soft hyphen, a zero-width space or joiner, U+FE0F, which asks for a heart's picture, among them), which
@@ -1330,12 +1331,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
       can place a broken link, exit 0, with no line (reasoned).
     - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
-      letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line.
+      letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line. To be mended in the round after 0.56.5.
     - A folder renamed and removed in one batch reads `deleted`, with nothing below it counted or named by `--files`, as on a vault that tells the two names apart: the change list holds the folder's row
       alone. The version before holds it all.
+    - On a share, a look at a folder of the vault by its other spelling makes the kernel's client give up the server's file numbers on that mount until it is mounted anew, with three lines in the kernel's
+      log (`Autodisabling the use of server inode numbers`). The versions stay right (run on a real share).
+    - On a share, once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start (seen in one run of the tests on a real share, not run down;
+      to be mended in the round after 0.56.5).
 
-    (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. On real folders with casefold, ext4's and f2fs's, the same
-    tests ran in the test VM, 2026-12-24, before the last changes to this; on a real share not since then.)
+    (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. In the test VM, 2026-12-25, as root, on real folders with
+    casefold, ext4's and f2fs's, and on a real share of Samba's: renames in case, second names and starts, each version read by hand and restored: right in each.)
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
@@ -1374,7 +1379,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version: chief's decision, 2026-12-15 (Q86 (2)); undo words: "drop the old name when a held reserved name moves to a name the vault
   takes".
   The second of two names that differ in case alone, on a vault that takes the two for one, left out with its line: chief's decision, 2026-12-24 (Q179 (a)), on the user's pick of 2026-11-09, "Accept: leave it out,
-  warn (Recommended)"; undo words: "stop after the first step".
+  warn (Recommended)"; undo words: "stop after the first step". What stays there, but for what is to be mended, the count of both names and the renames copied again on a share: chief's decision,
+  2026-12-25 (Q206 (a)); undo words: name the one to be mended.
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
 
