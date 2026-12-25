@@ -445,6 +445,21 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 	assert vault.newest() == {name.lower(): 'a', 'k': 'k'}
 
 
+def test_a_rename_in_case_looks_at_the_new_name_twice(job, monkeypatch, mode):
+	# FAILS where the forced look alone is made: on a real share the second rename then came back with nothing done, where a plain look by the name first had it made (run on one). An ordinary rename asks neither
+	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Notes': 'n', 'k': 'k'})
+	for old, new in (('Photos', 'photos'), ('Notes', 'notes'), ('k', 'kk')):
+		vault.move(old, new)
+	seen, lstat, there_now = [], os.lstat, rv.there_now
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: seen.append(('plain', path)) or lstat(path, *args, **kwargs))
+		patched.setattr(rv, 'there_now', lambda path, *args, **kwargs: seen.append(('forced', path)) or there_now(path, *args, **kwargs))
+		vault.backup(('move', 'photos/', 'Photos/'), ('move', 'notes', 'Notes'), ('move', 'kk', 'k'))
+	newest = os.path.join(job.job_vault, vault.versions()[-1])
+	twice = [path for (first, path), (then, other) in zip(seen, seen[1:]) if (first, then) == ('plain', 'forced') and path == other]
+	assert sorted(os.path.relpath(path, newest) for path in twice) == ['notes', 'photos']
+
+
 def test_a_source_named_as_held_as_tells_of_no_name_is_not_renamed_in_case(job, monkeypatch):
 	# FAILS where that answer is taken for the source's own name: on a share that finds a folder by a short name too, a file of that very name moved to the short one was taken for a rename in case, and
 	# failed the attempt

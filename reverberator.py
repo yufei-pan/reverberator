@@ -19892,6 +19892,10 @@ class TreeWriter:
 		failed = None
 		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name. and a share's client goes
 		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself: this look mends that
+		# and a plain look by the name before that one: on a real SMB share with the server's inode numbers the second rename came back with nothing done (run, 11 times of 11), and with this look first it was made
+		# (run, 3 of 3). the cause is the client's cache; why this look gets past it was not looked into. a failure of it is no answer
+		with contextlib.suppress(OSError):
+			os.lstat(target)
 		if not there_now(target):
 			try:
 				os.rename(aside, target)
