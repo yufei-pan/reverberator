@@ -1270,7 +1270,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - On a vault that takes two names that differ in case alone for one (a share, unless its server tells upper case from lower; an ext4 or f2fs folder with casefold, which takes two ways to write an
     accent for one too), of two such names in one folder of the monitored one, `Makefile` and `makefile`, or a folder `Sub` and a file or a link `sub`, one is left out, a folder with all under it.
     The vault's filesystem decides which names are one: of two that the server tells apart (`straße` and `STRASSE`) both are held. The one that the newest version holds already stays, a file saved
-    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held, a folder before a file or a link. A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
+    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held: a folder, made at once, before a file or a link whose copy is not yet in place (copies are put in place 10,000 at a time, and at a batch's end). A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
     filesystem takes two names for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, it is
     backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
     it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
@@ -1278,9 +1278,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     nothing; where it was made while the daemon was down, it is backed up as a new copy.
     Of two new names both are copied once and counted by the Backup Size Limit, and one copy is let go: where both are large, older versions can go for the second. The first start on a vault that an
     older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
-    - Two names that differ in a character that shows nothing (a heart with and without U+FE0F, which asks for its picture), which ext4 and f2fs with casefold take for one: one is left out with its line, but
-      once the one held is removed or renamed, new versions lack the other until its next change or the next start. Of such a pair that an older release backed up the newest version keeps one file for both,
-      with no line, until one of them is removed and the daemon started again.
+    - Two names that differ in a character that shows nothing (one that Unicode lists as ignorable: a soft hyphen, a zero-width space or joiner, U+FE0F, which asks for a heart's picture, among them), which
+      ext4 and f2fs with casefold take for one: one is left out with its line, but once the one held is removed or renamed, new versions lack the other until its next change or the next start. Of such a pair
+      that an older release backed up the newest version keeps one file for both, with no line, until one of them is removed and the daemon started again.
+    - On a vault whose server lists a name otherwise than it was written (one that takes an accent apart, as HFS+ does), a second name that the server lists as the held one is written over it, with no line
+      in that backup; from the next start the name held is the second one, and the line names the first. Older versions keep theirs (run on a stand-in only).
+    - A vault that takes two ways to write an accent for one and tells the cases apart (ZFS with normalization) is asked nothing of this: "A vault that takes two ways to write an accent for one and tells the
+      cases apart is not asked about two names" (deferred).
     - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
       can place a broken link, exit 0, with no line (reasoned).
     - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
@@ -1329,6 +1333,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   warn (Recommended)"; undo words: "stop after the first step".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
+
+### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault such as ZFS with normalization, of two names that differ only in how an accent is written the second one's contents are read under the first one's name, with no line,
+  not at a start either. Of a folder and a link the backup at each start makes a version again, the folder in one and the link in the next, so under Keep N Versions the older versions go (run on a stand-in;
+  not on ZFS).
+- **Why:** whether a vault takes two names for one is asked by their case alone, and such a vault tells the cases apart.
+- **Revisit when:** such a vault is used; the vault's filesystem type, read from the same mount table as its time unit, can say it too.
 
 ### On a mergerfs pool, a name is judged by the pool's limit and its disks' filesystem types
 
