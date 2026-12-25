@@ -227,17 +227,26 @@ class Vault:
 		one_name = self.folding.one_name
 		held = {one_name(rel): rel for rel in self.read(newest)}
 		ever = {rel for name in self.versions()[-2:-1] for rel in self.read(name)}
-		list_, = (name for name in os.listdir(self.job.job_vault) if name.startswith(newest + '--') and name.endswith('.nsv'))
-		for row in rv.iter_change_list(os.path.join(self.job.job_vault, list_)):
-			rel, gone = (path and os.path.relpath(path, self.job.monitor) for path in (row.path, row.path if row.event == 'delete' else row.source_path))
+		for event, rel, source in self.rows():
+			rel, gone = rel.rstrip('/'), rel.rstrip('/') if event == 'delete' else source and source.rstrip('/')
 			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it)
-			assert row.event != 'delete' or rel in ever or self.cut and one_name(rel) in map(one_name, ever), row
-			ever.update(rel + name[len(gone):] for name in list(ever) if row.event == 'move' and (name + '/').startswith(gone + '/'))
+			assert event != 'delete' or rel in ever or self.cut and one_name(rel) in map(one_name, ever), (event, rel)
+			ever.update(rel + name[len(gone):] for name in list(ever) if event == 'move' and (name + '/').startswith(gone + '/'))
 			ever.add(rel)
 			told = {name: event for name, event in told.items() if gone is None or not (name + '/').startswith(gone + '/')}
-			if row.event != 'delete' and rel != '.':
-				told[rel] = row.event
+			if event != 'delete':
+				told[rel] = event
 		assert {name: held[one_name(name)] for name in told if held.get(one_name(name), name) != name} == {}
+
+	def rows(self) -> list:
+		'''The newest version's change list: (event, rel, the rel it moved from) of each row, a folder's rels ending with /.'''
+		list_, = (name for name in os.listdir(self.job.job_vault) if name.startswith(self.versions()[-1] + '--') and name.endswith('.nsv'))
+		rel = lambda path: path and os.path.relpath(path, self.job.monitor) + '/' * path.endswith('/')
+		return [(row.event, rel(row.path), rel(row.source_path)) for row in rv.iter_change_list(os.path.join(self.job.job_vault, list_)) if row.path != self.job.monitor]
+
+	def texts(self) -> dict:
+		'''{rel: text, None for a folder} of the newest version.'''
+		return {rel: held[1] for rel, held in self.read(self.versions()[-1]).items()}
 
 	def newest(self) -> dict:
 		'''{rel: text} of the files of the newest version.'''
@@ -890,6 +899,18 @@ def one_left_out_goes_from_a_folder_renamed_in_case(vault):
 	vault.backup(('move', 'photos/', 'Photos/'), ('delete', 'photos/X'), ('delete', 'photos/y'), out={})
 
 
+@state(tree={'Sub/a': 'a file', 'Sub/Makefile': 'M', 'k': 'k'})
+def two_names_in_a_folder_renamed_in_case(vault):
+	# pins what stays (docs/limitations.md): such a folder is put there anew, so in it the one put there first is held, a folder before a file, whichever was held until then. The other has its line
+	vault.write({'Sub/A/k': 'in a folder', 'Sub/makefile': 'mm'})
+	out = {'Sub/A': 'Sub/a', 'Sub/makefile': 'Sub/Makefile'}
+	vault.backup(('create', 'Sub/A/'), ('create', 'Sub/makefile'), out=out, told=out)
+	vault.move('Sub', 'SUB')
+	vault.backup(('move', 'SUB/', 'Sub/'), out=one_of(('SUB/a', 'SUB/A'), ('SUB/Makefile', 'SUB/makefile')))
+	assert vault.out['SUB/a'] == 'SUB/A'
+	vault.backup()
+
+
 @state(tree={'Sub/k': 'k', 'k': 'k', 'd/In/l': 'l', 'd/x': 'x', 'd/Old/o': 'o', 'Makefile': 'M'})
 def found_by_scans(vault):
 	# a batch of scans tells of no place that it touched: what is compared tells which names went
@@ -1393,7 +1414,7 @@ def as_the_list_tells(rows: list, before: dict, after: dict) -> dict:
 		assert event != 'delete' or rel.rstrip('/') in ever, 'the delete of what was never there'
 		moved = at(source, told) if event == 'move' else {}
 		at(rel, told) if event in ('move', 'delete') else None
-		told.update({rel.rstrip('/') + name[len(source.rstrip('/')):]: text for name, text in moved.items()} if event == 'move' else {} if event == 'delete' else at(rel, dict(after)))
+		told.update({rel.rstrip('/') + name[len(source.rstrip('/')):]: text for name, text in moved.items()} if event == 'move' else {} if event == 'delete' else {name: text for name, text in after.items() if name == rel.rstrip('/')})
 		ever.update(told)
 	return told
 
@@ -1404,8 +1425,6 @@ def as_the_list_tells(rows: list, before: dict, after: dict) -> dict:
 def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed_in_case(job, monkeypatch, vault_of, change, when):
 	# FAILS: such a rename is a copy of what the folder holds by then, so what was deleted in it after the rename was in no row
 	vault = Vault(job, monkeypatch, 'share' if vault_of == 'share' else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
-	def tree():
-		return {rel: held[1] for rel, held in vault.read(vault.versions()[-1]).items()}
 	def happens(top):
 		events = [(event, *(rel.replace('@', top) for rel in rels)) for event, *rels in WITHIN[change]]
 		for event, rel, *source in events:
@@ -1416,16 +1435,26 @@ def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed
 			else:
 				vault.write({rel: 'new ' + rel[len(top):]})
 		return events
-	before, events = tree(), happens('Photos') if when == 'before_the_rename' else []
+	before, events = vault.texts(), happens('Photos') if when == 'before_the_rename' else []
 	vault.move('Photos', 'photos')
 	events.append(('move', 'photos/', 'Photos/'))
 	events += happens('photos') if when == 'after_it' else []
 	vault.backup(*events)
-	rel = lambda path: path and os.path.relpath(path, job.monitor) + '/' * path.endswith('/')
-	listed, = (name for name in os.listdir(job.job_vault) if name.startswith(vault.versions()[-1] + '--') and name.endswith('.nsv'))
-	rows = [(row.event, rel(row.path), rel(row.source_path)) for row in rv.iter_change_list(os.path.join(job.job_vault, listed)) if row.path != job.monitor]
-	print('ROWS', rows)
-	assert as_the_list_tells(rows, before, tree()) == tree(), rows
+	assert as_the_list_tells(vault.rows(), before, vault.texts()) == vault.texts(), vault.rows()
+
+
+@pytest.mark.parametrize('goes', ['its_folder', 'its_file'])
+@pytest.mark.parametrize('mode', ['casefold', 'share'])
+def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_one_that_went(job, monkeypatch, mode, goes):
+	# FAILS where the folder alone is compared: its copy brought the files in, and the list had no row of them, so its history counted none
+	held = {'Sub/k': 'k'} if goes == 'its_folder' else {'Sub': 'a file'}
+	vault = Vault(job, monkeypatch, mode, {**held, 'k': 'k'})
+	vault.write({'sub/l': 'l', 'sub/d/m': 'm'})
+	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
+	before = vault.texts()
+	vault.remove('Sub/' if goes == 'its_folder' else 'Sub')
+	vault.backup(*([('delete', 'Sub/k'), ('delete', 'Sub/')] if goes == 'its_folder' else [('delete', 'Sub')]), out={})
+	assert as_the_list_tells(vault.rows(), before, vault.texts()) == vault.texts(), vault.rows()
 
 
 # ---- what it costs
@@ -1611,6 +1640,10 @@ def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, mon
 	Folding(monkeypatch, str(tmp_path / 'vault'), 'casefold', by_case_and_accents)
 	assert [rv.listed_name(str(version / folder), 'x') for folder in ('Sub', 'link', 'gone')] == ['X', None, None]
 	assert rv.listed_name(str(version), '\u2764') == '\u2764\ufe0f'
+	# two names of one file, as whoever links a vault's equal files leaves them, have one number
+	os.link(version / 'Sub' / 'X', version / 'Sub' / 'a.txt')
+	os.link(version / 'Sub' / 'X', version / 'Sub' / 'b.txt')
+	assert [rv.listed_name(str(version / 'Sub'), name) for name in ('x', 'A.TXT', 'B.TXT', 'b.txt')] == ['X', 'a.txt', 'b.txt', 'b.txt']
 	# a share's client can number an entry anew under each name
 	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
 	assert [rv.listed_name(str(version / 'Sub'), 'x'), rv.listed_name(str(version), '\u2764')] == ['X', '\u2764']

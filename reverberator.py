@@ -13150,7 +13150,8 @@ def letters(name:str) -> str:
 def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> 'str | None':
 	'''
 	The name under which folder, of a version, lists the entry that a look at name finds there; None where the look finds nothing (one that fails tells nothing: a write there meets the same
-	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one: told by the inode number that the listing gives, or, where it gives that
+	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one: told by the inode number that the listing gives (of names of one number,
+	hard links of one file, by the letters), or, where it gives that
 	number to none (a client of a share can number an entry anew under each name), by its letters; name itself where neither tells. A listing only where a look finds something; one that fails
 	is look_in_version()'s to raise. found: the lstat that a caller has made at name, in a folder it knows is a real one: no look is made again.
 
@@ -13167,7 +13168,8 @@ def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> '
 		found = lstat_in_version(path)
 	with look_in_version(os.scandir, folder) as entries:
 		listed = {entry.name: entry.inode() for entry in entries}
-	alike = [other for other in listed if listed[other] == found.st_ino] or [other for other in listed if letters(other) == letters(name)]
+	numbered = [other for other in listed if listed[other] == found.st_ino]
+	alike = [other for other in numbered or listed if letters(other) == letters(name)] or numbered
 	return name if name in listed or not alike else alike[0]
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
@@ -16813,7 +16815,7 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 	scopes on a vault that takes two names for one (VaultManifest.folds), with what they tell of besides, for each name of theirs that the monitored folder does not list:
 	- the entry of another name that the version holds at its place (VaultManifest.held_as()), compared alone, a folder without its contents: a monitored folder that takes the two for one too
 	  can have named that entry so;
-	- where there is none, the names alike beside it (letters()) with no row: they were left out while it was held, and one of them can be held now, a folder with what its create then copies.
+	- where there is none, the names alike beside it (letters()) with no row, a folder with all under it: they were left out while it was held, and one of them can be held now.
 	One listing of each monitored folder that they name something in.
 	'''
 	listings, gone, others = {}, {}, set()
@@ -16828,7 +16830,7 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 			others.update((held, held + '/'))
 	free = [name for folder, those in gone.items() for last in listings.get(os.path.join(monitor_path, folder) if folder else monitor_path, ())
 		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
-	return scopes._replace(paths=[*scopes.paths, *others, *free])
+	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
 		folder_times:bool = False) -> int:
