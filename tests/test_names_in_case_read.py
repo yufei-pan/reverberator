@@ -101,11 +101,13 @@ def test_a_version_that_did_not_change_a_file_is_no_version_of_it_whatever_the_c
 		vault.backup(('move', 'makefile', 'Makefile'))
 	write_rule(job)
 	today, numbers = ('makefile', [2, 0]) if renamed else ('Makefile', [0])
-	out, err = asked(today)
-	assert (list(told(out)), err) == (numbers, '')
-	for typed in others(today):
-		assert asked(typed) == (out, whose(numbers[0] if renamed else 1, today, typed)), typed
-	for typed in (today, *others(today)):
+	out = asked(today)[0]
+	assert list(told(out)) == numbers
+	for typed in ('Makefile', 'makefile', 'MAKEFILE'):
+		# the line is of the newest version that lists another name than the one typed, whether it has a row or not
+		number, held = (2, 'makefile') if renamed and typed != 'makefile' else (1, 'Makefile')
+		assert asked(typed) == (out, '' if typed == held else whose(number, held, typed)), typed
+	for typed in ('Makefile', 'makefile', 'MAKEFILE'):
 		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 		files, err = restored(typed)
 		assert files == {typed: 'M'}
