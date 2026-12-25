@@ -160,6 +160,29 @@ def test_a_file_and_a_folder_dated_before_1901_make_no_version_of_nothing(on_tmp
 	date(on_tmpfs, 'd/x', 'd', ns=OLD)
 	versions = run_backup(on_tmpfs)
 	assert run_backup(on_tmpfs) == versions and run_backup(on_tmpfs) == versions
+	for sync in (True, False):
+		for entry in (('d/x', 'attrib'), ('d/', 'attrib')):
+			assert run_backup(on_tmpfs, OrderedDict([event_entry(on_tmpfs, *entry)]), only_sync_attributes=sync) == versions, (entry, sync)
+
+
+@pytest.mark.parametrize('how', ['a comparison', 'its event'])
+@pytest.mark.unit
+def test_a_change_from_one_time_before_1901_to_another_is_backed_up_where_the_vault_keeps_it(on_tmpfs, how):
+	# FAILS on c10c5d3: both were one time in the row, so no version came and a restore gave the earlier one
+	seed_monitor(on_tmpfs, {'photo': 'a'})
+	# 1895 and 1896
+	first, then = -2_366_841_600 * 10 ** 9, -2_335_305_600 * 10 ** 9
+	date(on_tmpfs, 'photo', ns=first)
+	vault = tempfile.mkdtemp(prefix='reverb-old-vault-', dir='/dev/shm')
+	try:
+		job = on_tmpfs._replace(vault=vault, job_vault=os.path.join(vault, on_tmpfs.job_name))
+		run_backup(job)
+		date(job, 'photo', ns=then)
+		versions = batch(job, *([('photo', 'attrib')] if how == 'its event' else []))
+		assert [os.lstat(os.path.join(version, 'photo')).st_mtime_ns for version in versions] == [first, then]
+		assert run_backup(job) == versions
+	finally:
+		shutil.rmtree(vault)
 
 
 @pytest.mark.unit
