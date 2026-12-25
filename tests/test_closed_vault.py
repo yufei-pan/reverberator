@@ -216,7 +216,7 @@ def test_a_start_names_the_folder_above_a_vault_that_another_user_can_change_onc
 	assert len(lines) == told
 	if told:
 		assert '[WARNING]' in lines[0] and lines[0].endswith(f'| {open_job.job_name} | another user can change {open_job.vault}, on the way to {open_job.job_vault}: '
-			'move the vault below folders that only root can change, unless you trust them with it')
+			'move the vault below folders that only root can change, or let root alone change this one, unless you trust them with it')
 
 
 @pytest.mark.unit
@@ -251,7 +251,7 @@ def test_a_start_names_a_link_on_the_way_to_the_vault_that_another_user_can_turn
 	start(job, monkeypatch)
 	lines = warnings_of_the_way(job, capsys)
 	assert len(lines) == 1 and lines[0].endswith(f"| {job.job_name} | the link {link} is another user's, or lies in a folder another user can change, on the way to {job.job_vault}: "
-		'move the vault below folders that only root can change, unless you trust them with it'), lines
+		'move the vault below folders that only root can change, or let root alone change this one, unless you trust them with it'), lines
 
 
 @pytest.mark.unit

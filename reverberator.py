@@ -7626,7 +7626,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if close := command_to_close(job_vault):
 					backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
 				if why := changeable_way(job_vault, bool(close)):
-					backuperTeeLogToTl(job_name,f'{why}, on the way to {job_vault}: move the vault below folders that only root can change, unless you trust them with it',warning=True)
+					backuperTeeLogToTl(job_name,f'{why}, on the way to {job_vault}: move the vault below folders that only root can change, or let root alone change this one, unless you trust them with it',warning=True)
 		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
 		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
@@ -13266,7 +13266,7 @@ def listed_name(folder:str, name:str) -> 'str | None':
 		return None
 	found = lstat_in_version(path)
 	with look_in_version(os.scandir, folder) as entries:
-		listed = {entry.name: entry.inode() for entry in entries}
+		listed = look_in_version(lambda _: {entry.name: entry.inode() for entry in entries}, folder)
 	other = name_in(listed, name, found.st_ino)
 	return other if other in listed else UNTOLD_NAME
 

@@ -82,6 +82,29 @@ def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, 
 		rv.VaultManifest(job.job_vault)
 
 
+def test_a_listing_that_fails_part_way_is_a_look_that_failed(tmp_path, monkeypatch):
+	# FAILS where the reading of the folder is outside look_in_version(): an OSError in place of the line of a look that failed
+	folder = tmp_path / 'd'
+	folder.mkdir()
+	(folder / 'x').write_text('x')
+	scandir = os.scandir
+	class Failing:
+		def __init__(self, path):
+			self.entries = scandir(path)
+		def __enter__(self):
+			return self
+		def __exit__(self, *error):
+			self.entries.close()
+		def __iter__(self):
+			yield next(self.entries)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), folder)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'scandir', Failing)
+		with pytest.raises(rv.VersionLookError) as failed:
+			rv.listed_name(str(folder), 'x')
+	assert failed.value.error.errno == errno.EIO
+
+
 class Listed:
 	'''The folders that os.listdir() and os.scandir() list while the block runs, each counted.'''
 
