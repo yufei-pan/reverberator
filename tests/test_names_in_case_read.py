@@ -705,7 +705,8 @@ def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypa
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '3')
 		assert failed and code == 0 and notes(err) == [] and (tmp_path / 'out' / 'makefile').read_text() == 'M'
 		out, err = asked('makefile')
-		assert 2 in told(out) and err == ''
+		# V2 made it, and V3 did not change it
+		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed'} and err == ''
 		# but where the entry found is a link of the vault's for another name, no more than that is known: it is told, and no link is restored for it
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'README'), destination(tmp_path, 'link'), '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and os.strerror(errno.EIO) in err and os.listdir(tmp_path / 'link') == []

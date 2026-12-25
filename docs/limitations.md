@@ -1277,8 +1277,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     vault that an older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
     - Two names that Unicode takes for one but for case, and the server does not (`straße` and `STRASSE`): one is left out all the same.
     - Two ways to write an accent, which an ext4 or f2fs folder with casefold takes for one too: the newest version holds one file for both, one of the two, with no line. Once one of them is deleted or renamed it
-      lacks the other until the next start, and the one renamed can have taken the other's contents along, until it changes. A restore of the way of writing that the version does not list can place a broken link,
-      exit 0, with no line. The same holds, for case too, on a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not (reasoned).
+      lacks the other until the next start, and the one renamed can have taken the other's contents along, until it changes.
+      The same holds, for case too, on a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not (reasoned).
     - A new name in a monitored folder that cannot be listed as the backup asks (a failing disk) goes over the other one in the newest version, with no line; the next start puts that right.
     - A monitored folder that takes two such names for one itself: where a program deletes a file under another spelling than its folder lists, new versions hold the file until the next start.
 
