@@ -12485,9 +12485,11 @@ def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:d
 	The rel of the old copy in version_path (the version before) that the monitored file at rel may be linked from (no-copy move spec,
 	section 2), or None. For each part of rel that names a delete in names (released_names()), outermost first, the old path is that
 	delete's rel followed by the parts after the name: P/new/big/sub/a, with big the name of the deleted P/big, gives P/big/sub/a; a
-	moved file is the entry itself, n/top.iso giving top.iso. An ambiguous name (None), and an old path equal to rel, are passed
-	over. The first old path whose folders are real (real_folders_to(), strict) and whose own lstat() is a regular file with st's
-	size, mode, owner and group, and its mtime (ns) at unit, the vault's time unit (times_differ(); 1, exact, by default), is returned: st is
+	moved file is the entry itself, n/top.iso giving top.iso. Where names holds one name alone, its delete's rel is tried at each part,
+	whatever the part is called: that entry can have been renamed in the move, or while reverberator was down (mkdir n; mv big n/large:
+	n/large/sub/a gives big/sub/a). A wrong place costs its looks, or a compare: the copy step links only what it compared whole. An
+	ambiguous name (None), and an old path equal to rel, are passed over. The first old path whose folders are real
+	(real_folders_to(), strict) and whose own lstat() is a regular file with st's size, mode, owner and group, and its mtime (ns) at unit, the vault's time unit (times_differ(); 1, exact, by default), is returned: st is
 	read for those five fields only. ENOENT and ENOTDIR of the old path are
 	"not there"; any other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for
 	"not there" or "there" (spec 1, item 7): each caller takes either as no old copy, as a copy.
@@ -12495,8 +12497,9 @@ def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:d
 	books know each file by the name listed (BatchSizes).
 	'''
 	parts = rel.split('/')
+	alone = next(iter(names.values())) if len(names) == 1 else None
 	for i, part in enumerate(parts):
-		deleted = names.get(part)
+		deleted = names.get(part, alone)
 		if deleted is None:
 			continue
 		old = '/'.join([deleted, *parts[i + 1:]])
@@ -20212,9 +20215,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	the fallback applied while the version still holds its source ( the length rule keeps it ) is the create of its target.
 	names, the batch's released_names() ( None and {} both mean none: a first version, a roll-forward, a batch with no delete ), are what
 	the no-copy move looks up (spec section 4): each regular file copy_path() is about to copy, the batch's own, a
-	created folder's walk's, a copy fallback's or the verification's, whose path holds a name, is hard-linked from its old copy in the
-	version before ( old_copy() ) in place of the copy, while the version before alone holds it ( BatchSizes.alone() ) and it compares
-	equal to the monitored file, metadata (its mtime at the vault's time unit) and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
+	created folder's walk's, a copy fallback's or the verification's, whose path holds a name, or each one where names holds one alone, is
+	hard-linked from its old copy in the version before ( old_copy() ) in place of the copy, while the version before alone holds it
+	( BatchSizes.alone() ) and it compares equal to the monitored file, metadata (its mtime at the vault's time unit) and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
 	ended with no stop, one line names the files the version holds by such links and their bytes.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
@@ -20319,8 +20322,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# a first version, a roll-forward, or a vault that refused a link for want of hard links: no look
 		if not names or writer.links_refused:
 			return writer.copy(source_path,rel,mcae,pending)
-		# one dict lookup a part: a file whose path holds no name costs no look more than before
-		if not any(names.get(part) is not None for part in rel.split('/')):
+		# one dict lookup a part: of several names, a file whose path holds none costs no look. a name alone is looked for whatever the file
+		# is called ( old_copy() ): some lstats beside each copy
+		if len(names) > 1 and not any(names.get(part) is not None for part in rel.split('/')):
 			return writer.copy(source_path,rel,mcae,pending)
 		# steps 3 to 5 decide, and their try holds the looks alone
 		try:

@@ -1,8 +1,8 @@
 '''
 A folder or file moved into a folder made in the same batch reaches the backup as that folder's create and its source's delete: an
-unchanged file of such a move that kept its name is linked to its old copy, a changed one copied (the no-copy move), and every batch
-of such moves ends as the tree, driven through the real watchFolder on real inotify: hand-built events are why 0.55 and before went
-wrong here with nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another
+unchanged file of such a move, one that kept its name or the batch's only delete, is linked to its old copy, a changed one copied (the
+no-copy move), and every batch of such moves ends as the tree, driven through the real watchFolder on real inotify: hand-built events are
+why 0.55 and before went wrong here with nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another
 order of events that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete and
 compares every byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
 '''
@@ -315,6 +315,9 @@ SHAPES = [
 	('folder', [('mkdir', 'n'), ('mv', 'big', 'n/big')]),
 	('file', [('mkdir', 'n'), ('mv', 'f.txt', 'n/f.txt')]),
 	('file_renamed', [('mkdir', 'n'), ('mv', 'f.txt', 'n/renamed')]),
+	('folder_renamed', [('mkdir', 'n'), ('mv', 'big', 'n/large')]),
+	('folder_renamed_changed_between', [('mkdir', 'n'), ('poke', 'big/a'), ('mv', 'big', 'n/large')]),
+	('two_renamed', [('mkdir', 'n'), ('mv', 'big', 'n/large'), ('mv', 'f.txt', 'n/renamed')]),
 	('nested', [('mkdir', 'p/q/r'), ('mv', 'big', 'p/q/r/big')]),
 	('folder_written_in', [('mkdir', 'n'), ('mv', 'big', 'n/big'), ('write', 'n/big/z', 'z'), ('append', 'n/big/a', 'more')]),
 	('folder_chmod_in', [('mkdir', 'n'), ('mv', 'big', 'n/big'), ('chmod', 'n/big', 0o700), ('chmod', 'n/big/a', 0o600)]),
@@ -384,7 +387,9 @@ def test_a_batch_of_moves_into_new_folders_ends_as_the_tree(session, job, tmp_pa
 # part; its first gives the file's own path) to its own old copy
 LINKS = {   # shape: (rels linked, each to its old rel; rels copied)
 	'folder': ({'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'}, ()), 'file': ({'n/f.txt': 'f.txt'}, ()),
-	'nested': ({'p/q/r/big/a': 'big/a', 'p/q/r/big/sub/b': 'big/sub/b'}, ()), 'file_renamed': ({}, ('n/renamed',)),
+	'nested': ({'p/q/r/big/a': 'big/a', 'p/q/r/big/sub/b': 'big/sub/b'}, ()), 'file_renamed': ({'n/renamed': 'f.txt'}, ()),
+	'folder_renamed': ({'n/large/a': 'big/a', 'n/large/sub/b': 'big/sub/b'}, ()), 'folder_renamed_changed_between': ({'n/large/sub/b': 'big/sub/b'}, ('n/large/a',)),
+	'two_renamed': ({}, ('n/large/a', 'n/large/sub/b', 'n/renamed')),
 	'changed_before': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)), 'changed_between': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)),
 	'folder_chmod_in': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)), 'its_own_old_place': ({'big/big/a': 'big/a', 'big/big/sub/b': 'big/sub/b'}, ()),
 	'a_file_made_in_the_batch': ({}, ('n/made',)),
@@ -395,7 +400,8 @@ LINKS = {   # shape: (rels linked, each to its old rel; rels copied)
 @pytest.mark.parametrize('name', list(LINKS))
 def test_what_a_move_into_a_new_folder_links(session, job, name, timing):
 	# pin: Task 4's links on the real watcher: each batch is taken quiet, so it holds the delete of what moved, and an unchanged file
-	# below that name is linked to its old copy; a file no such name finds (renamed, made in the batch), or finds changed (its size, its
+	# below that name is linked to its old copy; a file of an entry renamed in the move too where the batch deletes that entry alone (FAILS there:
+	# copied before); a file no such name finds (two entries renamed, a file made in the batch), or finds changed (its size, its
 	# bytes, its mode), is copied
 	linked, copied = LINKS[name]
 	one = session()                                    # the MATRIX test's way: the session's default seed, Only Sync Attributes on

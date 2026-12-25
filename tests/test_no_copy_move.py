@@ -460,12 +460,15 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 			('st_uid', st.st_uid + 1), ('st_gid', st.st_gid + 1)):      # a key that differs in each of its five fields
 		five = {name: getattr(st, name) for name in ('st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')}
 		assert rv.old_copy({'big': 'big'}, 'n/big/sub/a', SimpleNamespace(**{**five, field: value}), version) is None, field
-	assert rv.old_copy({'big': 'P/big'}, 'n/other/a', st, version) is None                   # a renamed move: no part of the path holds the name
+	assert rv.old_copy({'big': 'P/big'}, 'n/other/sub/a', st, version) == 'P/big/sub/a'      # FAILS: None. the entry renamed: a name alone is looked for at each part
+	assert rv.old_copy({'top.iso': 'top.iso'}, 'n/new.iso', st, version) == 'top.iso'        # FAILS: None. a file renamed
+	assert rv.old_copy({'big': 'P/big', 'gone': 'gone'}, 'n/other/sub/a', st, version) is None      # beside another delete no part of the path holds a name
+	assert rv.old_copy({'big': 'P/big'}, 'n/other/a', st, version) is None                   # no such file below it
 	assert rv.old_copy({'big': None}, 'n/big/sub/a', st, version) is None                    # ambiguous
 	assert rv.old_copy({'big': 'P/big'}, 'n/big/missing', st, version) is None               # no file below the entry: ENOENT is "not there"
 	made(version, 'd/f')                                                    # there and equal: only the old == rel guard passes it over
 	assert rv.old_copy({'d': 'd'}, 'd/f', st, version) is None                               # the old path is the new one
-	assert rv.old_copy({'notes': 'notes'}, 'n/notes/x', st, version) is None                 # a deleted file's name as a folder of the new path
+	assert rv.old_copy({'notes': 'notes', 'gone': 'gone'}, 'n/notes/x', st, version) is None # a deleted file's name as a folder of the new path
 	os.symlink('big', os.path.join(version, 'L'))
 	os.symlink('top.iso', os.path.join(version, 'ln'))
 	assert rv.old_copy({'big': 'L'}, 'n/big/sub/a', st, version) is None                     # the old path through a symlink to a folder
@@ -1082,27 +1085,34 @@ def test_an_attrib_copy_is_charged_whatever_its_path(job, monkeypatch):
 	assert_right(job, expected)
 
 
-def test_a_renamed_move_is_charged(job, monkeypatch):
-	# pin: mkdir n; mv f n/g: no part of n/g is the deleted name f, so it is charged, and copied, as on the base
-	expected = first_version(job, {'f': b'f' * 5000})
+@pytest.mark.parametrize('beside', ['nothing', 'another_delete'])
+def test_a_renamed_move_is_charged_where_it_is_copied(job, monkeypatch, beside):
+	# mkdir n; mv f n/g: no part of n/g is the deleted name f. FAILS [nothing]: charged, and copied: f, the batch's one delete, is n/g's old copy
+	# whatever n/g is called, so it is linked and n alone is charged. pin [another_delete]: rm o too: two names, neither in n/g: charged, and copied
+	expected = first_version(job, {'f': b'f' * 5000, 'o': b'o'})
 	seen = estimates(monkeypatch)
 	mv(job, 'f', 'n/g')
-	assert batch(job, expected, into_new('f', 'n', is_dir=False))
-	assert seen[-1] == plus(folders_charge(job, 'n'), charge(job, 'n/g'))
-	assert not one_inode(job, 'f', 'n/g')
+	events = into_new('f', 'n', is_dir=False)
+	if beside == 'another_delete':
+		os.remove(at(job, 'o'))
+		events.append((False, 'delete', 'o', None))
+	assert batch(job, expected, events)
+	linked = beside == 'nothing'
+	assert seen[-1] == (folders_charge(job, 'n') if linked else plus(folders_charge(job, 'n'), charge(job, 'n/g')))
+	assert one_inode(job, 'f', 'n/g') is linked
 	assert_right(job, expected)
 
 
 @pytest.mark.parametrize('case', ['from_the_top', 'from_below', 'renamed', 'full_comparison', 'its_own_old_place', 'outrun_by_a_folder_move',
 	'delete_behind_a_move', 'two_creates_one_old_file', 'two_deletes_one_name'])
 def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeypatch, case):
-	# marked case by case. FAILS: from_the_top, from_below, full_comparison (every file of the moved folder) and two_creates_one_old_file
-	# (one file): a copy is another inode on the base, where each also asserts one_inode(). pin: renamed, its_own_old_place,
+	# marked case by case. FAILS: from_the_top, from_below, renamed, full_comparison (every file of the moved folder) and two_creates_one_old_file
+	# (one file): a copy is another inode on the base, where each also asserts one_inode(). pin: its_own_old_place,
 	# outrun_by_a_folder_move, delete_behind_a_move and two_deletes_one_name (the spec's), whose files no name reaches, or which the
 	# replay renames: the estimate is at most what the vault grew by, on the base too. Its bytes against the growth in its own units
 	# (charges_held(): blocks, a folder's as its filesystem gives them), its inodes against sizes_by_newest_holder()'s; against that
 	# one's bytes (a file's size, a folder 4 KiB) the bound holds only where small folders take no block (XFS): on ext4 a 5000-byte
-	# copy is charged 8 KiB and each new folder 4 KiB, over a growth of 5000 and 4 KiB, and renamed, its_own_old_place and
+	# copy is charged 8 KiB and each new folder 4 KiB, over a growth of 5000 and 4 KiB, and its_own_old_place and
 	# delete_behind_a_move then fail (16384 against 13192 bytes)
 	five = b'x' * 5000
 	seed = {'from_the_top': {'big/a': five, 'big/sub/b': five}, 'from_below': {'P/big/a': five, 'P/big/sub/b': five},
@@ -1121,7 +1131,7 @@ def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeyp
 		events, linked = into_new('P/big', 'P/n'), [('P/big/a', 'P/n/big/a'), ('P/big/sub/b', 'P/n/big/sub/b')]
 	elif case == 'renamed':
 		mv(job, 'big', 'n/other')
-		events = into_new('big', 'n')
+		events, linked = into_new('big', 'n'), [('big/a', 'n/other/a')]
 	elif case == 'full_comparison':                       # a move made while down: the start's full comparison
 		mv(job, 'big', 'n/big')
 		events, linked = None, [('big/a', 'n/big/a'), ('big/sub/b', 'n/big/sub/b')]
@@ -1406,6 +1416,37 @@ def test_a_move_made_while_down_that_kept_its_name_is_linked(job):
 	run_backup(job, **BATCH, only_sync_attributes=False)
 	expected[1] = tree
 	assert one_inode(job, 'big/a', 'n/big/a') and one_inode(job, 'big/sub/b', 'n/big/sub/b')
+	assert_right(job, expected)
+
+
+@pytest.mark.parametrize('renamed', [('big', 'large'), ('f', 'g')], ids=['folder', 'file'])
+def test_a_rename_made_while_down_is_linked(job, renamed):
+	# FAILS: a copy is another inode. mv big large, or mv f g, with no events: the start's full comparison lists its delete and its create, and as
+	# the batch's one deleted entry it is looked for under the new name
+	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000), 'f': os.urandom(5000)})
+	mv(job, *renamed)
+	expected[1] = snapshot_tree(job.monitor)
+	run_backup(job, **BATCH, only_sync_attributes=False)
+	for old, new in {'big': [('big/a', 'large/a'), ('big/sub/b', 'large/sub/b')], 'f': [('f', 'g')]}[renamed[0]]:
+		assert one_inode(job, old, new), new
+	assert_right(job, expected)
+
+
+@pytest.mark.parametrize('stand_in', ['renamed_and_poked', 'another_file'])
+def test_a_file_that_only_looks_like_the_one_deleted_entry_is_copied(job, monkeypatch, stand_in):
+	# FAILS: no compare. The one deleted entry is looked for under any name, so what decides is the full compare: a renamed file with other bytes at
+	# the same size and mtime (a poke), and a new file of the same size, mode and mtime as the one removed, are each compared once and copied
+	expected = first_version(job, {'f': b'f' * 5000, 'n/k': b'k'})
+	if stand_in == 'another_file':
+		os.remove(at(job, 'f'))
+		put(job.monitor, 'n/g', b'g' * 5000)
+	else:
+		mv(job, 'f', 'n/g')
+		poke(at(job, 'n/g'))
+	seen = compares(monkeypatch)
+	assert batch(job, expected, [(False, 'delete', 'f', None), (False, 'create', 'n/g', None)])
+	assert [os.path.relpath(source, job.monitor) for source, _ in seen.calls] == ['n/g']
+	assert not one_inode(job, 'f', 'n/g')
 	assert_right(job, expected)
 
 
@@ -1697,14 +1738,15 @@ def test_an_old_copy_the_tree_still_holds_is_copied_with_no_compare(job, renames
 @pytest.mark.parametrize('case', ['renamed_move', 'two_deletes_one_name', 'out_of_a_folder_it_deletes', 'delete_behind_a_move',
 	'unpacked_at_its_own_place'])
 def test_what_the_names_do_not_reach_is_copied(job, monkeypatch, case):
-	# pin: spec 7's items 2 to 6, copied as on the base, with no compare: mkdir n; mv big n/other | x/src and y/src deleted, n/src one's
+	# pin: spec 7's items 2 to 6, copied as on the base, with no compare: mkdir n; mv big n/other; rm o | x/src and y/src deleted, n/src one's
 	# bytes | mkdir n; mv a/b/big n/; rm -r a | mv d/g y; mkdir n; mv d n/d | rm -rf d; tar x at d (the delete and the create of one path
 	# collapse into the create)
 	five = os.urandom(5000)
 	if case == 'renamed_move':
-		expected = first_version(job, {'big/a': five})
+		expected = first_version(job, {'big/a': five, 'o': b'o'})
 		mv(job, 'big', 'n/other')
-		events, pairs = into_new('big', 'n'), [('big/a', 'n/other/a')]
+		os.remove(at(job, 'o'))
+		events, pairs = into_new('big', 'n') + [(False, 'delete', 'o', None)], [('big/a', 'n/other/a')]
 	elif case == 'two_deletes_one_name':
 		expected = first_version(job, {'x/src': five, 'y/src': os.urandom(5000)})
 		os.mkdir(at(job, 'n'))
@@ -2103,7 +2145,7 @@ def test_a_roll_forward_links_nothing(job, monkeypatch):
 
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatch):
 	# FAILS: the base's do_backup() never asks rv.released_names(), so its stand-in is not asked (len(asked) == 1). Spec 4 step 2. A
-	# batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name: copy_or_link() makes no
+	# batch with two names (big and o deleted, n/ created holding big) and a new file fresh.txt whose path holds neither: copy_or_link() makes no
 	# lstat or stat of fresh.txt (os.lstat and os.stat stand-ins count those whose caller is copy_or_link()), as in the same batch whose
 	# names are none (rv.released_names() answering {}), in another job; the first batch's names are not empty, the second's stand-in
 	# was asked, and the lstat that copy_path() and the rest make of fresh.txt is the same in both
@@ -2111,8 +2153,9 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 	counts = []
 	for names in (True, False):
 		one = harness.create_job(str(tmp_path / ('names' if names else 'none')))
-		first_version(one, {'big/a': os.urandom(5000)})
+		first_version(one, {'big/a': os.urandom(5000), 'o': b'o'})
 		mv(one, 'big', 'n/big')
+		os.remove(at(one, 'o'))
 		put(one.monitor, 'fresh.txt', b'fresh')
 		fresh, looks, own, real, real_stat, asked, real_names = at(one, 'fresh.txt'), [], [], os.lstat, os.stat, [], rv.released_names
 		def lstat(path, *args, **kwargs):
@@ -2132,8 +2175,8 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 			patch.setattr(os, 'lstat', lstat)
 			patch.setattr(os, 'stat', stat_)
 			patch.setattr(rv, 'released_names', released)
-			assert attempt_events(one, into_new('big', 'n') + [(False, 'create', 'fresh.txt', None)], **BATCH)
-		assert own == [] and len(asked) == 1 and bool(asked[0]) is names
+			assert attempt_events(one, into_new('big', 'n') + [(False, 'delete', 'o', None), (False, 'create', 'fresh.txt', None)], **BATCH)
+		assert own == [] and len(asked) == 1 and len(asked[0]) == (2 if names else 0)
 		counts.append(len(looks))
 	assert counts[0] > 0 and counts[0] == counts[1]
 
@@ -2413,11 +2456,12 @@ def test_one_line_a_batch_names_the_files_and_bytes_linked(job, monkeypatch):
 
 
 def test_no_reused_line_where_nothing_is_linked(job, monkeypatch):
-	# pin: a batch that links nothing (a renamed move, copied) writes no such line, as on the base
-	expected = first_version(job, {'big/a': os.urandom(5000)})
+	# pin: a batch that links nothing (a renamed move beside another delete, copied) writes no such line, as on the base
+	expected = first_version(job, {'big/a': os.urandom(5000), 'o': b'o'})
 	mv(job, 'big', 'n/other')
+	os.remove(at(job, 'o'))
 	seen = lines(monkeypatch)
-	assert batch(job, expected, into_new('big', 'n'))
+	assert batch(job, expected, into_new('big', 'n') + [(False, 'delete', 'o', None)])
 	assert reused(seen) == [] and not one_inode(job, 'big/a', 'n/other/a')
 	assert_right(job, expected)
 

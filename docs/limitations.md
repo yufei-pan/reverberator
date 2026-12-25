@@ -220,8 +220,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   full, a copy instead of a rename. Some of these shapes also log a warning `Not tracking <path>: source no longer
   exists` for a copy the batch left behind. Examples: `mv a/f g; mv a A;
   mv g h` (h copied), `mv D/sub t; rm -r D; mv t D` (D's files copied), `mv
-  d D; mv D/k z; rm -r D` (z copied); and with no warning, as the entry comes with the copy of a new folder, `mkdir x; mv old x/f; mv x y` (y/f copied) and, with a new file f, `echo new > f; mv f d/g; mv d D; mv D/g h; mkdir d; mv q
-  d/g` (q copied). In `mv d e; mkdir e/sub; mv x e/sub/x`, x keeps its name and is linked from 0.55.8 on (all run in the container, 2026-12-24). The result is right.
+  d D; mv D/k z; rm -r D` (z copied). A move into a folder made in the batch, outrun or not (`mkdir x; mv old x/f; mv x y`), logs no such line and can be linked ("A folder or file moved into a new folder is copied where it
+  cannot be linked"). In `mv d e; mkdir e/sub; mv x e/sub/x`, x keeps its name and is linked from 0.55.8 on (all run in the container, 2026-12-24). The result is right.
 - **Why:** replaying such moves so the version follows them is a larger change to the batch's collapse and replay, for
   one extra copy in a rare order.
 - **Revisit when:** the warning shows up often in the live logs.
@@ -297,7 +297,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   copies (with Only Sync Attributes off, one whose mode, owner or mtime changed, or only an extended attribute) and a move
   that falls back to a copy, so a vault can pass its size and inode limits by those copies until the next prune.
   From 0.55.8 it also leaves out a file it expects the no-copy move to link: one whose place below an entry of the same
-  name the batch deletes holds a file of its size, mtime, mode, owner and group. The replay copies such a file after all
+  name the batch deletes, or below the only entry it deletes, holds a file of its size, mtime, mode, owner and group. The replay copies such a file after all
   when its contents or extended attributes differ (a same-size rewrite with its mtime set back), or the file changed after
   the estimate looked (then the estimate misses its whole size, where for a file it charged it misses only the growth),
   when that delete removes nothing there (one the length rule keeps, or one whose place holds another kind), when it is
@@ -651,8 +651,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the renames of either shape can instead copy the entry whole, with that warning, with `Not renaming … to …: its source
   or the folder it goes into is not in the version; copying it instead` (or its other ending, as above), or with both,
   the second once for each move whose source the version lost or never held (a replacing folder an earlier batch made
-  but could not copy is one), or rename it; the mkdir shape split right after its first rename is copied with no line,
-  as a move into a new folder. The result is right either way.
+  but could not copy is one), or rename it; the mkdir shape split right after its first rename is a move into a new
+  folder under another name: linked from 0.56.6 when the batch deletes nothing else, else copied, with no line. The result
+  is right either way.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
   a temporary name and places it after the entries that make its new folder, a larger change for a shape never seen in
   the live logs.
@@ -1876,7 +1877,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each regular file of that copy is
   hard-linked from the version before in place of a copy, after a read of both, when the batch deleted an entry named as
   one of the file's folders, or as the file itself, and the file at the same place below that entry is the same, byte
-  for byte and in its mode, owner, group, mtime and extended attributes. That covers a move to the same or another
+  for byte and in its mode, owner, group, mtime and extended attributes. From 0.56.6 the name does not count where the
+  batch deleted one entry alone, so an entry renamed in the move is linked too (`mv big new/other`), and one renamed
+  while reverberator was down (`mv big other`). That covers a move to the same or another
   parent folder anywhere in the tree (`mkdir -p a/b; mv big a/b/` too), of a file as of a folder, a move made while
   reverberator was down that kept the entry's name, and a tree deleted and unpacked elsewhere under its own name with
   its times kept. One line says so in the log at each attempt of the batch, before its commit (`Reused <n> files,
@@ -1894,8 +1897,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   decided text, chief's decision, 2026-12-09: the clause on sparse files, the figures of the test VM's run, the 74 ms figure
   of round 0.55.8, the sources of the 0.1 MB figures and the Revisit trigger below for a read before a link noticed in a
   backup's time). Still copied, with no
-  line: an entry renamed in the move (`mv big new/other`); two entries of one name deleted in one batch; an entry moved
-  or copied out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch
+  line: an entry renamed in the move, or while reverberator was down, when the batch deleted another entry too, or two
+  were renamed; two entries of one name deleted in one batch; an entry moved or copied out of a folder the same batch
+  deletes (`mkdir n; mv a/b/big n/; rm -r a`; from 0.56.6 not one that lay directly in that folder and kept its name,
+  `mv a/big n/`, when that folder is all the batch deleted); a file changed in the move's batch
   (its contents, mode, owner, group, mtime or an extended attribute); a file made in the batch and then moved, unless it
   is the same as the file the rule above finds (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and
   unpacked again at its own place (each file copied over its old copy, as any change); every file of the move when its
@@ -1913,8 +1918,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   0.55.8 the copy proves each file's bytes and metadata by reading them, and links only what it proved, from a file the
   version before alone holds; what it cannot prove, or what changed, it copies. A copy costs space and time; a wrong
   version loses a backup.
-- **Revisit when:** a size-limited job's prunes follow such copies often, or moves that rename the entry show up in a real
-  vault; or the read before a link on a cloning filesystem is noticed in a backup's time (a large moved file taking seconds),
+- **Revisit when:** a size-limited job's prunes follow such copies often, or renamed moves copied beside another delete
+  show up in a real vault; or the read before a link on a cloning filesystem is noticed in a backup's time (a large moved file taking seconds),
   where skipping it for extents the version's copy shares is the reversal Q44 names.
 - **Approved:** 2026-11-07, "Drop the feature (Recommended)": 0.55.1 ships with every move into a new folder copied, as on
   0.55, and the no-copy move gets its own design later. Narrowed to what the link cannot cover: 2026-11-26, "Build it
