@@ -20944,32 +20944,32 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 	name = text[len(head):-len(tail)]
 	return name if name.startswith(f'V{number + 1}--') and is_version_folder_name(name) else None
 
-def forward_of_another_name(version_path:str, rel:str, text:str, number:int) -> 'str | None':
+def as_listed(version_path:str, rel:str, listed:dict) -> str:
 	'''
-	The rel whose forward link text is, read of a link found at rel, where the two differ in case alone and no folder of the version lists rel: the vault's filesystem takes such names for one, and
-	what is there is the other's. None for any other text, and for one that a folder lists under rel itself, which is a user's link. One listing a part, where a text says so alone.
+	rel, at which a look found an entry of the version at version_path, as the folders on its way list it: a vault that takes names that differ in case alone for one finds an entry under any of
+	them. A name listed as it was given is that one, else one the same in lower case (a server that lowers letters one to one holds Straße beside Strasse), else one the same by casefold(), or but
+	for how an accent is written; one that no folder lists stays as given. listed, filled here: {a folder: {a name, as listed or as asked for: the listed one}}, so a folder is listed once a command.
 
 	Examples:
-		>>> name = 'V4--2021-01-02_00-00-00_-0800'
 		>>> with tempfile.TemporaryDirectory() as version:
-		...     os.symlink(f'../{name}/readme', os.path.join(version, 'readme'))
-		...     [forward_of_another_name(version, rel, os.readlink(os.path.join(version, 'readme')), 3) for rel in ('README', 'readme', 'notes')]
-		['readme', None, None]
+		...     os.makedirs(os.path.join(version, 'Photos', 'Strasse')); os.mkdir(os.path.join(version, 'Photos', 'Straße'))
+		...     [as_listed(version, rel, {}) for rel in ('photos/strasse', 'PHOTOS/STRAßE', 'photos/Strasse/b')]
+		['Photos/Strasse', 'Photos/Straße', 'Photos/Strasse/b']
 	'''
-	named = text[3 * (rel.count('/') + 1):].partition('/')[2]
-	if named.casefold() == rel.casefold() and forward_name(text, named, number) is not None:
-		for part in rel.split('/'):
-			if part not in os.listdir(version_path):
-				return named
-			version_path = os.path.join(version_path, part)
-	return None
+	held = version_path
+	for part in rel.split('/'):
+		names = listed[held] = listed.get(held) or {name: name for name in os.listdir(held)}
+		if part not in names:
+			names[part] = next((name for way in (str.lower, lambda name: unicodedata.normalize('NFD', name.casefold())) for name in names.values() if way(name) == way(part)), part)
+		held = os.path.join(held, names[part])
+	return held[len(version_path) + 1:]
 
-def walk_folder(job_vault:str, folder_name:str, rel:str) -> Walked:
+def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None) -> Walked:
 	'''
 	Where rel of the version in folder_name is (walk_version()). Each hop moves one version on, forward only, so it ends by itself at
 	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
 	whose versions link back is refused before any walk (vault_reading()); where the database records 'r' such a link is a user's, and
-	the walk meets it as one. A link that is another name's, where the vault takes two names that differ in case alone for one, is followed as that name's (forward_of_another_name()).
+	the walk meets it as one. listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()).
 	'''
 	vault = os.path.abspath(job_vault)
 	rel = os.path.normpath(rel) if rel else '.'
@@ -21003,9 +21003,10 @@ def walk_folder(job_vault:str, folder_name:str, rel:str) -> Walked:
 						hop = True
 						break
 					following = forward_name(text, prefix, number)
-					if following is None and (named := forward_of_another_name(os.path.join(vault, name), prefix, text, number)):
-						# the walk goes on under the name that the versions list
-						parts[:index + 1], following = named.split('/'), forward_name(text, named, number)
+					if following is None and listed is not None and text.startswith('../' * (index + 1) + 'V'):
+						# of the form of a forward link, so it can be the one of the name that is listed: the walk goes on under that
+						parts[:index + 1] = as_listed(os.path.join(vault, name), prefix, listed).split('/')
+						following = forward_name(text, '/'.join(parts[:index + 1]), number)
 					if following is not None:
 						followed.append((path, text))
 						name, hop = following, True
@@ -21036,14 +21037,14 @@ def walk_folder(job_vault:str, folder_name:str, rel:str) -> Walked:
 			return Walked('file', path, st, followed)
 		return Walked('folder', path, st, followed)
 
-def walk_version(job_vault:str, number:int, rel:str) -> Walked:
+def walk_version(job_vault:str, number:int, rel:str, listed:dict = None) -> Walked:
 	'''
 	Where rel of the version numbered number is, every path part looked at with lstat, from the version's root, so the kernel
 	follows nothing and its limit of 40 links does not apply:
 	- a real folder: on to the next part;
 	- a link whose text is exactly the forward link of the path so far (forward_name()): the whole path again from the root of
 	  the next version, as that may forward a folder above it. So on any layout, as a vault whose manifest was lost has them;
-	- the forward link of another name, found there by a vault that takes the two for one (forward_of_another_name()): the same, under that name;
+	- the forward link of another name, found there by a vault that takes the two for one (listed, as walk_folder() has it): the same, under that name;
 	- any other link: the entry if it is the last part, else the path is missing, as nothing of a version lies behind a user's link.
 	A forward link leading nowhere reads as missing, as a version removed by hand leaves it.
 	'''
@@ -21051,7 +21052,7 @@ def walk_version(job_vault:str, number:int, rel:str) -> Walked:
 		with os.scandir(job_vault) as entries:
 			for entry in entries:
 				if vault_version_number(entry.name) == number and is_version_folder_name(entry.name):
-					return walk_folder(job_vault, entry.name, rel)
+					return walk_folder(job_vault, entry.name, rel, listed)
 	except (FileNotFoundError, NotADirectoryError):
 		pass
 	except OSError as e:
@@ -21102,13 +21103,14 @@ def newest_folder_number(job_vault:str) -> 'int | None':
 		return None
 
 # how a command that holds no lock a batch needs reads a vault. job, state_dir: read_walked()'s, so a read waits for that job's batch
-# when it has to
-VaultReading = namedtuple('VaultReading', ['job', 'state_dir'])
+# when it has to. listed: None, or where the vault's filesystem takes names that differ in case alone for one, what as_listed() keeps of the folders listed
+VaultReading = namedtuple('VaultReading', ['job', 'state_dir', 'listed'], defaults=[None])
 
 def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultReading:
 	'''
 	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_command_layout() reads
 	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
+	Whether the vault takes names that differ in case alone for one is asked here too, by one lstat, as VaultManifest.folds is.
 	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
 	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk
 	reads as missing.
@@ -21119,7 +21121,7 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	return VaultReading(job, state_dir)
+	return VaultReading(job, state_dir, {} if os.path.lexists(os.path.join(job_vault, MANIFEST_FILE_NAME.upper())) else None)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
 	'''
@@ -21133,11 +21135,11 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2
 	such a batch holds no writing lock).
 	'''
-	job, state_dir = reading
+	job, state_dir, listed = reading
 	while True:
 		# listed before the walk: one that is stale by then can only make the read wait more
 		newest = None if job is None else newest_folder_number(job_vault)
-		walked = walk_version(job_vault, number, rel)
+		walked = walk_version(job_vault, number, rel, listed)
 		if walked.kind == 'missing' and backup_is_running(job, state_dir):
 			ended = vault_version_number(os.path.relpath(walked.path, job_vault).partition('/')[0])
 			if newest is None or ended is None or ended + 2 > newest:
@@ -21146,7 +21148,7 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 		if followed_unchanged(walked.followed):
 			return walked
 
-def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:list):
+def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:list, listed:dict = None):
 	'''
 	iter_version_entries() below rel, the folder walked as folder: each entry is walked from the version folder landed in, as the
 	links on the way there are behind it. The folders it is in are kept on a stack, not a call a level, so Python's limit of
@@ -21166,7 +21168,7 @@ def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:l
 					entries = frame[4] = iter(listing)
 				for entry in entries:
 					entry_rel = os.path.join(folder_rel, entry.name)
-					walked = walk_folder(job_vault, name, entry_rel)
+					walked = walk_folder(job_vault, name, entry_rel, listed)
 					yield entry_rel, walked
 					if walked.kind == 'folder' and entry_rel not in refused:
 						stack.append([entry_rel, os.path.relpath(walked.path, job_vault).partition('/')[0], walked.path, None, None])
@@ -21185,20 +21187,20 @@ def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:l
 			if frame[3] is not None:
 				frame[3].close()
 
-def iter_version_entries(job_vault:str, number:int, rel:str, refused = (), errors:list = None):
+def iter_version_entries(job_vault:str, number:int, rel:str, refused = (), errors:list = None, listed:dict = None):
 	'''
 	Yield (rel, Walked) of rel in the version numbered number and, when it is a folder, of all below it, each folder right before
 	what is in it, walking forward into the version a folder forwards to: what a folder holds is listed where the walk landed.
 	A link is an entry of its own, by walk_version()'s rules, so a forwarded folder comes as a folder and a forward link leading
 	nowhere as 'missing'. Nothing is listed up front. A folder whose rel is in refused by the time the caller asks for the next
 	entry is not gone into. A folder that cannot be listed adds (its rel, the error) to errors when given; what is in it is left
-	out. For a reader holding the restore lock: nothing here is read again under a running batch.
+	out. For a reader holding the restore lock: nothing here is read again under a running batch. listed: walk_folder()'s.
 	'''
 	vault = os.path.abspath(job_vault)
-	walked = walk_version(vault, number, rel)
+	walked = walk_version(vault, number, rel, listed)
 	yield rel, walked
 	if walked.kind == 'folder' and rel not in refused:
-		yield from iter_folder_entries(vault, walked, rel, refused, errors)
+		yield from iter_folder_entries(vault, walked, rel, refused, errors, listed)
 
 def resolved_entry(job_vault:str, walked:Walked, monitor_path:str) -> ResolvedEntry:
 	'''
@@ -21211,9 +21213,9 @@ def resolved_entry(job_vault:str, walked:Walked, monitor_path:str) -> ResolvedEn
 			return ResolvedEntry('referenced', walked.path, walked.detail)
 	return ResolvedEntry(walked.kind, walked.path, walked.detail)
 
-def resolve_version_entry(job_vault:str, version_path:str, rel:str, monitor_path:str) -> ResolvedEntry:
+def resolve_version_entry(job_vault:str, version_path:str, rel:str, monitor_path:str, listed:dict = None) -> ResolvedEntry:
 	'''
-	Where the content of rel in the version at version_path really is, by walk_folder(): forward links followed. No layout is read: a
+	Where the content of rel in the version at version_path really is, by walk_folder(), listed as it has it: forward links followed. No layout is read: a
 	command reads a vault this release reads, on design R (vault_reading()).
 	The kind is 'file' or 'folder' (path is the real copy), 'symlink' (a user's symlink backed up as one; path is the
 	link), 'referenced' (a link to the monitored file itself; path is the link), 'missing' (the version has no such
@@ -21221,7 +21223,7 @@ def resolve_version_entry(job_vault:str, version_path:str, rel:str, monitor_path
 	where for the last.
 	'''
 	vault = os.path.abspath(job_vault)
-	return resolved_entry(vault, walk_folder(vault, os.path.basename(os.path.abspath(version_path)), rel), monitor_path)
+	return resolved_entry(vault, walk_folder(vault, os.path.basename(os.path.abspath(version_path)), rel, listed), monitor_path)
 
 ChangeRow = namedtuple('ChangeRow', ['path', 'iso_time', 'event', 'source_path'])
 
@@ -21681,7 +21683,7 @@ def follow_moves(name:str, moves:list) -> 'str | None':
 			last = destination.rstrip('/')
 	return None if current == name else current
 
-def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True, monitor_path:str = '/') -> PathChanges:
+def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True, monitor_path:str = '/', folds:bool = False) -> PathChanges:
 	'''
 	What the change list at change_list says about path, an absolute monitored path, read once as it streams in: the
 	path's own row (None when it has none); where a move of it, or of a folder above it, took it from (moved_from) or
@@ -21691,6 +21693,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
 	neither the path's row nor counted, and only sets recopied. For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
 	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
+	folds: the vault takes names that differ in case alone for one, so what lies below the folder is told under any of them, as a batch that renames the folder so names entries by both.
 
 	The move rows are kept in the list's order. The batch's collapse writes a chain of moves as one row, at its last move's
 	place and with the source its first move left, so the order is not that of the moves, and the name a row gives is not
@@ -21701,6 +21704,9 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	'''
 	own = path.rstrip('/')
 	prefix, within = own + '/', monitor_path.rstrip('/') + '/'
+	def below(path:str) -> str:
+		# what path names in the folder, '' where it names nothing there; the job's own path is the monitored folder's, whose names are read as they stand
+		return path.split('/', prefix.count('/'))[-1] if path.startswith(prefix) or folds and path.startswith(within) and path.lower().startswith(prefix.lower()) else ''
 	row_found = None
 	# (where it went to, where it came from) of each move row
 	move_rows = []
@@ -21721,15 +21727,15 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 			above = row.path
 		if its_own:
 			row_found = row
-		elif folder and row.path.startswith(prefix) and row.event in counts:
+		elif folder and (inside := below(row.path)) and row.event in counts:
 			counts[row.event] += 1
 			if files is not None:
-				files.append((row.event, row.path[len(prefix):]))
-		elif folder and row.event == 'move' and row.source_path and row.source_path.startswith(prefix) and row.source_path != prefix:
+				files.append((row.event, inside))
+		elif folder and row.event == 'move' and row.source_path and (inside := below(row.source_path)):
 			# moved out of the folder: gone from it
 			counts['delete'] += 1
 			if files is not None:
-				files.append(('moved_away', row.source_path[len(prefix):]))
+				files.append(('moved_away', inside))
 		elif folder and not row.path.startswith(within):
 			# what changed cannot be told then: no paths are listed either
 			counts['elsewhere'] = counts.get('elsewhere', 0) + 1
@@ -21800,7 +21806,7 @@ def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 		return 'move', changes.moved_from
 	return ('changed' if held_before else 'create'), None
 
-def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None):
+def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False):
 	'''
 	Yield the HistoryRows of file_history() or folder_history(), newest first, each as it is found: the walks tell when the
 	path changed, the change lists what. Each version is walked once, checked against a running batch (read_walked()), as
@@ -21809,12 +21815,14 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	then (made_under()), and, but for the oldest version, its rows.
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
 	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
+	Where the vault takes names that differ in case alone for one, a version is read by the name that it lists for rel, or, where it holds none, the version below (name_held()); with say, the
+	newest version that lists another name than rel is told, as it is met (say_held_as()).
 	'''
 	if not versions:
 		return
 	if reading is None:
 		reading = vault_reading(job_vault)
-	below = read_walked(job_vault, versions[-1].number, rel, reading)
+	typed, below = rel, read_walked(job_vault, versions[-1].number, rel, reading)
 	for index in range(len(versions) - 1, -1, -1):
 		version = versions[index]
 		# walking down, the entry of the version below is the next one's own
@@ -21826,6 +21834,10 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		held_before = bool(index) and below.kind != 'missing'
 		if not held and not held_before:
 			continue
+		# the older versions are walked by it too: their links are met by their own names then, and tell them with no listing
+		rel = name_held(job_vault, walked if held else below, rel, reading)
+		if say and held and rel != typed:
+			say = say_held_as(version, rel, typed)
 		then, *also = made_under(job_vault, version, reading) or [monitor_path]
 		path = os.path.join(then, rel) if rel else then
 		made_as = None if monitor_path in (then, *also) else path
@@ -21834,7 +21846,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
 				[] if folder and list_files else None, made_as)
 			continue
-		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then), job_vault, version, reading)
+		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, reading.listed is not None), job_vault, version, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault
 			changed = (not held_before or changes.row is not None or (folder and any(changes.counts.values()))
@@ -22431,10 +22443,9 @@ def history_command(args) -> int:
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is not None:
-				say_held_as(job_vault, reversed(versions), rel, reading)
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
 				# so pruning waits for the output to be read (in a pager, say)
-				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading)
+				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True)
 				lines = history_lines(rule, job_vault, rows, kind, args.files)
 				# an OSError from the next line is the vault's; one from writing it is the reader's going away
 				for line in lines:
@@ -22543,27 +22554,22 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
 	return False
 
-def say_held_as(job_vault:str, versions, rel:str, reading:VaultReading) -> None:
+def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
-	One line on stderr of a history or a restore of rel, for the first of versions that holds the entry there under another name, one that differs in case alone, as the vault's filesystem takes the two for
-	one: whose entry is shown or restored. What was found is looked for in the listings of the folders it lies in, and only on such a vault, told by one lstat, as VaultManifest.folds is. A listing that
-	fails says nothing: the command goes on with what it found.
+	rel, at which walked found an entry, by the name that the version walked lists: what its own link says, where the walk began with one, and for the rest what the version where it ended lists
+	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed.
 	'''
-	if not rel or not os.path.lexists(os.path.join(job_vault, MANIFEST_FILE_NAME.upper())):
-		return
-	for version in versions:
-		walked = read_walked(job_vault, version.number, rel, reading)
-		if walked.kind == 'missing':
-			continue
-		held, here = [], os.path.join(job_vault, os.path.relpath(walked.path, job_vault).partition('/')[0])
+	if rel and reading.listed is not None:
 		with contextlib.suppress(OSError):
-			for part in rel.split('/'):
-				names = os.listdir(here)
-				held.append(part if part in names else next((name for name in names if name.casefold() == part.casefold()), part))
-				here = os.path.join(here, held[-1])
-			if '/'.join(held) != rel:
-				print(shown(f"V{version.number} holds {'/'.join(held)} there, not {rel}: the vault's filesystem takes both names for one"), file=sys.stderr)
-				return
+			# its text: ../ for each part of the name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters
+			link = walked.followed[0][1].split('/') if walked.followed else []
+			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
+			return '/'.join(link[len(link) // 2 + 1:] + as_listed(landed, rel, reading.listed).split('/')[len(link) // 2:])
+	return rel
+
+def say_held_as(version:KeptVersion, held:str, rel:str) -> None:
+	'''One line on stderr of a history or a restore of rel: version holds the entry there under another name, held (name_held()), as the vault's filesystem takes the two for one. So it says whose entry is shown or restored.'''
+	print(shown(f"V{version.number} holds {held} there, not {rel}: the vault's filesystem takes both names for one"), file=sys.stderr)
 
 def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
 	'''
@@ -22585,7 +22591,7 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 	elif names and rule.mon_path not in names:
 		then = names[0]
 		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
-		if walk_folder(job_vault, version.name, place).kind != 'missing':
+		if walk_folder(job_vault, version.name, place, reading.listed).kind != 'missing':
 			# a place that begins with a - would be read as an option
 			line += f'; its {typed} is --job {rule.job_name} {shlex.quote("./" + place if place.startswith("-") else place)}'
 			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
@@ -24167,7 +24173,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 				synced = False
 	return synced
 
-def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, threads:int, report:RestoreReport, resume:bool = False, aside:str = None, marked:bool = False) -> None:
+def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, threads:int, report:RestoreReport, resume:bool = False, aside:str = None, marked:bool = False, listed:dict = None) -> None:
 	'''
 	Copy what version holds at rel ('' for the monitored path) to target, filling report in. Nothing in the vault is
 	written: it is only read from.
@@ -24242,7 +24248,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill, a crash, a power cut or a disk of the pool that comes back meanwhile
 	(a copy that outlives stop_copies()'s wait, a cp stuck in uninterruptible I/O, was signalled to die and has its temporary name
 	unlinked, so none is expected of it either, and a restore says nothing of it): a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
-	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
+	The caller holds the restore lock: no batch changes the vault, so nothing is read twice. listed: walk_folder()'s.
 	'''
 	report.version, report.rel, report.target, report.aside = version, rel, target, aside
 	RESTORE_STOP.clear()
@@ -24357,7 +24363,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		# the rels of the folders not restored, whose contents are not either
 		refused = set()
 		errors = []
-		walk = iter_version_entries(job_vault, version.number, rel, refused, errors)
+		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
 		resolved = resolved_entry(job_vault, top, monitor_path)
 		if resolved.kind != 'folder':
@@ -24623,10 +24629,10 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 		else:
 			report.warn(entry_rel, f'restored without all of its metadata: {error}')
 
-def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, report:RestoreReport) -> None:
+def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, report:RestoreReport, listed:dict = None) -> None:
 	'''
 	Keep the unfinished output of a folder restore of rel from version at target as it is (--accept), filling report
-	in: copy nothing, but give its folders the metadata the version's folders have and end the restore, its marker
+	in (listed: walk_folder()'s): copy nothing, but give its folders the metadata the version's folders have and end the restore, its marker
 	removed (hand_over_folders()), with the target's disks synced before and after (sync_restore()), as a folder restore
 	has them. The caller checks the marker; a part of the folder claim_parts() refuses is refused here too. Only the real folders of this user's a restore leaves
 	are handed over; anything else in a folder's place is left as it is with all under it, a warning saying so, as is
@@ -24665,7 +24671,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		refused = set()
 		errors = []
 		# on design R alone, as the command read it (vault_reading())
-		walk = iter_version_entries(job_vault, version.number, rel, refused, errors)
+		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
 		resolved = resolved_entry(job_vault, top, monitor_path)
 		if resolved.kind != 'folder':
@@ -25655,7 +25661,8 @@ def restore_command(args) -> int:
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
 			if not args.accept:
 				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
-				say_held_as(job_vault, [version], rel, reading)
+				if reading.listed is not None and (held := name_held(job_vault, read_walked(job_vault, version.number, rel, reading), rel, reading)) != rel:
+					say_held_as(version, held, rel)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:
@@ -25684,13 +25691,13 @@ def restore_command(args) -> int:
 			target = restore_target(rules, dest, rel, monitor_path, args.dest)
 			def fills(below:str) -> bool:
 				# whether the version puts something in the folder at below: its walk gives that folder, then what is in it
-				return len(list(itertools.islice(iter_version_entries(job_vault, version.number, os.path.join(rel, below)), 2))) == 2
+				return len(list(itertools.islice(iter_version_entries(job_vault, version.number, os.path.join(rel, below), listed=reading.listed), 2))) == 2
 			# --accept copies nothing
 			refuse_hidden_restore(target, say=True, fills=None if args.accept else fills)
 			# with --accept, a marker there is one of this restore's or a CommandError
 			found = check_target(target, rule.job_name, rel, args.in_place, version, accept=args.accept)
 			aside = None
-			entry = resolve_version_entry(job_vault, version.path, rel, rule.mon_path)
+			entry = resolve_version_entry(job_vault, version.path, rel, rule.mon_path, reading.listed)
 			# a version that cannot put something at target asks the pool nothing and moves nothing: the restore says why
 			if restore_failure(entry, version) is None:
 				if found == 'move aside':
@@ -25703,9 +25710,9 @@ def restore_command(args) -> int:
 			report = RestoreReport(vault_incomplete=incomplete)
 			try:
 				if args.accept:
-					accept_restore(job_vault, version, rule.mon_path, rel, target, report)
+					accept_restore(job_vault, version, rule.mon_path, rel, target, report, reading.listed)
 				else:
-					restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume')
+					restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume', listed=reading.listed)
 			except KeyboardInterrupt:
 				if report.marker is None:
 					raise
