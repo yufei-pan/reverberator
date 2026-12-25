@@ -3259,8 +3259,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A read-only file restored alone onto a Windows share comes out hidden and writable
 
 - **Kind:** deferred.
-- **What the operator sees:** `restore <file> <folder>` of one file that nobody may write (mode 0444, as git's objects have), into a folder on an SMB share: its contents are right, but the file is hidden and no longer read-only, exit 0, with no line. Restored with the folder it lies in, it keeps its mode. (Run on a Samba share in the test VM,
-  2026-12-24; 0.56.3 does the same by its code, not run.) Way out: restore its folder, or set the attributes on the share.
+- **What the operator sees:** `restore <file> <folder>` of one file that nobody may write (mode 0444, as git's objects have), into a folder on an SMB share: its contents are right, but the file is hidden and no longer read-only, exit 0, with no line. Restored with the folder it lies in, it keeps its mode, off a pool. (Run on a Samba share in the test VM,
+  2026-12-24, with 0.56.3 and 0.56.4 alike.) From 0.56.4 every read-only file of any restore onto a mergerfs pool that has such a share among its disks comes out so where it lands on the share; 0.56.3 kept those of a folder's restore read-only (run there too). Way out: restore its folder, off such a pool, or set the attributes on the share.
 - **Why:** a file restored alone goes in place by a hard link, as others may write in the folder, and its hidden copy's name is removed after. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the hidden one and removes it then; both names are one file, which keeps the change (read from the client's
   and Samba's source).
 - **Revisit when:** the next round.
@@ -3303,7 +3303,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** the monitored folder holds `Makefile` and `makefile`, the vault is on a share or in a case-folding folder: the vault keeps
   one file for both, under the first name with the second's contents in every version, with no line. (Run on a Samba share in the test VM, 2026-12-24, on
-  0.56.4's code and on 0.56.3 alike.) Way out: rename one, or keep that vault on a filesystem that tells them apart.
+  0.56.4's code and on 0.56.3 alike.)
+  While the daemon runs, a rename that changes the case alone (`mv Photos photos`) leaves the entry out of the new version, and in a case-folding folder out of every version before it too; a new folder `sub` beside `Sub` takes all of `Sub`'s files out of every version, with no line. The next start copies what is there into a new
+  version; the older ones stay short. (Run on a Samba share and in ext4 and f2fs folders with casefold, 2026-12-24.) Way out: keep that vault on a filesystem that tells the names apart; else rename one of two such names, and make a rename that changes the case alone with the daemon stopped.
 - **Why:** nothing asks whether a new name finds another entry's file.
 - **Revisit when:** the next round.
 
