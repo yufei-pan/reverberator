@@ -14227,6 +14227,8 @@ class VaultNames:
 			reported:'set | None' = None, manifest:'VaultManifest | None' = None, monitor_path:str = None):
 		self.manifest, self.monitor_path, self.version, self.second = manifest, monitor_path, None, set()
 		self.folds = manifest is not None and manifest.folds
+		# what the batch deletes or moves away, set while its size is estimated alone ( get_backup_size_inode() ): a holder there holds no name against a new one by the time the replay writes it
+		self.going = frozenset()
 		self.job_vault = job_vault
 		self.pooled = pooled
 		self.guard = guard
@@ -14476,6 +14478,8 @@ class VaultNames:
 		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel).split('/')
 		at = next((at for at, part in enumerate(parts) if part != others[at]), None)
 		if at is None:
+			return None
+		if any('/'.join(others[:to]) in self.going for to in range(1, at + 2)):
 			return None
 		name, other = '/'.join(parts[:at + 1]), '/'.join(others[:at + 1])
 		self.second.add(name)
@@ -17566,6 +17570,11 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	total_inodes = 0
 	# the copies land in the vault's filesystem, whose block is what a file's last bytes take there
 	block = os.statvfs(last_vault_version_path).f_frsize
+	folding = vault_names is not None and vault_names.folds
+	if folding:
+		# a new name whose holder the batch deletes or moves away is counted: the version holds the holder still, and the replay writes the new name once it is gone
+		cut = len(monitor_path.rstrip('/')) + 1
+		vault_names.going = {(values.source_path if values.event == 'move' else path)[cut:].rstrip('/') for path, values in backup_entries.items() if values.event in ('delete', 'move')}
 	def copies(entry, event):
 		# what the replay copies: a create or a modify, and a file's attrib unless Only Sync Attributes vouches for the vault's
 		# copy. a folder's attrib copies nothing: the replay gives the folder its metadata alone
@@ -17605,6 +17614,8 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if taken[entry] == 'attrib' else leaving, vault_names=vault_names)
 			total_size += entry_size
 			total_inodes += entry_inodes
+	if folding:
+		vault_names.going = frozenset()
 	return total_size, total_inodes
 
 def get_path_fs_info(path:str):
