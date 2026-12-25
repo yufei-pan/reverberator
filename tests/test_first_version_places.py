@@ -288,7 +288,7 @@ TWICE_LATER = {'link_then_folder': 3, 'folder_link_folder': 9}
 
 @pytest.mark.parametrize('kind', TWICE_LATER)
 def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
-	# FAILS where the walk goes on below a folder whose place the link queued before it took, as the copies are put in place a part at a time: the rest of what the folder holds then did not go into the version
+	# FAILS where the walk goes on below a folder whose place a copy took
 	outside = elsewhere(job)
 	put(os.path.join(outside, 'same'), 'theirs')
 	mon = job.monitor

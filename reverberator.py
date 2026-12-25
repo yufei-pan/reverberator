@@ -21975,9 +21975,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault. A folder is changed by its rows, and where a folder above it was made anew or moved into its
-			# place: neither its own row nor its counts tell that. Where the vault takes the two for one, the move that only wrote a folder above it another way made nothing anew: its source is then the path that the
-			# version below holds, written in other letters. From another spelling, another folder came there
-			came = changes.moved_from is not None and not (reading.listed is not None and letters(changes.moved_from) == letters(path) and changes.moved_from == os.path.join(then, older))
+			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
+			# the same name any move brought another, and under another name all but the move from that very name did, no move at all among them
+			came = changes.moved_from != (None if name == older else os.path.join(then, older))
 			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
 				or (not folder and not same_landing(walked, below) and not changes.recopied))
 			if changed:
