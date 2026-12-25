@@ -13144,11 +13144,25 @@ def letters(name:str) -> str:
 	'''name without what upper and lower case, or the way an accent is written, tell: what two names that a filesystem takes for one share, but for characters that show nothing.'''
 	return unicodedata.normalize('NFD', name.casefold())
 
+def name_in(listed:dict, name:str, number:int) -> str:
+	'''
+	The name under which listed, a folder's {name: inode number} as its listing gives them, has the entry that a look at name found there, of that inode number, where the vault's filesystem takes
+	two names for one: name itself where it is listed. Else one of those with the number; of several, hard links of one file, or of all where the listing gives it to none (a client of a share can
+	number an entry anew under each name), the first the same in lower case (a server that lowers letters one to one holds Straße beside Strasse), else the first the same by letters(). Where no
+	letters tell, the one of that number, else name.
+
+	Examples:
+		>>> listed = {'Strasse': 1, 'Straße': 2, 'a.txt': 3, 'b.txt': 3}
+		>>> [name_in(listed, name, number) for name, number in (('STRAßE', 2), ('STRASSE', 9), ('B.TXT', 3), ('c.txt', 3), ('c.txt', 9))]
+		['Straße', 'Strasse', 'b.txt', 'a.txt', 'c.txt']
+	'''
+	numbered = [other for other in listed if listed[other] == number]
+	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [name])[0])
+
 def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> 'str | None':
 	'''
 	The name under which folder, of a version, lists the entry that a look at name finds there; None where the look finds nothing (one that fails tells nothing: a write there meets the same
-	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one: told by the inode number that the listing gives, or, where it gives that
-	number to none (a client of a share can number an entry anew under each name), by its letters; name itself where neither tells. A listing only where a look finds something; one that fails
+	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one (name_in()). A listing only where a look finds something; one that fails
 	is look_in_version()'s to raise. found: the lstat that a caller has made at name, in a folder it knows is a real one: no look is made again.
 
 	Examples:
@@ -13163,9 +13177,7 @@ def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> '
 			return None
 		found = lstat_in_version(path)
 	with look_in_version(os.scandir, folder) as entries:
-		listed = {entry.name: entry.inode() for entry in entries}
-	alike = [other for other in listed if listed[other] == found.st_ino] or [other for other in listed if letters(other) == letters(name)]
-	return name if name in listed or not alike else alike[0]
+		return name_in({entry.name: entry.inode() for entry in entries}, name, found.st_ino)
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
@@ -20980,21 +20992,15 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 def as_listed(version_path:str, rel:str, listed:dict) -> str:
 	'''
 	rel, at which a look found an entry of the version at version_path, as the folders on its way list it: a vault that takes names that differ in case alone for one finds an entry under any of
-	them. A name listed as it was given is that one, else one the same in lower case (a server that lowers letters one to one holds Straße beside Strasse), else one the same by casefold(), or but
-	for how an accent is written; one that no folder lists stays as given. listed, filled here: {a folder: {a name, as listed or as asked for: the listed one}}, so a folder is listed once a command.
-
-	Examples:
-		>>> with tempfile.TemporaryDirectory() as version:
-		...     os.makedirs(os.path.join(version, 'Photos', 'Strasse')); os.mkdir(os.path.join(version, 'Photos', 'Straße'))
-		...     [as_listed(version, rel, {}) for rel in ('photos/strasse', 'PHOTOS/STRAßE', 'photos/Strasse/b')]
-		['Photos/Strasse', 'Photos/Straße', 'Photos/Strasse/b']
+	them. A name listed as it was given is that one, else the one of the entry that a look at it finds (name_in()). listed, filled here: {a folder: its {name: inode number}} and {(a folder, a name
+	asked for that it does not list): the listed one}, so a folder kept there is not listed again. Raises OSError.
 	'''
 	held = version_path
 	for part in rel.split('/'):
-		names = listed[held] = listed.get(held) or {name: name for name in os.listdir(held)}
+		names = listed[held] = listed.get(held) or {entry.name: entry.inode() for entry in os.scandir(held)}
 		if part not in names:
-			names[part] = next((name for way in (str.lower, lambda name: unicodedata.normalize('NFD', name.casefold())) for name in names.values() if way(name) == way(part)), part)
-		held = os.path.join(held, names[part])
+			part = listed[held, part] = listed.get((held, part)) or name_in(names, part, os.lstat(os.path.join(held, part)).st_ino)
+		held = os.path.join(held, part)
 	return held[len(version_path) + 1:]
 
 def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None) -> Walked:
@@ -21143,7 +21149,8 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 	'''
 	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_command_layout() reads
 	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
-	Whether the vault takes names that differ in case alone for one is asked here too, by one lstat, as VaultManifest.folds is.
+	Whether the vault takes names that differ in case alone for one is asked here too, by one lstat, as VaultManifest.folds is, and where that finds none by one of the staging folder's name too, as a
+	vault can have lost its database: two on a vault that tells them apart.
 	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
 	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk
 	reads as missing.
@@ -21154,7 +21161,7 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	return VaultReading(job, state_dir, {} if os.path.lexists(os.path.join(job_vault, MANIFEST_FILE_NAME.upper())) else None)
+	return VaultReading(job, state_dir, {} if any(os.path.lexists(os.path.join(job_vault, name.upper())) for name in (MANIFEST_FILE_NAME, STAGING_NAME)) else None)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
 	'''
@@ -21716,7 +21723,7 @@ def follow_moves(name:str, moves:list) -> 'str | None':
 			last = destination.rstrip('/')
 	return None if current == name else current
 
-def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True, monitor_path:str = '/', folds:bool = False) -> PathChanges:
+def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool = True, monitor_path:str = '/', older:str = None) -> PathChanges:
 	'''
 	What the change list at change_list says about path, an absolute monitored path, read once as it streams in: the
 	path's own row (None when it has none); where a move of it, or of a folder above it, took it from (moved_from) or
@@ -21726,7 +21733,8 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
 	neither the path's row nor counted, and only sets recopied. For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
 	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
-	folds: the vault takes names that differ in case alone for one, so what lies below the folder is told under any of them, as a batch that renames the folder so names entries by both.
+	older: None, or where the vault takes names that differ in case alone for one, path as the version below holds it. What lies below the folder is then told under either name, in any case: a batch
+	that renames the folder in case, or in how an accent is written, names entries by both, and a row can name it by a third spelling.
 
 	The move rows are kept in the list's order. The batch's collapse writes a chain of moves as one row, at its last move's
 	place and with the source its first move left, so the order is not that of the moves, and the name a row gives is not
@@ -21737,9 +21745,10 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	'''
 	own = path.rstrip('/')
 	prefix, within = own + '/', monitor_path.rstrip('/') + '/'
+	alike = (prefix.lower(), f'{older}/'.lower())
 	def below(path:str) -> str:
 		# what path names in the folder, '' where it names nothing there; the job's own path is the monitored folder's, whose names are read as they stand
-		return path.split('/', prefix.count('/'))[-1] if path.startswith(prefix) or folds and path.startswith(within) and path.lower().startswith(prefix.lower()) else ''
+		return path.split('/', prefix.count('/'))[-1] if path.startswith(prefix) or older and path.startswith(within) and path.lower().startswith(alike) else ''
 	row_found = None
 	# (where it went to, where it came from) of each move row
 	move_rows = []
@@ -21848,8 +21857,8 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	then (made_under()), and, but for the oldest version, its rows.
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
 	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
-	Where the vault takes names that differ in case alone for one, a version is read by the name that it lists for rel, or, where it holds none, the version below (name_held()); with say, the
-	newest version that lists another name than rel is told, as it is met (say_held_as()).
+	Where the vault takes names that differ in case alone for one, a version is read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
+	by the version below's name as well; a move of the path to itself in other letters is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
 	'''
 	if not versions:
 		return
@@ -21868,7 +21877,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		if not held and not held_before:
 			continue
 		# the older versions are walked by it too: their links are met by their own names then, and tell them with no listing
-		rel = name_held(job_vault, walked if held else below, rel, reading)
+		name = name_held(job_vault, walked if held else below, rel, reading)
+		# the rows below a folder can name it as the version below does, so that is asked too: after this one's, whose listings are still kept
+		older, rel = name_held(job_vault, below, rel, reading) if held and held_before else name, name
 		if say and held and rel != typed:
 			say = say_held_as(version, rel, typed)
 		then, *also = made_under(job_vault, version, reading) or [monitor_path]
@@ -21879,7 +21890,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
 				[] if folder and list_files else None, made_as)
 			continue
-		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, reading.listed is not None), job_vault, version, reading)
+		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault
 			changed = (not held_before or changes.row is not None or (folder and any(changes.counts.values()))
@@ -21888,8 +21899,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 				event, source = held_event(changes, walked, held_before)
 				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
 		else:
-			event = 'delete' if changes.moved_to is None else 'moved_away'
-			yield HistoryRow(version, event, None, changes.moved_to, changes.counts, changes.files, made_as)
+			# where the vault takes the two for one, moved to the path in other letters is gone: a rename of a folder above took it there before its delete
+			event = 'delete' if changes.moved_to is None or reading.listed is not None and changes.moved_to.lower() == path.lower() else 'moved_away'
+			yield HistoryRow(version, event, None, changes.moved_to if event == 'moved_away' else None, changes.counts, changes.files, made_as)
 
 def path_kind(job_vault:str, versions:list, rel:str, reading:VaultReading = None) -> str:
 	'''
@@ -22589,15 +22601,18 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
-	rel, at which walked found an entry, by the name that the version walked lists: what its own link says, where the walk began with one, and for the rest what the version where it ended lists
-	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed.
+	rel, at which walked found an entry, by the name that the version walked lists: each part as the first link followed that names it has it, and for the rest what the version where the walk ended lists
+	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed. What reading keeps of another version's listings is let go here.
 	'''
 	if rel and reading.listed is not None:
 		with contextlib.suppress(OSError):
-			# its text: ../ for each part of the name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters
-			link = walked.followed[0][1].split('/') if walked.followed else []
+			# a link's text: ../ for each part of a name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters. Read from the last link to the first, which so has the say
+			names = {at: part for _, text in reversed(walked.followed) for at, part in enumerate(text.split('/')[text.count('/') // 2 + 1:])}
 			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
-			return '/'.join(link[len(link) // 2 + 1:] + as_listed(landed, rel, reading.listed).split('/')[len(link) // 2:])
+			if landed not in reading.listed:
+				# or a history of a file that each version changed held every version's listings to its end
+				reading.listed.clear()
+			return '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/')))
 	return rel
 
 def say_held_as(version:KeptVersion, held:str, rel:str) -> None:
