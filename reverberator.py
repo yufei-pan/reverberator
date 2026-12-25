@@ -115,12 +115,32 @@ BackupEntryValues = namedtuple('BackupEntryValues', BACKUP_ENTRY_VALUES_HEADER)
 
 def real_path(path:str) -> str:
 	'''
-	os.path.realpath(path), and where that raises the path made absolute as it is written: it raises on Python 3.11 and 3.12 where 3.13 answers.
+	Where path leads, every symlink on the way followed, as os.path.realpath() gives it on Python 3.13, what is not there or cannot be looked at taken as a name; but
+	with an end, past which it is path made absolute as it is written (os.path.abspath()): at the 41st link, one past the kernel's own limit, and so at a loop, as the
+	kernel refuses such a path; and past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, so that a path through very many links of long texts
+	cannot keep every look at it going for minutes. It does not call os.path.realpath(), which follows any number of links.
 	'''
-	try:
-		return os.path.realpath(path)
-	except (OSError, RecursionError):
-		return os.path.abspath(path)
+	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
+	while names:
+		name, taken = names.pop(), taken + 1
+		if taken > 4096:
+			return os.path.abspath(path)
+		if name in ('', '.', '..'):
+			at = os.path.dirname(at) if name == '..' else at
+			continue
+		here = os.path.join(at, name)
+		try:
+			text = os.readlink(here) if stat.S_ISLNK(os.lstat(here).st_mode) else None
+		except OSError:
+			text = None
+		if text is None:
+			at = here
+			continue
+		if followed == 40:
+			return os.path.abspath(path)
+		followed += 1
+		at, names = '/' if text.startswith('/') else at, names + text.split('/')[::-1]
+	return at
 
 def strip_suffix(s, suffix):
 	'''

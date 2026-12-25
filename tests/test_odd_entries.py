@@ -4,12 +4,14 @@ a time past what a row holds, lengths that sum past 1 EiB, a link that leads abo
 a tree deeper than Python's own limit of calls. And the mode of a folder's copy while a backup works.
 '''
 import os
+import random
 import resource
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
@@ -512,3 +514,79 @@ def test_a_folder_of_a_version_is_the_daemons_alone_until_it_gets_its_mode(job, 
 		for rel in ('d', 'd/e'):
 			if os.path.isdir(os.path.join(version, rel)):
 				assert stat.S_IMODE(os.stat(os.path.join(version, rel)).st_mode) == 0o755
+
+
+# ---- a path through very many links
+
+def chain_of_links(top, links, text=''):
+	'''top/link1 to top, each link<n> to link<n-1> behind text, up to link<links>: the last of them.'''
+	os.symlink(top, f'{top}/link1')
+	for n in range(2, links + 1):
+		os.symlink(f'{text}link{n - 1}', f'{top}/link{n}')
+	return f'{top}/link{links}'
+
+
+@pytest.mark.unit
+def test_a_path_is_resolved_through_40_links_and_no_more(tmp_path):
+	# FAILS on 8a1f7b1 at 41, which os.path.realpath() follows, as it follows any number
+	top = os.path.realpath(tmp_path)
+	last = chain_of_links(top, 41)
+	assert rv.real_path(f'{top}/link40/x') == f'{top}/x'
+	assert rv.real_path(f'{last}/x') == f'{last}/x'
+
+
+@pytest.mark.unit
+def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_once(tmp_path):
+	# FAILS on 8a1f7b1: os.path.realpath() goes all the way, a look at each name of each text
+	top = os.path.realpath(tmp_path)
+	os.mkdir(f'{top}/d')
+	path = f'{chain_of_links(top, 300, "d/../" * 500)}/x'
+	began = time.monotonic()
+	assert rv.real_path(path) == path
+	assert time.monotonic() - began < 1
+	# past 4,096 names with fewer than 40 links, as well
+	os.mkdir(f'{top}/e')
+	path = f'{chain_of_links(f"{top}/e", 9, "../e/" * 300)}/x'
+	assert rv.real_path(path) == path
+
+
+@pytest.mark.unit
+def test_a_path_is_resolved_as_the_kernel_reads_it(tmp_path, monkeypatch):
+	# pin: a loop, `..` after a link, an end that is missing, a relative path
+	top = os.path.realpath(tmp_path)
+	os.makedirs(f'{top}/a/b')
+	os.symlink('two', f'{top}/one')
+	os.symlink(f'{top}/one', f'{top}/two')
+	os.symlink('a/b', f'{top}/l')
+	assert rv.real_path(f'{top}/one/x') == f'{top}/one/x'
+	assert rv.real_path(f'{top}/l/..') == f'{top}/a'
+	assert rv.real_path(f'{top}/l/gone/er/../f') == f'{top}/a/b/gone/f'
+	monkeypatch.chdir(f'{top}/a')
+	assert rv.real_path('../l/.//f') == f'{top}/a/b/f'
+	assert rv.real_path('') == f'{top}/a'
+
+
+@pytest.mark.unit
+def test_a_path_is_resolved_as_os_path_realpath_resolves_it(tmp_path, monkeypatch):
+	# pin, on small random trees with no loop: each link leads through what was there before it, or through names nothing ever gets
+	for tree in range(100):
+		draw = random.Random(tree)
+		top = os.path.join(os.path.realpath(tmp_path), str(tree))
+		os.mkdir(top)
+		folders, names = [top], ['.', '..', 'gone']
+		def walk():
+			return '/'.join(draw.choice(names) for _ in range(draw.randint(1, 5)))
+		for n in range(12):
+			path, kind = os.path.join(draw.choice(folders), f'n{n}'), draw.choice(['folder', 'file', 'link', 'link'])
+			if kind == 'folder':
+				os.mkdir(path)
+				folders.append(path)
+			elif kind == 'file':
+				open(path, 'w').close()
+			else:
+				os.symlink(walk() if draw.random() < 0.7 else os.path.join(draw.choice(folders), walk()), path)
+			names.append(f'n{n}')
+		monkeypatch.chdir(draw.choice(folders))
+		for _ in range(40):
+			asked = walk() if draw.random() < 0.3 else os.path.join(draw.choice(folders), walk())
+			assert rv.real_path(asked) == os.path.realpath(asked), (tree, asked)
