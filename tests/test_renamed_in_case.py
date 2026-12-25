@@ -107,7 +107,6 @@ def both(job, monkeypatch, mode, tree, change) -> list:
 		for top in (job.monitor, job.vault):
 			for name in os.listdir(top):
 				subprocess.run(['rm', '-rf', os.path.join(top, name)], check=True)
-		view_truth.WRONG.clear()
 		rv.VAULTS_WITH_VERSIONS.clear()
 	return done
 
@@ -159,14 +158,26 @@ def test_which_of_two_names_is_held_stays_as_the_folder_above_is_renamed(job, mo
 
 
 def test_a_monitored_folder_ahead_of_its_batch_is_held_at_once(job, monkeypatch, mode):
-	# as on an ordinary vault: the rename is made, and its verification finds the third name in place of the second, one copy; the next batch has nothing to do
+	# the rename is made in the version, and its verification finds the third name in place of the second: the old names' delete, and the third ones copied once. FAILS where the move is not
+	# taken for a rename in case: the list then tells a delete of the first
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Photos/s/b': 'b', 'readme': 'r', 'k': 'k'})
 	vault.move('Photos', 'PHOTOS')
 	vault.move('readme', 'ReadMe')
-	vault.backup(('move', 'photos/', 'Photos/'), ('move', 'README', 'readme'))
+	copied = {'copy ReadMe': 1, 'copy PHOTOS/a': 1, 'copy PHOTOS/s/b': 1}
+	def batch(*events) -> list:
+		# the rows, what was copied or read whole, and which files the version before has too, by their inodes
+		held = vault.inodes()
+		with Work(vault) as did:
+			vault.backup(*events)
+		return [sorted(vault.rows()), dict(did), sorted(vault.inodes()[inode] for inode in held.keys() & vault.inodes().keys())]
+	there = [('move', 'photos/', 'Photos/'), ('move', 'README', 'readme')]
+	third = [('create', rel, None) for rel in ('PHOTOS/', 'PHOTOS/a', 'PHOTOS/s/', 'PHOTOS/s/b', 'ReadMe')]
+	gone = [('delete', rel, None) for rel in ('README', 'photos/', 'photos/a', 'photos/s/', 'photos/s/b')]
+	assert batch(*there) == [sorted([*there, *third, *gone]), copied, ['k']]
 	held = vault.newest()
-	# the second batch moves from names that no version holds, so it copies what is there, as it would on an ordinary vault
-	vault.backup(('move', 'PHOTOS/', 'photos/'), ('move', 'ReadMe', 'README'))
+	# the second batch moves from names that no version holds, so it copies what is there again, as an ordinary vault does for such a move
+	on = [('move', 'PHOTOS/', 'photos/'), ('move', 'ReadMe', 'README')]
+	assert batch(*on) == [sorted(on), copied, ['k']]
 	assert vault.newest() == held
 
 
@@ -273,7 +284,8 @@ def test_a_cut_at_any_step(job, tmp_path, monkeypatch, mode, change, database):
 			assert not os.listdir(staging), 'staging holds something'
 		except (AssertionError, OSError, rv.JobFailure) as e:
 			wrong.append((point, f'{type(e).__name__}: {e}'))
-	view_truth.WRONG.clear()
+	# as in tests/test_names_in_case.py: tests/version_view_ground_truth.py holds the versions against what they were at the cut, and look() against what they were before the batch
+	view_truth.WRONG[:] = [line for line in view_truth.WRONG if ': its list should be ' in line]
 	assert wrong == [], f'{len(wrong)} of {uncut.steps} cuts wrong, the first: {wrong[0]}'
 	assert between, 'no cut met the entry in staging'
 
@@ -419,3 +431,98 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 		assert open(os.path.join(job.job_vault, vault.versions()[-1], 'photos')).read() == 'not the entry'
 	vault.backup(out={})
 	assert vault.newest() == {'photos/a': 'a', 'k': 'k'}
+
+
+def test_a_source_named_as_held_as_tells_of_no_name_is_not_renamed_in_case(job, monkeypatch):
+	# FAILS where that answer is taken for the source's own name: on a share that finds a folder by a short name too, a file of that very name moved to the short one was taken for a rename in case, and
+	# failed the attempt
+	by_short_names = lambda name: {'privat~1': 'private documents'}.get(name.casefold(), name.casefold())
+	vault = Vault(job, monkeypatch, 'share', {'d/Private Documents/a': 'p', f'd/{rv.UNTOLD_NAME}': 'u', 'k': 'k'}, one_name=by_short_names)
+	vault.move(f'd/{rv.UNTOLD_NAME}', 'd/PRIVAT~1')
+	# the short name is left out, and its line cannot tell whose it is
+	out = {'d/PRIVAT~1': f'd/{rv.UNTOLD_NAME}'}
+	vault.backup(('move', 'd/PRIVAT~1', f'd/{rv.UNTOLD_NAME}'), out=out, told=out)
+	assert vault.newest() == {'d/Private Documents/a': 'p', 'k': 'k'}
+
+
+@pytest.mark.parametrize('kind', ['files', 'folders'])
+def test_three_names_that_change_places_in_one_batch(job, monkeypatch, mode, kind):
+	# Sub is held, sub and SUB beside it are left out: each takes the next one's name, by way of a fourth. The newest version is right under whichever it holds then, and each older one stays as it was
+	inside, end = ('/x', '/') if kind == 'folders' else ('', '')
+	vault = Vault(job, monkeypatch, mode, {f'd/Sub{inside}': 'first', 'k': 'k'})
+	vault.write({f'd/sub{inside}': 'second', f'd/SUB{inside}': 'third'})
+	out = {'d/sub': 'd/Sub', 'd/SUB': 'd/Sub'}
+	vault.backup(('create', 'd/sub' + end), ('create', 'd/SUB' + end), out=out, told=out)
+	for source, target in (('d/Sub', 'd/t'), ('d/sub', 'd/Sub'), ('d/SUB', 'd/sub'), ('d/t', 'd/SUB')):
+		vault.move(source, target)
+	vault.two = True
+	vault.backup(*(('move', target + end, source + end) for target, source in (('d/t', 'd/Sub'), ('d/Sub', 'd/sub'), ('d/sub', 'd/SUB'), ('d/SUB', 'd/t'))))
+	vault.two = False
+	# the batch's own version is right already, and a start gives each name left out its line
+	vault.out = one_of(('d/Sub', 'd/sub', 'd/SUB'))(vault)
+	vault.right()
+	vault.backup(out=one_of(('d/Sub', 'd/sub', 'd/SUB')))
+
+
+@pytest.mark.parametrize('event', ['with_its_event', 'before_its_event'])
+def test_a_file_renamed_in_case_and_written_again_before_its_batch(job, monkeypatch, mode, event):
+	vault = Vault(job, monkeypatch, mode, {'readme': 'old', 'k': 'k'})
+	before = vault.versions()[-1]
+	vault.move('readme', 'README')
+	vault.write({'README': 'written again'})
+	vault.backup(('move', 'README', 'readme'), *([('modify', 'README')] if event == 'with_its_event' else []))
+	assert vault.newest() == {'README': 'written again', 'k': 'k'}
+	# the version before keeps the old text, under the name it had
+	assert vault.read(before)['readme'][1] == 'old'
+	made = vault.versions()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def test_a_folder_moved_over_its_own_twin_left_out_and_back(job, monkeypatch, mode):
+	# the twin is empty, as a rename goes over no other folder: the folder takes its name, and then its own again
+	vault = Vault(job, monkeypatch, mode, {'Sub/a': 'a', 'k': 'k'})
+	os.mkdir(os.path.join(job.monitor, 'sub'))
+	out = {'sub': 'Sub'}
+	vault.backup(('create', 'sub/'), out=out, told=out)
+	for source, target in (('Sub', 'sub'), ('sub', 'Sub')):
+		held = set(vault.inodes())
+		vault.move(source, target)
+		with Work(vault) as did:
+			vault.backup(('move', target + '/', source + '/'), out={})
+		assert did == {} and set(vault.inodes()) == held, did
+		assert vault.newest() == {f'{target}/a': 'a', 'k': 'k'} and vault.rows() == [('move', target + '/', source + '/')]
+	made = vault.versions()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def test_an_entry_with_a_hard_link_is_renamed_in_case(job, monkeypatch, mode):
+	vault = Vault(job, monkeypatch, mode, {'Name': 'n', 'd/x': 'x', 'k': 'k'})
+	for name, other in (('Name', 'other'), ('d/x', 'y')):
+		os.link(os.path.join(job.monitor, name), os.path.join(job.monitor, other))
+	vault.backup(('create', 'other'), ('create', 'y'))
+	held = set(vault.inodes())
+	vault.move('Name', 'name')
+	vault.move('d', 'D')
+	with Work(vault) as did:
+		vault.backup(('move', 'name', 'Name'), ('move', 'D/', 'd/'))
+	assert did == {} and set(vault.inodes()) == held, did
+	assert vault.newest() == {'name': 'n', 'other': 'n', 'D/x': 'x', 'y': 'x', 'k': 'k'}
+	assert sorted(vault.rows()) == [('move', 'D/', 'd/'), ('move', 'name', 'Name')]
+
+
+def test_a_rename_in_case_in_a_batch_on_a_pool(job, fake_pool, monkeypatch, mode):
+	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'readme': 'r', 'k': 'k'})
+	for branch in fake_pool.add(job.vault, ['a', 'b']):
+		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
+	pooled, respell = [], rv.TreeWriter.respell
+	monkeypatch.setattr(rv.TreeWriter, 'respell', lambda writer, *args: pooled.append(writer.pooled) or respell(writer, *args))
+	held = set(vault.inodes())
+	vault.move('Photos', 'photos')
+	vault.move('readme', 'README')
+	with Work(vault) as did:
+		vault.backup(('move', 'photos/', 'Photos/'), ('move', 'README', 'readme'))
+	assert pooled == [True, True] and did == {} and set(vault.inodes()) == held, (pooled, did)
+	assert sorted(vault.rows()) == [('move', 'README', 'readme'), ('move', 'photos/', 'Photos/')]
+	assert not os.listdir(rv.staging_path(job.job_vault))

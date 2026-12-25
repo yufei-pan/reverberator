@@ -5,6 +5,7 @@ path and a restore offers each and hands it out, as each version is read by the 
 import errno
 import os
 import re
+import shutil
 import sys
 import time
 from collections import Counter, OrderedDict
@@ -200,6 +201,59 @@ def test_a_folder_below_a_swapped_one_has_its_row_on_a_vault_that_folds(job, mon
 	for typed in ('p/sub', 'P/Sub'):
 		assert list(told(asked(typed)[0])) == [2, 0], typed
 	for typed in ('q/sub', 'Q/SUB'):
+		assert list(told(asked(typed)[0])) == [0], typed
+
+
+def test_a_folder_below_the_twin_that_takes_the_held_ones_place_has_its_row(job, monkeypatch, asked, restored, mode):
+	# FAILS: any move from a name that differs in case alone was read as the folder written another way. Photos was held and photos left out: as photos took its place, no version below the folder it came
+	# from was told, and a restore at a terminal took the older copy without asking
+	vault = Vault(job, monkeypatch, mode, {'Photos/sub/f': 'held', 'k': 'k'})
+	vault.write({'photos/sub/f': 'the other'})
+	out = {'photos': 'Photos'}
+	vault.backup(('create', 'photos/'), out=out, told=out)
+	vault.move('Photos', 'Photos.old')
+	vault.move('photos', 'Photos')
+	vault.backup(('move', 'Photos.old/', 'Photos/'), ('move', 'Photos/', 'photos/'), out={})
+	write_rule(job)
+	for typed in ('Photos/sub', 'photos/SUB'):
+		assert list(told(asked(typed)[0])) == [1, 0], typed
+	# the picker offers both, so none is taken without asking
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+	files, err = restored('Photos/sub')
+	assert files == {'sub/f': 'the other'} and re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '1'), ('2', '0')]
+
+
+@pytest.mark.parametrize('way', ['into_the_other', 'as_a_file_of_it_changes'])
+def test_a_folder_below_the_twin_that_comes_in_as_the_held_one_goes_has_its_row(job, monkeypatch, asked, restored, mode, way):
+	# FAILS: Sub was held and sub left out. As Sub goes, the version holds sub, and no row of its list says so: no version below it was told, and a restore at a terminal took the older copy without asking
+	vault = Vault(job, monkeypatch, mode, {'Sub/d/x': 'held', 'k': 'k'})
+	vault.write({'sub/d/x': 'the other', 'sub/f': 'f'})
+	out = {'sub': 'Sub'}
+	vault.backup(('create', 'sub/'), out=out, told=out)
+	if way == 'into_the_other':
+		vault.move('Sub', 'sub/in')
+		events = ('move', 'sub/in/', 'Sub/'),
+	else:
+		shutil.move(os.path.join(job.monitor, 'Sub'), os.path.join(job.root, 'away'))
+		vault.write({'sub/f': 'f2'})
+		events = ('delete', 'Sub/'), ('modify', 'sub/f')
+	vault.backup(*events, out={})
+	write_rule(job)
+	for typed in ('Sub/d', 'sub/D'):
+		assert list(told(asked(typed)[0])) == [rv.vault_version_number(vault.versions()[-1]), 0], typed
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+	assert restored('Sub/d')[0] == {'d/x': 'the other'}
+
+
+@pytest.mark.parametrize('new', ['a\u2764', 'A\u2764\ufe0f'], ids=['no_letters_tell', 'letters_tell'])
+def test_a_folder_below_one_renamed_to_what_the_vault_takes_for_the_same_has_no_row(job, monkeypatch, asked, new):
+	# FAILS, no_letters_tell: a character that shows nothing (U+FE0F) is none of letters(), so the rename read as another folder in its place
+	old = 'a\u2764\ufe0f'
+	vault = Vault(job, monkeypatch, 'casefold', {f'{old}/d/x': 'x', 'k': 'k'}, one_name=by_case_and_accents)
+	vault.move(old, new)
+	vault.backup(('move', f'{new}/', f'{old}/'))
+	write_rule(job)
+	for typed in (f'{old}/d', f'{new}/d'):
 		assert list(told(asked(typed)[0])) == [0], typed
 
 

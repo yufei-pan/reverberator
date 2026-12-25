@@ -253,8 +253,9 @@ class Vault:
 			assert not [rel for rel in set(self.read(newest)) - ever if rel not in said and not rel.startswith(below) and not (rel + '/').startswith(whole)]
 		for event, rel, source in rows:
 			rel, gone = rel.rstrip('/'), rel.rstrip('/') if event == 'delete' else source and source.rstrip('/')
-			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it)
-			assert event != 'delete' or rel in ever or self.cut and one_name(rel) in map(one_name, ever), (event, rel)
+			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it, and a copy left half written
+			# by a command that outlived the cut, which the start removes and tells)
+			assert event != 'delete' or rel in ever or self.cut and (one_name(rel) in map(one_name, ever) or rv.PARTIAL_COPY_NAME.fullmatch(os.path.basename(rel))), (event, rel)
 			ever.update(rel + name[len(gone):] for name in list(ever) if event == 'move' and (name + '/').startswith(gone + '/'))
 			ever.add(rel)
 			left = {name for name in told if gone is not None and (name + '/').startswith(gone + '/')}
@@ -279,6 +280,15 @@ class Vault:
 		'''{the inode number: the rel} of the files that the newest version holds, by which a copy shows that is made anew.'''
 		top = os.path.join(self.job.job_vault, self.versions()[-1])
 		return {os.lstat(path).st_ino: os.path.relpath(path, top) for here, _, names in os.walk(top) for path in (os.path.join(here, name) for name in names)}
+
+
+def check_the_versions_made_since(monkeypatch, vault: Vault) -> None:
+	'''
+	tests/version_view_ground_truth.py opens files past the stand-in, so it cannot follow a link written in other letters, which a version that an older release made or wrote into can hold: from here on
+	it reads the versions made since vault.older_release() ran, and Vault.look() the others.
+	'''
+	listed = view_truth.committed_folders
+	monkeypatch.setattr(view_truth, 'committed_folders', lambda job_vault: [name for name in listed(job_vault) if name not in vault.older])
 
 
 def one_of(*groups):
@@ -1389,8 +1399,7 @@ def test_the_first_start_on_a_vault_of_an_older_release_puts_the_newest_version_
 	first, second = planted('Name', PAIRS[pair][0])[0], planted('name', PAIRS[pair][1])
 	vault = Vault(job, monkeypatch, mode, {**first, 'k': 'k', 'l': 'l'})
 	vault.write(second[0])
-	# that release takes entries out of the version before, and tests/version_view_ground_truth.py opens files past the stand-in
-	monkeypatch.setattr(view_truth, 'views_of', lambda job_vault: None)
+	check_the_versions_made_since(monkeypatch, vault)
 	with vault.older_release(release_0564):
 		assert vault.attempt(('create', second[1])) is True
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
@@ -1399,6 +1408,8 @@ def test_the_first_start_on_a_vault_of_an_older_release_puts_the_newest_version_
 	other, = {'Name', 'name'} - {held}
 	if beside == 'a_loss':
 		os.unlink(os.path.join(newest, 'k'))
+	# what each version reads before this program first runs on the vault: that start must change none of them
+	vault.first.update((name, vault.read(name)) for name in vault.versions())
 	manifest = rv.VaultManifest(job.job_vault)
 	assert manifest.tracks('Name') and manifest.tracks('name')
 	gone = sorted(path for (path,) in manifest.conn.execute('SELECT path FROM entries') if not (path + '/').startswith(other + '/') and not os.path.lexists(os.path.join(newest, path)))
@@ -1441,12 +1452,13 @@ def test_after_a_return_to_an_older_release_one_start_puts_the_newest_version_ri
 	vault = Vault(job, monkeypatch, mode, {**first, 'k': 'k'}, one_name=by_case_and_accents)
 	vault.write(second)
 	vault.backup(('create', two), out={names[1]: names[0]}, told=[names[1]])
-	# that release takes entries out of the version before, and tests/version_view_ground_truth.py opens files past the stand-in
-	monkeypatch.setattr(view_truth, 'views_of', lambda job_vault: None)
+	check_the_versions_made_since(monkeypatch, vault)
 	with vault.older_release(release_0564):
 		assert vault.attempt() is True
 		vault.write({'k': '2'})
 		assert vault.attempt(('modify', 'k')) is True
+	# what each version reads before this program runs on the vault again: its start must change none of them
+	vault.first.update((name, vault.read(name)) for name in vault.versions())
 	vault.backup(out=one_of(names))
 	made = vault.versions()
 	vault.backup()
@@ -2060,7 +2072,7 @@ OLDER = ('a_folder_goes', 'first_of_two_with_rows_goes')
 
 @pytest.mark.parametrize('database', ['kept', 'lost'])
 @pytest.mark.parametrize('name', CUTS)
-def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_was(job, tmp_path, monkeypatch, mode, name, database, release_0564):
+def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_was(job, tmp_path, monkeypatch, request, mode, name, database):
 	# FAILS: a version made before lacks what the batch reached under another spelling; and with that mended the start after the cut fails (cannot make the tree ... ready for its
 	# roll-forward), or gives that version a name it did not have: what it holds under another spelling was removed from the tree as the batch's own; a link moved to staging was put back
 	# for each of two rows, the first under its row's spelling; and a row with no file was looked for behind the link that a cut exchange leaves in the tree, which leads to itself. And a cut
@@ -2070,7 +2082,8 @@ def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_
 	# a version more, as a hand-over cut over the only one is refused once the database is lost
 	vault.write({'k': '2'})
 	vault.backup(('modify', 'k'))
-	as_made = functools.partial(vault.older_release, release_0564) if name in OLDER else contextlib.nullcontext
+	# asked for by these alone: where the repository lacks that release's commit, the fixture skips the test
+	as_made = functools.partial(vault.older_release, request.getfixturevalue('release_0564')) if name in OLDER else contextlib.nullcontext
 	with as_made():
 		events = change(vault)
 	out = vault.out

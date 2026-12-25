@@ -8795,9 +8795,10 @@ def do_backup(backup_entries:dict,
 				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault,after=1)
 				too_long = []
 				def first_skip(rel):
-					# the copies queued are in place before a rule is asked of a name, as a rule reads what the version holds. ( the walk asks between two entries, so never between a queued copy and its row, as
-					# the replay's settle_a_part() says ). a name that has its row is listed a second time, as a folder that changes while it is listed can list one: the first stays, and what is there now is the next
-					# backup's, so nothing is written where a copy of the first may still go
+					# a rule reads what the version holds, and the copies queued are put in place at each full part alone ( MANIFEST_BATCH_SIZE ): one asked before that reads a version that lacks some of them, so of two new
+					# names that the vault takes for one, a folder, made at once, stands where the other's copy is still queued, and that copy goes ( finish_copies() ). ( the walk asks between two entries, so never
+					# between a queued copy and its row, as the replay's settle_a_part() says ). a name that has its row is listed a second time, as a folder that changes while it is listed can list one: the first
+					# stays, and what is there now is the next backup's, so nothing is written where a copy of the first may still go
 					if len(pending) >= MANIFEST_BATCH_SIZE:
 						put_in_place()
 					if walk_skip is not None and walk_skip(rel) or manifest.tracks(rel.rstrip('/')):
@@ -8825,7 +8826,7 @@ def do_backup(backup_entries:dict,
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
 						manifest.add(relativePath,dirty=True)
-						# the verb the replay makes a folder with: a real folder, never one reached through a link that a copy has put there
+						# the verb the replay makes a folder with: what a copy has put at its place goes first, a link as a link, never followed. its parent is a real folder, as no copy goes over one here ( finish_copies() )
 						errors = []
 						if not first.make_folder(relativePath,errors):
 							raise JobFailure(f'making the folder {backupEntryPath} in the version failed') from errors[0]
@@ -8839,14 +8840,8 @@ def do_backup(backup_entries:dict,
 					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False,name=answer)
 				put_in_place()
 				if GREEN_LIGHT.is_set():
-					# to real folders alone, as a copy put in place since can have taken one's place. a folder comes before what is in it, and below one that is none any more nothing is looked at, as a path there
-					# could lead through a link, out of the version
-					replaced = set()
 					for monitorEntry, rel in folders:
-						if os.path.dirname(rel) in replaced or kind_in_version(os.path.join(backup_folder,rel)) != 'd':
-							replaced.add(rel)
-						else:
-							copy_file_meta(monitorEntry,os.path.join(backup_folder,rel),unsynced)
+						copy_file_meta(monitorEntry,os.path.join(backup_folder,rel),unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
 					# is paused, so the commit holds the matched time and remembers it, and a comparison with it back copies the rest
 					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,seen=mounts_seen())
@@ -15054,8 +15049,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
 	the next attempt copying the link again; a look at the version that fails otherwise than as an absence VersionLookError (spec 7), and the
 	copy's readlink is one that fails for any error but EINVAL, an absence too (cp has just made the partial link, so it is there). On a vault that takes two
-	names for one a copy that nothing stood at the place of as it was queued goes, and its row, where another name's entry stands there by now (listed_name()). writer is
-	the version's TreeWriter, by default one on version_path.
+	names for one a copy that nothing stood at the place of as it was queued goes, and its row, where another name's entry stands there by now (listed_name()). In a first version, which is a writer with no
+	version before, a copy whose place holds a folder by now goes too, and its row: the walk made that folder, and can be in it. writer is the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
@@ -15083,11 +15078,17 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 			# where the vault takes two names for one ( VaultNames.second_name() ), the place of a copy that nothing stood at as it was queued is looked at again: the other of two new names can be there since.
 			# the name that stands there, None for nothing, '' where it is not asked
 			stands = listed_name(*os.path.split(copy.dest_path)) if manifest.folds and copy.new and real else ''
+			# a first version is one walk's: a folder at a copy's place is one that it made, and can be in, so no copy goes over one there ( a later version's walk looks at its way again, copy_path() ). where
+			# nothing is there, place() makes no look of its own
+			kind = kind_in_version(copy.dest_path) if succeeded and real and writer.previous is None else ''
 			if stands and stands != os.path.basename(rel):
 				# it stays, whatever became of this copy
 				writer.discard_temp(copy.temp_path)
 				manifest.discard(rel)
 				writer.vault_names.second.add(rel)
+			elif kind == 'd':
+				writer.discard_temp(copy.temp_path)
+				manifest.discard(rel)
 			elif succeeded and not real:
 				# a folder above it is now a link or a file in the version: the copy is not put in place through it, and its
 				# partial file is left alone, as removing it would reach through the link too. it went with the folder it was
@@ -15132,7 +15133,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					report_link_refused(job_name, copy.source_path, LINK_READ_BACK, reported)
 					done += 1
 					continue
-				writer.place(copy.temp_path, rel, stands is None)
+				writer.place(copy.temp_path, rel, stands is None or kind is None)
 				copied.append(rel)
 			else:
 				if real:
@@ -20367,7 +20368,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			for subRealPath, subRelativePath, subIsDir in iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False):
 				# a folder's create queues a copy of everything below it: a part at a time, and none after a stop, as nothing of the batch is committed
 				poll_pools()
-				settle_a_part(mcae)
+				if settle_a_part(mcae) and not real_folders_to(backup_folder,subRelativePath,missing_ok=True,strict=True):
+					# one of the copies just put in place took the place of a folder that the walk is in, as a folder that changes while it is listed can list a name twice: what is left of that folder is
+					# passed over, and the verification or the next comparison copies it
+					not_through_link(subRelativePath,subIsDir,'copying to')
+					unmade = file_in_place_of_folder(backup_folder,subRelativePath,links=True)
 				if not GREEN_LIGHT.is_set():
 					break
 				if unmade is not None and subRelativePath.startswith(unmade):
@@ -20545,9 +20550,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# a batch's copies ( the links in their place too ) and removals wait MANIFEST_BATCH_SIZE at a time, not all to its end. asked at the head of a
 		# loop, before anything is done for its entry, and never where a copy is queued: the row of a copy is made after it is queued, and a wait
 		# between the two would take out the row of a file that could not be read ( finish_copies() ) before it is made, so the version would list a
-		# file it does not hold
-		if len(pending) + len(removals) >= MANIFEST_BATCH_SIZE:
-			wait_for_async_commands(mcae)
+		# file it does not hold. returns whether it waited: a walk then looks at its way again, as what was put in place can have taken the place of a folder that it is in
+		if len(pending) + len(removals) < MANIFEST_BATCH_SIZE:
+			return False
+		wait_for_async_commands(mcae)
+		return True
 	def recheck_moved_folder(folder_rel,mcae):
 		# a location-dependent pattern may judge the moved contents differently at the new place
 		under = list(manifest.iter_under(folder_rel))
@@ -20711,10 +20718,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				link_target_backup_real_path = os.path.join(backup_folder,link_target_relative_path)
 				# renamed in case alone, or in the way an accent is written, where the vault takes the two names for one: what stands at its new place is the entry itself. within one folder alone, as a move
 				# from the held folder into the one left out finds the entry at its new place too, by the other folder's name, and is a delete and a copy left out. nor where a second move goes the other way,
-				# as two names that change places are two entries, each replayed as a delete and a copy
+				# as two names that change places are two entries, each replayed as a delete and a copy. nor where the source bears the very name by which held_as() tells of an entry that none of its folder's names tells
+				# ( UNTOLD_NAME ): that answer is no word that the source holds the place
 				back = entries.get(event_values.source_path)
 				itself = (manifest.folds and (back is None or back.source_path != event_source_real_path) and os.path.dirname(link_target_relative_path) == os.path.dirname(link_source_relative_path)
-					and manifest.held_as(backup_folder,link_target_relative_path) == link_source_relative_path)
+					and os.path.basename(link_source_relative_path) != UNTOLD_NAME and manifest.held_as(backup_folder,link_target_relative_path) == link_source_relative_path)
 				if not renamed_in_place(link_source_relative_path,link_target_relative_path,itself):
 					# a path or a name a rule refuses (renamed_in_place(): both rules apply): nothing is tried there, and the delete and the copy each take both rules
 					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
@@ -22150,8 +22158,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
 		if held:
 			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault. A folder is changed by its rows, and where a folder above it was made anew or moved into its
-			# place, but for a change of case alone on a vault that takes the two for one: neither its own row nor its counts tell that
-			came = changes.moved_from is not None and not (reading.listed is not None and letters(changes.moved_from) == letters(path))
+			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
+			# the same name any move brought another, and under another name all but the move from that very name did, no move at all among them
+			came = changes.moved_from != (None if name == older else os.path.join(then, older))
 			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
 				or (not folder and not same_landing(walked, below) and not changes.recopied))
 			if changed:
