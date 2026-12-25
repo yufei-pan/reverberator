@@ -15236,6 +15236,8 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 		500000000
 		>>> format_bytes('512Mi', to_int=True)
 		536870912
+		>>> format_bytes(2 ** 60, to_str=True), format_bytes(5 * 10 ** 18, use_1024_bytes=False, to_str=True)
+		('1024.00 Pi', '5000.00 P')
 		>>> format_bytes(0, to_str=True)
 		'0.00 '
 	"""
@@ -15293,7 +15295,7 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 			power = 2**10
 			n = 0
 			power_labels = {0 : '', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti', 5: 'Pi'}
-			while size >= power:
+			while size >= power and n < max(power_labels):
 				size /= power
 				n += 1
 			return f"{size:{str_format}}{' '}{power_labels[n]}"
@@ -15301,7 +15303,7 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 			power = 10**3
 			n = 0
 			power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T', 5: 'P'}
-			while size >= power:
+			while size >= power and n < max(power_labels):
 				size /= power
 				n += 1
 			return f"{size:{str_format}}{' '}{power_labels[n]}"
@@ -16095,20 +16097,23 @@ class VaultManifest:
 
 	# a row's own size is that of a file, none for a link and for a row with no record yet (one that kept its room over a stay on 0.56.2
 	# too, which tree_totals() looks at): its room once one is stored, where that is less than its length, else its length
-	ROW_LENGTHS = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END), 0)"
-	ROW_BYTES = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END), 0)"
+	# total() adds as floats, which no sum is too long for, where sum() fails past 8 EiB; it is exact up to 8 PiB
+	ROW_LENGTHS = f"total(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END)"
+	ROW_BYTES = f"total(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END)"
 
 	def totals(self, lengths:bool = False) -> tuple:
 		'''
 		(bytes, inodes) of the rows: each file's length, or once its room is stored (store_rooms()) the room its copy takes, where that is
 		less, and 4 KiB per folder, each row an inode. With lengths each file by its length, as 0.56.2 and older releases count it.
 		'''
-		return self.conn.execute(f'SELECT {self.ROW_LENGTHS if lengths else self.ROW_BYTES}, count(*) FROM entries').fetchone()
+		size, inodes = self.conn.execute(f'SELECT {self.ROW_LENGTHS if lengths else self.ROW_BYTES}, count(*) FROM entries').fetchone()
+		return int(size), inodes
 
 	def size_under(self, folder:str) -> tuple:
 		'''(bytes, inodes) as totals() counts them of the rows strictly under folder: its own row is left out.'''
 		folder = storable_name(folder.rstrip('/') + '/')
-		return self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
+		size, inodes = self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
+		return int(size), inodes
 
 	def look_at_rooms(self, tree:str, folder:str = '') -> tuple:
 		'''
@@ -19259,7 +19264,8 @@ class TreeWriter:
 		if self.manifest is not None and self.manifest.lookup(as_folder_entry(rel)) is not None and not self.manifest.has_unrecorded_under(rel):
 			spared = self.manifest.look_at_rooms(self.tree, rel)[1]
 			size, inodes = self.manifest.size_under(rel)
-			return size - spared, inodes
+			# never below 0, which no name of a version can hold: a sum past 8 PiB is rounded (ROW_BYTES), spared is exact
+			return max(size - spared, 0), inodes
 		return tree_usage(self.path(rel))
 
 	def record(self, rel:str, keep:bool) -> None:

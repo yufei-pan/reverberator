@@ -1,6 +1,6 @@
 '''
 Round 0.56.5: one odd entry of the monitored folder is backed up as far as the vault can hold it, and is no reason for a job's backups to fail:
-a time past what a row holds.
+a time past what a row holds, lengths that sum past 1 EiB.
 '''
 import os
 from collections import OrderedDict
@@ -94,3 +94,79 @@ def test_a_large_file_dated_past_2262_counts_what_its_copy_takes_at_a_size_limit
 	write(job, 'keep', '1')
 	# the copy is all hole, so both versions fit
 	assert len(run_backup(job, backup_size_limit='1Mi')) == 2 == len(committed_versions(job))
+
+
+# ---- lengths that sum past 1 EiB, or past what 64 bits hold: sparse files take no room, and a version counts each by its length until a look at a size limit
+
+def sparse(job, rel, length):
+	with open(os.path.join(job.monitor, rel), 'wb') as f:
+		os.truncate(f.fileno(), length)
+
+
+EIB = 1 << 60
+
+
+@pytest.mark.parametrize('size, inodes', [(1023 << 50, 12), (EIB, 999 * 10 ** 15), (EIB + (EIB >> 1), 10 ** 18), (16 * EIB, 25 * 10 ** 20), (3 << 90, 10 ** 30)])
+def test_the_name_of_a_version_reads_back_whatever_it_counts(tmp_path, size, inodes):
+	# FAILS on 0.56.4 but for the first: KeyError: 6. The name's last unit is Pi (P for inodes), as every release reads it
+	folder = 'V1--2021-01-01_00-00-00_-0800'
+	name = os.path.basename(rv.change_list_path(f'/v/job/{folder}', size, inodes))
+	assert name.startswith(f'{folder}--{size / 2 ** 50:.2f}_PiB-')
+	assert rv.change_list_names(name, folder)
+	read = rv.change_list_record(name.partition('--')[2].partition('--')[2])
+	assert read == rv.parse_change_list_name(name)[3:] == (pytest.approx(size, rel=0.001), pytest.approx(inodes, rel=0.001))
+	# as the scan and list_versions() read it
+	(tmp_path / 'job' / folder).mkdir(parents=True)
+	(tmp_path / 'job' / name).touch()
+	assert [(version.size, version.inodes) for version in rv.list_versions(str(tmp_path / 'job'))] == [read]
+	assert rv.format_bytes(read[0], use_1024_bytes=True, to_str=True) == f'{size / 2 ** 50:.2f} Pi'
+
+
+@pytest.mark.parametrize('lengths', [[EIB], [2 ** 63 - 1] * 2], ids=['1 EiB', '16 EiB in two files'])
+@pytest.mark.parametrize('when', ['the first version', 'a later one'])
+def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_restored(job, tmp_path, capsys, when, lengths):
+	# FAILS on 0.56.4: KeyError: 6, and for the two files sqlite3.OperationalError: integer overflow, at every attempt
+	seed_monitor(job, {'keep': '0', 'd/': None})
+	if when == 'a later one':
+		run_backup(job)
+	for i, length in enumerate(lengths):
+		sparse(job, f'd/{i}', length)
+	versions = run_backup(job)
+	assert run_backup(job) == versions and run_backup(job) == versions
+	assert os.lstat(os.path.join(versions[-1], 'd/0')).st_size == lengths[0]
+	numbers = rv.list_versions(job.job_vault)
+	assert numbers[-1].size == pytest.approx(sum(lengths), rel=0.001)
+
+	write_rule(job)
+	capsys.readouterr()
+	shown = f'{sum(lengths) / 2 ** 50:.2f} PiB'
+	assert rv.run_command(['status', '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')]) == 0
+	assert shown in capsys.readouterr().out
+	path = os.path.join(job.monitor, 'd', '0')
+	assert rv.run_command(['history', path, '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')]) == 0
+	assert f'{lengths[0] / 2 ** 50:.2f} PiB' in capsys.readouterr().out
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, path, out)
+	assert (code, err) == (0, '') and f'{lengths[0] / 2 ** 50:.2f} PiB' in stdout
+	assert os.lstat(os.path.join(out, '0')).st_size == lengths[0]
+
+	# a limit of bytes looks at what the copies take, nothing here, so it prunes for the others' room alone
+	write(job, 'keep', '1')
+	assert len(run_backup(job, backup_size_limit='1Mi')) == len(versions) + 1
+	assert rv.list_versions(job.job_vault)[-1].size < 1 << 20
+	with open(os.path.join(job.monitor, 'keep'), 'wb') as f:
+		f.write(os.urandom(2 << 20))
+	assert len(run_backup(job, backup_size_limit='1Mi')) == 1
+
+
+@pytest.mark.parametrize('length', [EIB, (1 << 62) + 100], ids=['1 EiB', 'a length no float holds'])
+def test_a_folder_of_long_sparse_files_leaves_with_a_name_that_reads_back(job, length):
+	# FAILS on 0.56.4 at the first version. The folder is taken whole into the version before, whose name then counts it, less the holes
+	seed_monitor(job, {'keep': '0', 'd/': None})
+	sparse(job, 'd/x', length)
+	run_backup(job)
+	os.remove(os.path.join(job.monitor, 'd/x'))
+	os.rmdir(os.path.join(job.monitor, 'd'))
+	assert len(run_backup(job)) == 2
+	assert [version.size < 1 << 20 for version in rv.list_versions(job.job_vault)] == [True, True]
+	assert len(run_backup(job)) == 2
