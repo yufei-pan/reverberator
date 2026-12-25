@@ -1223,6 +1223,45 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 	assert read_view(r_job.job_vault, newest).get('f') == snapshot_tree(r_job.monitor).get('f')
 
 
+def killed_at_the_sync(module):
+	'''A batch killed as it is to sync a file's attributes onto the vault's file, before it writes any.'''
+	module.TreeWriter.file_meta = lambda *args, **kwargs: crash_child.kill_own_group()
+
+
+@pytest.mark.parametrize('state, listed', [('folder_mode', [('attrib', 'd')]), ('third_value', [('attrib', 'f')]), ('back_before_the_sync', [])])
+def test_the_rows_of_a_chmod_under_osa_cut_are_exact(r_job, root_records, state, listed):
+	# a folder's mode, which the version before holds; a file's changed once more while the daemon was down, after the cut batch synced the
+	# second mode onto the file both versions share; and one changed back after a cut that came before that sync, where nothing changed
+	put_text(r_job.monitor, 'f', 'f0')
+	put_text(r_job.monitor, 'd/h', 'h0')
+	rel = 'd' if state == 'folder_mode' else 'f'
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **OSA_KEPT)
+	mode = os.stat(at(r_job.monitor, rel)).st_mode
+	os.chmod(at(r_job.monitor, rel), 0o700 if rel == 'd' else 0o600)
+	events = [(rel == 'd', 'attrib', rel, None)]
+	if state == 'back_before_the_sync':
+		batch = in_child(r_job, None, lambda: attempt_events(r_job, events, **OSA_KEPT), killed_at_the_sync, deadline=CHILD_ANSWER_SECONDS)
+		assert batch.killed and batch.error is None, batch
+		os.chmod(at(r_job.monitor, rel), mode)
+	else:
+		osa_batch_cut_at_its_list(r_job, events)
+	if state == 'third_value':
+		os.chmod(at(r_job.monitor, rel), 0o640)
+	again = retry(r_job, options=OSA_KEPT)
+	assert again.error is None, again
+	rows_whole_and_the_next_start_quiet(r_job)
+	numbers = sorted(number for number in map(version_number, os.listdir(r_job.job_vault)) if number is not None)
+	rows = rows_of_version(r_job, 1) if numbers[-1] == 1 else []
+	assert rows == listed, (numbers, rows)
+	expected[1] = snapshot_tree(r_job.monitor)
+	assert [line for line in check_vault(r_job.job_vault, {number: expected[number] for number in set(numbers)}, set(), free_file_meta=True)
+		if not line.startswith("V1:'': ")] == []
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith(f'V{numbers[-1]}--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
+	assert read_view(r_job.job_vault, newest).get(rel)[:3] == snapshot_tree(r_job.monitor).get(rel)[:3]
+
+
 # a group to give a file that is not its own: as root any, else one of the process's others
 OTHER_GROUP = 1234 if os.geteuid() == 0 else next((group for group in os.getgroups() if group != os.getegid()), None)
 
