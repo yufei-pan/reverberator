@@ -864,6 +864,14 @@ def one_moved_over_another_while_the_daemon_is_down(vault):
 	assert {number for number, rel in vault.inodes().items() if rel == 'b/file'} == held
 
 
+@state(tree={'B/cc': 'x' * 5000, 'Cc/x': 'x', 'k': 'k'})
+def a_file_renamed_in_case_whose_folder_moves_while_the_daemon_is_down(vault):
+	# FAILS where an old copy is linked in by another name than the version before lists: that version's list was then named for too little (tests/version_view_ground_truth.py)
+	vault.move('B/cc', 'B/Cc')
+	vault.move('B', 'Cc/B')
+	vault.backup()
+
+
 @state(tree={'Sub/k': 'k', 'k': 'k', 'd/In/l': 'l', 'd/x': 'x', 'd/Old/o': 'o', 'Makefile': 'M'})
 def found_by_scans(vault):
 	# a batch of scans tells of no place that it touched: what is compared tells which names went
@@ -1417,6 +1425,37 @@ def test_a_folder_renamed_while_another_of_its_name_changes_is_no_copy_and_no_ve
 	assert held <= set(vault.inodes()) and vault.versions()[:-1] == made
 
 
+@pytest.mark.parametrize('names', [{'Photos': 'photos', 'Photos/s': 'photos/S', 'Photos/a': 'photos/A', 'readme': 'README'}, {'Photos': 'PHOTOS', 'readme': 'Readme'},
+	{'Photos/s': 'Photos/S'}, {'caf\u00e9': 'cafe\u0301', 'caf\u00e9/\u2764\ufe0f': 'cafe\u0301/\u2764'}], ids=['at_each_level', 'at_the_top', 'below_the_top', 'in_how_it_is_written'])
+def test_a_rename_in_case_alone_copies_nothing_and_no_version_goes_for_its_size(job, monkeypatch, mode, names):
+	# FAILS: each entry was copied anew, and versions went to make room for them under a Backup Size Limit
+	big = lambda text: text + 'x' * 60000
+	tree = {**{f'Photos/{n}': big(str(n)) for n in range(15)}, 'Photos/a': big('a'), 'Photos/s/b': big('b'), 'readme': big('r'), 'caf\u00e9/c': big('c'), 'caf\u00e9/\u2764\ufe0f': big('h'), 'k': 'k'}
+	vault = Vault(job, monkeypatch, mode, tree, one_name=by_case_and_accents, backup_size_limit='2MiB')
+	vault.write({'k': '2'})
+	vault.backup(('modify', 'k'))
+	held, made = set(vault.inodes()), vault.versions()
+	events = []
+	for source, target in names.items():
+		# each as it is named by then
+		source = os.path.join(names.get(os.path.dirname(source), os.path.dirname(source)), os.path.basename(source))
+		slash = '/' if os.path.isdir(os.path.join(job.monitor, source)) else ''
+		vault.move(source, target)
+		events.append(('move', target + slash, source + slash))
+	vault.backup(*events)
+	assert set(vault.inodes()) == held and vault.versions()[:-1] == made
+
+
+def test_a_move_onto_a_name_takes_no_old_copy_from_a_folder_of_that_name(job, monkeypatch):
+	# FAILS where every move's new name is looked up as its old copies' place: big is moved by a delete and a create, as to another watch, and another folder is renamed big in the same batch
+	vault = Vault(job, monkeypatch, 'casefold', {'P/big/file': 'x' * 5000, 's/other': 'o', 'N/x': 'x', 'Q/x': 'x', 'k': 'k'})
+	held = {number for number, rel in vault.inodes().items() if rel == 'P/big/file'}
+	vault.move('P/big', 'N/big')
+	vault.move('s', 'Q/big')
+	vault.backup(('delete', 'P/big/'), ('create', 'N/big/'), ('move', 'Q/big/', 's/'))
+	assert held == {number for number, rel in vault.inodes().items() if rel == 'N/big/file'}
+
+
 def test_many_spellings_of_one_name_cost_some_looks_each(job, monkeypatch):
 	# FAILS: each was weighed against each other, 16 million queries for 2,000 of them
 	vault = Vault(job, monkeypatch, 'casefold', {'k': 'k'})
@@ -1766,8 +1805,9 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	asked, looked, opened, really_opened = [], os.lstat, [], rv.VaultManifest._open
 	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: (asked.append(path) if os.path.basename(os.fspath(path)) == rv.MANIFEST_FILE_NAME.upper() else None) or looked(path, *args, **kwargs))
 	monkeypatch.setattr(rv.VaultManifest, '_open', lambda manifest: opened.append(manifest) or really_opened(manifest))
-	askers, looks_up = set(), rv.VaultManifest.lookup
+	askers, looks_up, tells_listed = set(), rv.VaultManifest.lookup, rv.listed_in_version
 	monkeypatch.setattr(rv.VaultManifest, 'lookup', lambda manifest, rel: askers.add(sys._getframe(1).f_code.co_name) or looks_up(manifest, rel))
+	monkeypatch.setattr(rv, 'listed_in_version', lambda *args: askers.add(sys._getframe(1).f_code.co_name) or tells_listed(*args))
 	at = lambda rel: os.path.join(job.monitor, rel)
 	def put(rel, text):
 		os.makedirs(os.path.dirname(at(rel)), exist_ok=True)
@@ -1787,6 +1827,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	# one over another, whose old copy is linked in with no look at its place
 	os.replace(at('Sub/file'), at('sub/file'))
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert 'old_copy' not in askers
 	assert len(asked) == len(opened) == 3
 	write_rule(job)
 	listed, lists = [], os.listdir

@@ -8786,6 +8786,11 @@ def do_backup(backup_entries:dict,
 			# Now we have made sure the vault is within the size limit, we can proceed to do the backup
 			latest_version_info = vault_info_dict[next(reversed(vault_info_dict))]
 			vault_names.version = tree or latest_version_info.path
+			# {the new rel: the old one, as the version lists it} of what the batch renames in case alone, or in the way an accent is written, on a vault that takes the two names for one. The replay
+			# deletes the one and copies the other ( renamed_in_place() ), so the old copies are looked up by the new name too
+			listed_as_held = lambda path: manifest.held_as(vault_names.version,os.path.relpath(path,monitor_path))
+			renamed = {os.path.relpath(path,monitor_path): old for path, values in backup_entries.items()
+				if values.event == 'move' and (old := listed_as_held(path)) == listed_as_held(values.source_path)} if manifest.folds else {}
 			# why the prunes below postponed removing a version: each loop tries again, but only the first says so
 			postponed = []
 			# round 0.56.2 (spec section 4; Task 7's leftovers, ruling R-T7-1): the folder name of the version a prune cut after its rename left,
@@ -8960,6 +8965,7 @@ def do_backup(backup_entries:dict,
 			# them, as the verification's copies and a move's copy fallback link too ( mv D x; mkdir D; mv x D/D reaches the backup as D's delete
 			# alone ), and a roll-forward has none ( its books start empty over the cut attempt's records )
 			names = released_names(backup_entries,monitor_path) if tree is None and any(values.event == 'delete' for values in backup_entries.values()) else {}
+			names.update((os.path.basename(new),old) for new, old in renamed.items())
 			leaving = None
 			if names:
 				def leaving(rel,st):
@@ -12390,7 +12396,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 		names[name] = rel if names.get(name, rel) == rel else None
 	return names
 
-def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1) -> 'str | None':
+def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:dict = None) -> 'str | None':
 	'''
 	The rel of the old copy in version_path (the version before) that the monitored file at rel may be linked from (no-copy move spec,
 	section 2), or None. For each part of rel that names a delete in names (released_names()), outermost first, the old path is that
@@ -12401,6 +12407,8 @@ def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1) -> 'str | 
 	read for those five fields only. ENOENT and ENOTDIR of the old path are
 	"not there"; any other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for
 	"not there" or "there" (spec 1, item 7): each caller takes either as no old copy, as a copy.
+	listings, given on a vault that takes two names for one (listed_in_version() keeps the folders it listed there): an old path that the version lists under another name is passed over, as the
+	books know each file by the name listed (BatchSizes).
 	'''
 	parts = rel.split('/')
 	for i, part in enumerate(parts):
@@ -12408,7 +12416,7 @@ def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1) -> 'str | 
 		if deleted is None:
 			continue
 		old = '/'.join([deleted, *parts[i + 1:]])
-		if old == rel or not real_folders_to(version_path, old, strict=True):
+		if old == rel or not real_folders_to(version_path, old, strict=True) or listings is not None and not listed_in_version(version_path, old, listings):
 			continue
 		try:
 			found = os.lstat(os.path.join(version_path, old))
@@ -20033,7 +20041,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		try:
 			st = os.lstat(source_path)
 			# old alone is what the books are asked of, and what link_kept() is given: the file old_copy() looked at
-			old = old_copy(names,rel,st,writer.previous,unit=manifest.time_unit) if stat.S_ISREG(st.st_mode) else None
+			old = old_copy(names,rel,st,writer.previous,unit=manifest.time_unit,listings=old_listings) if stat.S_ISREG(st.st_mode) else None
 			if old is not None and not writer.sizes.alone(old,writer.two_renames):
 				old = None
 		except (OSError, VersionLookError):
@@ -20748,6 +20756,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# which the batch's first logs; and {old rel: size} of each old file linked, for the line, which counts those the tree still holds
 	blocks = None
 	compare_raised = False
+	# what old_copy() keeps of the folders of the version before that it listed, on a vault that takes two names for one
+	old_listings = {} if manifest.folds else None
 	linked = {}
 	try:
 		manifest.begin()
