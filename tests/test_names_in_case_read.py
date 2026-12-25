@@ -278,6 +278,30 @@ def test_a_move_to_a_name_that_the_server_tells_apart_stays_a_move(job, monkeypa
 	assert told(asked('Stra\u00dfe/x')[0])[1][0] == f'moved to {job.monitor}/Strasse/x'
 
 
+def test_a_file_deleted_in_the_batch_that_moved_its_folder_elsewhere_stays_moved(job, monkeypatch, asked, mode):
+	# pins that a delete is read only of the path written another way: here the new name is another one, and the line is the one that an ordinary vault gives
+	vault = Vault(job, monkeypatch, mode, {'Photos/x': 'x', 'Photos/z': 'z', 'k': 'k'})
+	vault.move('Photos', 'other')
+	vault.remove('other/x')
+	vault.backup(('move', 'other/', 'Photos/'), ('delete', 'other/x'))
+	write_rule(job)
+	assert told(asked('Photos/x')[0])[1][0] == f'moved to {job.monitor}/other/x'
+
+
+def test_a_vault_that_tells_the_cases_apart_says_moved_to_of_such_a_delete(job, asked):
+	# pins that a delete is read so only where the vault takes the two for one: here photos is another path than Photos, and the line is the one of 0.56.4
+	os.makedirs(os.path.join(job.monitor, 'Photos'))
+	for rel in ('Photos/x', 'Photos/z'):
+		with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
+			f.write(rel)
+	assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+	os.rename(os.path.join(job.monitor, 'Photos'), os.path.join(job.monitor, 'photos'))
+	os.remove(os.path.join(job.monitor, 'photos', 'x'))
+	assert attempt_events(job, [(True, 'move', 'photos', 'Photos'), (False, 'delete', 'photos/x', None)], keep_n_versions=0) is True
+	write_rule(job)
+	assert told(asked('Photos/x')[0])[1][0] == f'moved to {job.monitor}/photos/x'
+
+
 def test_two_folders_of_a_vault_that_tells_the_cases_apart_have_their_own_rows_and_files(job, asked, restored):
 	# pins what the reading of a vault that folds must not reach: Photos and photos are two folders there
 	def backed_up(files: dict) -> None:

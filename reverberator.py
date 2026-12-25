@@ -13156,8 +13156,10 @@ def name_in(listed:dict, name:str, number:int) -> str:
 
 	Examples:
 		>>> listed = {'Strasse': 1, 'Straße': 2, 'a.txt': 3, 'b.txt': 3}
-		>>> [name_in(listed, name, number) for name, number in (('STRAßE', 2), ('STRASSE', 9), ('B.TXT', 3), ('c.txt', 3), ('c.txt', 9))]
-		['Straße', 'Strasse', 'b.txt', 'a.txt', 'c.txt']
+		>>> [name_in(listed, name, number) for name, number in (('STRAßE', 2), ('STRASSE', 9), ('STRAßE', 9), ('B.TXT', 3), ('c.txt', 3), ('c.txt', 9))]
+		['Straße', 'Strasse', 'Straße', 'b.txt', 'a.txt', 'c.txt']
+		>>> name_in({'a.txt': 1, 'Straße': 2}, 'STRASSE', 9)
+		'Straße'
 	'''
 	numbered = [other for other in listed if listed[other] == number]
 	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [name])[0])
