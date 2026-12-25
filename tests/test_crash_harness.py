@@ -13,6 +13,7 @@ import contextlib
 import datetime
 import fcntl
 import functools
+import glob
 import json
 import os
 import random
@@ -509,6 +510,29 @@ def retried(vault, point=None, fault=None):
 	return retry(vault.job, point, fault=fault, options=vault.options)
 
 
+def synced_and_not_listed(vault):
+	'''
+	Whether, as a start begins, batch 3's chmod of top.txt is on the file in the vault and no list of version 3 stands yet: under Only Sync
+	Attributes a batch cut there has synced the new mode onto the file both versions share. Over a lost database nothing then tells that change
+	(docs/limitations.md, "A vouched chmod keeps a checked copy checked").
+	'''
+	job_vault = vault.job.job_vault
+	# a version folder is a folder, its list a file of the same start
+	if any(name.startswith('V3--') and not os.path.isdir(os.path.join(job_vault, name)) for name in os.listdir(job_vault)):
+		return False
+	found = glob.glob(os.path.join(glob.escape(job_vault), '*', 'top.txt')) + glob.glob(os.path.join(glob.escape(job_vault), '.*', '*', 'top.txt'))
+	return any(stat.S_IMODE(os.lstat(path).st_mode) == 0o600 for path in found if not os.path.islink(path))
+
+
+def without_the_untold_chmod(problems, synced):
+	'''
+	problems less the one line a chmod of top.txt that no list can name gives, where synced says a start began over a lost database with that
+	chmod on the shared file already and no list of version 3; and whether that line was there to leave out. Everywhere else the row must be there.
+	'''
+	left = [line for line in problems if not (synced and line.startswith("V3:'top.txt': no row of its change list names it: "))]
+	return left, len(left) != len(problems)
+
+
 def wrong_after_retry(vault, expected=None, folder_times=True):
 	'''
 	What is wrong with the vault once a retry ran: every version read by the oracle, each list against what the oracle counts,
@@ -577,6 +601,7 @@ def test_batch_3_links_its_two_moves_into_a_new_folder(r_vault):
 def test_every_kill_point_on_r(r_vault, lost_manifest):
 	total, points = sweep_points(r_vault)
 	wrong = []
+	passed_over = []
 	for point in points:
 		restore(r_vault)
 		cut = cut_batch(r_vault, point)
@@ -590,14 +615,17 @@ def test_every_kill_point_on_r(r_vault, lost_manifest):
 			# roll-forward from the unchanged tree meets too: it cannot tell a placement from a roll-forward (tests/test_r_scan.py pins the
 			# placement)
 			lose_the_manifest(r_vault.job)
+		synced = lost_manifest and free_meta(r_vault) and synced_and_not_listed(r_vault)
 		again = retried(r_vault)
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
 			continue
-		problems = wrong_after_retry(r_vault, folder_times=not lost_manifest)
+		problems, left_out = without_the_untold_chmod(wrong_after_retry(r_vault, folder_times=not lost_manifest), synced)
+		if left_out:
+			passed_over.append(point)
 		if problems:
 			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
+	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong; a chmod no list can name left out at {len(passed_over)}: {passed_over}')
 	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
 
 
@@ -645,6 +673,7 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 	generator = random.Random(19)
 	runs = 500 if os.environ.get('REVERB_CRASH_FULL') else 40
 	wrong = []
+	passed_over = []
 	for _ in range(runs):
 		# the retry makes batch 3 again, so it has about as many steps: its records and its commit are cut too, and a kill never reached is a retry uncut
 		first, second = generator.randint(1, total + 2), generator.randint(1, total + 40)
@@ -655,17 +684,22 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 		# which a roll-forward from the unchanged tree meets too: it cannot tell a placement from a roll-forward
 		if lost_manifest:
 			lose_the_manifest(r_vault.job)
+		synced = lost_manifest and free_meta(r_vault) and synced_and_not_listed(r_vault)
 		during = retried(r_vault, second)
 		if lost_manifest:
 			lose_the_manifest(r_vault.job)
+			# the start during which the second kill fell may have synced the chmod and left no list, or have written the list that lacks its row
+			synced = synced or (free_meta(r_vault) and synced_and_not_listed(r_vault))
 		again = retried(r_vault)
 		if cut.error is not None or during.error is not None or again.error is not None or again.committed is not True:
 			wrong.append((first, second, cut, during, again))
 			continue
-		problems = wrong_after_retry(r_vault, folder_times=not lost_manifest)
+		problems, left_out = without_the_untold_chmod(wrong_after_retry(r_vault, folder_times=not lost_manifest), synced)
+		if left_out:
+			passed_over.append((first, second))
 		if problems:
 			wrong.append((first, second, problems[:8]))
-	print(f'{runs} double kills; {len(wrong)} wrong')
+	print(f'{runs} double kills; {len(wrong)} wrong; a chmod no list can name left out at {len(passed_over)}: {passed_over[:20]}')
 	assert not wrong, f'{len(wrong)} of {runs} double kills wrong: {wrong[:4]}'
 
 
