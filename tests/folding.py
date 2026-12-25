@@ -4,9 +4,11 @@ below the vault, rename_exchange() and the cp and rm a backup runs find an entry
 under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); three things differ among them, the modes:
 - what a rename of an entry onto its own name in other letters does: renames it (Samba), or answers done and does nothing (the kernel's vfs_rename(), where both names are
   one inode: ext4, f2fs);
-- whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames;
+- whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames; a share's client takes
+  RENAME_NOREPLACE alone (read in the kernel's source, 7.0);
 - whether an answer outlives its entry (a share; run on one, kernel 7.0, 2026-12-24): the kernel's SMB client keeps what a look found under each spelling it was asked for, for a second (its
-  actimeo). So under other letters than the entry that went had it is still there to a look, and to a mkdir, which answers that it exists, while the server knows of nothing below it. A listing
+  actimeo). So under other letters than the entry that went had it is still there to a look, and to a mkdir, which answers that it exists, while the server knows of nothing below it. The same
+  answer refuses an exclusive create, and a rename onto that name where one of the two is a folder and the other is none (read in the kernel's source, not run on a share). A listing
   is the server's own, and so is a look that is forced past what the client keeps (there_now()), which mends the answer too. Here an answer is kept until later() is called, and goes along where a folder above it is renamed. Such a client also
   gives an entry another inode number under each name it is asked for.
 '''
@@ -69,10 +71,15 @@ class Folding:
 			held = getattr(os, able)
 			monkeypatch.setattr(os, able, held | {getattr(os, name) for name, call in self.real.items() if call in held})
 		exchange, run_command = rv.rename_exchange, rv.multiCMD.AsyncExecutor.run_command
-		def rename_exchange(a, b, *args):
-			if not exchanges:
+		def rename_exchange(a, b, flag=rv.RENAME_EXCHANGE):
+			if exchanges:
+				return exchange(self.spelled(a), self.spelled(b), flag)
+			if flag != rv.RENAME_NOREPLACE:
 				raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), a, None, b)
-			exchange(self.spelled(a), self.spelled(b), *args)
+			# the kernel's SMB client takes this one flag (cifs_rename2()), and the kernel refuses by it a name that the client finds, or keeps an answer for
+			if os.path.lexists(b):
+				raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), a, None, b)
+			os.rename(a, b)
 		monkeypatch.setattr(rv, 'rename_exchange', rename_exchange)
 		monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_command', lambda executor, command, *args, **kwargs: run_command(executor,
 			[command[0], *(self.spelled(word) if word.startswith('/') else word for word in command[1:])], *args, **kwargs))
@@ -157,9 +164,10 @@ class Folding:
 			if kwargs.get('dir_fd') is not None or isinstance(path, int):
 				return call(path, *args, **kwargs)
 			asked = os.fsdecode(path)
-			kept = self.outlived(asked) if name in ('lstat', 'stat', 'mkdir') else None
+			exclusive = name == 'open' and args and args[0] & os.O_CREAT and args[0] & os.O_EXCL
+			kept = self.outlived(asked) if name in ('lstat', 'stat', 'mkdir') or exclusive else None
 			if kept is not None:
-				if name == 'mkdir':
+				if name == 'mkdir' or exclusive:
 					raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
 				return self.numbered(asked, kept)
 			gone = name in ('mkdir', 'rmdir', 'unlink', 'remove')
@@ -176,8 +184,15 @@ class Folding:
 		call = self.real[name]
 		def of_two(source, target, *args, **kwargs):
 			asked = os.fsdecode(target)
-			if name in ('link', 'symlink') and self.outlived(asked) is not None:
-				raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), source, None, target)
+			kept = self.outlived(asked)
+			if kept is not None:
+				if name in ('link', 'symlink'):
+					raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), source, None, target)
+				# a rename onto what the client keeps as there is refused where one of the two is a folder and the other is none (may_delete() in the kernel)
+				folder = stat.S_ISDIR(self.real['lstat'](self.spelled(source)).st_mode)
+				if folder != stat.S_ISDIR(kept.st_mode):
+					code = errno.ENOTDIR if folder else errno.EISDIR
+					raise OSError(code, os.strerror(code), source, None, target)
 			if name == 'symlink':
 				# its first word is a text, not a path
 				call(source, self.spelled(target), *args, **kwargs)
