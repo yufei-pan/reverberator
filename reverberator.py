@@ -698,6 +698,8 @@ class JobControl:
 		self._vault_refusal = None
 		# whether this start has looked at who can get into the job's vault ( backuper() ), across attempts
 		self.vault_looked_at = False
+		# whether this start has said that the job holds files with more than one name ( backuper() ), across attempts
+		self.many_names_told = False
 
 	def start_attempt(self):
 		with self._lock:
@@ -7814,6 +7816,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					break
 				if full_comparison:
 					last_full_comparison = time.monotonic()
+					if not full_comparison_interval and job is not None and not job.many_names_told and manifest is not None and manifest.many_names:
+						job.many_names_told = True
+						backuperTeeLogToTl(job_name,f'Files with more than one name (hard links) in {monitor_path}: {manifest.many_names}, each name counted. A change made through one name, '
+							'inside the folder or outside it, is backed up under the others only at the next start or full comparison. This job has no Full Comparison Interval: '
+							'with one (column 13 of its rule, 1d say) it compares that often',warning=True)
 				if job is not None:
 					job.mark_committed()
 			# what this batch could not read joins the set, after a comparison of scans alone too, so a retried folder that read at its
@@ -15800,6 +15807,9 @@ class VaultManifest:
 		# the state of the mergerfs pool the vault is on in the step's guard (PoolGuard.state_of()), None off one, whose WARNING of a loss names a disk out of the
 		# pool's list too (hold_to_folder()). Set beside time_unit
 		self.pool = None
+		# how many regular files with more than one name the last comparison with these rows met, each name counted ( delta_generate_backup_entries() ); not those it found new, which it
+		# does not look at
+		self.many_names = 0
 		# the number (st_dev) of the database's own filesystem (disk, _open()) once these rows were held against the newest version's folder on it (hold_to_folder()), None until then, and
 		# after a look whose folder was on another, or that could not read a folder or tell a name. A rollback leaves it, as one after a look ends the attempt, and each attempt opens the database anew
 		self.held = None
@@ -16852,7 +16862,7 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 	return kind == 'd' or (st.st_size, row_time(st.st_mtime_ns)) == (record.size, record.mtime_ns)
 
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
-		unit:int = 1):
+		unit:int = 1, many_names = None):
 	'''
 	Compare one tracked entry for delta generation, on the compare pool. With xattrs_since (ns), an entry otherwise unchanged
 	whose ctime is not before it has its extended attributes compared with the tree's (xattrs_differ()), and is an attrib when
@@ -16860,7 +16870,8 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 	batch changed only, one for a moved folder rather than one per file. A user's symlink, which keeps none here, and a row of
 	a 0.54 referenced backup's link are left out. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
 	unit the monitored entry's times are compared with the record's at (1, exact, by default). A row marked unchecked is compared with its copy,
-	both the vault's, exactly. Returns (event or None, a record read from the vault to store or None).
+	both the vault's, exactly. many_names, when given (an itertools.count()), takes one step for a regular file with more than one name: a step is one call in C, so the threads of the pool
+	share it with no lock. Returns (event or None, a record read from the vault to store or None).
 	'''
 	found = None
 	if record.kind is None:
@@ -16881,6 +16892,8 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 	except OSError:
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as create')
 		return 'create', found
+	if monitor_stat.st_nlink > 1 and many_names is not None and stat.S_ISREG(monitor_stat.st_mode):
+		next(many_names)
 	try:
 		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit)
 		# past PATH_LIMIT no call reaches the vault's copy, so its attributes are not compared
@@ -17023,7 +17036,7 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
-		folder_times:bool = False) -> int:
+		folder_times:bool = False, many_names = None) -> int:
 	'''
 	Add to backup_entries what differs between scopes of monitor_path and the manifest rows describing version_path,
 	in the caller's transaction: nothing is begun, committed or rolled back here, so the rows can be the ones a backup
@@ -17041,7 +17054,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	extended attributes of the entries changed since then, by their ctime (ctime_bound()), are compared too
 	(compare_entry()), never those of a trusted row. With folder_times, folders' mtimes are compared too
 	(compare_monitor_entry()). Every monitored time compared with a row's, a trusted row's not among them, is compared at the manifest's
-	time unit (VaultManifest.time_unit).
+	time unit (VaultManifest.time_unit). many_names, when given, counts the regular files with more than one name among them (compare_entry()).
 	Each subtree is walked, and the rows at or under it the walk did not find are deleted (every such row for the whole
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
@@ -17129,7 +17142,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 					pending.append((monitor_entry, rel, (None, None)))
 				else:
 					pending.append((monitor_entry, rel, pool.submit(compare_entry, monitor_entry, rel, record, version_path, xattrs_since, folder_times,
-						manifest.time_unit)))
+						manifest.time_unit, many_names)))
 			settle(COMPARE_THREADS * 4)
 		# the entries the paths found, as X and X/ name the same one
 		path_entries = set()
@@ -17417,14 +17430,17 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 		manifest.rebuild(version_path)
 	elif not scope_rel:
 		said = manifest.hold_to_folder(version_path)
+	many_names = itertools.count()
 	try:
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
-			folder_times=not isinstance(scope_rel, TouchedScopes))
+			folder_times=not isinstance(scope_rel, TouchedScopes), many_names=many_names)
 		if pool_guard is not None:
 			pool_guard.require()
 	except JobFailure:
 		manifest.rollback()
 		raise
+	# a count's next step is how many were taken
+	manifest.many_names = next(many_names)
 	for line in said:
 		backuperTeeLogToTl(path=os.path.dirname(version_path),message=line,warning=True)
 	# what was read from the vault holds whether or not a new version follows
