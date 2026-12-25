@@ -21867,29 +21867,32 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	then (made_under()), and, but for the oldest version, its rows.
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
 	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
-	Where the vault takes names that differ in case alone for one, a version is read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
+	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
 	'''
 	if not versions:
 		return
 	if reading is None:
 		reading = vault_reading(job_vault)
-	typed, below = rel, read_walked(job_vault, versions[-1].number, rel, reading)
+	def walked_by_name(number:int, rel:str) -> tuple:
+		# (the walk of rel in that version, the name the version lists for it), walked under that name: a client of a share gives an entry another inode number under each name, and same_landing() goes by it
+		walked = read_walked(job_vault, number, rel, reading)
+		name = rel if walked.kind == 'missing' else name_held(job_vault, walked, rel, reading)
+		return (walked if name == rel else read_walked(job_vault, number, name, reading)), name
+	typed, (below, older) = rel, walked_by_name(versions[-1].number, rel)
 	for index in range(len(versions) - 1, -1, -1):
 		version = versions[index]
-		# walking down, the entry of the version below is the next one's own
-		walked = below
+		# walking down, the entry of the version below is the next one's own, and so is its name
+		walked, name = below, older
 		held = walked.kind != 'missing'
 		size = walked.st.st_size if walked.kind == 'file' and not folder else None
 		if index:
-			below = read_walked(job_vault, versions[index - 1].number, rel, reading)
+			below, older = walked_by_name(versions[index - 1].number, name)
 		held_before = bool(index) and below.kind != 'missing'
 		if not held and not held_before:
 			continue
-		# the older versions are walked by it too: their links are met by their own names then, and tell them with no listing
-		name = name_held(job_vault, walked if held else below, rel, reading)
-		# the rows below a folder can name it as the version below does, so that is asked too: after this one's, whose listings are still kept
-		older, rel = name_held(job_vault, below, rel, reading) if held and held_before else name, name
+		# this version's name, or, where it holds none, the version below's; the rows below a folder can name it by either
+		rel = name if held else older
 		if say and held and rel != typed:
 			say = say_held_as(version, rel, typed)
 		then, *also = made_under(job_vault, version, reading) or [monitor_path]

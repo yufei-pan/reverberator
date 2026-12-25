@@ -90,6 +90,31 @@ def test_a_history_shows_every_version_that_changed_the_path_whatever_the_case_t
 		assert asked(typed, '--files') == (out, whose(4, rel, typed))
 
 
+@pytest.mark.parametrize('renamed', [False, True], ids=['as_made', 'renamed_in_case'])
+def test_a_version_that_did_not_change_a_file_is_no_version_of_it_whatever_the_case_typed(job, monkeypatch, tmp_path, asked, restored, mode, renamed):
+	# FAILS on a share, whose client gives an entry another inode number under each name: V1, which changed k alone, was asked for under two names, so it read as "changed" and was one more to pick
+	vault = Vault(job, monkeypatch, mode, {'Makefile': 'M', 'k': 'k'})
+	vault.write({'k': 'k1'})
+	vault.backup(('modify', 'k'))
+	if renamed:
+		vault.move('Makefile', 'makefile')
+		vault.backup(('move', 'makefile', 'Makefile'))
+	write_rule(job)
+	today, numbers = ('makefile', [2, 0]) if renamed else ('Makefile', [0])
+	out, err = asked(today)
+	assert (list(told(out)), err) == (numbers, '')
+	for typed in others(today):
+		assert asked(typed) == (out, whose(numbers[0] if renamed else 1, today, typed)), typed
+	for typed in (today, *others(today)):
+		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		files, err = restored(typed)
+		assert files == {typed: 'M'}
+		if renamed:
+			assert re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '2'), ('2', '0')]
+		else:
+			assert err.startswith('Restoring the one version that differs: V0  ')
+
+
 @pytest.mark.parametrize('typed', ['Photos', 'photos', 'PHOTOS'])
 def test_a_restore_with_no_version_named_offers_every_version_whatever_the_case_typed(job, monkeypatch, tmp_path, capsys, restored, mode, typed):
 	# FAILS: V0, the oldest contents, was taken for the one version that differs, and restored without asking. With no terminal it is an error all the same
@@ -580,8 +605,8 @@ def listings(job, monkeypatch):
 
 @pytest.mark.parametrize('typed, held', [('d/steady', 'd/steady'), ('D/Steady', 'd/steady'), ('k', 'k'), ('K', 'k'), ('', '')])
 def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_the_case_typed(job, monkeypatch, asked, listings, typed, held):
-	# FAILS: every folder on the way was listed again for every version. All versions lead on to the newest for a file that never changed, so its folders are listed there; under another case typed
-	# the next version's too, the first that is walked before the name is known. Of a file that each version changed each holds one, so each top folder is listed; for the whole job none is.
+	# FAILS: every folder on the way was listed again for every version. All versions lead on to the newest for a file that never changed, so its folders are listed there alone, whatever was typed. Of a file
+	# that each version changed each holds one, so each top folder is listed; for the whole job none is.
 	# And the listings of one version are let go as the walk lands in another, or a history held every version's to its end
 	vault = Vault(job, monkeypatch, 'share', {'k': '0', 'd/steady': 's', **{f'd/f{number}': 'x' for number in range(20)}})
 	for number in range(1, 9):
@@ -598,7 +623,7 @@ def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_
 	names, found = vault.versions(), listings()
 	out, err = asked(typed)
 	assert (list(told(out)), err) == ([0] if held == 'd/steady' else list(range(8, -1, -1)), '' if typed == held else whose(8, held, typed))
-	expected = {'d/steady': {names[-1]: 1, f'{names[-1]}/d': 1, **({} if typed == held else {names[-2]: 1})}, 'k': dict.fromkeys(names, 1), '': {}}[held]
+	expected = {'d/steady': {names[-1]: 1, f'{names[-1]}/d': 1}, 'k': dict.fromkeys(names, 1), '': {}}[held]
 	assert found == {None: 1, **expected}
 	# one folder on the way to k, two on the way to d/steady, after nine versions as after one
 	assert max(kept, default=0) == (0 if not held else held.count('/') + 1)
