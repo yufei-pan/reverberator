@@ -1289,6 +1289,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       can place a broken link, exit 0, with no line (reasoned).
     - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
       letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line.
+    - A folder renamed and removed in one batch reads `deleted`, with nothing below it counted or named by `--files`, as on a vault that tells the two names apart: the change list holds the folder's row
+      alone. The version before holds it all.
 
     (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. On real folders with casefold, ext4's and f2fs's, the same
     tests ran in the test VM, 2026-12-24, before the last changes to this; on a real share not since then.)

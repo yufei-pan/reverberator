@@ -181,6 +181,28 @@ def test_a_history_goes_on_through_every_rename_in_case_alone(job, monkeypatch, 
 			assert notes(err) == ([] if held == first else [whose(number, held, first)])
 
 
+def test_a_folder_below_one_renamed_in_case_alone_has_no_row_for_it(job, monkeypatch, asked, mode):
+	# pins that such a rename is no swap of the folder above: V3 alone changed something below s
+	renamed(job, monkeypatch, mode)
+	for typed in ('photos/s', 'PHOTOS/S'):
+		assert list(told(asked(typed)[0])) == [3, 0]
+
+
+def test_a_folder_below_a_swapped_one_has_its_row_on_a_vault_that_folds(job, monkeypatch, asked, mode):
+	# FAILS: V0 alone under any spelling; and no row for the folder that nothing touched
+	vault = Vault(job, monkeypatch, mode, {'p/sub/x': 'A', 'p.new/sub/x': 'B', 'q/sub/y': 'y', 'k': 'k'})
+	vault.write({'k': 'k2'})
+	vault.backup(('modify', 'k'))
+	vault.move('p', 'p.old')
+	vault.move('p.new', 'p')
+	vault.backup(('move', 'p.old/', 'p/'), ('move', 'p/', 'p.new/'))
+	write_rule(job)
+	for typed in ('p/sub', 'P/Sub'):
+		assert list(told(asked(typed)[0])) == [2, 0], typed
+	for typed in ('q/sub', 'Q/SUB'):
+		assert list(told(asked(typed)[0])) == [0], typed
+
+
 def test_what_else_a_batch_did_beside_the_rename_is_told_under_either_name(job, monkeypatch, asked, mode):
 	# FAILS: a file removed before the folder's rename stands in the list under the folder's old name, one written after it under the new one.
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Photos/gone': 'g', 'Photos/left': 'l', 'Photos/z': 'z', 'k': 'k'})
