@@ -16188,23 +16188,34 @@ class VaultManifest:
 
 	# a row's own size is that of a file, none for a link and for a row with no record yet (one that kept its room over a stay on 0.56.2
 	# too, which tree_totals() looks at): its room once one is stored, where that is less than its length, else its length
-	# total() adds as floats, which no sum is too long for, where sum() fails past 8 EiB; it is exact up to 8 PiB
-	ROW_LENGTHS = f"total(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END)"
-	ROW_BYTES = f"total(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END)"
+	ROW_LENGTHS = f"CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END"
+	ROW_BYTES = f"CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END"
+
+	def summed(self, row:str, where:str = '', parameters:tuple = ()) -> tuple:
+		'''
+		(bytes, inodes) of the rows where takes, their bytes the sum of row over them, exact whatever it comes to: sum() fails past 8 EiB (integer overflow), which sparse
+		files can pass, and it is then taken in two halves of 32 bits each, which Python's ints put together.
+		'''
+		try:
+			return self.conn.execute(f'SELECT coalesce(sum({row}), 0), count(*) FROM entries{where}', parameters).fetchone()
+		except sqlite3.OperationalError as e:
+			if str(e) != 'integer overflow':
+				raise
+		halves = f'coalesce(sum(({row}) >> 32), 0), coalesce(sum(({row}) & 4294967295), 0)'
+		high, low, inodes = self.conn.execute(f'SELECT {halves}, count(*) FROM entries{where}', parameters).fetchone()
+		return (high << 32) + low, inodes
 
 	def totals(self, lengths:bool = False) -> tuple:
 		'''
 		(bytes, inodes) of the rows: each file's length, or once its room is stored (store_rooms()) the room its copy takes, where that is
 		less, and 4 KiB per folder, each row an inode. With lengths each file by its length, as 0.56.2 and older releases count it.
 		'''
-		size, inodes = self.conn.execute(f'SELECT {self.ROW_LENGTHS if lengths else self.ROW_BYTES}, count(*) FROM entries').fetchone()
-		return int(size), inodes
+		return self.summed(self.ROW_LENGTHS if lengths else self.ROW_BYTES)
 
 	def size_under(self, folder:str) -> tuple:
 		'''(bytes, inodes) as totals() counts them of the rows strictly under folder: its own row is left out.'''
 		folder = storable_name(folder.rstrip('/') + '/')
-		size, inodes = self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
-		return int(size), inodes
+		return self.summed(self.ROW_BYTES, ' WHERE path > ? AND path < ?', (folder, folder_range_end(folder)))
 
 	def look_at_rooms(self, tree:str, folder:str = '') -> tuple:
 		'''
@@ -19352,8 +19363,7 @@ class TreeWriter:
 		if self.manifest is not None and self.manifest.lookup(as_folder_entry(rel)) is not None and not self.manifest.has_unrecorded_under(rel):
 			spared = self.manifest.look_at_rooms(self.tree, rel)[1]
 			size, inodes = self.manifest.size_under(rel)
-			# never below 0, which no name of a version can hold: a sum past 8 PiB is rounded (ROW_BYTES), spared is exact
-			return max(size - spared, 0), inodes
+			return size - spared, inodes
 		return tree_usage(self.path(rel))
 
 	def record(self, rel:str, keep:bool) -> None:

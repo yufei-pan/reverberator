@@ -15,6 +15,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, needs_mount
+from tests.test_manifest import FOLDER_BYTES, FOLDER_ROW, file_row, manifest_of_rows
 from tests.test_restore import destination, restore
 from tests.test_restore_in_place import root_meta_store
 
@@ -181,6 +182,17 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 	# a change past the limit by itself: every version goes but the newest before it, which is never removed
 	run_backup(job, backup_size_limit='1Mi')
 	assert [version.number for version in rv.list_versions(job.job_vault)] == [len(versions), len(versions) + 1]
+
+
+@pytest.mark.unit
+def test_the_sums_of_the_rows_are_exact_past_what_64_bits_hold(job):
+	# FAILS on 8a1f7b1: rounded as a float's sum is. On 0.56.4: sqlite3.OperationalError, integer overflow
+	longest = (1 << 63) - 1
+	manifest = manifest_of_rows(job, {'a': file_row(longest), 'd/': FOLDER_ROW, 'd/b': file_row(longest), 'd/c': file_row(3)})
+	total = 2 * longest + 3 + FOLDER_BYTES
+	assert manifest.totals(lengths=True) == manifest.totals() == (total, 4)
+	assert manifest.size_under('d/') == (longest + 3, 2)
+	manifest.close()
 
 
 @pytest.mark.parametrize('length', [EIB, (1 << 62) + 100], ids=['1 EiB', 'a length no float holds'])
