@@ -47,7 +47,8 @@ class Vault:
 	'''
 
 	def __init__(self, job, monkeypatch, mode: str, tree: dict, one_name=by_case, whole: bool = False, out: dict = {}, skipped=(), **options):
-		self.job, self.monkeypatch, self.first, self.folder_times, self.two, self.older, self.cut, self.seen = job, monkeypatch, {}, True, False, set(), False, None
+		self.job, self.monkeypatch, self.first, self.folder_times, self.two, self.older, self.cut = job, monkeypatch, {}, True, False, set(), False
+		self.seen, self.lines_seen, self.foreign = None, 0, False
 		self.options = {'keep_n_versions': 0, 'only_sync_attributes': False, **options}
 		self.folding = Folding(monkeypatch, os.path.realpath(job.root if whole else job.vault), mode, one_name)
 		self.out, self.skipped, self.said, self.lines, log, tee = {}, skipped, [], [], rv.job_log, rv.backuperTeeLogToTl
@@ -103,7 +104,8 @@ class Vault:
 
 	def judged(self, out, told) -> None:
 		'''Each version as it was, the newest right, and a line for each name of told, None each one left out. Given out, that is what is left out from then on.'''
-		self.look()
+		if not self.foreign:
+			self.look()
 		if callable(out):
 			out = out(self)
 		self.out = self.out if out is None else out
@@ -111,7 +113,7 @@ class Vault:
 			self.right()
 			self.list_names_as_the_version_does()
 			assert self.told() == {name: self.out[name] for name in (self.out if told is None else told)}
-		self.seen = self.versions()[-1]
+		self.seen, self.lines_seen = self.versions()[-1], len(self.lines)
 
 	def told(self) -> dict:
 		'''{a name left out: the one held in its place} of the last batch's lines, each once.'''
@@ -124,8 +126,11 @@ class Vault:
 
 	@contextlib.contextmanager
 	def older_release(self, release=None):
-		'''As a release before the names were told apart: two names over one entry, each with a row. release: that release's own program, else this one, told that the vault tells the cases apart.'''
-		opened, was = rv.VaultManifest._open, self.two
+		'''
+		As a release before the names were told apart: two names over one entry, each with a row. release: that release's own program, else this one, told that the vault tells the cases apart. A release's own
+		program takes entries out of the version before, so no version is held against what it read before that release ran.
+		'''
+		opened, was, self.foreign = rv.VaultManifest._open, self.two, release is not None
 		def blind(manifest):
 			opened(manifest)
 			manifest.folds = False
@@ -141,6 +146,9 @@ class Vault:
 			yield
 			self.older.update(self.versions())
 		self.two = was
+		if release is not None:
+			self.foreign = False
+			self.first.clear()
 
 	def versions(self) -> list:
 		return sorted(filter(rv.is_version_folder_name, os.listdir(self.job.job_vault)), key=rv.vault_version_number)
@@ -228,18 +236,21 @@ class Vault:
 	def list_names_as_the_version_does(self) -> None:
 		'''
 		What the newest version's change list leaves standing, row by row, is listed by the version under that very name, or not there: the commands read a list by the names that its version
-		lists. And a row tells the delete of no name that was never there. Each name that the version lists and the one before it did not has a row of its own, or is below a folder that a row
-		made or moved there: not after a cut, whose start lists what it did itself.
+		lists. And a row tells the delete of no name that was never there. Each name that the version made since the last backup() lists and the one before it did not has a row of its own, or is
+		below a folder that a row made or moved there, or in a folder that the log says was copied whole as no row tracked it: the program writes no row for what comes that way, a freed name
+		among it, so this check lets it pass. Not after a cut, whose start lists what it did itself.
 		'''
 		newest, told = self.versions()[-1], set()
 		one_name = self.folding.one_name
 		held = {one_name(rel): rel for rel in self.read(newest)}
 		ever = {rel for name in self.versions()[-2:-1] for rel in self.read(name)}
 		rows = self.rows()
-		if len(self.versions()) > 1 and not self.cut:
+		if len(self.versions()) > 1 and self.seen != newest and not self.cut:
 			said = {rel.rstrip('/') for event, rel, _ in rows if event != 'delete'}
 			below = tuple(rel for event, rel, _ in rows if event in ('create', 'move') and rel.endswith('/'))
-			assert not [rel for rel in set(self.read(newest)) - ever if rel not in said and not rel.startswith(below)]
+			start, end = 'Copying ', ' whole: no row tracks it in the version'
+			whole = tuple(os.path.relpath(line[len(start):-len(end)], self.job.monitor) + '/' for line in self.lines[self.lines_seen:] if line.endswith(end))
+			assert not [rel for rel in set(self.read(newest)) - ever if rel not in said and not rel.startswith(below) and not (rel + '/').startswith(whole)]
 		for event, rel, source in rows:
 			rel, gone = rel.rstrip('/'), rel.rstrip('/') if event == 'delete' else source and source.rstrip('/')
 			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it)
@@ -1159,6 +1170,7 @@ def test_a_second_name_that_no_listing_shows_takes_nothing_from_the_one_held(job
 			if isinstance(path, int) or os.path.normpath(path) != folder or not os.path.lexists(os.path.join(job.monitor, second)):
 				return call(path)
 			hidden.append(path)
+			times = os.stat(folder)
 			os.rename(os.path.join(job.monitor, second), away)
 			try:
 				# all of it read while the name is away
@@ -1166,6 +1178,8 @@ def test_a_second_name_that_no_listing_shows_takes_nothing_from_the_one_held(job
 				return answer if call is listdir else Listing(answer)
 			finally:
 				os.rename(away, os.path.join(job.monitor, second))
+				# the hiding is the stand-in's own, and leaves the folder's time as it was
+				os.utime(folder, ns=(times.st_atime_ns, times.st_mtime_ns))
 		return listed
 	listdir, scandir = os.listdir, os.scandir
 	with monkeypatch.context() as patched:
@@ -1379,7 +1393,6 @@ def test_the_first_start_on_a_vault_of_an_older_release_puts_the_newest_version_
 	monkeypatch.setattr(view_truth, 'views_of', lambda job_vault: None)
 	with vault.older_release(release_0564):
 		assert vault.attempt(('create', second[1])) is True
-	vault.first.clear()
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
 	# of a folder and a file or a link the one that came last is there, under its own name
 	held, = {'Name', 'name'} & set(os.listdir(newest))
@@ -1434,7 +1447,6 @@ def test_after_a_return_to_an_older_release_one_start_puts_the_newest_version_ri
 		assert vault.attempt() is True
 		vault.write({'k': '2'})
 		assert vault.attempt(('modify', 'k')) is True
-	vault.first.clear()
 	vault.backup(out=one_of(names))
 	made = vault.versions()
 	vault.backup()
