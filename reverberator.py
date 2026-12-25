@@ -10811,7 +10811,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 	'''
 	Each real folder of previous, the version a cut batch was recording into, gets the mtime its manifest row records, written
 	only where it differs, as version n's rows stand until the batch commits and a cut can fall between a change in a
-	folder and giving its times back. A rename never moves the atime. A folder with no row or a row with no record, or whose row holds a time cut (row_time()), keeps
+	folder and giving its times back. A rename never moves the atime. A folder with no row or a row with no record keeps
 	its time. Returns the recorded paths: what previous's real part holds, its forward links left out, folders ending
 	with /. Raises OSError when a folder cannot be read or given its time. Idempotent.
 	With past_left an entry whose path passes PATH_LIMIT, which no call reaches, is passed over, a folder with all under it: for the removal
@@ -10829,8 +10829,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 			path = path.rstrip('/')
 			st = os.lstat(path)
 			record = manifest.lookup(rel)
-			# a time the row holds cut (row_time()) is not the folder's own, which stays
-			if record is not None and record.mtime_ns not in (None, st.st_mtime_ns, *ROW_TIMES):
+			if record is not None and record.mtime_ns is not None and record.mtime_ns != row_time(st.st_mtime_ns):
 				os.utime(path, ns=(st.st_atime_ns, record.mtime_ns), follow_symlinks=False)
 		elif forwards_to_version(path, rel, number + 1):
 			continue

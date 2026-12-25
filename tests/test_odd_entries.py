@@ -111,9 +111,9 @@ def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_mak
 
 @pytest.mark.parametrize('at', ['the flush', "the folder's time"])
 @pytest.mark.unit
-def test_a_folder_dated_past_2262_is_not_given_the_time_its_row_holds_cut_over_a_cut_backup(job, monkeypatch, at):
-	# FAILS on 0.56.4 at the first version, and on 8a1f7b1 for a cut between a record in the folder and its time given back: the version before kept 2262-04-11.
-	# the cut batch changes an entry of d, so the version before records it there, and the roll-forward gives that folder its row's time only where the row holds it whole
+def test_the_version_before_a_cut_backup_keeps_a_folders_time_past_2262_or_the_nearest_a_row_holds(job, monkeypatch, at):
+	# FAILS on 0.56.4 at the first version, and on c10c5d3 for a cut between a record in the folder and its time given back: the version before kept the time of the cut.
+	# the cut batch changes an entry of d, so the version before records it there, and the roll-forward gives that folder its row's time where the folder's differs
 	seed_monitor(job, {'d/x': 'a', 'keep': '0'})
 	date(job, 'd')
 	run_backup(job)
@@ -122,7 +122,7 @@ def test_a_folder_dated_past_2262_is_not_given_the_time_its_row_holds_cut_over_a
 	if at == 'the flush':
 		cut(monkeypatch, job)
 	else:
-		# the version before then keeps the time of the cut for d, as its row holds no whole one: the suite's own view check, which would say so, is off here
+		# the version before then has for d the row's time, 2262-04-11, the nearest to its own: the suite's own view check, which would say it differs, is off here
 		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 		def fails(self, folder, give=rv.TreeWriter.give_back_times):
 			if folder == 'd':
@@ -134,7 +134,7 @@ def test_a_folder_dated_past_2262_is_not_given_the_time_its_row_holds_cut_over_a
 				run_backup(job)
 	before, newest = [os.stat(os.path.join(version, 'd')).st_mtime_ns for version in run_backup(job)]
 	assert newest == FAR
-	assert before == FAR if at == 'the flush' else before != 2 ** 63 - 1
+	assert before == (FAR if at == 'the flush' else 2 ** 63 - 1)
 
 
 @pytest.fixture
