@@ -110,7 +110,7 @@ def test_a_restore_with_no_version_named_offers_every_version_whatever_the_case_
 
 
 def renamed(job, monkeypatch, mode) -> Vault:
-	'''Six versions: a folder and a file changed in V1, renamed in case alone in V2, changed in V3, renamed again in V4, and k alone in V5.'''
+	'''Six versions: a folder and a file changed in V1, renamed in case alone in V2, changed in V3 with a file one folder deeper, renamed again in V4, and k alone in V5.'''
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': '1', 'Photos/s/b': 'b', 'readme': '1', 'k': 'k'})
 	for number, (folder, file) in enumerate((('Photos', 'readme'), ('photos', 'README'), ('photos', 'README'), ('PHOTOS', 'ReadMe')), 1):
 		if number in (2, 4):
@@ -119,18 +119,20 @@ def renamed(job, monkeypatch, mode) -> Vault:
 				vault.move(source, target)
 			vault.backup(('move', f'{folder}/', f'{was[0]}/'), ('move', file, was[1]))
 		else:
-			vault.write({f'{folder}/a': '1' * (number + 1), file: '1' * (number + 1)})
-			vault.backup(('modify', f'{folder}/a'), ('modify', file))
+			deeper = [f'{folder}/s/b'] if number == 3 else []
+			vault.write({f'{folder}/a': '1' * (number + 1), file: '1' * (number + 1), **{rel: 'bbb' for rel in deeper}})
+			vault.backup(('modify', f'{folder}/a'), ('modify', file), *(('modify', rel) for rel in deeper))
 	vault.write({'k': 'k2'})
 	vault.backup(('modify', 'k'))
 	write_rule(job)
 	return vault
 
 
-@pytest.mark.parametrize('spelled, below, versions', [(('Photos', 'photos', 'PHOTOS'), '', [4, 3, 2, 1, 0]), (('Photos', 'photos', 'PHOTOS'), '/a', [4, 3, 2, 1, 0]),
-	(('Photos', 'photos', 'PHOTOS'), '/s/b', [4, 2, 0]), (('readme', 'README', 'ReadMe'), '', [4, 3, 2, 1, 0])], ids=['a_folder', 'a_file_in_it', 'one_deeper', 'a_file'])
+@pytest.mark.parametrize('spelled, below, versions', [(('Photos', 'photos', 'PHOTOS'), '', [4, 3, 2, 1, 0]), (('Photos', 'photos', 'PHOTOS'), '/a', [3, 1, 0]),
+	(('Photos', 'photos', 'PHOTOS'), '/s/b', [3, 0]), (('readme', 'README', 'ReadMe'), '', [4, 3, 2, 1, 0])], ids=['a_folder', 'a_file_in_it', 'one_deeper', 'a_file'])
 def test_a_history_goes_on_through_every_rename_in_case_alone(job, monkeypatch, asked, restored, mode, spelled, below, versions):
 	# FAILS: the versions before the rename dropped out for the name of today, and those after it for the one of then. Three spellings among the versions kept, and a fourth typed
+	# The folder's rename alone changes no file below it: the version lists the very entry that the one below holds, and only the folder itself has a row in V2 and V4
 	renamed(job, monkeypatch, mode)
 	first, second, third = (name + below for name in spelled)
 	out, err = asked(third, '--files')
