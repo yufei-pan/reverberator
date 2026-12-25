@@ -19689,21 +19689,30 @@ class TreeWriter:
 		'''
 		Move the entry at src to dst, the same name in the same folder written otherwise (in upper or lower case, or how an accent is written) to a vault that takes the two for one: what stands at dst is the
 		entry itself, so rename() would put it away first. src is recorded by hard links, as rename() records it. A rename onto the entry's own name does nothing on ext4 and f2fs, and says done, so it goes by
-		way of staging: a cut between the two renames, or a second one that is not made, leaves nothing of it in the version being written, and the next scan removes what is in staging. Raises the OSError of
-		either rename, and JobFailure, with nothing renamed over, where something stands at dst once the entry is aside, or it is still in staging after the second rename (a part of it that a disk of a pool
-		kept, as rename() has it).
+		way of staging: a cut between the two renames leaves nothing of it in the version being written, and the next scan removes what is in staging. Raises the OSError of either rename, after the second with the
+		entry back at src, and JobFailure, with nothing renamed over, where something stands at dst once the entry is aside, or it is still in staging (a second rename answered done and not made, a part of it
+		that a disk of a pool kept, or no way back).
 		'''
 		source, target, aside = self.path(src), self.path(dst), self.staged()
 		self.hl_record(src)
 		self.flush_if_needed()
 		os.rename(source, aside)
+		failed = None
 		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name. and a share's client goes
 		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself: this look mends that
 		if not there_now(target):
-			os.rename(aside, target)
+			try:
+				os.rename(aside, target)
+			except OSError as e:
+				# back where it was, for the delete and copy that a failed rename gets: the books count what the tree holds
+				failed = e
+				with contextlib.suppress(OSError):
+					os.rename(aside, source)
 		if kind_in_version(aside) is not None:
 			why = 'a disk of the pool kept part of it' if self.pooled else 'something stands there, or the rename was not made'
-			raise JobFailure(f'{source} was not moved to {target}: {why}; the next attempt compares it again')
+			raise JobFailure(f'{source} was not moved to {target}: {why}; the next attempt compares it again') from failed
+		if failed is not None:
+			raise failed
 
 	def folder_times(self, rel:str, st:os.stat_result) -> None:
 		'''Give the folder at rel st's times. Raises OSError, or VersionLookError when a look at the previous version fails (spec 7).'''

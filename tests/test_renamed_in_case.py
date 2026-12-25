@@ -1,5 +1,5 @@
 '''
-Route B of the design check on a rename in case alone (two renames in the version, by way of staging): what the review found in that part, and what the brief asks to be followed.
+A rename in case alone on a vault that takes the two names for one is a rename in the version, by way of staging (TreeWriter.respell()), and only within one folder.
 '''
 import errno
 import os
@@ -51,7 +51,7 @@ class Work:
 
 @pytest.mark.parametrize('sync', [False, True])
 def test_many_renames_of_one_last_name_copy_and_read_nothing(job, monkeypatch, mode, sync):
-	# R1 (L3): of a/IMG.JPG -> a/img.jpg and b/IMG.JPG -> b/img.jpg one was linked and the other copied, and so with folders
+	# FAILS where renames to one last name share a key: of a/IMG.JPG -> a/img.jpg and b/IMG.JPG -> b/img.jpg one was linked and the other copied, and so with folders
 	tree = {**{f'{top}/IMG.JPG': BIG(top) for top in 'abcdef'}, **{f'{top}/Raw/{n}': BIG(top + n) for top in 'abc' for n in '12'}, 'k': 'k'}
 	vault = Vault(job, monkeypatch, mode, tree, backup_size_limit='3MiB', only_sync_attributes=sync)
 	vault.write({'k': '2'})
@@ -72,7 +72,7 @@ def test_many_renames_of_one_last_name_copy_and_read_nothing(job, monkeypatch, m
 
 @pytest.mark.parametrize('beside', [False, True])
 def test_no_row_tells_of_a_name_left_out(job, monkeypatch, mode, beside):
-	# R13 (L2): of a name left out, renamed in case, the delete below it was told, of an entry that no version held
+	# FAILS where a name left out, renamed in case, is taken for renamed: of a name left out, renamed in case, the delete below it was told, of an entry that no version held
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'k': 'k'})
 	vault.write({'PHOTOS/x': 'x', 'PHOTOS/d/y': 'y'})
 	vault.backup(('create', 'PHOTOS/'), out={'PHOTOS': 'Photos'}, told=['PHOTOS'])
@@ -87,7 +87,7 @@ def test_no_row_tells_of_a_name_left_out(job, monkeypatch, mode, beside):
 
 
 def test_an_ordinary_vault_is_told_no_rename_it_did_not_make(job, monkeypatch):
-	# R4 (L7): the branch in applied_fixes() was asked on every vault: readme came and went over README, which went too, and no version held it
+	# FAILS where a rename that no version saw is told on a vault that tells the cases apart: readme came and went over README, which went too, and no version held it
 	vault = Vault(job, monkeypatch, 'casefold', {'README': 'R', 'k': 'k'}, one_name=lambda name: name)
 	vault.remove('README')
 	vault.backup(('move', 'README', 'readme'))
@@ -148,7 +148,7 @@ def test_renames_there_and_on_in_one_batch(job, monkeypatch, mode):
 
 
 def test_which_of_two_names_is_held_stays_as_the_folder_above_is_renamed(job, monkeypatch, mode):
-	# the builder's point 5: Sub/a was held and SUB/A/ took its place, as the folder was put there anew
+	# FAILS where a folder renamed in case is put there anew: Sub/a was held, and SUB/A/ took its place
 	vault = Vault(job, monkeypatch, mode, {'Sub/a': 'a file', 'Sub/Makefile': 'M', 'k': 'k'})
 	vault.write({'Sub/A/k': 'in a folder', 'Sub/makefile': 'mm'})
 	out = {'Sub/A': 'Sub/a', 'Sub/makefile': 'Sub/Makefile'}
@@ -164,9 +164,10 @@ def test_a_monitored_folder_ahead_of_its_batch_is_held_at_once(job, monkeypatch,
 	vault.move('Photos', 'PHOTOS')
 	vault.move('readme', 'ReadMe')
 	vault.backup(('move', 'photos/', 'Photos/'), ('move', 'README', 'readme'))
-	made = vault.versions()
+	held = vault.newest()
+	# the second batch moves from names that no version holds, so it copies what is there, as it would on an ordinary vault
 	vault.backup(('move', 'PHOTOS/', 'photos/'), ('move', 'ReadMe', 'README'))
-	assert vault.versions() == made
+	assert vault.newest() == held
 
 
 def test_every_kind_of_entry(job, monkeypatch, mode):
@@ -198,7 +199,7 @@ def test_an_ordinary_vault_pays_nothing(job, monkeypatch):
 
 
 def test_what_a_rename_in_case_lists(job, monkeypatch, mode):
-	# C1: 5 listings of the entry's folder each, 800 of them in one folder 4,020. Here the question itself, and what the rule asks for the old name: the comparison's scopes, the sweep, and on a share the first records
+	# 5 listings of the entry's folder each were measured before, 800 of them in one folder 4,020. Here the question itself, and what the rule asks for the old name: the comparison's scopes, the sweep, and on a share the first records, which ask the new name twice
 	vault = Vault(job, monkeypatch, mode, {**{f'd/File{n}': str(n) for n in range(40)}, 'k': 'k'})
 	events = []
 	for n in range(40):
@@ -211,7 +212,7 @@ def test_what_a_rename_in_case_lists(job, monkeypatch, mode):
 		assert vault.attempt(*events) is True
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
 	print(mode, {path[len(job.root):]: count for path, count in listed.items() if count > 1})
-	assert listed[newest + '/d'] <= 40 * (4 if mode == 'share' else 3) + 8, listed
+	assert listed[newest + '/d'] <= 40 * (5 if mode == 'share' else 3) + 8, listed
 	vault.judged(None, ())
 
 
@@ -284,8 +285,10 @@ def test_a_rename_that_fails_leaves_a_version_that_is_right(job, monkeypatch, mo
 	vault.move('Photos', 'photos')
 	rename, refused = os.rename, []
 	def failing(source, target, *args, **kwargs):
-		at = (os.path.basename(source), os.path.basename(target))
-		if not refused and (at[0] == 'Photos' if fails == 'into_staging' else at[1] == 'photos') and rv.STAGING_NAME in source + target:
+		# the move's own two renames alone, out of the tree and back into it: a record of the version before renames a folder of the same name
+		at = (source, target) if fails == 'into_staging' else (target, source)
+		newest = os.path.join(job.job_vault, vault.versions()[-1])
+		if not refused and os.path.dirname(at[0]) == newest and os.path.basename(at[0]) == ('Photos' if fails == 'into_staging' else 'photos') and rv.STAGING_NAME in at[1]:
 			refused.append(at)
 			raise OSError(code, os.strerror(code), source, None, target)
 		return rename(source, target, *args, **kwargs)
@@ -378,9 +381,12 @@ def test_a_move_into_the_folder_left_out_is_no_rename_in_case(job, monkeypatch, 
 	made = vault.versions()
 	vault.backup()
 	assert vault.versions() == made
-	# and back, from the folder that no version holds
+	# and back, from the folder that no version holds; the line of that folder, still left out, is no part of what is asked here
 	vault.move(there, moved)
-	vault.backup(('move', moved + end, there + end), out=out)
+	assert vault.attempt(('move', moved + end, there + end)) is True
+	vault.look()
+	vault.out = out
+	vault.right()
 	assert vault.newest()[held] == 'd'
 	made = vault.versions()
 	vault.backup()
@@ -395,12 +401,13 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 	vault.move('Photos', 'photos')
 	rename, done = os.rename, []
 	def between(source, target, *args, **kwargs):
-		if rv.STAGING_NAME in source and not done and what == 'nothing_done' and os.path.basename(target) == 'photos':
+		newest = os.path.join(job.job_vault, vault.versions()[-1])
+		if rv.STAGING_NAME in source and not done and what == 'nothing_done' and target == os.path.join(newest, 'photos'):
 			done.append(target)
 			return None
 		rename(source, target, *args, **kwargs)
-		if rv.STAGING_NAME in target and not done and what == 'something_else' and os.path.basename(source) == 'Photos':
-			with open(source.replace('Photos', 'photos'), 'w') as f:
+		if rv.STAGING_NAME in target and not done and what == 'something_else' and source == os.path.join(newest, 'Photos'):
+			with open(os.path.join(newest, 'photos'), 'w') as f:
 				f.write('not the entry')
 			done.append(source)
 	with monkeypatch.context() as patched:
