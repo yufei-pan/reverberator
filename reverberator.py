@@ -7488,6 +7488,18 @@ def command_to_close(job_vault:str) -> str:
 	quoted = shlex.quote(job_vault)
 	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
 
+def changeable_folder_above(job_vault:str) -> 'str | None':
+	'''
+	The first folder on the way to job_vault that a user other than root and the daemon's could change, as a restore judges the way to its target: above its real path
+	(unsafe_folder_on_path()), and on a mergerfs pool on each disk, the vault's own place there too (unsafe_folder_on_disks()), as the pool shows one disk's folder. None when there
+	is none, and where the pool's disks cannot be listed, which the pool check of the scan that follows says.
+	'''
+	vault = real_path(job_vault)
+	try:
+		return unsafe_folder_on_path(os.path.dirname(vault)) or unsafe_folder_on_disks(vault, vault)
+	except CommandError:
+		return None
+
 def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,monitor_path:str,vault_path:str,vault_path_signature:str,
 			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event=None,
 			 only_sync_attributes:bool = DEFAULT_ONLY_SYNC_ATTRIBUTES, keep_n_versions:int = DEFAULT_KEEP_N_VERSIONS, 
@@ -7561,8 +7573,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if job is not None and running() and not job.vault_looked_at:
 			# once a start, over all its attempts, now that the vault is there. A daemon that is not root's has a vault of its own to share
 			job.vault_looked_at = True
-			if os.geteuid() == 0 and (close := command_to_close(job_vault)):
-				backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
+			if os.geteuid() == 0:
+				if close := command_to_close(job_vault):
+					backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
+				elif folder := changeable_folder_above(job_vault):
+					backuperTeeLogToTl(job_name,f'{unsafe_folder_reason(folder)}, on the way to {job_vault}: move the vault below folders that only root can change, unless you trust them with it',warning=True)
 		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
 		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
