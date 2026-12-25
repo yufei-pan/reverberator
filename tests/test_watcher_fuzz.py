@@ -59,7 +59,7 @@ def step(r, monitor, outside, log):
 	where = lambda: r.choice(['.'] + folders)
 	at = lambda rel: os.path.normpath(os.path.join(monitor, rel))
 	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new', 'twin', 'chmod', 'touch', 'link'],
-		[4, 6, 4, 2, 1, 1, 1, 2, 2, 8, 5, 3, 2, 2, 2])[0]
+		[4, 6, 4, 2, 1, 1, 3, 2, 2, 8, 5, 3, 2, 2, 2])[0]
 	try:
 		if kind == 'mkdir':
 			path = os.path.normpath(os.path.join(where(), r.choice(FOLDER_NAMES)))

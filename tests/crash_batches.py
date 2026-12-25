@@ -194,10 +194,13 @@ def change_batch3(monitor: str) -> list:
 	os.mkdir(at('reused'))
 	os.rename(at('kept.bin'), at('reused/kept.bin'))
 	os.rename(at('keptdir'), at('reused/keptdir'))
+	# an rm -r has a delete for each entry before the folder's own, as the watcher gives them: the whole folder goes into the version before by one
+	# exchange, one with a file moved out of it first (d) entry by entry
 	return [(True, 'create', 'w', None), (True, 'create', 'movein', None), (True, 'move', 'movein/in1', 'in1'), (False, 'move', 'movein/in2.txt', 'in2.txt'),
 		(False, 'modify', 'g/h/i/j.txt', None), (False, 'delete', 'g/h/i/gone.txt', None), (False, 'create', 'g/h/i/new.txt', None),
-		(False, 'delete', 'c/z.txt', None), (True, 'delete', 'big', None),
-		(False, 'move', 'y', 'd/g'), (True, 'delete', 'd', None),
+		(False, 'delete', 'c/z.txt', None), *((False, 'delete', f'big/f{i}.txt', None) for i in range(6)),
+		(False, 'delete', 'big/inner/f.txt', None), (True, 'delete', 'big/inner', None), (True, 'delete', 'big', None),
+		(False, 'move', 'y', 'd/g'), (False, 'delete', 'd/h', None), (True, 'delete', 'd', None),
 		(True, 'move', 'e', 'a/sub'), (False, 'modify', 'e/m.txt', None), (False, 'create', 'e/new.txt', None), (False, 'modify', 'e/deep/k.txt', None),
 		(True, 'move', 'tmp', 's1'), (True, 'move', 's1', 's2'), (True, 'move', 's2', 'tmp'),
 		(False, 'move', 't', 'f1.txt'), (False, 'move', 'f1.txt', 'f2.txt'), (False, 'move', 'f2.txt', 't'),
@@ -205,7 +208,7 @@ def change_batch3(monitor: str) -> list:
 		(False, 'move', 'chain2.txt', 'chain1.txt'), (False, 'move', 'chain3.txt', 'chain2.txt'),
 		(True, 'attrib', 'b', None),
 		(False, 'delete', 'r.txt', None), (True, 'create', 'r.txt', None),
-		(True, 'delete', 'rr', None), (False, 'create', 'rr', None),
+		(False, 'delete', 'rr/inside.txt', None), (True, 'delete', 'rr', None), (False, 'create', 'rr', None),
 		(False, 'create', 'n1.txt', None), (True, 'create', 'newf', None), (False, 'modify', 'a/x.txt', None), (False, 'modify', 'b/y.txt', None), (False, 'modify', 'b/y.txt', None),
 		(False, 'delete', 'lnk', None), (False, 'create', 'lnk', None), (False, 'attrib', 'top.txt', None),
 		(False, 'create', BAD_NAME, None), (False, 'create', NEWLINE_NAME, None),
