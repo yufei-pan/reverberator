@@ -9099,6 +9099,12 @@ def do_backup(backup_entries:dict,
 					# we need to remove the oldest version
 					if not remove_oldest():
 						break
+			# a job that has outgrown a limit loses its history at each backup, so each says it, once: one version is left, never pruned, and still over
+			over = [f'{show(taken)}{what} (limit {show(limit)})' for show, what, taken, limit in ((show_size, '', vault_size + estimated_backup_size, backup_limit_size),
+				(show_count, ' inodes', vault_inodes + estimated_backup_inode, backup_limit_inode)) if limit and taken > limit]
+			if over and len(vault_info_dict) == 1:
+				backuperTeeLogToTl(job_name,f'No older version is left within the Backup Size Limit: {os.path.basename(latest_version_info.path)} and this backup alone take '
+					f'{", ".join(over)}. To keep older versions, raise the limit or leave folders out (Skip List File)',warning=True)
 			while keep_n_versions and len(vault_info_dict) >= keep_n_versions:
 				backuperTeeLogToTl(job_name,f'Vault has {len(vault_info_dict)} versions, exceeding keep n versions {keep_n_versions}')
 				# we need to remove the oldest version

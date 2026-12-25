@@ -343,9 +343,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A vault down to its only version can pass its size limit
 
 - **Kind:** known limitation, already before 0.47.
-- **What the operator sees:** the newest version is never removed, whatever its size. A job whose monitored folder has outgrown its Backup Size Limit so keeps two versions at most, the older one only until the next backup, and its vault stays over the limit.
-  To keep older versions, raise the limit or leave folders out (Skip List File). A job whose folder still fits, with one version left (a new vault, or a limit
-  near the folder's own size), can pass the limit by the size of the next change; the next backup's prune then removes the older version.
+- **What the operator sees:** the newest version is never removed, whatever its size. A job whose monitored folder has outgrown its Backup Size Limit (or its inode limit) so keeps two versions at most, the older one only until the next backup, and its vault stays over the limit.
+  From 0.56.6 each such backup says so in one WARNING, `No older version is left within the Backup Size Limit: <version> and this backup alone take <size> (limit <limit>). To keep older
+  versions, raise the limit or leave folders out (Skip List File)`; a prune that leaves an older version logs none. A job whose folder still fits, with one version left (a new vault, or a limit
+  near the folder's own size), can pass the limit by the size of the next change, with the same line; the next backup's prune then removes the older version.
 - **Why:** removing the only version would leave no backup.
 - **Revisit when:** a job's size limit is close to its tree's size.
 - **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)".
