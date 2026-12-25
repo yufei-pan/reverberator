@@ -11216,8 +11216,8 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 	link's text are read from the tree, and a row whose entry is gone or of another kind has no record, which the comparison
 	treats as a new entry. That batch may have changed any of them, and the monitored tree may have gone back since: a
 	comparison with the old row would say nothing differs. A row whose mode, owner or group the tree no longer holds gets owner -1,
-	which no entry has, so the comparison gives its entry an attrib whatever the monitored tree holds, and the version's list names
-	it: under Only Sync Attributes a cut batch syncs them onto the file the version before shares, where nothing else tells the
+	which no entry has, so the comparison gives the entry a change whatever the monitored tree holds (an attrib where it is otherwise as
+	it was; one whose contents changed is a modify, one that is gone a delete), and the version's list names it: under Only Sync Attributes a cut batch syncs them onto the file the version before shares, where nothing else tells the
 	change. A row's mark ( META_RETRY_MODE ), a folder's, a file's or an 'o' row's [Q69], stays in place of its mode, as the entry's
 	metadata is still to be copied again, and that row's comparison finds it. Over a standing manifest the scan made each name the batch recorded
 	version n's entry again (prepare_roll_forward()), so a row read here reads version n's entry, and what the roll-forward does not

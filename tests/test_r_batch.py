@@ -23,7 +23,7 @@ from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, ap
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, retry
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
-from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, unlisted_changes, version_number
+from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
 
@@ -612,7 +612,7 @@ def test_a_verification_reads_the_tree_with_no_daemon_link(r_job):
 
 def test_the_old_whole_folder_swap_fails_the_oracle(r_job, run_item, monkeypatch):
 	# spec section 2.2's old rule: a folder created over a folder swapped the whole folder into the previous version
-	def whole_swap(self, rel):
+	def whole_swap(self, rel, errors=None):
 		if self.previous is not None:
 			self.record(rel, False)
 		return rv.make_real_folder(self.path(rel))
@@ -1134,8 +1134,8 @@ def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_
 	pytest.fail(f'the command {command} of the killed child ran on')
 
 
-# the chmods and chowns of these three tests are synced under Only Sync Attributes onto the file that the version before shares, so nothing of the old
-# mode or owner is left in that version: the list of the newer version is all that tells the change (path_history())
+# under Only Sync Attributes a file's chmod or chown goes onto the file that the version before shares, so nothing of the old mode or owner is left in
+# that version: the list of the newer version is all that tells the change (path_history())
 OSA_KEPT = dict(KEPT, only_sync_attributes=True)
 
 
@@ -1152,6 +1152,18 @@ def osa_batch_cut_at_its_list(job, events):
 def next_start(job):
 	again = retry(job, options=OSA_KEPT)
 	assert again.error is None and again.committed is True, again
+
+
+def rows_whole_and_the_next_start_quiet(job):
+	'''
+	No row keeps what the roll-forward set on it to have its entry compared (an owner of -1, which no entry has): each row describes its entry
+	in the vault, and one more start finds nothing to make a version of.
+	'''
+	assert rows_match_vault(job.job_vault) == []
+	listed = sorted(name for name in os.listdir(job.job_vault) if name.startswith('V'))
+	quiet = retry(job, options=OSA_KEPT)
+	assert quiet.error is None, quiet
+	assert sorted(name for name in os.listdir(job.job_vault) if name.startswith('V')) == listed
 
 
 def rows_of_version(job, number):
@@ -1178,6 +1190,7 @@ def test_a_chmod_under_osa_is_in_the_change_list_whether_its_batch_was_killed_or
 	if ending == 'killed':
 		osa_batch_cut_at_its_list(r_job, events)
 		next_start(r_job)
+		rows_whole_and_the_next_start_quiet(r_job)
 	else:
 		backup_events(r_job, events, **OSA_KEPT)
 	# without root the records of the monitored root are the fixture's, in this process, which the child's do not reach
@@ -1192,6 +1205,7 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 	# versions share, which read the cut batch's mode meanwhile, so f is an attrib, as a batch of a chmod and its undoing is one. A file
 	# removed meanwhile is a delete
 	put_text(r_job.monitor, 'f', 'f0')
+	expected = {0: snapshot_tree(r_job.monitor)}
 	backup_events(r_job, [], **OSA_KEPT)
 	mode = os.stat(at(r_job.monitor, 'f')).st_mode
 	os.chmod(at(r_job.monitor, 'f'), 0o600)
@@ -1200,10 +1214,55 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 		os.chmod(at(r_job.monitor, 'f'), mode)
 	else:
 		os.remove(at(r_job.monitor, 'f'))
+	expected[1] = snapshot_tree(r_job.monitor)
 	next_start(r_job)
+	rows_whole_and_the_next_start_quiet(r_job)
+	if after == 'removed':
+		# the cut batch had synced the new mode onto the file both versions read; with f gone, V0 alone reads it, with that mode
+		expected[0]['f'] = expected[0]['f']._replace(mode=0o600)
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert rows_of_version(r_job, 1) == [(listed, 'f')]
 	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith('V1--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
 	assert read_view(r_job.job_vault, newest).get('f') == snapshot_tree(r_job.monitor).get('f')
+
+
+def killed_at_the_sync(module):
+	'''A batch killed as it is to sync a file's attributes onto the vault's file, before it writes any.'''
+	module.TreeWriter.file_meta = lambda *args, **kwargs: crash_child.kill_own_group()
+
+
+@pytest.mark.parametrize('state, listed', [('folder_mode', [('attrib', 'd')]), ('third_value', [('attrib', 'f')]), ('back_before_the_sync', [])])
+def test_the_rows_of_a_chmod_under_osa_cut_are_exact(r_job, root_records, state, listed):
+	# a folder's mode, which the version before holds; a file's changed once more while the daemon was down, after the cut batch synced the
+	# second mode onto the file both versions share; and one changed back after a cut that came before that sync, where nothing changed
+	put_text(r_job.monitor, 'f', 'f0')
+	put_text(r_job.monitor, 'd/h', 'h0')
+	rel = 'd' if state == 'folder_mode' else 'f'
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **OSA_KEPT)
+	mode = os.stat(at(r_job.monitor, rel)).st_mode
+	os.chmod(at(r_job.monitor, rel), 0o700 if rel == 'd' else 0o600)
+	events = [(rel == 'd', 'attrib', rel, None)]
+	if state == 'back_before_the_sync':
+		batch = in_child(r_job, None, lambda: attempt_events(r_job, events, **OSA_KEPT), killed_at_the_sync, deadline=CHILD_ANSWER_SECONDS)
+		assert batch.killed and batch.error is None, batch
+		os.chmod(at(r_job.monitor, rel), mode)
+	else:
+		osa_batch_cut_at_its_list(r_job, events)
+	if state == 'third_value':
+		os.chmod(at(r_job.monitor, rel), 0o640)
+	again = retry(r_job, options=OSA_KEPT)
+	assert again.error is None, again
+	rows_whole_and_the_next_start_quiet(r_job)
+	numbers = sorted(number for number in map(version_number, os.listdir(r_job.job_vault)) if number is not None)
+	rows = rows_of_version(r_job, 1) if numbers[-1] == 1 else []
+	assert rows == listed, (numbers, rows)
+	expected[1] = snapshot_tree(r_job.monitor)
+	assert [line for line in check_vault(r_job.job_vault, {number: expected[number] for number in set(numbers)}, set(), free_file_meta=True)
+		if not line.startswith("V1:'': ")] == []
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith(f'V{numbers[-1]}--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
+	assert read_view(r_job.job_vault, newest).get(rel)[:3] == snapshot_tree(r_job.monitor).get(rel)[:3]
 
 
 # a group to give a file that is not its own: as root any, else one of the process's others
@@ -1222,6 +1281,8 @@ def test_an_owner_changed_under_osa_in_a_killed_batch_is_in_the_change_list(r_jo
 	expected[1] = snapshot_tree(r_job.monitor)
 	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None), (False, 'attrib', 'l', None)])
 	next_start(r_job)
+	rows_whole_and_the_next_start_quiet(r_job)
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
 	assert rows_of_version(r_job, 1) == [('attrib', 'f'), ('attrib', 'l')]
 
