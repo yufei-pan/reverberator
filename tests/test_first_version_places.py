@@ -1,11 +1,12 @@
 '''
-The first version's walk writes each name where it belongs: the copies queued before are in place before a name is judged, a folder is made as a real one, and a name that its folder lists twice, as one that changes
-while it is listed can, is taken once. The vault either tells the cases apart or takes two names for one (tests/folding.py).
+The walks that write a folder into a version put each name where it belongs, also where the folder lists a name twice, as one that changes while it is listed can: the first version takes such a name once,
+and a later version's walk passes over what is left of a folder whose place a copy took. The vault either tells the cases apart or takes two names for one (tests/folding.py).
 '''
 import os
 import shutil
 import stat
 import time
+import traceback
 import unicodedata
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import reverberator as rv
+from tests.crash_batches import attempt_events
 from tests.crash_child import run_do_backup
 from tests.folding import MODES, Folding
 
@@ -86,6 +88,17 @@ def newest(job) -> str:
 	return os.path.join(job.job_vault, max(filter(rv.is_version_folder_name, os.listdir(job.job_vault)), key=rv.vault_version_number))
 
 
+def copies_waited_for(monkeypatch) -> None:
+	'''Each copy has read its source before the walk goes on.'''
+	copy = rv.cp_af_copy_path
+	def copied(source_path, dest_path, mcae=..., pending=None, *args, **kwargs):
+		task = copy(source_path, dest_path, mcae, pending, *args, **kwargs)
+		while mcae.runningThreads:
+			mcae.wait(timeout=1)
+		return task
+	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
+
+
 def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int = 1000, wait: bool = False) -> list:
 	'''The first backup of job, the monitored folder listed in the order given and then again: the lines of the names left out. With wait, each copy has read its source before the walk goes on.'''
 	if mode is not None:
@@ -98,13 +111,7 @@ def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int 
 	monkeypatch.setattr(os, 'scandir', listing)
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	if wait:
-		copy = rv.cp_af_copy_path
-		def copied(source_path, dest_path, mcae=..., pending=None, *args, **kwargs):
-			task = copy(source_path, dest_path, mcae, pending, *args, **kwargs)
-			while mcae.runningThreads:
-				mcae.wait(timeout=1)
-			return task
-		monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
+		copies_waited_for(monkeypatch)
 	said, log = [], rv.job_log
 	monkeypatch.setattr(rv, 'job_log', lambda name, text: said.append(text.partition('; the vault keeps')[0]) or log(name, text))
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
@@ -221,9 +228,8 @@ def test_a_name_listed_twice_is_taken_once(job, monkeypatch, mode, kind, size):
 	assert seen(outside) == before
 
 
-@pytest.mark.parametrize('kind', ['the_link_replaced', 'the_folder_above_replaced'])
-def test_the_folders_get_their_times_and_modes_only_where_the_way_is_real(job, monkeypatch, kind):
-	# FAILS where a folder's mode is copied by its path with no look whether the way is still real folders: what stands there by then, put there by another copy or a hand, led outside
+def test_a_link_at_a_folders_place_is_given_no_mode(job, monkeypatch):
+	# FAILS where what gives a folder of the first version its mode follows a link that stands at its place
 	outside = elsewhere(job)
 	mon = job.monitor
 	put(f'{mon}/a/there/more', 'mine')
@@ -232,13 +238,9 @@ def test_the_folders_get_their_times_and_modes_only_where_the_way_is_real(job, m
 	finished = rv.finish_copies
 	def then_replaced(pending, manifest, version_path, *args, **kwargs):
 		copied = finished(pending, manifest, version_path, *args, **kwargs)
-		path = os.path.join(version_path, 'a')
-		if kind == 'the_link_replaced':
-			shutil.rmtree(os.path.join(path, 'there'))
-			os.symlink(os.path.join(outside, 'there'), os.path.join(path, 'there'))
-		else:
-			shutil.rmtree(path)
-			os.symlink(outside, path)
+		path = os.path.join(version_path, 'a', 'there')
+		shutil.rmtree(path)
+		os.symlink(os.path.join(outside, 'there'), path)
 		return copied
 	monkeypatch.setattr(rv, 'finish_copies', then_replaced)
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
@@ -258,20 +260,69 @@ def test_a_folder_that_cannot_be_made_fails_the_first_version(job, monkeypatch):
 	assert failed.value.__cause__.errno == 28
 
 
-def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, monkeypatch):
-	# FAILS where the folder is made by a call that follows a link: on a vault that takes two ways to write an accent for one and tells the cases apart, nothing asks of the second name, and the link put there
-	# first led outside
+@pytest.mark.parametrize('size', [1, 2], ids=['the_bound_before_it', 'the_bound_inside_it'])
+def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, monkeypatch, size):
+	# FAILS where the folder is made by a call that follows a link, and, the bound inside it, where the copy of the link queued before is put over the folder the walk is in: on a vault that takes two ways to
+	# write an accent for one and tells the cases apart, nothing asks of the second name
 	outside = elsewhere(job)
+	put(os.path.join(outside, 'victim'), 'theirs')
 	mon = job.monitor
 	link, folder = 'caf\u00e9', 'cafe\u0301'
 	os.symlink(outside, f'{mon}/{link}')
-	for rel in ('there/more', 'f'):
+	for rel in ('there/more', 'f', 'victim/in'):
 		put(f'{mon}/{folder}/{rel}', 'mine')
 	os.chmod(f'{mon}/{folder}/there', 0o777)
 	before = seen(outside)
 	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold', lambda name: unicodedata.normalize('NFD', name))
 	scandir = os.scandir
 	monkeypatch.setattr(os, 'scandir', lambda path='.': Listing(scandir(path), [link, folder], ()) if isinstance(path, int) else scandir(path))
-	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', 1)
+	copies_waited_for(monkeypatch)
+	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert seen(outside) == before
+
+
+# (how the name is listed, the bound that falls inside the folder listed last)
+TWICE_LATER = {'link_then_folder': 3, 'folder_link_folder': 9}
+
+
+@pytest.mark.parametrize('kind', TWICE_LATER)
+def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
+	# FAILS where the walk goes on below a folder whose place the link queued before it took, as the copies are put in place a part at a time: what the folder holds was then written where the link leads
+	outside = elsewhere(job)
+	put(os.path.join(outside, 'victim'), 'theirs')
+	mon = job.monitor
+	put(f'{mon}/k', 'k')
+	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	name = f'{mon}/d/a'
+	put(f'{mon}/d/b0', 'b')
+	def folder():
+		if os.path.islink(name):
+			os.remove(name)
+		for rel in ('there/more', 'victim/in', 'x0', 'x1', 'x2', 'x3'):
+			put(f'{name}/{rel}', 'mine ' + rel)
+	def link():
+		shutil.rmtree(name)
+		os.symlink(outside, name)
+	if kind == 'link_then_folder':
+		os.symlink(outside, name)
+		again = [('a', folder, True)]
+	else:
+		folder()
+		again = [('a', link, False), ('a', folder, True)]
+	before = seen(outside)
+	scandir = os.scandir
+	def listing(path='.'):
+		if not isinstance(path, int):
+			return scandir(path)
+		# the walk that writes alone meets the name again: the estimate lists the folder as it is
+		writing = os.readlink(f'/proc/self/fd/{path}') == os.path.realpath(f'{mon}/d') and 'copy_path' in [frame.name for frame in traceback.extract_stack()]
+		return Listing(scandir(path), ['a', 'b0'], again if writing else ())
+	copies_waited_for(monkeypatch)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'scandir', listing)
+		patched.setattr(rv, 'MANIFEST_BATCH_SIZE', TWICE_LATER[kind])
+		assert attempt_events(job, [(True, 'create', 'd', None)]) is True
+	assert not again and seen(outside) == before
+	later_right(job)
 	assert seen(outside) == before
