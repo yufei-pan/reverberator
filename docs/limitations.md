@@ -169,6 +169,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   limitation, as listed (Recommended)". The entry "A file moved and then touched in one batch is copied again" was
   removed the same day ("Remove it (Recommended)"): every touch that moves the mtime now copies the file.
 
+### A file with more than one name, changed through one of them
+
+- **Kind:** known limitation.
+- **What the operator sees:** `a` and `b` in the monitored folder are one file (hard links), and a program writes into it through `b`, or changes its mode or owner through `b`: the next version holds the change under `b`, and
+  `a` as it was, with no line. A name outside the monitored folder counts too: a change made through it raises no event here, so no version follows it. The next start backs the file up as it is under each of its names here, and so
+  does the next full comparison: the way out is a Full Comparison Interval for such a job (column 13 of the rule, `1d` say; off by default). A change of extended attributes alone is found so only while no batch that began more than
+  10 s after it has been backed up; later than that, `a` gets it when the file next changes otherwise. (Run in the container, with the daemon and by its steps.) A program that saves into a new file and renames that over `b` is not
+  concerned: `b` is another file then, and `a` is as it was.
+
+  From 0.56.5 a start of a job that holds such files and has no interval says so in one WARNING, `Files with more than one name (hard links) in <path>: <N>, each name counted. ...`. It counts what the start's comparison looks at:
+  a file that is new since the last version is counted from the next start on, and a start that makes the job's first version, or finishes a cut backup, says nothing.
+- **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
+  would be walked at every change.
+- **Revisit when:** a job is seen to need the other names sooner than its interval gives them.
+- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes".
+
 ### Swaps in one batch are repaired by copies
 
 - **Kind:** known limitation.
