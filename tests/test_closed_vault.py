@@ -204,7 +204,7 @@ def warnings_of_the_way(job, capsys):
 	pytest.param(0o700, 0o755, 1234, True, False, id='a_daemon_that_is_not_roots'),
 ])
 def test_a_start_names_the_folder_above_a_vault_that_another_user_can_change_once(open_job, monkeypatch, poll_fast, capsys, own, above, uid, theirs, told):
-	# FAILS on 0.56.4, which says nothing of the way to a vault (and on 8a1f7b1 for an open one). One WARNING a start, over its three attempts here
+	# FAILS on 0.56.4, which says nothing of the way to a vault (and on 8e90573 for an open one). One WARNING a start, over its three attempts here
 	os.mkdir(open_job.job_vault)
 	os.chmod(open_job.job_vault, own)
 	os.chmod(open_job.vault, above)
@@ -222,7 +222,7 @@ def test_a_start_names_the_folder_above_a_vault_that_another_user_can_change_onc
 @pytest.mark.unit
 @pytest.mark.parametrize('where', ['the Vault Path', 'a folder above the Vault Path', "the job's own folder"])
 def test_a_start_names_a_link_on_the_way_to_the_vault_that_another_user_can_turn(open_job, monkeypatch, poll_fast, capsys, where):
-	# FAILS on 8a1f7b1: silent, as it asked the folders above the vault's real path alone. The link stands in another user's folder, the vault in root's
+	# FAILS on 8e90573: silent, as it asked the folders above the vault's real path alone. The link stands in another user's folder, the vault in root's
 	theirs, real = os.path.join(open_job.root, 'theirs'), os.path.join(open_job.root, 'real')
 	os.mkdir(theirs)
 	if where == "the job's own folder":
@@ -271,7 +271,7 @@ def test_a_vault_on_a_pool_is_judged_on_each_disk(job, fake_pool):
 
 @pytest.mark.unit
 def test_a_start_says_one_line_of_an_open_vault_on_a_pool_that_its_group_may_write_in(open_job, fake_pool, monkeypatch, poll_fast, capsys):
-	# FAILS on a68c616: a second line said to move the vault below other folders, of its own folder on a disk, where the first line's chmod 700 ends both
+	# FAILS on 169b915: a second line said to move the vault below other folders, of its own folder on a disk, where the first line's chmod 700 ends both
 	places = [os.path.join(disk, open_job.job_name) for disk in fake_pool.add(open_job.vault, [os.path.join(open_job.root, name) for name in ('a', 'b')])]
 	for folder in (open_job.job_vault, *places):
 		os.mkdir(folder)
@@ -287,7 +287,7 @@ def test_a_start_says_one_line_of_an_open_vault_on_a_pool_that_its_group_may_wri
 
 @pytest.mark.unit
 def test_a_link_on_a_pool_that_lists_no_disks_is_no_reason_for_a_line(job, fake_pool):
-	# FAILS on a68c616: each start warned of such a link, as on a bind mount of a pool's folder, and named nobody. The folders on the way are judged all the same
+	# FAILS on 169b915: each start warned of such a link, as on a bind mount of a pool's folder, and named nobody. The folders on the way are judged all the same
 	fake_pool.add(job.vault, ['a', 'b'])
 	other = os.path.join(job.root, 'other')
 	os.makedirs(os.path.join(other, job.job_name))

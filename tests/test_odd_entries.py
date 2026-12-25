@@ -113,7 +113,7 @@ def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_mak
 @pytest.mark.parametrize('at', ['the flush', "the folder's time"])
 @pytest.mark.unit
 def test_the_version_before_a_cut_backup_keeps_a_folders_time_past_2262_or_the_nearest_a_row_holds(job, monkeypatch, at):
-	# FAILS on 0.56.4 at the first version, and on a68c616 for a cut between a record in the folder and its time given back: the version before kept the time of the cut.
+	# FAILS on 0.56.4 at the first version, and on 169b915 for a cut between a record in the folder and its time given back: the version before kept the time of the cut.
 	# the cut batch changes an entry of d, so the version before records it there, and the roll-forward gives that folder its row's time where the folder's differs
 	seed_monitor(job, {'d/x': 'a', 'keep': '0'})
 	date(job, 'd')
@@ -156,7 +156,7 @@ def on_tmpfs(job):
 
 @pytest.mark.unit
 def test_a_file_and_a_folder_dated_before_1901_make_no_version_of_nothing(on_tmpfs):
-	# FAILS on 8a1f7b1: each full comparison found them changed, as the row held the time and the vault's copy the earliest its filesystem keeps
+	# FAILS on 8e90573: each full comparison found them changed, as the row held the time and the vault's copy the earliest its filesystem keeps
 	seed_monitor(on_tmpfs, {'d/x': 'a'})
 	date(on_tmpfs, 'd/x', 'd', ns=OLD)
 	versions = run_backup(on_tmpfs)
@@ -169,7 +169,7 @@ def test_a_file_and_a_folder_dated_before_1901_make_no_version_of_nothing(on_tmp
 @pytest.mark.parametrize('how', ['a comparison', 'its event'])
 @pytest.mark.unit
 def test_a_change_from_one_time_before_1901_to_another_is_backed_up_where_the_vault_keeps_it(on_tmpfs, how):
-	# FAILS on a68c616: both were one time in the row, so no version came and a restore gave the earlier one
+	# FAILS on 169b915: both were one time in the row, so no version came and a restore gave the earlier one
 	seed_monitor(on_tmpfs, {'photo': 'a'})
 	# 1895 and 1896
 	first, then = -2_366_841_600 * 10 ** 9, -2_335_305_600 * 10 ** 9
@@ -265,7 +265,7 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 
 @pytest.mark.unit
 def test_the_sums_of_the_rows_are_exact_past_what_64_bits_hold(job):
-	# FAILS on 8a1f7b1: rounded as a float's sum is. On 0.56.4: sqlite3.OperationalError, integer overflow
+	# FAILS on 8e90573: rounded as a float's sum is. On 0.56.4: sqlite3.OperationalError, integer overflow
 	longest = (1 << 63) - 1
 	manifest = manifest_of_rows(job, {'a': file_row(longest), 'd/': FOLDER_ROW, 'd/b': file_row(longest), 'd/c': file_row(3)})
 	total = 2 * longest + 3 + FOLDER_BYTES
@@ -379,7 +379,7 @@ def test_a_file_longer_than_the_vaults_filesystem_takes_is_left_out_with_its_lin
 @pytest.mark.parametrize('how', ['a comparison', 'its events'])
 @pytest.mark.unit
 def test_a_file_the_version_holds_that_grows_too_long_keeps_its_last_copy(job, not_read_whole, capsys, takes_1_gib, how):
-	# FAILS on 8a1f7b1: a batch of that file alone made a version, without it
+	# FAILS on 8e90573: a batch of that file alone made a version, without it
 	seed_monitor(job, {'keep': '0', 'x': 'old'})
 	versions = run_backup(job)
 	path = os.path.join(job.monitor, 'x')
@@ -396,7 +396,7 @@ def test_a_file_the_version_holds_that_grows_too_long_keeps_its_last_copy(job, n
 @pytest.mark.parametrize('held', [True, False], ids=['a held file', 'a new one'])
 @pytest.mark.unit
 def test_a_file_that_grows_too_long_as_it_is_copied_is_left_out_as_one_that_was_so_before(job, not_read_whole, capsys, monkeypatch, takes_1_gib, held):
-	# FAILS on a68c616: a held file left the newest version, so its last copy went with the older ones; the line of a new one had other words
+	# FAILS on 169b915: a held file left the newest version, so its last copy went with the older ones; the line of a new one had other words
 	seed_monitor(job, {'keep': '0', **({'x': 'old'} if held else {})})
 	run_backup(job)
 	path = os.path.join(job.monitor, 'x')
@@ -424,7 +424,7 @@ def test_a_file_that_grows_too_long_as_it_is_copied_is_left_out_as_one_that_was_
 @pytest.mark.parametrize('rel, entry', [('x', ('x', 'create')), ('d/x', ('d/', 'create')), ('d/x', None)], ids=['its event', 'its folder\'s event', 'a comparison'])
 @pytest.mark.unit
 def test_a_file_too_long_prunes_no_version_at_a_size_limit_and_nothing_of_it_is_written(job, not_read_whole, monkeypatch, takes_1_gib, rel, entry):
-	# FAILS on 8a1f7b1: the estimate counts the file's data, so the older versions go, and cp writes all of it before it is refused
+	# FAILS on 8e90573: the estimate counts the file's data, so the older versions go, and cp writes all of it before it is refused
 	seed_monitor(job, {'keep': '0'})
 	for i in range(1, 4):
 		write(job, 'keep', str(i))
@@ -441,7 +441,7 @@ def test_a_file_too_long_prunes_no_version_at_a_size_limit_and_nothing_of_it_is_
 
 @pytest.mark.unit
 def test_a_file_too_long_makes_no_version_of_nothing_on_a_pool(job, fake_pool, not_read_whole, capsys, takes_1_gib):
-	# FAILS on 8a1f7b1: a pool's batch of that file alone made a version that changed nothing, which Keep N Versions counts
+	# FAILS on 8e90573: a pool's batch of that file alone made a version that changed nothing, which Keep N Versions counts
 	for branch in fake_pool.add(job.vault, ['a', 'b']):
 		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
 	seed_monitor(job, {'keep': '0'})
@@ -457,7 +457,7 @@ def test_a_file_too_long_makes_no_version_of_nothing_on_a_pool(job, fake_pool, n
 @pytest.mark.parametrize('data_at', [0, 3 << 30], ids=['a hole at the limit', 'data past it'])
 @pytest.mark.unit
 def test_a_restore_onto_a_filesystem_that_takes_less_than_the_file_says_so_once(job, not_read_whole, tmp_path, capsys, takes_1_gib, data_at):
-	# FAILS on 8a1f7b1: a failure to try again, so every run of that restore said to run it again
+	# FAILS on 8e90573: a failure to try again, so every run of that restore said to run it again
 	limits = resource.getrlimit(resource.RLIMIT_FSIZE)
 	takes_1_gib()
 	seed_monitor(job, {'d/keep': '0'})
@@ -620,7 +620,7 @@ def chain_of_links(top, links, text=''):
 
 @pytest.mark.unit
 def test_a_path_is_resolved_through_40_links_and_no_more(tmp_path):
-	# FAILS on 8a1f7b1, which takes it further
+	# FAILS on 8e90573, which takes it further
 	top = os.path.realpath(tmp_path)
 	last = chain_of_links(top, 41)
 	assert rv.real_path(f'{top}/link40/x') == f'{top}/x'
@@ -629,7 +629,7 @@ def test_a_path_is_resolved_through_40_links_and_no_more(tmp_path):
 
 @pytest.mark.unit
 def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_once(tmp_path):
-	# FAILS on 8a1f7b1
+	# FAILS on 8e90573
 	top = os.path.realpath(tmp_path)
 	os.mkdir(f'{top}/d')
 	path = f'{chain_of_links(top, 300, "d/../" * 200)}/x'
