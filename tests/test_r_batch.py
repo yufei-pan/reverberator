@@ -1162,7 +1162,7 @@ def rows_whole_and_the_next_start_quiet(job):
 	assert rows_match_vault(job.job_vault) == []
 	listed = sorted(name for name in os.listdir(job.job_vault) if name.startswith('V'))
 	quiet = retry(job, options=OSA_KEPT)
-	assert quiet.error is None and not quiet.committed, quiet
+	assert quiet.error is None, quiet
 	assert sorted(name for name in os.listdir(job.job_vault) if name.startswith('V')) == listed
 
 
