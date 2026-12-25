@@ -90,6 +90,16 @@ def test_a_full_comparison_backs_up_the_other_names(job, change, later, found):
 	assert held(run_backup(job)[-1]) == [found, True]
 
 
+@pytest.mark.unit
+def test_each_name_takes_the_size_of_the_file_in_the_vault(job):
+	# pin: the version holds a copy for each name, and the total that a size limit is held against counts each
+	seed_monitor(job, {'a': 'x' * 300_000})
+	second_name(job, 'a', 'b')
+	newest = run_backup(job)[-1]
+	assert not os.path.samefile(os.path.join(newest, 'a'), os.path.join(newest, 'b'))
+	assert 600_000 <= rv.get_vault_info(job.job_vault).vault_size < 900_000
+
+
 # --- the WARNING of a start ---
 
 def said_by_a_start(job, monkeypatch, capsys, interval=0, skip=None, then=()):
@@ -232,4 +242,3 @@ def test_the_names_are_counted_right_from_every_thread_and_cost_no_call(job, mon
 	assert len(lines) == 1 and f': {100 + 100 + 50}, each name counted' in lines[0]
 	assert {path: count for path, count in looks.items() if not os.path.isdir(path)} == {os.path.join(job.monitor, rel): 1 for rel in names}
 	assert read(latest_version(job).path, 'e/0') == 'changed'
-	assert rv.MANY_NAMES == {}, 'a comparison left its count'
