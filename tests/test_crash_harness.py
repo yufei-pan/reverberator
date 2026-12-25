@@ -1250,7 +1250,71 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 	assert first_wrong(vault, ": the vault holds EntryView(kind='d'", no_times) is not None
 
 
-# ---- a first backup, cut at each kill point
+# ---- a copy half written at the cut, and a first backup cut at each kill point
+
+# 8 MiB takes cp some milliseconds, a few of a batch's steps, so cuts find its copy half written; the crash vault's own files are copied within one
+# step, or cloned
+LARGE = 8 << 20
+
+
+def copying_bytes(module):
+	'''A fault for a batch to cut: cp copies the bytes also where the filesystem could clone the file, as a clone is whole at once.'''
+	real = module.copy_command
+	module.copy_command = lambda source, dest: ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
+
+
+def large_half_written(job_vault):
+	'''Whether a copy of a file of LARGE bytes, in a folder whose name begins so, is there under its partial name and shorter.'''
+	return any(os.path.basename(folder).startswith('large') and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < LARGE
+		for folder, _, names in os.walk(job_vault) for name in names)
+
+
+def put_large(monitor, folder, seed):
+	os.makedirs(os.path.join(monitor, folder), exist_ok=True)
+	with open(os.path.join(monitor, folder, 'f.bin'), 'wb') as f:
+		f.write(random.Random(seed).randbytes(LARGE))
+
+
+def test_a_batch_cut_in_a_large_copy_is_exact_after_the_next_start(tmp_path):
+	# a kill while cp writes leaves a copy of some of the bytes under its partial name, in a folder the version keeps: the next start removes it and
+	# copies the file again, whatever the step
+	job = create_job(str(tmp_path))
+	os.makedirs(job.job_vault)
+	put_large(job.monitor, 'large', 'before')
+	for i in range(4):
+		put_text(job.monitor, f'd{i}/f', f'f{i}')
+	expected = {0: snapshot_tree(job.monitor)}
+	assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+	template = str(tmp_path / 'template')
+	subprocess.run(['cp', '-a', job.vault, template], check=True)
+	put_large(job.monitor, 'large', 'after')
+	for i in range(4):
+		put_text(job.monitor, f'd{i}/f', f'g{i}')
+	expected[1] = snapshot_tree(job.monitor)
+	raw = raw_events(job.monitor, [(False, 'modify', rel, None) for rel in ('large/f.bin', *(f'd{i}/f' for i in range(4)))])
+	def work():
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+	wrong = []
+	half_written = 0
+	for point in range(1, 200):
+		shutil.rmtree(job.vault)
+		subprocess.run(['cp', '-a', template, job.vault], check=True)
+		cut = in_child(job, point, work, copying_bytes, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		assert cut.error is None, (point, cut.error)
+		if not cut.killed:
+			break
+		half_written += large_half_written(job.job_vault)
+		again = retry(job)
+		if again.error is not None or again.committed is not True:
+			wrong.append((point, 'the retry', again))
+			continue
+		problems = (check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+			+ unlisted_changes(job.job_vault, job.monitor, expected))
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{point - 1} kill points run, {half_written} with the large copy half written; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {point - 1} kill points wrong: {wrong[:4]}'
+	assert half_written, 'no cut found a copy half written'
 
 
 def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path):
@@ -1266,17 +1330,9 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	seed_base(job.monitor)
 	# a file that cannot be read makes a version at each start that finds it differing
 	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
-	# 8 MiB takes cp some milliseconds, a few of the batch's steps, so cuts find its copy half written: two of them, so that one is never the last
-	# copy begun, whichever the walk meets first
-	large = 8 << 20
-	for name in ('large1', 'large2'):
-		os.mkdir(os.path.join(job.monitor, name))
-		with open(os.path.join(job.monitor, name, 'f.bin'), 'wb') as f:
-			f.write(random.Random(name).randbytes(large))
-	def copying_bytes(module):
-		# a clone, where the filesystem makes one, is whole at once
-		real = module.copy_command
-		module.copy_command = lambda source, dest: ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
+	# two, so that one is never the last copy begun, whichever the walk meets first
+	for folder in ('large1', 'large2'):
+		put_large(job.monitor, folder, folder)
 	expected = {0: snapshot_tree(job.monitor)}
 	def work():
 		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
@@ -1292,15 +1348,14 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	total = uncut.steps
 	wrong = []
 	half_written = 0
-	points = kill_points(total)
+	points = kill_points(total, 55)
 	for point in points:
 		fresh()
 		cut = in_child(job, point, work, copying_bytes, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
-		half_written += any(os.path.basename(folder).startswith('large') and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < large
-			for folder, _, names in os.walk(job.job_vault) for name in names)
+		half_written += large_half_written(job.job_vault)
 		again = retry(job)
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
