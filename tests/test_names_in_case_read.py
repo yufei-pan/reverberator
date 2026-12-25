@@ -203,6 +203,25 @@ def test_a_folder_below_a_swapped_one_has_its_row_on_a_vault_that_folds(job, mon
 		assert list(told(asked(typed)[0])) == [0], typed
 
 
+def test_a_folder_below_the_twin_that_takes_the_held_ones_place_has_its_row(job, monkeypatch, asked, restored, mode):
+	# FAILS: any move from a name that differs in case alone was read as the folder written another way. Photos was held and photos left out: as photos took its place, no version below the folder it came
+	# from was told, and a restore at a terminal took the older copy without asking
+	vault = Vault(job, monkeypatch, mode, {'Photos/sub/f': 'held', 'k': 'k'})
+	vault.write({'photos/sub/f': 'the other'})
+	out = {'photos': 'Photos'}
+	vault.backup(('create', 'photos/'), out=out, told=out)
+	vault.move('Photos', 'Photos.old')
+	vault.move('photos', 'Photos')
+	vault.backup(('move', 'Photos.old/', 'Photos/'), ('move', 'Photos/', 'photos/'), out={})
+	write_rule(job)
+	for typed in ('Photos/sub', 'photos/SUB'):
+		assert list(told(asked(typed)[0])) == [1, 0], typed
+	# the picker offers both, so none is taken without asking
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+	files, err = restored('Photos/sub')
+	assert files == {'sub/f': 'the other'} and re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '1'), ('2', '0')]
+
+
 def test_what_else_a_batch_did_beside_the_rename_is_told_under_either_name(job, monkeypatch, asked, mode):
 	# FAILS: a file removed before the folder's rename stands in the list under the folder's old name, one written after it under the new one.
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Photos/gone': 'g', 'Photos/left': 'l', 'Photos/z': 'z', 'k': 'k'})
