@@ -174,7 +174,7 @@ def test_a_vault_through_a_link_is_judged_by_the_folders_it_leads_through(open_j
 	assert not rv.command_to_close(os.path.join(link, 'my job'))
 
 
-# --- the WARNING of a start on a closed vault below a folder that another user can change ---
+# --- the WARNING of a start on a vault on whose way another user can change a folder or turn a link ---
 
 def warnings_of_the_way(job, capsys):
 	out = capsys.readouterr()
@@ -187,11 +187,11 @@ def warnings_of_the_way(job, capsys):
 	pytest.param(0o700, 0o775, 0, False, True, id='a_folder_above_its_group_may_write_in'),
 	pytest.param(0o700, 0o1777, 0, False, False, id='a_sticky_folder_above'),
 	pytest.param(0o700, 0o755, 0, False, False, id='roots_folders'),
-	pytest.param(0o755, 0o755, 0, True, False, id='an_open_vault_which_has_its_own_line'),
+	pytest.param(0o755, 0o755, 0, True, True, id='an_open_vault_too_which_has_its_own_line_besides'),
 	pytest.param(0o700, 0o755, 1234, True, False, id='a_daemon_that_is_not_roots'),
 ])
-def test_a_start_names_the_folder_above_a_closed_vault_that_another_user_can_change_once(open_job, monkeypatch, poll_fast, capsys, own, above, uid, theirs, told):
-	# FAILS on 0.56.4, which says nothing of a closed vault. One WARNING a start, over its three attempts here, and never beside the one of an open vault
+def test_a_start_names_the_folder_above_a_vault_that_another_user_can_change_once(open_job, monkeypatch, poll_fast, capsys, own, above, uid, theirs, told):
+	# FAILS on 0.56.4, which says nothing of the way to a vault (and on 8a1f7b1 for an open one). One WARNING a start, over its three attempts here
 	os.mkdir(open_job.job_vault)
 	os.chmod(open_job.job_vault, own)
 	os.chmod(open_job.vault, above)
@@ -216,6 +216,41 @@ def test_a_start_names_the_folder_above_a_closed_vault_that_another_user_can_cha
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('where', ['the Vault Path', 'a folder above the Vault Path', "the job's own folder"])
+def test_a_start_names_a_link_on_the_way_to_the_vault_that_another_user_can_turn(open_job, monkeypatch, poll_fast, capsys, where):
+	# FAILS on 8a1f7b1: silent, as it asked the folders above the vault's real path alone. The link stands in another user's folder, the vault in root's
+	theirs, real = os.path.join(open_job.root, 'theirs'), os.path.join(open_job.root, 'real')
+	os.mkdir(theirs)
+	if where == "the job's own folder":
+		link, vault, leads_to = os.path.join(theirs, open_job.job_name), theirs, os.path.join(real, open_job.job_name)
+	else:
+		link, leads_to = os.path.join(theirs, 'way'), real
+		vault = link if where == 'the Vault Path' else os.path.join(link, 'vault')
+	job = open_job._replace(vault=vault, job_vault=os.path.join(vault, open_job.job_name))
+	os.makedirs(leads_to)
+	os.symlink(leads_to, link)
+	os.makedirs(job.job_vault, exist_ok=True)
+	os.chmod(job.job_vault, 0o700)
+	monkeypatch.setattr(os, 'geteuid', lambda: 0)
+	folders_of_others(monkeypatch)
+	# the owners as the way is judged: root's, but for the folder that holds the link
+	real_lstat = os.lstat
+	def owned(path, *args, **kwargs):
+		kind, (fields, rest) = real_lstat(path, *args, **kwargs).__reduce__()
+		return kind((*fields[:4], 5678 if path == theirs else 0, *fields[5:]), rest)
+	for name in ('unsafe_folder_on_path', 'resolve_through_own_links'):
+		def asked(*args, judge=getattr(rv, name)):
+			with monkeypatch.context() as patch:
+				patch.setattr(os, 'lstat', owned)
+				return judge(*args)
+		monkeypatch.setattr(rv, name, asked)
+	start(job, monkeypatch)
+	lines = warnings_of_the_way(job, capsys)
+	assert len(lines) == 1 and lines[0].endswith(f"| {job.job_name} | the link {link} is another user's, or lies in a folder another user can change, on the way to {job.job_vault}: "
+		'move the vault below folders that only root can change, unless you trust them with it'), lines
+
+
+@pytest.mark.unit
 def test_a_vault_on_a_pool_is_judged_on_each_disk(job, fake_pool):
 	# FAILS on 0.56.4, which asks the pool alone, whose folder is the first disk's. A pool whose disks cannot be listed names none, as the scan after it says that
 	pool = fake_pool.add(job.vault, ['a', 'b'])
@@ -223,11 +258,11 @@ def test_a_vault_on_a_pool_is_judged_on_each_disk(job, fake_pool):
 	for place in places:
 		os.makedirs(place, exist_ok=True)
 		os.chmod(place, 0o700)
-	assert rv.changeable_folder_above(job.job_vault) is None
+	assert rv.changeable_way(job.job_vault) is None
 	os.chmod(places[1], 0o770)
-	assert rv.changeable_folder_above(job.job_vault) == places[1]
+	assert rv.changeable_way(job.job_vault) == f'another user can change {places[1]}'
 	fake_pool.unreadable(os.path.realpath(job.vault))
-	assert rv.changeable_folder_above(job.job_vault) is None
+	assert rv.changeable_way(job.job_vault) is None
 
 
 # --- what a command says of a vault closed to its user ---
