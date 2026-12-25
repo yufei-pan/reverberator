@@ -612,7 +612,7 @@ def test_a_verification_reads_the_tree_with_no_daemon_link(r_job):
 
 def test_the_old_whole_folder_swap_fails_the_oracle(r_job, run_item, monkeypatch):
 	# spec section 2.2's old rule: a folder created over a folder swapped the whole folder into the previous version
-	def whole_swap(self, rel):
+	def whole_swap(self, rel, errors=None):
 		if self.previous is not None:
 			self.record(rel, False)
 		return rv.make_real_folder(self.path(rel))
