@@ -32,7 +32,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_run, retry, run_do_backup
 from tests.harness import create_job
-from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = [pytest.mark.unit, pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')]
 
@@ -427,6 +427,17 @@ def sizes_not_told(rv, fired):
 	rv.BatchSizes.linked = linked
 
 
+def test_a_change_list_that_lacks_a_row_is_caught(plain_r_vault):
+	# the list is what history reads and nothing else is wrong with the vault: the row of a modified file left out as the list is written
+	def fault(rv):
+		real = rv.prepare_change_list
+		rv.prepare_change_list = lambda name, rows, *args, **kwargs: real(name, (row for row in rows if not row[0].endswith('/a/x.txt')), *args, **kwargs)
+	outcome = cut_batch(plain_r_vault, fault=fault)
+	assert outcome.error is None and outcome.committed is True, outcome
+	[line] = wrong_after_retry(plain_r_vault)
+	assert line.startswith("V3:'a/x.txt': no row of its change list names it: ")
+
+
 def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vault, tmp_path):
 	# FAILS: ImportError of link_shape_wrong, the test's own import of it (the parent's tests/crash_batches.py has none). The whole way, as
 	# test_a_daemon_gone_wrong_is_caught(): a real batch 3 in the child, whose first link also leaves a second name of the kept file in the version
@@ -535,14 +546,15 @@ def retried(vault, point=None, fault=None):
 def wrong_after_retry(vault, expected=None, allowed_new=frozenset({3}), folder_times=True):
 	'''
 	What is wrong with the vault once a retry ran: every version read by the oracle, each list against what the oracle counts,
-	each checked row's record against the entry it names (rows_match_vault()), and the shape of the links (link_shape_wrong()).
+	each checked row's record against the entry it names (rows_match_vault()), each change of a version against its list's rows
+	(unlisted_changes()), and the shape of the links (link_shape_wrong()).
 	folder_times False leaves folder mtimes out.
 	'''
 	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
 	want = after_retries(job_vault, vault.expected) if expected is None else expected
 	return (check_vault(job_vault, want, set(allowed_new), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
-		+ rows_match_vault(job_vault) + link_shape_wrong(job_vault))
+		+ rows_match_vault(job_vault) + unlisted_changes(job_vault, vault.job.monitor, want) + link_shape_wrong(job_vault))
 
 
 def lose_the_manifest(job):
@@ -1031,7 +1043,7 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 		expected = snapshot_tree(job.monitor)
 		if scenario in WATCHER_ONLY and 'big.bin' not in info.recorded:
 			expected['big.bin'] = before['big.bin']
-		problems = check_vault(job.job_vault, {0: before, 1: expected}, set()) + view_truth.wrong_lists(job.job_vault)
+		problems = check_vault(job.job_vault, {0: before, 1: expected}, set()) + view_truth.wrong_lists(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, {0: before, 1: expected})
 		if problems:
 			wrong.append((point, problems[:4]))
 	assert rolled > 0
@@ -1177,7 +1189,9 @@ def test_a_refused_commit_is_finished_once_its_empty_list_is_made_not_once_the_m
 	open(list_path, 'x').close()
 	again = retried(vault)
 	assert again.error is None and again.committed is True, again
-	assert wrong_after_retry(vault) == []
+	# the list V3 was given by hand names no change of it, and nothing else is wrong
+	problems = wrong_after_retry(vault)
+	assert problems and all(line.startswith('V3:') and ': no row of its change list names it: ' in line for line in problems), problems
 	# the next backup (the file the retry cannot copy still differs) made one more version, and current_version names the newest
 	numbers = [number for number in map(version_number, os.listdir(job_vault)) if number is not None]
 	assert 3 in numbers and rv.vault_version_number(os.readlink(os.path.join(job_vault, 'current_version'))) == max(numbers)
@@ -1404,7 +1418,7 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 			tracked = manifest.lookup(rel) is not None
 		finally:
 			manifest.close()
-		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, expected)
 		if tracked:
 			problems.append(f'{rel[-20:]} is still tracked')
 		if problems:
@@ -1479,7 +1493,7 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 			tracked = [rel for rel in rels if manifest.lookup(rel) is not None]
 		finally:
 			manifest.close()
-		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, expected)
 		if tracked:
 			problems.append(f'{[rel[-20:] for rel in tracked]} still tracked')
 		if problems:

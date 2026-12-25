@@ -11,8 +11,9 @@ REVERB_WATCH_FUZZ=1 REVERB_WATCH_FUZZ_FROM=<seed>. The same seed gives the same 
 watcher, so a failure may need several runs to show again.
 
 Besides the version equalling the tree, the suite's ground truth plugin (tests/version_view_ground_truth.py) checks that no
-older version changed, and each change list's size record; and after each round no version holds two paths on one inode
-(paths_sharing_an_inode()), where a change synced onto one would reach the other.
+older version changed, and each change list's size record; after each round no version holds two paths on one inode
+(paths_sharing_an_inode()), where a change synced onto one would reach the other; and at the end each change of a version is named by its
+change list (unlisted_changes()).
 '''
 import os
 import random
@@ -24,7 +25,7 @@ import pytest
 import reverberator as rv
 from tests.harness import committed_versions
 from tests.test_moves_into_new_folders import live_view, session, version_view  # session is the fixture
-from tests.vault_oracle import paths_sharing_an_inode
+from tests.vault_oracle import paths_sharing_an_inode, unlisted_changes
 
 pytestmark = pytest.mark.inotify
 
@@ -229,3 +230,6 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 			if shared:
 				fail(f'round {rnd}: {folder} holds paths on one inode: {shared}')
 
+	unlisted = unlisted_changes(job.job_vault, job.monitor)
+	if unlisted:
+		fail('changes that no row of their change list names: ' + '\n'.join(unlisted[:10]))
