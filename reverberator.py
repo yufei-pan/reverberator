@@ -8731,7 +8731,12 @@ def do_backup(backup_entries:dict,
 				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault,after=1)
 				too_long = []
 				def first_skip(rel):
-					if walk_skip is not None and walk_skip(rel):
+					# the copies queued are in place before a rule is asked of a name, as a rule reads what the version holds. ( the walk asks between two entries, so never between a queued copy and its row, as
+					# the replay's settle_a_part() says ). a name that has its row is listed a second time, as a folder that changes while it is listed can list one: the first stays, and what is there now is the next
+					# backup's, so nothing is written where a copy of the first may still go
+					if len(pending) >= MANIFEST_BATCH_SIZE:
+						put_in_place()
+					if walk_skip is not None and walk_skip(rel) or manifest.tracks(rel.rstrip('/')):
 						return True
 					answer = vault_names.refused(rel)
 					if answer is not None or vault_path_too_long(version_bytes,rel,not rel.endswith('/')):
@@ -8749,9 +8754,6 @@ def do_backup(backup_entries:dict,
 						mcae.cleanup(timeout=0)
 				for monitorEntry, relativePath, isDir in iter_tree_entries(monitor_path,skip=first_skip,errors=walk_errors):
 					pool_guard.poll()
-					# at the head of the loop, as the replay's settle_a_part() says why ( do_reverb_backup() )
-					if len(pending) >= MANIFEST_BATCH_SIZE:
-						put_in_place()
 					if not GREEN_LIGHT.is_set():
 						# this version is never committed now: no more of it is queued
 						break
@@ -8759,8 +8761,11 @@ def do_backup(backup_entries:dict,
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
 						manifest.add(relativePath,dirty=True)
-						os.makedirs(backupEntryPath,exist_ok=True)
-						folders.append((monitorEntry,backupEntryPath))
+						# as the replay makes one ( TreeWriter.make_folder() ): a real folder, never one reached through a link that a copy has put there
+						errors = []
+						if not make_real_folder(backupEntryPath,errors):
+							raise JobFailure(f'making the folder {backupEntryPath} in the version failed') from errors[0]
+						folders.append((monitorEntry,relativePath.rstrip('/')))
 					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
 						# lived file ), or [Q126] when it is a device node the vault's filesystem cannot keep, left out with its line, and a row
@@ -8770,8 +8775,14 @@ def do_backup(backup_entries:dict,
 					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False,name=answer)
 				put_in_place()
 				if GREEN_LIGHT.is_set():
-					for monitorEntry, backupEntryPath in folders:
-						copy_file_meta(monitorEntry,backupEntryPath,unsynced)
+					# to real folders alone, as a copy put in place since can have taken one's place. a folder comes before what is in it, and below one that is none any more nothing is looked at, as a path there
+					# could lead through a link, out of the version
+					replaced = set()
+					for monitorEntry, rel in folders:
+						if os.path.dirname(rel) in replaced or kind_in_version(os.path.join(backup_folder,rel)) != 'd':
+							replaced.add(rel)
+						else:
+							copy_file_meta(monitorEntry,os.path.join(backup_folder,rel),unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
 					# is paused, so the commit holds the matched time and remembers it, and a comparison with it back copies the rest
 					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,seen=mounts_seen())
