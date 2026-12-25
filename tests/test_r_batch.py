@@ -19,11 +19,11 @@ import pytest
 
 import reverberator as rv
 from tests import crash_child, version_view_ground_truth as view_truth
-from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
-from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child
+from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, attempt_events, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, retry
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
-from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
 
@@ -1132,6 +1132,33 @@ def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_
 		return
 	os.kill(command, signal.SIGKILL)
 	pytest.fail(f'the command {command} of the killed child ran on')
+
+
+@pytest.mark.parametrize('ending', ['finished', 'killed'])
+def test_a_chmod_under_osa_is_in_the_change_list_whether_its_batch_was_killed_or_not(r_job, root_records, ending):
+	# FAILS: [killed] on 0.56.4 and on this round's program, whose V1 lists [('modify', 'g')] alone. The chmod went on the file that both versions share, so
+	# nothing of it is in the version before; the roll-forward reads the row's mode from the tree, which has the new one already, finds nothing
+	# between it and the monitored file, and the list, where alone an attribute change is told, does not name f: history shows no change of it.
+	# Killed once all of the batch's work is done, as its list is to be written
+	def killed_at_the_list(module):
+		module.prepare_change_list = lambda *args, **kwargs: crash_child.kill_own_group()
+	options = dict(KEPT, only_sync_attributes=True)
+	put_text(r_job.monitor, 'f', 'f0')
+	put_text(r_job.monitor, 'g', 'g0')
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **options)
+	os.chmod(at(r_job.monitor, 'f'), 0o600)
+	put_text(r_job.monitor, 'g', 'g1')
+	expected[1] = snapshot_tree(r_job.monitor)
+	events = [(False, 'attrib', 'f', None), (False, 'modify', 'g', None)]
+	batch = in_child(r_job, None, lambda: attempt_events(r_job, events, **options), killed_at_the_list if ending == 'killed' else None, deadline=CHILD_ANSWER_SECONDS)
+	assert batch.killed == (ending == 'killed') and batch.error is None, batch
+	if batch.killed:
+		again = retry(r_job, options=options)
+		assert again.error is None and again.committed is True, again
+	# without root the records of the monitored root are the fixture's, in this process, which the child's do not reach
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
 
 
 def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp_path, monkeypatch):
