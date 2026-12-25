@@ -7,13 +7,17 @@ version reads differently, and that each change list is named for what its versi
 import collections
 import contextlib
 import errno
+import itertools
 import os
 import shutil
+import subprocess
 
 import pytest
 
 import reverberator as rv
+from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import raw_events
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
 from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor
 from tests.test_long_paths import not_backed_up
 from tests.vault_oracle import read_view, snapshot_tree
@@ -101,23 +105,23 @@ def calls(monkeypatch):
 	return seen
 
 
-def rm_d(job):
-	shutil.rmtree(os.path.join(job.monitor, 'd'))
+def rm_d(m):
+	shutil.rmtree(f'{m}/d')
 	return RM_D
 
 
 # how the deletes reach the replay: the watcher's batch, a full comparison, or the verification's own fixes of a batch whose events named only the place
 def by_the_watcher(job):
-	return batch(job, rm_d(job))
+	return batch(job, rm_d(job.monitor))
 
 
 def by_a_comparison(job):
-	rm_d(job)
+	rm_d(job.monitor)
 	return run_backup(job)
 
 
 def by_the_verification(job):
-	rm_d(job)
+	rm_d(job.monitor)
 	with open(os.path.join(job.monitor, 'keep', 'new'), 'w') as f:
 		f.write('n')
 	raw = raw_events(job.monitor, [(False, 'create', 'keep/new', None)])
@@ -330,6 +334,36 @@ def test_a_folder_with_a_paused_inner_disk_is_not_gone_and_one_gone_with_its_mou
 
 # --- a cut batch ---
 
+@pytest.mark.parametrize('names', ['swapped', 'two renames'])
+@pytest.mark.parametrize('change', [rm_d, move_out, delete_below_a_folder_moved_out])
+def test_a_cut_at_each_step_of_a_batch_that_deletes_a_folder_loses_nothing(job, monkeypatch, change, names):
+	# pin: passes on 0.56.4. The batch is killed before each of its steps, on a vault with an exchange of two names and on one without; the next start's comparison ends
+	# it, and both versions hold what they must, times and modes too, each list named for what its version holds
+	if names == 'two renames':
+		monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	seed_monitor(job, TREE)
+	run_backup(job)
+	views = lambda version: {rel: view for rel, view in read_view(job.job_vault, os.path.basename(version)).items() if rel}
+	before = views(committed_versions(job)[0])
+	template = os.path.join(job.root, 'template')
+	subprocess.run(['cp', '-a', job.vault, template], check=True)
+	events = change(job.monitor)
+	after = {rel: view for rel, view in snapshot_tree(job.monitor).items() if rel}
+	wrong = []
+	for point in itertools.count(1):
+		shutil.rmtree(job.vault)
+		subprocess.run(['cp', '-a', template, job.vault], check=True)
+		cut = in_child(job, point, lambda: len(batch(job, events)), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		assert cut.error is None, cut.error
+		if not cut.killed:
+			break
+		again = in_child(job, None, lambda: len(run_backup(job)), kind='retry', deadline=CHILD_ANSWER_SECONDS)
+		assert again.error is None, (point, again.error)
+		held_now = [views(version) for version in committed_versions(job)]
+		if held_now != [before, after] or view_truth.wrong_lists(job.job_vault):
+			wrong.append((point, held_now, view_truth.wrong_lists(job.job_vault)))
+	assert point > 20 and not wrong, (point, wrong[:2])
+
 @pytest.mark.parametrize('place', ['off a pool', 'on a pool'])
 def test_a_folder_the_version_before_holds_in_part_is_deleted_whole_by_the_next_start(job, fake_pool, monkeypatch, place):
 	# pin: passes on 0.56.4. A batch that changed d/s/k was cut with d and d/s real folders of links in the version before; then rm -r d. The next start's
@@ -347,7 +381,7 @@ def test_a_folder_the_version_before_holds_in_part_is_deleted_whole_by_the_next_
 		stand_in.setattr(rv, 'record_dirty_entries', cut)
 		batch(job, [(False, 'modify', 'd/s/k', None)])
 	assert committed_versions(job) == [first] and not os.path.islink(os.path.join(first, 'd', 's')) and os.path.islink(os.path.join(first, 'd', 's', 'l'))
-	rm_d(job)
+	rm_d(job.monitor)
 	versions = run_backup(job)
 	assert len(versions) == 2 and held(job, versions[1]) == monitored(job) and held(job, first) == before
 	assert not GONE & tracked(job)

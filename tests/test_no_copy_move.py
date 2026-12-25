@@ -2277,12 +2277,13 @@ def test_the_sizes_after_a_link(job, renames, record):
 
 
 def test_the_sizes_after_a_link_kept_by_an_unfold(job, monkeypatch):
-	# FAILS: a copy is another inode on the base (the stand-in is reached there too: the unfold is the records'). The batch holds the rows of
-	# a full comparison's deletes of D (D/e, D/a, then D: a delete of D alone exchanges D whole in and unfolds nothing), so the record of the
-	# first unfolds D; an os.symlink stand-in answers ENAMETOOLONG for D/a's forward link, which the unfold then keeps by a hard link,
-	# pending in the books; D moved into n: n/D/a linked to it, as the rm of its delete left the version before alone holding it
-	expected = first_version(job, {'D/e': os.urandom(5000), 'D/a': os.urandom(5000)})
-	mv(job, 'D', 'n/D')
+	# FAILS: a copy is another inode on the base (the stand-in is reached there too: the unfold is the records'). D/e and D/a are moved into n
+	# and D stays, with D/k (a D deleted whole is exchanged in and unfolds nothing), so the record of the first delete unfolds D; an os.symlink
+	# stand-in answers ENAMETOOLONG for D/a's forward link, which the unfold then keeps by a hard link, pending in the books; n/a is linked
+	# to it, as the rm of its delete left the version before alone holding it
+	expected = first_version(job, {'D/e': os.urandom(5000), 'D/a': os.urandom(5000), 'D/k': b'k'})
+	mv(job, 'D/e', 'n/e')
+	mv(job, 'D/a', 'n/a')
 	real, refused = os.symlink, []
 	def symlink(text, path, *args, **kwargs):
 		if text.startswith('../') and text.endswith('/D/a'):
@@ -2290,9 +2291,9 @@ def test_the_sizes_after_a_link_kept_by_an_unfold(job, monkeypatch):
 			raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
 		return real(text, path, *args, **kwargs)
 	monkeypatch.setattr(os, 'symlink', symlink)
-	assert batch(job, expected, [(False, 'delete', 'D/e', None), (False, 'delete', 'D/a', None), (True, 'delete', 'D', None), (True, 'create', 'n', None)])
+	assert batch(job, expected, [(False, 'delete', 'D/e', None), (False, 'delete', 'D/a', None), (True, 'create', 'n', None)])
 	assert refused
-	assert one_inode(job, 'D/a', 'n/D/a') and one_inode(job, 'D/e', 'n/D/e')
+	assert one_inode(job, 'D/a', 'n/a') and one_inode(job, 'D/e', 'n/e')
 	assert_right(job, expected)
 
 
