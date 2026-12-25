@@ -9041,7 +9041,9 @@ def do_backup(backup_entries:dict,
 			if names:
 				def leaving(rel,st):
 					# whether the copy step will find the file's old copy, which the estimate then charges nothing ( spec section 3 ): the same
-					# names, path and key, in the version the deletes record into, which tree_now is until the hand-over leaves it there
+					# names, path and key, in the version the deletes record into, which tree_now is until the hand-over leaves it there.
+					# on a vault that takes two names for one the copy step also passes over an old path listed under another name
+					# ( its listings ), which this does not ask: such a file is charged nothing here and copied whole
 					try:
 						return old_copy(names,rel,st,tree_now,unit=manifest.time_unit) is not None
 					except (OSError, VersionLookError):
@@ -22122,10 +22124,11 @@ def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False):
 	'''
 	Yield the HistoryRows of file_history() or folder_history(), newest first, each as it is found: the walks tell when the
-	path changed, the change lists what. Each version is walked once, checked against a running batch (read_walked()), as
-	reading says (the command's one read of the vault, vault_reading(), made here with no job when None). A version's change
-	list is opened only when that version or the one below it holds the path: its first line, for the path the job went by
-	then (made_under()), and, but for the oldest version, its rows.
+	path changed, the change lists what. Each version is walked once, or twice where it lists rel under another name
+	(walked_by_name()), each walk checked against a running batch (read_walked()), as reading says (the command's one read
+	of the vault, vault_reading(), made here with no job when None). A version's change list is opened only when that
+	version or the one below it holds the path: its first line, for the path the job went by then (made_under()), and, but
+	for the oldest version, its rows.
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
 	is recorded nowhere else. A folder is listed too where a folder above it was made anew or moved into its place (path_changes(): made_above, moved_from): nothing of its own row or counts tells it, and
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
@@ -25868,7 +25871,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()). One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()); with --accept, which copies nothing, neither is said. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
