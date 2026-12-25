@@ -8760,7 +8760,8 @@ def do_backup(backup_entries:dict,
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
 						manifest.add(relativePath,dirty=True)
-						os.makedirs(backupEntryPath,exist_ok=True)
+						# the daemon's alone until it gets the monitored folder's mode with its metadata, once every copy is in place
+						os.makedirs(backupEntryPath,0o700,exist_ok=True)
 						folders.append((monitorEntry,backupEntryPath))
 					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
@@ -10825,7 +10826,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		if rel.endswith('/'):
 			if kind_at(held) != 'd':
 				remove_entry(held)
-				os.mkdir(held)
+				os.mkdir(held, 0o700)
 				changed = True
 			continue
 		if not pooled:
@@ -13170,7 +13171,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	Whether every folder between version_path and the entry of rel in it (a folder's rel ending with /) is a real folder
 	there: not a link, a file or nothing. Only then does what is written or removed at rel stay inside version_path, as
 	the path to it follows no link. With make, the missing ones are made, as real folders, the rel of each (no trailing
-	/) appended to made when it is given, outermost first; with missing_ok, a missing
+	/) appended to made when it is given, outermost first (each 0700 then, as the caller gives it its metadata); with missing_ok, a missing
 	one is no obstacle (nothing below it exists to follow), and nothing is made. A rel that is no entry below the
 	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
 	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
@@ -13212,7 +13213,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 				return False
 			try:
 				# its parent was found or made a real folder just before
-				os.mkdir(path)
+				os.mkdir(path, 0o777 if made is None else 0o700)
 				if made is not None:
 					made.append('/'.join(parts[:depth]))
 			except FileExistsError:
@@ -13269,7 +13270,7 @@ def file_in_place_of_folder(version_path:str, rel:str, links:bool = False):
 def make_real_folder(path:str, errors:list = None) -> bool:
 	'''
 	Make path, in a real folder of a version being written (real_folders_to()), a real folder: an entry of another kind
-	there is removed first, a link as a link, never followed. False, with an error line, when that cannot be done; errors, when given,
+	there is removed first, a link as a link, never followed. One it makes is 0700 until its metadata comes. False, with an error line, when that cannot be done; errors, when given,
 	gets the OSError then, for the caller that raises a failure of its own from it (TreeWriter.make_folder()).
 	'''
 	try:
@@ -13279,7 +13280,7 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 			os.remove(path)
 		except FileNotFoundError:
 			pass
-		os.mkdir(path)
+		os.mkdir(path, 0o700)
 		return True
 	except OSError as e:
 		backuperTeeLogToTl(path=path,error=True,message=f'Cannot make the folder {path}: {e}')
@@ -19207,14 +19208,14 @@ class TreeWriter:
 
 	def make_staged_folder(self, dest:str, rel:str) -> None:
 		'''
-		os.mkdir(dest), a folder in staging on its way to rel in the previous version (unfold(), hard_link_tree()). An OSError of HELD_NAME_ERRORS
+		os.mkdir(dest), 0700 until its metadata comes, a folder in staging on its way to rel in the previous version (unfold(), hard_link_tree()). An OSError of HELD_NAME_ERRORS
 		(a refusal of a name, or ENAMETOOLONG, which a staged path past PATH_MAX gives too, and which held_name_line() then does not read as a name's)
 		names rel in the previous version as its second file name, as held_name_line() reads it: the line of a refused name names the entry the way out acts on
 		(p/d\\xff), not the staged path (.reverberator_staging/<random>/d\\xff). The error is the same one, raised as it was, but for that second name
 		(OSError shows it in its text too); an error of any other errno is raised as it is.
 		'''
 		try:
-			os.mkdir(dest)
+			os.mkdir(dest, 0o700)
 		except OSError as e:
 			# only HELD_NAME_ERRORS: any other error's text stays as it was
 			if e.errno in HELD_NAME_ERRORS and e.filename2 is None and self.previous is not None:

@@ -1,10 +1,12 @@
 '''
 Round 0.56.5: one odd entry of the monitored folder is backed up as far as the vault can hold it, and is no reason for a job's backups to fail:
 a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault, a file longer than the vault's filesystem takes,
-a tree deeper than Python's own limit of calls.
+a tree deeper than Python's own limit of calls. And the mode of a folder's copy while a backup works.
 '''
 import os
 import resource
+import shutil
+import stat
 import subprocess
 import sys
 from collections import OrderedDict
@@ -319,3 +321,45 @@ def test_a_deep_tree_a_cut_backup_left_in_the_vault_is_cleared_by_the_next_start
 	run_reverberator(job.rule_path)
 	versions = wait_for_committed_count(job, 2, timeout=60)
 	assert sorted(os.listdir(versions[-1])) == ['keep']
+
+
+# ---- the mode of a folder's copy while a backup works
+
+@pytest.mark.unit
+@pytest.mark.parametrize('made', ['by the first version', 'by a later one', 'in the version before', 'again after a cut'])
+def test_a_folder_of_a_version_is_the_daemons_alone_until_it_gets_its_mode(job, monkeypatch, made):
+	# FAILS on 0.56.4: 0755, as the umask leaves it. Each folder is looked at as its metadata comes, with what it holds in place
+	old, seen = os.umask(0o022), {}
+	def looked(real):
+		def gives(source, dest, *args, **kwargs):
+			path = dest.rstrip('/')
+			if not os.path.islink(path) and os.path.isdir(path):
+				seen.setdefault(path, (stat.S_IMODE(os.lstat(path).st_mode), sorted(os.listdir(path))))
+			return real(source, dest, *args, **kwargs)
+		return gives
+	try:
+		seed_monitor(job, {'keep': '0'} if made == 'by a later one' else {'keep': '0', 'd/e/f': 'f'})
+		if made != 'by the first version':
+			run_backup(job)
+			write(job, 'keep', '1')
+		if made == 'by a later one':
+			seed_monitor(job, {'d/e/f': 'f'})
+		elif made == 'in the version before':
+			write(job, 'd/e/f', 'g')
+		elif made == 'again after a cut':
+			shutil.rmtree(os.path.join(job.monitor, 'd'))
+			cut(monkeypatch, job)
+			seed_monitor(job, {'d/e/f': 'f'})
+		with monkeypatch.context() as patch:
+			for name in ('copy_file_meta', 'copy_new_folder_meta'):
+				patch.setattr(rv, name, looked(getattr(rv, name)))
+			versions = run_backup(job)
+	finally:
+		os.umask(old)
+	# the first look at each is at a folder just made
+	assert {name: [found for path, found in seen.items() if os.path.basename(path) == name][:1] for name in ('e',)} == {'e': [(0o700, ['f'])]}
+	assert [mode for mode, held in seen.values() if 'e' in held][:1] == [0o700]
+	for version in versions:
+		for rel in ('d', 'd/e'):
+			if os.path.isdir(os.path.join(version, rel)):
+				assert stat.S_IMODE(os.stat(os.path.join(version, rel)).st_mode) == 0o755
