@@ -329,8 +329,8 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   backup calls it at each wait of a batch, which comes at the latest once `MANIFEST_BATCH_SIZE` (10,000) copies and removals are
   queued (but for the removals of what a rule or a size leaves out, which wait for one another), and a restore at each of its own parts. It stops what still runs, so it comes after the wait. The counts of wakeups above are the watching thread's alone:
   1.80's `AsyncExecutor.wait()` wakes the thread that waits 10 times a second while copies run (1.51 woke it at a copy's end or each
-  3 s), so a copy past a minute costs about 20 wakeups a second, not 10; a wait that sleeps its full length off the main thread is
-  multiCMD's to give, a fix at source (read from its source, not run).
+  3 s), so a copy past a minute costs about 20 wakeups a second, not 10 (read from its source, not run); multiCMD measured that wait at under 0.04% of a core and keeps it. A short `cp` or `rm` ends after some 11 to 15 looks in all
+  (multiCMD's measurement), so the 600 looks of a first second come once for each command of a second or more, not for each copy.
 - `timeout` is an inactivity timeout (no output at all for that many seconds), not a bound on the run, and 0, the default,
   turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and `sysctl` get one.
   A command timed out or stopped is signalled with everything it started (its process group): SIGINT, then SIGTERM and
@@ -412,7 +412,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
   or with a 0-byte one.
 - It holds four copies of the rows it is given to append, so a change list is given to it 10,000 rows at a time (`prepare_change_list()`, round 0.56.4).
 - Its look for the file it appends to is `os.path.isfile()`, so a look that fails (EIO, ESTALE) reads as "not there", and with `createIfNotExist=True` the file is made
-  anew, empty (`_verifyFileExistence()`, 3.39): only the first part of a change list passes it. The two appends of `--journal` still do (docs/limitations.md).
+  anew, empty (`_verifyFileExistence()`, 3.39 and 4.9; from 5.0 on it is made only where none is there: run on 5.0, 5.20 and 5.21): only the first part of a change list passes it. The two appends of `--journal` still do (docs/limitations.md).
 - tsvz 3.39 declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
   none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
   `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.

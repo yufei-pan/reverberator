@@ -49,10 +49,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation, already in 0.43.
 - **What the operator sees:** each version's size is stored rounded to 2 decimals in its change list's name (for example
-  `11.54_MiB`). After a restart, the vault's total can be off by up to 0.5% per version, so a prune can remove the oldest
-  version slightly early.
-- **Why:** it is small, it errs toward removing early and never toward growing past the limit, and exact sizes would
-  change the change-list name format.
+  `11.54_MiB`), up or down. After a restart, the vault's total can be off by up to 0.5% per version, too high or too low, so a prune can remove the oldest
+  version slightly early, or slightly late, with the vault that much past its limit until then. From 0.56.3 the newest version is summed exactly before any version is removed for its size.
+- **Why:** it is small. A name with more decimals would be read, but a backup that an older release left cut at its commit is finished by the list's name, worked out
+  from the version's sizes: with other decimals the upgrade would not find it.
 - **Revisit when:** a vault's size limit needs to be met exactly.
 - **Approved:** 2026-10-23, the user's choice "Known limitation (Recommended)".
 
@@ -69,7 +69,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A SnapRAID fix while reverberator runs
 
 - **Kind:** known limitation.
-- **What the operator sees:** a replaced disk is mounted, so jobs resume while `snapraid fix` restores its files.
+- **What the operator sees:** a replaced disk is mounted, so jobs resume while `snapraid fix` restores its files. What is not restored yet reads as deleted: the versions made meanwhile lack it, each file that comes back is copied again, and Keep N Versions can
+  drop the versions that held it (reasoned, not run). Stop reverberator for the fix (README line 29).
 - **Why:** nothing tells a disk being rebuilt from one that is whole.
 - **Revisit when:** it bites.
 - **Approved:** 2026-10-23, the user's choice "Known limitation, README says stop it (Recommended)".
@@ -133,7 +134,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** jobs keep writing to a dying disk until its filesystem shuts down (XFS) or flags a
-  checkpoint error (f2fs); only then do they pause, as for a missing disk.
+  checkpoint error (f2fs); only then do they pause, as for a missing disk. On another filesystem (ext4, btrfs), off a mergerfs pool, they pause only once the disk's
+  mount point cannot be looked at any more: until then an attempt that meets an error fails and is tried again.
 - **Why:** catching it earlier needs SMART or I/O-error watching, which is a separate tool.
 - **Revisit when:** a disk fails without its filesystem noticing.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)".
@@ -159,7 +161,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   synced after an mmap write (old bytes under the new mtime) stays wrong until the file is written again. And (4) a file
   written only through mmap (a chat app's MMKV files) is backed up only at its next normal write, a restart, or the job's
   Full Comparison Interval if one is set.
-- **Why:** no inotify or fanotify flag reports mmap stores (round 10's research); the
+- **Why:** no inotify or fanotify flag reports mmap stores (round 10's research; IN_CLOSE_WRITE comes when the mapping goes, as at its program's end, not at a store: run in the container); the
   kernel moves the mtime only on the first store into a clean page.
 - **Revisit when:** a kernel interface reports mmap stores, or a job's files are seen stale this way.
 - **Approved:** 2026-10-26, "let's defer. let's see if we can catch something, or if we can know if a file is mmaped";
@@ -198,8 +200,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder keeps one renamed and copies the other, logging `Not renaming … to …: … is a folder in the version, as an earlier
   move of the batch left it; doing delete & copy instead` (or `is not a folder`) at ERROR level, with no traceback
   (firewatcher does not alert on it). The result is right.
-- **Why:** renaming them in one step would need a change-list format change.
-- **Revisit when:** the change list's format changes for another reason.
+- **Why:** the replay makes one move at a time, so the second finds the entry that the first one put at its place. An exchange in the version, and of the two entries' records, would be a step of its own for a rare case; the change list tells such a swap already
+  (its two moves, one each way), so no change of its format is needed.
+- **Revisit when:** swaps of large folders are seen to cost a job real versions.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)"; corrected 2026-10-29, "Correct the entry
   (Recommended)".
 
@@ -213,10 +216,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the entry has since moved on from that target or been deleted), with no traceback (firewatcher does not alert on it),
   and the entry, unless it was deleted, is copied once more, where it ends: its files are written to the vault again in
   full, a copy instead of a rename. Some of these shapes also log a warning `Not tracking <path>: source no longer
-  exists` for a copy the batch left behind. Examples: `mv d e; mkdir e/sub; mv x e/sub/x` (x copied), `mv a/f g; mv a A;
-  mv g h` (h copied), `mkdir x; mv old x/f; mv x y` (y/f copied), `mv D/sub t; rm -r D; mv t D` (D's files copied), `mv
-  d D; mv D/k z; rm -r D` (z copied), and, with a new file f, `echo new > f; mv f d/g; mv d D; mv D/g h; mkdir d; mv q
-  d/g` (q copied). The result is right.
+  exists` for a copy the batch left behind. Examples: `mv a/f g; mv a A;
+  mv g h` (h copied), `mv D/sub t; rm -r D; mv t D` (D's files copied), `mv
+  d D; mv D/k z; rm -r D` (z copied); and with no warning, as the entry comes with the copy of a new folder, `mkdir x; mv old x/f; mv x y` (y/f copied) and, with a new file f, `echo new > f; mv f d/g; mv d D; mv D/g h; mkdir d; mv q
+  d/g` (q copied). In `mv d e; mkdir e/sub; mv x e/sub/x`, x keeps its name and is linked from 0.55.8 on (all run in the container, 2026-12-24). The result is right.
 - **Why:** replaying such moves so the version follows them is a larger change to the batch's collapse and replay, for
   one extra copy in a rare order.
 - **Revisit when:** the warning shows up often in the live logs.
@@ -227,10 +230,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A move out of a folder that just left the tree is copied
 
 - **Kind:** known limitation.
-- **What the operator sees:** for the pair timeout after a folder is moved out of the tree (the larger of the job's
-  minimum snapshot delay and 30 s: 60 s by default, an hour on a job whose minimum delay is an hour), anything moved
-  from that folder back into the tree, as in `mv X /out/X; mv /out/X/sub sub`, is copied whole instead of renamed in the
-  vault, with one INFO line, `Copying <path>, moved from <path>: a watch of the move is not settled`. Until the watcher
+- **What the operator sees:** anything moved back into the tree from a folder that has left it, as in `mv X /out/X; mv /out/X/sub sub`, is copied whole instead of renamed in the vault, as anything from outside the tree is, whenever that is: the watch of a folder
+  that left goes once the watcher finds its event queue empty. Only a move read before that, within the pair timeout (the larger of the job's minimum snapshot delay and 30 s: 60 s by default, an hour on a job whose minimum delay is an hour), has
+  a line, one INFO, `Copying <path>, moved from <path>: a watch of the move is not settled`; at a person's speed none came (run in the container, 2026-12-24). Until the watcher
   next finds its event queue empty, normally at the end of that read, the same copy covers a rename in a folder moved
   onto the place of one that had just left the tree and then moved on, in either folder of a swap by one rename
   (`RENAME_EXCHANGE`), in a folder the watcher found at a place its events had not brought it to yet (a rename racing
@@ -275,11 +277,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### One folder renamed back and forth thousands of times in one batch
 
 - **Kind:** known limitation.
-- **What the operator sees:** the batch's collapse slows: 12,500 round trips of one folder take 49 s, as every event
+- **What the operator sees:** the batch's collapse slows with the square of the trips: 3,000 round trips of one folder with one file written in it at each take 14 s of CPU, 6,000 take 57 s (run in the container, 2026-12-25), as every event
   inside it is carried through each rename. The watcher slows too, as each of those moves also walks the folder again:
-  for a folder of 5,000 subfolders (37 ms a walk) they add about 460 s of watcher time. Normal use, even 50k moves of
+  for a folder of 5,000 subfolders (37 ms a walk) 12,500 round trips add about 460 s of watcher time. Normal use, even 50k moves of
   different paths, stays under a second.
-- **Why:** a memo that fixes it does not fit in a small, clean change.
+- **Why:** nobody has met it. A memo of some 11 lines would end the slowing of the collapse (tried in the container, 2026-12-24, not built); the watcher's walk at each rename would stay.
 - **Revisit when:** a real workload does this.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)".
 
@@ -339,9 +341,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A vault down to its only version can pass its size limit
 
 - **Kind:** known limitation, already before 0.47.
-- **What the operator sees:** a vault that pruning has brought down to its only version (a new vault, or a size limit
-  near the tree's own size) can pass its Backup Size Limit by the size of the next change, as its only version is never
-  removed: the backup adds a second version, and the next backup's prune removes the older one.
+- **What the operator sees:** the newest version is never removed, whatever its size. A job whose monitored folder has outgrown its Backup Size Limit so keeps two versions at most, the older one only until the next backup, and its vault stays over the limit.
+  To keep older versions, raise the limit or leave folders out (Skip List File). A job whose folder still fits, with one version left (a new vault, or a limit
+  near the folder's own size), can pass the limit by the size of the next change; the next backup's prune then removes the older version.
 - **Why:** removing the only version would leave no backup.
 - **Revisit when:** a job's size limit is close to its tree's size.
 - **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)".
@@ -387,10 +389,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** if the wall clock is set back by more than 10 s after the watcher stamped a read (a fast
-  hardware clock corrected after start), xattr-only changes made while nothing watched (the daemon down, an overflow, a
-  failed attempt) are not compared until the next batch moves the matched time on. The installed unit waits up to
-  ~5 min for chrony to sync before starting (ExecStartPre=-/usr/bin/chronyc waitsync 30 0.1), which closes the usual
-  boot case; the repo's unit template documents the same.
+  hardware clock corrected after start), an xattr-only change made while nothing watched (the daemon down, an overflow, a
+  failed attempt), before the next batch moves the matched time on, is missing from the versions until the file changes again (a touch does).
+  A start that waits for the clock closes the usual boot case. The shipped unit starts after time-sync.target, which waits only where the time daemon's wait unit is enabled; its own wait, up to
+  ~5 min for chrony to sync (ExecStartPre=-/usr/bin/chronyc waitsync 30 0.1), is commented out there, for the operator to turn on (README line 47).
 - **Why:** the matched time is a wall clock time, compared with ctimes; a boot-clock guard would add a part for a narrow
   case.
 - **Revisit when:** the clock is seen stepping back after start.
@@ -431,10 +433,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### An xattr change lost while an inner mount was paused
 
 - **Kind:** known limitation, already in 0.45.
-- **What the operator sees:** an xattr-only change on an inner mount whose event was lost while the mount was paused (the
-  disk away, then back) falls outside the mount-back scan's bound and the next matched time, so it is missing from the
-  versions until the file changes again. No live job has an inner mount.
-- **Why:** the mount-back scan compares xattrs by the version-based bound, which does not reach back to the pause.
+- **What the operator sees:** from 0.55.9 the scan that follows an inner mount's return finds an xattr-only change made on it while the mount was paused (the
+  disk away, then back) and its event lost, also where versions were made meanwhile (run in the container, 2026-12-24; up to 0.55.8 it was missed). What is left: where a batch begins in the few seconds between the mount's return and the watcher's next look at the
+  mount table, the change is missing from the versions until the file changes again (read from the code, not run). No live job has an inner mount.
+- **Why:** that scan compares xattrs from the matched time, which is held while the mount is paused; such a batch sees the mount back, and moves that time past the change before the scan runs.
 - **Revisit when:** a job gets an inner mount.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
 
@@ -536,7 +538,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the copy stays recorded checked, and no comparison syncs or reads it back. If a power loss or a metadata write error
   loses the copy's new mode or owner in the seconds after the commit, the vault keeps the old mode or owner while its
   record says the new one, until the file next changes, and restores give the old mode or owner. The data is
-  unaffected; folders and symlinks already worked this way. Also under Only Sync Attributes: a backup killed after it synced a change
+  unaffected; folders and symlinks already worked this way. From 0.56.1 a power loss should no longer do this on f2fs, ext4 and XFS: each commit flushes the folder its change list is written in after the mode or the owner is set and before the database names
+  the version (the order run in the container), which writes the earlier mode change of that filesystem out too; a power cut after a chmod alone was not run.
+  Also under Only Sync Attributes: a backup killed after it synced a change
   of extended attributes alone (an ACL's too, where the mode stays) onto a file that the version before shares is finished at the next
   start with the change in both versions, and no change list names it, so `history` does not tell it. A chmod or chown cut the same way
   is listed, unless the vault database is lost before that start.
@@ -674,7 +678,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   up that cannot be dumped.
 - **Approved:** 2026-11-02, "Known limitation + README line (Recommended)", after the user asked "for general user's
   use case, should we accept as limitation? or should we plan / rig something up?". The same day the user chose
-  "Skip messages.db" for docker_volumes (in that job's skip list, with its -wal and -shm; restic's own
+  "Skip messages.db" for the job that held it (in its skip list, with its -wal and -shm; restic's own
   copies still hold it) and "Leave restic as it is (Recommended)".
 
 ### A folder whose extended attributes alone fail to copy keeps the wrong ones
@@ -783,7 +787,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   created again between moves, and a target moved and removed in one batch, do the same. In a fuzz of hard batches
   about 108 of 102,855 names read wrong. Restores are right.
 - **Why:** the change list keeps one row per chain and no true order, so a fix needs a change list format change.
-- **Revisit when:** someone meets it on a real tree, or the format changes for another reason.
+- **Revisit when:** someone meets it on a real tree, or the format of the list's rows changes for another reason (0.56.5 changed its first line alone).
 - **Approved:** 2026-11-06, "Accept (Recommended)".
 
 ### status can show one version fewer during a hand-over
@@ -980,7 +984,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - A symlink whose text is longer than the vault's filesystem takes: on an XFS vault, a link text of 1,024 bytes and up
     (ext4 and f2fs take up to 4,095), with `reverberator job <name> NOT BACKED UP: <path>: a symlink whose text or path
     is longer than the vault's filesystem takes; left out of this version`. A version that held a link of that name
-    before keeps it; the new version shows none. A restore that meets such a link (from a vault on another filesystem to
+    before keeps it; the new version shows none. A shorter text, or a vault on ext4 or f2fs, keeps it. A restore that meets such a link (from a vault on another filesystem to
     a target on XFS) restores everything else, names the link (`FAILED <rel>: not restored: the target's filesystem
     cannot hold a link that long (its text or its path)`), finishes, and exits 1. A symlink whose text holds bytes that
     are not UTF-8, on a vault whose filesystem cannot store them (NTFS keeps a link's text in UTF-16, as it keeps a
@@ -1390,7 +1394,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   line once, which alerts, and the rest of the batch is backed up, but for the second bullet's case, where a write fails the
   attempt with no such line; a batch or full comparison that meets only such files and folders makes no version; a symlink
   left out so makes one that changes nothing ("A batch whose only changes are left out can still commit a version").
-  - On a mergerfs pool the reported limit decides alone for a name of valid UTF-8, as the try's create would land on the
+  - On a mergerfs pool the reported limit decides alone for a name of valid UTF-8 (but one holding a backslash, which a pool with an ntfs3 disk at the job vault's place leaves out at any length from round 0.56.1: "A name the vault's filesystem can't hold is left out"), as the try's create would land on the
     disk the pool's create policy picks, not where a name is held: so on a pool of disks that count names in UTF-16 units
     (NTFS), names past the 255 bytes they report are left out too, though the disks could hold them; and a pool with a disk
     that takes shorter names than the pool reports meets "A vault that reports a longer name limit than it takes stops the
@@ -1436,8 +1440,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     a fake mount table), and in the test VM (above), but for the unreadable mount table, whose container test, run in the
     test VM at 2b08ad0, failed (one version more than expected) and whose fix was checked in the container alone.
   - A name of a class NTFS refuses with `windows_names` is not asked on a pool: its write on an NTFS disk mounted with the
-    option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out").
-- **Why:** On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone (a try's create
+    option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out"), but for one holding a backslash where a disk of the pool is ntfs3: it is left out with its line, as above.
+- **Why:** On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone, but for a backslash and an ntfs3 disk (a try's create
   would land on the disk the create policy picks, not always where a name is held, so its answer would not be exact); and
   for a name whose bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes
   what it needs there (its folders, which stay, on a disk that lacked them; a write on a disk the pool keeps writes off:
@@ -1608,10 +1612,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     writes land off the shorter disk (run in the container with a stand-in for the shorter disk; the look, link, rename and
     unlink of a held name that reached the disk holding it, in the test VM, are above). Off a pool, mount the vault without windows_names for one backup that records the
     name's delete or its rename to a name the vault takes with the option (a remount alone records nothing), then with it
-    again: Q65's case (iii) in "A name the vault's filesystem can't hold is left out". The way out is the spec's (round
-    0.56, section 4: VM N2 ran it for a name at the top, below it and both, and VM P2 the rename of a held folder to a name
-    the vault takes, with ext4 first; the order back, the pfrd variant and the off-pool remount are reasoned), and runs in
-    the test VM before it ships; in the container the line runs for each door above with a fake pool whose NTFS disk refuses
+    again: Q65's case (iii) in "A name the vault's filesystem can't hold is left out". The way out is run in the test VM on
+    a pool, 2026-12-17, 16 cases (a file and a folder, at the top level and below it, the delete and the rename, on ntfs3 and ntfs-3g), the order put back after it and two more backups made
+    (`tests/test_pool_writer.py`); its pfrd variant is reasoned, not run. The remount off a pool ran there too, by round 0.56's record, with the delete, on both drivers (`tests/test_privileged.py`); in the container the line runs for each door above with a fake pool whose NTFS disk refuses
     what makes the name (`tests/test_long_paths.py`).
 - **Why:** the name rule of round 0.55.9 is asked where a monitored entry comes into a backup, before anything is written
   for it; these writes come from what a version already holds. Three routes that keep the job going were weighed in round
@@ -1749,7 +1752,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
 - **Kind:** known limitation.
-- **What the operator sees:** on a vault on a mergerfs pool, a disk whose mount path is longer than the others' and than
+- **What the operator sees:** on a vault on a mergerfs pool, a disk whose mount path (its folder's path, in a pool over folders of mounted disks: README line 77) is longer than the others' and than
   the pool's mount point (with a Vault Path through a link into the pool: longer than the others', with the vault's path
   on it longer than that Vault Path) joins the pool (or the vault's path below the pool's mount point gets longer), so an entry the
   newest version holds within Linux's 4,095-byte limit on the disk that holds it is past it on that longest disk; or, at
@@ -1899,12 +1902,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a batch, or a full comparison such as the one at each start, whose only differences are
-  entries it leaves out (an unreadable file, an entry whose path the vault refuses, a symlink whose text the vault's
-  filesystem can't hold) commits no version, but for three cases, each of which commits one version that changes
+  entries it leaves out (an unreadable file, an entry whose path or name the vault refuses, a symlink whose text the vault's
+  filesystem can't hold, a device node it can't keep) commits no version, but for four cases, each of which commits one version that changes
   nothing; with Keep N Versions, that version pushes the oldest one out:
   - a file readable when the batch is checked and unreadable or gone when it is copied a moment later;
   - on a mergerfs pool, a symlink whose text the vault's filesystem can't hold, with its NOT BACKED UP line: there the
     check counts every symlink as a change, as 0.55.4 did;
+  - under Only Sync Attributes, an attribute change of a file whose own path fits the path limit while its copy's temporary path does not, where the change comes to a copy: it is left out with its line only then (read from the code, not run);
   - a folder the vault already holds, moved out and back (or made again) with nothing in it changed, whose listing finds
     a name a backup would copy, readable or not: the check counts the folder as a change by the first such name, without
     reading on into it, so the version comes both when every name in it is unreadable (each with its UNREADABLE line)
@@ -1930,7 +1934,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A file whose read fails only before its last 64 KiB makes a version at every comparison
 
 - **Kind:** known limitation.
-- **What the operator sees:** a regular file larger than 64 KiB that opens, whose last 64 KiB read, and whose read
+- **What the operator sees:** a regular file larger than 64 KiB that is new or changed since its last good copy (one the vault holds as it is makes no difference, whatever goes bad under it), that opens, whose last 64 KiB read, and whose read
   fails earlier (a bad sector under its first part, say, or a read error of a FUSE or network filesystem there), when
   it is the only difference a full comparison finds or the only entry of a batch, makes one version that changes nothing
   each time, with its UNREADABLE line (the file keeping its last backed-up copy, or, when it is new, left out): at every
@@ -1955,9 +1959,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault off a mergerfs pool, after a power cut within the filesystem's checkpoint
   interval of a backup (on f2fs, whose default is 60 s, about 62 s from the commit, and 87 s once in 67 measured
-  batches), that backup's version is missing from status, history and restore until the job's next start scans the
-  vault. A restore run by hand until then offers the version before as the newest, and it reads right, through its
-  forward links; status reads the vault's size low. A write error on that backup's last sync is reported at a later sync
+  batches), that backup's version is not listed until the job's next start scans the vault. `history` and `restore` say so (from 0.56.1: `the vault database names V<n>, whose change list is not in place (a backup cut after its commit): it does not show until the daemon's
+  next scan places one, or says how`) and exit 1; `status` says nothing, and reads the vault's size low. The version before is offered as the newest, and it reads right, through its forward links, but a folder restored from it until then is held: it stays private (0700) with
+  its marker, and the same restore run again after the daemon's start, with that version's number (`--version <n>`), finishes it. A write error on that backup's last sync is reported at a later sync
   instead of failing that backup. A job that never starts again (removed from the rules, its disk read on another
   system) never lists it. At most one version is hidden, and nothing is lost. On a vault on a mergerfs pool the same
   follows a disk unmounted just as a backup's last flush runs (after its change list is placed), lazily while still in
@@ -1968,8 +1972,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   as not reached: narrowed 2026-12-09, chief's decision that day, on the main session's wording from Task 16's review). A
   plain unmount writes the disk's data out itself (the kernel syncs a filesystem as its last mount goes: from memory, not
   run), and a disk taken out of the pool's list but still mounted is flushed. Reasoned from the code, not run.
-- **Why:** the two folder fsyncs after the commit that would close it cost two f2fs checkpoints and 37 KiB of the 455 KiB
-  each backup writes; the commit itself is on the disk, and the start's scan finishes what follows it. On a pool the
+- **Why:** the two folder fsyncs after the commit that would close it cost two f2fs checkpoints a backup (37 KiB of the 455 KiB each one wrote, measured
+  on 0.55.5); the commit itself is on the disk, and the start's scan finishes what follows it. On a pool the
   unmounted disk is gone from the namespace, so nothing can flush its folder.
 - **Revisit when:** a restore is run from another system right after a power cut, or the version must show before the
   job starts again.
@@ -2018,14 +2022,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a restore locks the folder it writes into, so a second run into the same folder is
-  refused while the first runs. On a filesystem that cannot lock a folder (NFS), both runs go ahead: two runs of one
+  refused while the first runs, on NFS as on a local disk. But Linux keeps that lock of an NFS folder on the machine that took it, so runs on two machines into one folder both go ahead: two runs of one
   restore copy the same bytes, each under a temporary name, and leave them right, but two different
-  versions restored there leave the folder holding files of both. Reasoned from the code,
-  not run on NFS.
-- **Why:** the lock is `flock()` on the folder, which such a filesystem refuses. Keeping the runs apart there needs a
-  lock of another kind where flock fails (a POSIX lock on a lock file of the restore's own in the target, a name kept
-  out of the restore's listing), for two runs into one folder at once on NFS.
-- **Revisit when:** restores into an NFS folder are run side by side.
+  versions restored there leave the folder holding files of both. Read in the kernel's source (6.8 and 6.18: NFS locks files alone on its server, a folder's `flock()` is
+  the kernel's own), not run on NFS; this entry said until 2026-12-24 that two runs on one machine go ahead there too.
+- **Why:** the lock is `flock()` on the folder, which no other machine sees. Keeping the runs apart there needs a
+  lock of another kind (a POSIX lock on a lock file of the restore's own in the target, a name kept
+  out of the restore's listing), for two machines restoring into one folder at once.
+- **Revisit when:** restores into an NFS folder are run side by side from two machines.
 - **Approved:** 2026-11-15, "Known limitation (Recommended)", the user's pick (through chief).
 
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
@@ -2191,8 +2195,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it; from round 0.56.3 a
   restore also says of such a disk of the pool it restores onto, a monitored one too, what it still holds at the restored place, its exit code unchanged. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
-  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
-  folder from the newest version (each except, from round 0.56.1, in the first case below where the vault database is on a listed disk and the version's folder shows: there they warn and exit 1), and both read what the pool shows, so a file whose copies are on it is "never backed up":
+  does not wait for it, and the commands do not warn of it: while the daemon refuses nothing, `history` exits 0 with nothing said of the disk, as does `restore` of a
+  folder from the newest version. Once the daemon has refused the vault (the cases below), both repeat its line and exit 1 (from round 0.56.2), and in the first case below, where the vault database is on a listed disk and the version's folder shows, they warn of themselves (from round 0.56.1). Both read what the pool shows, so a file whose copies are on it is "never backed up":
   `history` says so, and `restore` of that file, or of a folder no kept version shows, prints its "was never backed up" line and
   exits 2; from an older version, a folder's forward link into a copy on that disk reads as missing, that entry's FAILED line,
   and the restore exits 1 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
@@ -2216,8 +2220,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   runs for each case, the vault's files where pfrd put them or put by hand on the disks; the first and third cases on
   round 0.55.9's branch at 4d8af4b, the second at 0fe5baf):
   - The newest version's change list on it, with the vault database on it or on a listed disk: every attempt fails until
-    the disk is listed again, so no version is made meanwhile, and `history` says every file was never backed up, a file
-    whose copies are on the listed disk too, with exit 0 and no warning where the vault database is on the disk that is out
+    the disk is listed again, so no version is made meanwhile, and `history` lists the versions whose lists show alone: where none shows (V0 the only version, in the runs of 2026-12-08), it says every file was never backed up, a file
+    whose copies are on the listed disk too. Once the daemon has refused the vault, `history` and `restore` repeat that refusal and exit 1 (from round 0.56.2; `history` run in the container on the tests' stand-in pool, 2026-12-24, in three states); before that they exit 0 with no warning where the vault database is on the disk that is out
     too, or the version's folder does not show. From round 0.56.1, with the database on a listed disk and the version's
     folder showing, `history` and `restore` warn that the vault database names that version, whose change list is not in
     place (the text names a disk of the vault's pool out of its list as a cause, beside a backup cut after its commit), and
@@ -2707,9 +2711,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite (3.46.1,
   the one Python 3.13 ships) opens a database whose real path, links followed, is at most 504 bytes, so a job vault whose
   real path passes 474 bytes fails every backup of the job at the database's open, with a line naming the limit and the
-  bytes to take off; a vault moved past it fails at the scan the same way, and history and restore of it read the vault by its
-  staging folder and its links, with no note (from the release after 0.55.9 on; 0.55.9 printed a note that the vault's layout
-  cannot be read and went on). Measured with SQLite 3.46.1 (2026-12-01; the exact limit, 504 bytes opening and 505 failing,
+  bytes to take off; a vault moved past it fails at the scan the same way. `history` and `restore` of it still show its versions, and once the daemon has refused the vault they repeat its line and exit 1 (from round 0.56.2, run in the container; before the daemon has looked, nothing is said, exit 0).
+  Way out: move the vault, or shorten a folder's name above it, then point the job at the new place and restart reverberator (README line 71).
+  Measured with SQLite 3.46.1 (2026-12-01; the exact limit, 504 bytes opening and 505 failing,
   2026-12-06): a link to the folder, a relative path after a `chdir` and a `/proc/self/fd/<n>/` path each failed the same. As old
   as the database (0.55).
 - **Why:** the limit is SQLite's, set when it is built (its unix file layer's path limit), and Python's `sqlite3` cannot
@@ -2883,16 +2887,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   wakeups a second at 3 to 6 s, 27 at 20 s, about 10 once it has run a minute (multiCMD's measurements). So a long copy costs
   a fraction of what it did: over the first 50 s of a `sleep 55`, 2,940 wakeups and 26 ms of CPU on 1.80 against 29,552 and 126 ms on
   1.51 (run here, one run each; the counts are the watching thread's: 1.80's `AsyncExecutor.wait()` also wakes the thread that waits
-  10 times a second while copies run, so a copy past a minute costs about 20 wakeups a second, not 10, and a wait that sleeps its
-  full length off the main thread is multiCMD's to give: a fix at source). Nothing is wrong with a result; it is a cost the user asked to keep small ("as light and as fast as
+  10 times a second while copies run, so a copy past a minute costs about 20 wakeups a second, not 10; multiCMD measured that wait at under
+  0.04% of a core and keeps it). Nothing is wrong with a result; it is a cost the user asked to keep small ("as light and as fast as
   possible").
 - **Why:** 1.80 keeps the old steps for a command's first second so that a short command returns as fast as before, the
   user's condition for the change (2026-12-09: "2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is
   fine."). A wait on the process's end (a pidfd), which would wake nothing there, is not in 1.80, and nothing in it can be
   set: the fix belongs at the source, in multiCMD, not in a workaround here.
 - **Revisit when:** a multiCMD release wakes less in a command's first seconds; the floor then moves to it. `cp` and `rm` close
-  their output when they exit, so the watch of a command of theirs is woken at once (read from 1.80's source, not run), and a multiCMD
-  option that skips the first second's steps for such commands would remove most of the 590 wakeups a second: multiCMD's to give.
+  their output when they exit, so the watch of a command of theirs is woken at once (read from 1.80's source, not run). There is little to win: a short `cp` or `rm` ends after
+  some 11 to 15 looks in all (multiCMD's measurement), and only a command of a second or more makes the 600, once, for some 4 to 15 ms of CPU.
 - **Approved:** chief's decision, 2026-12-13 (Q80 (a)); undo words: "keep reverberator's multiCMD floor at 1.51 and the
   polling entry deferred".
 
@@ -2924,8 +2928,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `Pool <pool> gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen`. A disk read-only by its
   mount still makes the job wait there.
 - **Why:** such a mergerfs does not say a branch's mode, and a wait for it could never clear: it would stop every job on a
-  pool that 0.55.9 runs. Which mergerfs release first gives `user.mergerfs.branches` with the modes is not known: mergerfs's
-  docs do not say, and neither the README nor docs/deps.md names an oldest supported release.
+  pool that 0.55.9 runs. No mergerfs is known on which this can happen: 2.25.0 (2018-11-07) brought the modes and `user.mergerfs.branches`, which shows them, together, and 2.24.2
+  has neither (read in their source), so a pool that gives no such attribute has no mode to miss.
 - **Revisit when:** such a pool is met.
 - **Approved:** chief's decision, 2026-12-13 (Q75 (a)); undo words: "make a job wait on any pool whose disks' modes cannot
   be read". Round 0.56.1's correction to its code (the hand-over's looks: a split fails the attempt, which the next scan
@@ -2950,8 +2954,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   an ACL that cp itself cannot keep (the WARNING `Copied <file> to <copy> without all of its metadata: <cp's line>`, or the ERROR
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
-- **Why:** telling it would need both sides' attributes read after every copy, against "as light and as fast as possible"
-  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all.
+- **Why:** where attributes alone are synced, telling it would need both sides' attributes read after every sync, against "as light and as fast as possible"
+  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all. For a file copied whole that is not so, though the text approved below says it: `cp` knows, and its `-a` alone keeps it quiet (`-dR --preserve=all` names the attribute, exit 0, but for ENOTSUP and ENODATA:
+  run in the container on coreutils 9.7, with a stand-in for the refusal).
 - **Revisit when:** a restore is found missing attributes.
 - **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
@@ -3271,14 +3276,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Such a folder can be replaced, and such a link pointed elsewhere, by root, by the owner of the folder it lies in and by whoever can write there (in a sticky folder, as `/tmp` is, by the owner of the entry, not by all who can write): only a job on a path that another user can change
   meets this with no doing of yours. Keep the vault of such a job closed (README line 27). After any of these lines, look where the job's path leads (`readlink -f <path>`): where that is not the folder you mean, remove the link (`rm <link>`), give your folder its name back (`mv -T <folder> <link>`),
   see that the path in the job's row is right, and start the daemon again. The destination of a restore is asked the same of each link on it, as it is typed, and so is a PATH that leads to a job's folder through a link; a PATH below the path in a job's row is not, as that path is yours.
-- **Why:** the daemon cannot tell which of the two folders you mean: a path given through a link on purpose reads just the same in the row.
+- **Why:** the daemon cannot tell which of the two folders you mean: a link left there on purpose, as after the data was moved to another disk, looks just like one put there by mistake.
 - **Revisit when:** a job meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q158 (a)); undo words: "a turned link on a job's path must stop the job".
 
 ### The vault put in the place of the folder it backs up is not always seen
 
 - **Kind:** known limitation.
-- **What the operator sees:** the monitored folder is lost, and the job's folder in the vault is put in its place, to have the files back at once: by a link to it, which the job sees and waits out; by a link to its place on one disk of the vault's mergerfs pool, or, off a pool, by `mount --bind`, which it does not see. It then backs the vault up
+- **What the operator sees:** the monitored folder is lost, and the job's folder in the vault, or a version in it (`current_version`, say), is put in its place, to have the files back at once: by a link to it, which the job sees and waits out; by a link to its place on one disk of the vault's mergerfs pool, or, off a pool, by `mount --bind`, which it does not see. It then backs the vault up
   into itself: the vault grows, and with Keep N versions or a size limit the versions that held the folder are pruned for the new ones. Never put the vault in the folder's place: restore the folder. Where it was done, stop the daemon at once, take the link or the mount away, restore the folder from the last version made before it (`--version N`), and
   start the daemon again. A Monitoring File System Signature in the row, as `auto` fills it in at the first start, holds the job back where the vault is on another filesystem than the folder was. (Run on a real mergerfs pool in the test VM, 2026-12-24, the link to one disk; a bind mount of the pool's folder waited there. The bind mount off a pool is
   reasoned, not run. 0.56.3 does the same by its code.)
@@ -3318,29 +3323,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a folder holding two such names (`Makefile` and `makefile`) is restored onto exFAT, FAT or a Windows share, which can hold only one of them. The restore names the second,
-  `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both.
+  `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both and the owner and mode of one of them.
   A restore run again, after a stop or a failure, puts the second file over the first with no word: onto such a filesystem, rather than run it again, restore into an empty folder again, or onto a filesystem that tells
   upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Run on exFAT and on a Samba share in the test VM, 2026-12-23.)
 - **Why:** a run again replaces what the run before left, and cannot tell that from the other name without listing the folder for each entry it replaces.
 - **Revisit when:** someone meets it.
-- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
+- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another". The owner and mode of one of two such folders: chief's decision, 2026-12-24 (Q180 (a)); undo words: "refuse the second folder".
 
 ### A read-only file restored onto a mergerfs pool with a Windows share among its disks comes out hidden and writable
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** a file that nobody may write (mode 0444, as git's objects have), restored alone or with its folder onto a mergerfs pool, lands on a disk of the pool that is an SMB share: its contents are right, but it is hidden and no longer
   read-only there, exit 0, with no line. (Run on a pool with a Samba share in the test VM, 2026-12-24; in 0.56.3 only a file restored alone meets it: read, not run.) Way out: restore into a folder off that pool, on the share itself too, where the file keeps its mode; or set the attributes on the share.
+  Restored alone onto the share itself, such a file can, in two rare moments, replace with no line a file that another machine made there while it copied: one whose name differs in case alone, where a program on this machine lists the folder just as the copy ends, or one of any name made in the few milliseconds of the last step
+  (read in the kernel's source; the outcome run on a stand-in). Restore such a file into a folder where no other machine writes. 0.56.4 leaves that file and says so, but there every read-only file restored alone comes out hidden and writable.
 - **Why:** on a pool a copy goes in place by a hard link, and its hidden name is removed after, as a rename there takes the name off every other disk, and so the files of a disk that comes back while the restore runs. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the
   hidden one and removes it then; both names are one file, which keeps the change (read from the client's and Samba's source). Making each read-only copy writable before its link, and read-only again after it, would be two more calls for each such file on every pool. Off a pool such a file restored alone, and no other, goes in place by a rename that refuses a taken name, so that it has one name all the while; a share's client asks its server to replace all the same, so there the refusal is this machine's knowledge alone.
-- **Revisit when:** the next round, once the question whether it stays so is answered (Q172).
+- **Revisit when:** somebody has such a pool, or loses a file on a share so.
+- **Approved:** chief's decision, 2026-12-24 (Q172 (a)); undo words: "restore read-only files right on a pool with a share". The two moments on a share itself: chief's decision, 2026-12-24 (Q182 (a)); undo words: "leave a lone read-only file on a share as in 0.56.4".
 
 ### A failed look at the journal starts it anew
 
-- **Kind:** deferred.
-- **What the operator sees:** with `--journal`, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
-  rows alone. No version, restore or history reads that file (read from tsvz 3.39's source, not run).
-- **Why:** tsvz takes any look that fails for "not there" and may then make the file. The fix is tsvz's: only a file that is not there may be made.
-- **Revisit when:** the next round: tsvz 5.21 makes the file only where none is there, and this program asks for 3.39.
+- **Kind:** known limitation.
+- **What the operator sees:** with `--journal` and a tsvz older than 5.0, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
+  rows alone. No version, restore or history reads that file. Way out, where `--journal` is used: `pip install -U tsvz`; a new install has a newer one already (run in the container: 3.39 and 4.9 lose the rows, 5.0, 5.20 and 5.21 keep them).
+- **Why:** an older tsvz takes any look that fails for "not there" and may then make the file; from 5.0 on it makes one only where none is there. This program asks for 3.39: a higher floor would put a newer one on every daemon, whose import takes more memory (7.4 MiB in 5.24 where 3.39's takes 1.7: run), for a file that nothing reads.
+- **Revisit when:** something reads that file, or this program needs a newer tsvz for another reason.
+- **Approved:** chief's decision, 2026-12-24 (Q178 (a)); undo words: "ask for tsvz 5.21".
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 
@@ -3354,28 +3363,31 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A cut backup with a part of its folder on a disk out at the daemon's first look is finished without that part
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** on a mergerfs pool a version's folder can have a part on each disk. A backup is cut part way, and at the daemon's next start one of the disks with a part of its folder is out of the pool's list
   and in no record ("A disk already out of a pool's list when the daemon first looks is not seen"). The part that shows is taken for the whole and finished. One WARNING counts what is gone from it
   (`<n> entries of <version>, <the first> the first, are gone from <job vault>, or on a disk out of the pool's list: ...`), and the version is whole, as those files are copied again; but the
-  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. Where a file or a folder that is on that disk alone is one the version before leads to by a link
+  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. That part still holds the old copy of each file that was copied again, and the pool shows the copy of the disk listed first (mergerfs's default search policy): where that disk
+  comes first, a file that changed meanwhile reads as it was at the cut backup, in that version and those after it, with no line, until it changes again (reasoned, not run). Where a file or a folder that is on that disk alone is one the version before leads to by a link
   of its own (any at the top of the tree, and deeper where a file beside it changed since, as `d/sub` and `d/sub.txt` after a change of `d/x.txt`), every
   attempt fails after that WARNING
   until the disk is listed again (`<its place in the version before> forwards to <its place in the cut one>, which is not there. If a disk is missing, it comes back at the next attempt; ...`), and nothing is lost: list the disk, and do not remove
   the link that line speaks of. (Run in the container on the tests' stand-in pool, a backup cut at seven places of its replay; not run on a real pool.)
 - **Why:** the scan makes the version before ready for the roll-forward before anything asks whether the cut folder is whole. The look that the roll-forward makes would tell it there, but not on which
   disk the part is: the job would then wait for a disk it cannot name, and a way out for one that is gone for good has to come with it.
-- **Revisit when:** the round after 0.56.4.
+- **Revisit when:** it is met, or a vault goes on a pool.
+- **Approved:** chief's decision, 2026-12-24 (Q177 (a)); undo words: "stop the job until every disk is listed".
 
 ### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** the disk of a mergerfs pool that holds the restore's marker is full to the last block: exit 1, `its marker could not be
-  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there, and the same restore run again copies everything
-  again. (Run in the test VM.)
+  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there. (Run in the test VM.) Off a pool a restore onto a disk that its last file fills to the last block ends so too (read from the code, not run).
+  Way out: free some room on that disk and run the same restore again, which copies everything again and then ends.
 - **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
-  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further.
-- **Revisit when:** the next round.
+  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further. A way on without that write was drafted, and is out: a restore stopped while its folders get their owners could then be finished by no command (run).
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2026-12-24 (Q173 (a)); undo words: "build the fix for the full disk".
 
 ### Files taken out of the newest version by hand while the daemon runs are told at its next start
 
@@ -3388,4 +3400,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** 0.56.4 looked before each comparison, which reads every folder of the newest version at each full comparison interval: 7 to 8.5 s for 100,000 from a cold disk (run in the test VM, 2026-12-24, one f2fs
   disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault, or a file server behind its one mount, can have taken anything out. 0.56.3 never looked for files.
 - **Revisit when:** files taken out so were missed.
-- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: asked (Q181).
+- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: chief's decision, 2026-12-24 (Q181 (a)); undo words: "look at each comparison on a network filesystem".
+
+### history says modified of a new file that was written under another name and renamed into place
+
+- **Kind:** deferred.
+- **What the operator sees:** a program writes a new file under another name and renames it to its own within one batch, as `rsync`, browsers and many editors do. `history` says `modified` of it in the version that first holds it, where it says `created` of a file written at its own name, and a
+  folder's history counts it so (`modify` with `--files`), though no version before holds it. A symlink made so is `created`. So too a file that nobody may write, deleted and then restored alone in place, off a mergerfs pool, while the daemon runs. What the versions hold is right.
+  (Run in the container; 0.56.4 and older the same, but for the restored file, which was `created`.)
+- **Why:** a batch's events are read from the newest back: the rename, met first, takes on the `modify` of the file's writes, and the `create` before them is then left aside. The fix belongs there: such a pair is a `create` where the version before holds nothing at the new name.
+- **Revisit when:** the round after 0.56.5.
+
+### A vault's disk replaced under a running job logs a traceback before its FAILED line
+
+- **Kind:** deferred.
+- **What the operator sees:** the disk that holds a job's vault is replaced by a copy of it while the job runs (run in the container, a copy put in the vault's place): the attempt that next writes to the vault database logs a whole Python traceback
+  (`sqlite3.OperationalError: attempt to write a readonly database`), then `reverberator job <name> FAILED: OperationalError: attempt to write a readonly database; retrying in <N>s`. The next attempt opens the database that is there, says what of the newest version is missing from it, and goes on. Nothing is lost by it.
+- **Why:** SQLite finds that the file at its path is no longer the one it opened, and the attempt takes that error for one nobody expected. One plain line that names the cause would do.
+- **Revisit when:** the round after 0.56.5.
