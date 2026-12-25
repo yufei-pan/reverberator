@@ -1881,7 +1881,7 @@ def run_daemon():
 		full_comparison_interval = read_full_comparison_interval(reverb_rule.full_comparison_interval, job_name)
 		backup_size_limit = reverb_rule.backup_size_limit
 		if read_size_limits(backup_size_limit) is None:
-			tl.teelog(log_text(f'Warning: Rule {job_name} has a Backup Size Limit that cannot be read, so its vault has no limit of size or inodes: {backup_size_limit}. Write each limit with a decimal point, no thousands separator and a unit or %, as in 1.5T, 2.5% or 500G,i5%'),level='warning')
+			tl.teelog(log_text(f'Warning: Rule {job_name} has a Backup Size Limit that cannot be read, so its vault has no limit of size or inodes: {backup_size_limit}. Write each limit with a decimal point, no thousands separator and a unit or %, as in 1.5T, 2.5% or 500G,i5%, and a count with no unit after the others (5%,i500)'),level='warning')
 		vault_path_signature = reverb_rule.vault_fs_signature
 		# the queue every attempt's threads share: what a failed attempt left in it is absorbed by the next attempt's start, which
 		# compares the whole tree, so nothing is replayed from it
@@ -17571,14 +17571,14 @@ def get_path_fs_info(path:str):
 		backuperTeeLogToTl(path=path,error=True,message=f'Error getting filesystem info for {path}: {e}')
 	return 0,0
 
-# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point, and %, a unit format_bytes() knows, or nothing
-SIZE_LIMIT_PART = re.compile(r'(i?)\s*([0-9]*\.?[0-9]+)\s*(%|(?:[kmgtp]i?)?b?)')
+# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point (one it ends in says nothing), and %, a unit format_bytes() knows, or nothing
+SIZE_LIMIT_PART = re.compile(r'(i?)\s*([0-9]*\.?[0-9]+)\.?\s*(%|(?:[kmgtp]i?)?b?)')
 
 def read_size_limits(cell:str) -> 'list | None':
 	'''
 	The limits a Backup Size Limit cell names, each (i or nothing, its number, its unit), [] for an empty cell; None for a cell with a part that is no limit, whose other parts
 	then count for nothing either, as what is left of a number cut at a comma (1,500GB; 2,5%) would prune for a few bytes. So a size with neither % nor unit is one only where it
-	stands alone, or is 0, no limit.
+	stands alone, or is 0, no limit. And a number with no unit, of up to three digits, with a digit right after its comma, is one cut there (0,5T; i1,5%; i1,500K): the cell is none.
 
 	Examples:
 		>>> read_size_limits('5%, i5%'), read_size_limits('1.5 GiB'), read_size_limits('500'), read_size_limits('0')
@@ -17586,9 +17586,12 @@ def read_size_limits(cell:str) -> 'list | None':
 		>>> [read_size_limits(cell) for cell in ('1,500GB', '2,5%', '100 000 MB', '5 apples')]
 		[None, None, None, None]
 	'''
-	parts = [part.strip() for part in cell.lower().split(',') if part.strip()]
-	limits = [match.groups() for match in map(SIZE_LIMIT_PART.fullmatch, parts) if match]
+	parts = [part for part in cell.lower().split(',') if part.strip()]
+	limits = [match.groups() for match in map(SIZE_LIMIT_PART.fullmatch, map(str.strip, parts)) if match]
 	if len(limits) < len(parts) or (len(parts) > 1 and any(not inodes and not unit and number != '0' for inodes, number, unit in limits)):
+		return None
+	# the parts keep a space after their comma, which tells two limits from one number
+	if any(not unit and len(number) < 4 and part[:1].isdigit() for (_, number, unit), part in zip(limits, parts[1:])):
 		return None
 	return limits
 

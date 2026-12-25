@@ -92,6 +92,12 @@ CELLS = [
 	('1,500GB', None), ('1,5T', None), ('2,5%', None), ('1,500', None), ('1,500,000', None), ('5%,500', None), ('i1,500', None), ('100 000 MB', None), ('1.500.000', None),
 	# pins but for the last: a part that was passed over takes the others with it now, as the cell says something else than what is left of it
 	('5 apples', None), ('-5%', None), ('ten', None), ('5%,10X', None),
+	# FAIL on 0.56.4 and, but for i1,000,000, on 8a1f7b1: a bare count of up to three digits with a digit right after its comma is a number cut there
+	('i1,5%', None), ('i1,500K', None), ('0,5T', None), ('0,5%', None), ('i0,5%', None), ('i1,000,000', None), ('i500,5%', None), ('5.,5%', None), ('0,0', None),
+	# pins: a longer count, one after the others, and one with a space after its comma stay two limits
+	('i100000,5%', (50, 100000)), ('5%,0', (50, 0)), ('i500, 5%', (50, 500)), ('5%,i500', (50, 500)),
+	# a number may end in its point, as 0.56.4 took 5.% (on 8a1f7b1 none of these limits); 0.56.4 read 5.G as 5 bytes
+	('5.%', (50, 0)), ('i5.%', (0, 10)), ('5.G', (5_000_000_000, 0)),
 ]
 
 
