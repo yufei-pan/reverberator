@@ -21696,7 +21696,7 @@ HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'co
 # what a change list row can record, as a folder's history counts them
 CHANGE_EVENTS = ('create', 'modify', 'attrib', 'move', 'delete')
 
-PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'recopied'])
+PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'recopied', 'made_above'])
 
 def follow_moves(name:str, moves:list) -> 'str | None':
 	'''
@@ -21739,7 +21739,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	'''
 	What the change list at change_list says about path, an absolute monitored path, read once as it streams in: the
 	path's own row (None when it has none); where a move of it, or of a folder above it, took it from (moved_from) or
-	to (moved_to), else None; and for a folder, how many rows lie below it by event (counts) and each one's
+	to (moved_to), else None; whether a row makes a folder above it (made_above); and for a folder, how many rows lie below it by event (counts) and each one's
 	(event, path below the folder) in the list's order, folders keeping their trailing '/' (files; None unless
 	list_files, and where the counts have 'elsewhere', below). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
 	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
@@ -21768,6 +21768,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	counts = dict.fromkeys(CHANGE_EVENTS, 0) if folder else None
 	files = [] if folder and list_files else None
 	recopied = False
+	made_above = False
 	for row in iter_change_list(change_list):
 		its_own = row.path.rstrip('/') == own
 		if row.event == 'recopy':
@@ -21779,6 +21780,8 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 			# a folder above the path is gone, and one row stands for it: a file in it has no row of its own
 			above_at = len(move_rows)
 			above = row.path
+		elif row.event == 'create' and row.path.endswith('/') and prefix.startswith(row.path):
+			made_above = True
 		if its_own:
 			row_found = row
 		elif folder and (inside := below(row.path)) and row.event in counts:
@@ -21803,7 +21806,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 		deleted_at = above_at
 	moved_from = follow_moves(own, move_rows[::-1])
 	moved_to = follow_moves(own, [(source, path) for path, source in move_rows[:deleted_at]])
-	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied)
+	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied, made_above)
 
 def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReading):
 	'''
@@ -21868,7 +21871,8 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	list is opened only when that version or the one below it holds the path: its first line, for the path the job went by
 	then (made_under()), and, but for the oldest version, its rows.
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
-	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
+	is recorded nowhere else. A folder is listed too where a folder above it was made anew or moved into its place (path_changes(): made_above, moved_from): nothing of its own row or counts tells it, and
+	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
 	'''
@@ -21907,8 +21911,10 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			continue
 		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
 		if held:
-			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault
-			changed = (not held_before or changes.row is not None or (folder and any(changes.counts.values()))
+			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault. A folder is changed by its rows, and where a folder above it was made anew or moved into its
+			# place, but for a change of case alone on a vault that takes the two for one: neither its own row nor its counts tell that
+			came = changes.moved_from is not None and not (reading.listed is not None and letters(changes.moved_from) == letters(path))
+			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
 				or (not folder and not same_landing(walked, below) and not changes.recopied))
 			if changed:
 				event, source = held_event(changes, walked, held_before)
@@ -21958,7 +21964,7 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	The HistoryRows of the folder at rel ('' for the monitored path), newest first: a version is listed when its change
 	list has rows below the folder (counted by event, and each with its path below the folder in files unless
 	list_files is False), or names files outside the path it is read by (the counts' 'elsewhere', path_changes(): no paths then), or a row for
-	the folder itself, or when the folder appears or goes in it (as its own row or a move of a folder above it says, else create or delete); the oldest kept version
+	the folder itself, or when the folder appears or goes in it (as its own row or a move of a folder above it says, else create or delete), or a folder above it was made anew or moved into its place; the oldest kept version
 	holding it is listed as 'oldest'. Which lists are opened: path_history().
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
@@ -22000,12 +22006,12 @@ def counts_phrase(counts:dict) -> str:
 def format_history_row(row:HistoryRow, kind:str) -> str:
 	'''
 	A version's line in a history: its number and time, then for a file what happened and the size of the copy, for a
-	folder the counts of what changed under it, after what happened to the folder itself if anything did; last, made_as.
+	folder the counts of what changed under it, after what happened to the folder itself if anything did ('changed' alone where there is nothing to count); last, made_as.
 	'''
 	line = f'V{row.version.number}  {show_time(row.version.timestamp)}  '
 	if kind != 'folder':
 		line += history_label(row) + ('' if row.size is None else f'  {show_size(row.size)}')
-	elif row.event == 'changed':
+	elif row.event == 'changed' and any(row.counts.values()):
 		line += counts_phrase(row.counts)
 	else:
 		line += history_label(row) + (f'; {counts_phrase(row.counts)}' if any(row.counts.values()) else '')
