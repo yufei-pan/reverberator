@@ -1349,6 +1349,31 @@ def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path,
 			+ unlisted_changes(job.job_vault, job.monitor, expected)) == [], written
 
 
+def killed_before_the_commit(module):
+	# the database's commit is no call the kill points count, so these two are cut by the call itself
+	real = module.VaultManifest.commit
+	def commit(self, version_path=None):
+		if version_path is not None:
+			kill_own_group()
+		return real(self, version_path)
+	module.VaultManifest.commit = commit
+
+
+def killed_before_the_link(module):
+	module.swap_current_version = lambda *args, **kwargs: kill_own_group()
+
+
+def state_of_a_first_backup(job_vault):
+	'''(whether V0's list is at its name in its private folder, the version the database names or None, whether current_version is there).'''
+	listed = glob.glob(os.path.join(glob.escape(job_vault), rv.CHANGE_LIST_FOLDER_PREFIX + '*', 'V0--*' + rv.CONTENT_FILE_EXTENSION_NAME))
+	connection = sqlite3.connect(f'file:{os.path.join(job_vault, rv.MANIFEST_FILE_NAME)}?immutable=1', uri=True)
+	try:
+		named = connection.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+	finally:
+		connection.close()
+	return bool(listed), named and named[0].split('--')[0], os.path.lexists(os.path.join(job_vault, 'current_version'))
+
+
 def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path):
 	# the longest backup a job makes, so the likeliest to be cut, and no version stands behind it: a V0 with no list goes at the next scan and is
 	# made again, one whose list has its name is placed, and from the commit on the rest is finished. Whatever the step, the next start commits
@@ -1377,12 +1402,17 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	total = uncut.steps
 	wrong = []
 	points = kill_points(total, 55)
-	for point in points:
+	# the stride steps over the two states the comment above names, so both are cut at every run: (the cut, the state it leaves)
+	named = [(killed_before_the_commit, (True, None, False)), (killed_before_the_link, (True, 'V0', False))]
+	for point, fault, state in [(point, None, None) for point in points] + [(None, fault, state) for fault, state in named]:
 		fresh()
-		cut = in_child(job, point, work, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
-		if cut.error is not None or (point <= total and not cut.killed):
+		cut = in_child(job, point, work, fault, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		point = point or fault.__name__
+		if cut.error is not None or (fault is not None and not cut.killed) or (fault is None and point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
+		if state is not None:
+			assert state_of_a_first_backup(job.job_vault) == state, point
 		again = retry(job)
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
@@ -1390,8 +1420,8 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 		problems = wrong_now()
 		if problems:
 			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
-	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
+	print(f'{len(points)} of {total} kill points and {len(named)} named cuts run; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points) + len(named)} cuts wrong: {wrong[:4]}'
 
 
 # ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
