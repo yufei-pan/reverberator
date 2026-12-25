@@ -114,6 +114,10 @@ Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 a
 - (a) Roll out now (Recommended).
 - (b) With the host's next reboot: one restart fewer, the push a day later.
 
+**Q184 (the round after 0.56.4). A file with more than one name in the monitored folder (hard links), changed through one of them: its other names keep the old contents in the newest version. A known limitation?** Found on 2026-12-24 by a review of row P28, run with the daemon on an ordinary vault: `a` and `b` are one file, a program writes through `b`: the next version holds `b` new and `a` as it was, with no line; the next start, or the next full comparison (Full Comparison Interval, off by default), puts `a` right. Older than this round. The kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. You did not ask for this; your words: "I want this to be as light and as fast as possible" (2026-11-03). What waits on it: one entry and one line in the README, for 0.56.5.
+- (a) A known limitation, said in the README, with its way out: a Full Comparison Interval for such a folder (Recommended).
+- (b) Compare the whole tree after each batch that changes a file with more than one name: right at once, but such a folder is walked at every change.
+
 ## Candidates, never agreed
 
 Kept so they are not lost; none is planned until the user picks it.
