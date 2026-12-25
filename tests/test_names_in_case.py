@@ -46,7 +46,7 @@ class Vault:
 	'''
 
 	def __init__(self, job, monkeypatch, mode: str, tree: dict, one_name=by_case, whole: bool = False, out: dict = {}, skipped=(), **options):
-		self.job, self.monkeypatch, self.first, self.folder_times, self.two, self.older = job, monkeypatch, {}, True, False, set()
+		self.job, self.monkeypatch, self.first, self.folder_times, self.two, self.older, self.cut = job, monkeypatch, {}, True, False, set(), False
 		self.options = {'keep_n_versions': 0, 'only_sync_attributes': False, **options}
 		self.folding = Folding(monkeypatch, os.path.realpath(job.root if whole else job.vault), mode, one_name)
 		self.out, self.skipped, self.said, self.lines, log, tee = {}, skipped, [], [], rv.job_log, rv.backuperTeeLogToTl
@@ -186,20 +186,22 @@ class Vault:
 	def read(self, name: str) -> dict:
 		'''{rel: entry()} of the version in the folder name, as a person finds it who goes on by what each folder lists.'''
 		found, pending = {}, ['']
-		while pending:
-			folder = pending.pop()
-			for part in os.listdir(self.folding.followed(os.path.join(self.job.job_vault, name, folder))):
-				rel = os.path.join(folder, part)
-				place = self.place(name, rel)
-				found[rel] = ('nothing',) if place is None else self.entry(place)
-				if found[rel][0] == 'folder':
-					pending.append(rel)
+		with self.folding.afterwards():
+			while pending:
+				folder = pending.pop()
+				for part in os.listdir(self.folding.followed(os.path.join(self.job.job_vault, name, folder))):
+					rel = os.path.join(folder, part)
+					place = self.place(name, rel)
+					found[rel] = ('nothing',) if place is None else self.entry(place)
+					if found[rel][0] == 'folder':
+						pending.append(rel)
 		return found
 
 	def listed(self, name: str) -> dict:
 		'''The same as the commands read it, which follow a link of the vault by its text and by the name its folder lists.'''
-		return {rel: ('nothing',) if walked.kind == 'missing' else self.entry(walked.path)
-			for rel, walked in rv.iter_version_entries(self.job.job_vault, rv.vault_version_number(name), '', listed={}) if rel}
+		with self.folding.afterwards():
+			return {rel: ('nothing',) if walked.kind == 'missing' else self.entry(walked.path)
+				for rel, walked in rv.iter_version_entries(self.job.job_vault, rv.vault_version_number(name), '', listed={}) if rel}
 
 	def monitored(self) -> dict:
 		'''{rel: entry()} of the monitored folder.'''
@@ -216,17 +218,33 @@ class Vault:
 		assert not set(newest) & {*self.out, *self.skipped}
 
 	def list_names_as_the_version_does(self) -> None:
-		'''What the newest version's change list leaves standing, row by row, is listed by the version under that very name, or not there: the commands read a list by the names that its version lists.'''
-		newest, told = self.versions()[-1], {}
+		'''
+		What the newest version's change list leaves standing, row by row, is listed by the version under that very name, or not there: the commands read a list by the names that its version
+		lists. And a row tells the delete of no name that was never there.
+		'''
+		newest, told = self.versions()[-1], set()
 		one_name = self.folding.one_name
 		held = {one_name(rel): rel for rel in self.read(newest)}
-		list_, = (name for name in os.listdir(self.job.job_vault) if name.startswith(newest + '--') and name.endswith('.nsv'))
-		for row in rv.iter_change_list(os.path.join(self.job.job_vault, list_)):
-			rel, gone = (path and os.path.relpath(path, self.job.monitor) for path in (row.path, row.path if row.event == 'delete' else row.source_path))
-			told = {name: event for name, event in told.items() if gone is None or not (name + '/').startswith(gone + '/')}
-			if row.event != 'delete' and rel != '.':
-				told[rel] = row.event
+		ever = {rel for name in self.versions()[-2:-1] for rel in self.read(name)}
+		for event, rel, source in self.rows():
+			rel, gone = rel.rstrip('/'), rel.rstrip('/') if event == 'delete' else source and source.rstrip('/')
+			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it)
+			assert event != 'delete' or rel in ever or self.cut and one_name(rel) in map(one_name, ever), (event, rel)
+			ever.update(rel + name[len(gone):] for name in list(ever) if event == 'move' and (name + '/').startswith(gone + '/'))
+			ever.add(rel)
+			left = {name for name in told if gone is not None and (name + '/').startswith(gone + '/')}
+			told = told - left | ({rel + name[len(gone):] for name in left} if event == 'move' else set()) | ({rel} if event != 'delete' else set())
 		assert {name: held[one_name(name)] for name in told if held.get(one_name(name), name) != name} == {}
+
+	def rows(self) -> list:
+		'''The newest version's change list: (event, rel, the rel it moved from) of each row, a folder's rels ending with /.'''
+		list_, = (name for name in os.listdir(self.job.job_vault) if name.startswith(self.versions()[-1] + '--') and name.endswith('.nsv'))
+		rel = lambda path: path and os.path.relpath(path, self.job.monitor) + '/' * path.endswith('/')
+		return [(row.event, rel(row.path), rel(row.source_path)) for row in rv.iter_change_list(os.path.join(self.job.job_vault, list_)) if row.path != self.job.monitor]
+
+	def texts(self) -> dict:
+		'''{rel: text, None for a folder} of the newest version.'''
+		return {rel: held[1] for rel, held in self.read(self.versions()[-1]).items()}
 
 	def newest(self) -> dict:
 		'''{rel: text} of the files of the newest version.'''
@@ -248,6 +266,12 @@ def one_of(*groups):
 		held = [next(name for name in group if name in newest) for group in groups]
 		return {name: one for group, one in zip(groups, held) for name in group if name != one}
 	return found
+
+
+def by_number_alone(mode: str) -> None:
+	'''For names that differ in a character that shows nothing: ext4 and f2fs take them for one, and the number that a listing gives tells it. No share is known to, and its client gives each name a number.'''
+	if mode == 'share':
+		pytest.skip('no share takes such names for one')
 
 
 STATES = {}
@@ -279,7 +303,7 @@ def renamed_in_case(vault):
 	vault.backup()
 
 
-@state(tree={'caf\u00e9/f': 'f', '\u2764\ufe0f': 'g', '\u00c5': 'a'}, one_name=by_case_and_accents)
+@state(tree={'caf\u00e9/f': 'f', '\u2764\ufe0f': 'g', '\u00c5': 'a'}, one_name=by_case_and_accents, by_number=True)
 def renamed_in_how_it_is_written(vault):
 	# an accent as one character and as two, and with the case changed too; a heart that asks for its picture, and one that does not
 	vault.move('caf\u00e9', 'cafe\u0301')
@@ -308,7 +332,7 @@ def two_names_that_differ_in_an_accent(vault):
 	vault.backup(('create', 'CAF\u00c9'), out={'CAF\u00c9': 'cafe\u0301'}, told=['CAF\u00c9'])
 
 
-@state(tree={'\u2764\ufe0f': 'g', 'k': 'k'}, one_name=by_case_and_accents)
+@state(tree={'\u2764\ufe0f': 'g', 'k': 'k'}, one_name=by_case_and_accents, by_number=True)
 def two_names_that_differ_in_what_shows_nothing(vault):
 	vault.write({'\u2764': 'other'})
 	vault.backup(('create', '\u2764'), out={'\u2764': '\u2764\ufe0f'}, told=['\u2764'])
@@ -632,6 +656,7 @@ def moves_with_no_two_names_alike(vault):
 	vault.move('big', 'd/in')
 	vault.move('d', 'e')
 	vault.backup(('move', 'd/in/', 'big/'), ('move', 'e/', 'd/'))
+	assert vault.rows() == [('move', 'd/in/', 'big/'), ('move', 'e/', 'd/')]
 	vault.move('k', 'e/n')
 	vault.move('e/in', 'e/bigger')
 	vault.move('e', 'f')
@@ -869,6 +894,40 @@ def a_file_renamed_in_case_whose_folder_moves_while_the_daemon_is_down(vault):
 	vault.backup()
 
 
+@state(tree={'Photos/x': 'x', 'Photos/y': 'y', 'k': 'k'})
+def one_left_out_goes_from_a_folder_renamed_in_case(vault):
+	vault.write({'Photos/X': 'other'})
+	vault.backup(('create', 'Photos/X'), out={'Photos/X': 'Photos/x'}, told=['Photos/X'])
+	vault.move('Photos', 'photos')
+	vault.remove('photos/X')
+	vault.remove('photos/y')
+	vault.backup(('move', 'photos/', 'Photos/'), ('delete', 'photos/X'), ('delete', 'photos/y'), out={})
+
+
+@state(tree={'Sub/a': 'a file', 'Sub/Makefile': 'M', 'k': 'k'})
+def two_names_in_a_folder_renamed_in_case(vault):
+	# pins what stays (docs/limitations.md): such a folder is put there anew, so in it the one put there first is held, a folder before a file, whichever was held until then. The other has its line
+	vault.write({'Sub/A/k': 'in a folder', 'Sub/makefile': 'mm'})
+	out = {'Sub/A': 'Sub/a', 'Sub/makefile': 'Sub/Makefile'}
+	vault.backup(('create', 'Sub/A/'), ('create', 'Sub/makefile'), out=out, told=out)
+	vault.move('Sub', 'SUB')
+	vault.backup(('move', 'SUB/', 'Sub/'), out=one_of(('SUB/a', 'SUB/A'), ('SUB/Makefile', 'SUB/makefile')))
+	assert vault.out['SUB/a'] == 'SUB/A'
+	vault.backup()
+
+
+@state(tree={'Sub/a': 'a', 'Sub/d/b': 'b', 'k': 'k'})
+def a_rename_in_case_in_a_folder_left_out(vault):
+	# no row tells of it, though a look by its name finds an entry of that very name in the folder that is held
+	vault.write({'sub/A': 'other', 'sub/D/c': 'c'})
+	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
+	vault.move('sub/A', 'sub/a')
+	vault.move('sub/D', 'sub/d')
+	vault.write({'k': '2'})
+	vault.backup(('move', 'sub/a', 'sub/A'), ('move', 'sub/d/', 'sub/D/'), ('modify', 'k'), told=['sub'])
+	assert vault.rows() == [('modify', 'k', None)]
+
+
 @state(tree={'Sub/k': 'k', 'k': 'k', 'd/In/l': 'l', 'd/x': 'x', 'd/Old/o': 'o', 'Makefile': 'M'})
 def found_by_scans(vault):
 	# a batch of scans tells of no place that it touched: what is compared tells which names went
@@ -897,6 +956,8 @@ def test_a_version_holds_what_it_held_whatever_becomes_of_names_that_differ_in_c
 	# FAILS: of two such names the newest version keeps one file, one of the two, with no line
 	steps, options = STATES[name]
 	options = {**options, 'only_sync_attributes': only_sync_attributes}
+	if options.pop('by_number', False):
+		by_number_alone(mode)
 	if 'skip' in options:
 		options['skip_list'] = rv.SkipList(job.monitor, options.pop('skip'))
 	vault = Vault(job, monkeypatch, mode, **options)
@@ -960,6 +1021,8 @@ def test_of_two_new_names_one_is_held_and_the_other_told_until_it_goes(job, monk
 @pytest.mark.parametrize('at', ['a_start', 'a_batch', 'two_batches'])
 def test_a_folder_and_a_link_of_its_name_that_leads_nowhere_do_not_fail_the_attempt(job, monkeypatch, mode, at, order, text, names):
 	# FAILS: OSError: [Errno 40] Too many levels of symbolic links, or [Errno 36] File name too long, at every attempt: the folder's rows were looked at through the link
+	if names[0] == 'photos':
+		by_number_alone(mode)
 	folder, link = names if order == 'the_folder_first' else reversed(names)
 	to = {'itself': link, 'the_folder': folder, 'through_itself': f'{link}/in', 'a_name_past_the_limit': 'n' * 300}[text]
 	made = {folder + '/': {f'{folder}/in': 'i', f'{folder}/s/in': 'i'}, link: {link: (to,)}}
@@ -1036,7 +1099,7 @@ def test_a_second_name_that_no_listing_shows_takes_nothing_from_the_one_held(job
 		events = ('create', second + '/' if kind == 'a_folder' else second), *([('create', 'd/report')] if new else [])
 	if 'folder' in kind:
 		vault.chmod(second, 0o777)
-	folder, away, hidden = os.path.join(job.monitor, 'd'), os.path.join(job.root, 'away'), []
+	folder, away, hidden = os.path.join(job.monitor, 'd'), os.path.join(os.path.dirname(job.monitor), 'away'), []
 	class Listing:
 		'''What os.scandir() gives, all of it read by then.'''
 		def __init__(self, entries):
@@ -1068,7 +1131,8 @@ def test_a_second_name_that_no_listing_shows_takes_nothing_from_the_one_held(job
 		patched.setattr(os, 'listdir', listing(listdir))
 		patched.setattr(os, 'scandir', listing(scandir))
 		assert vault.attempt(*events) is True
-	vault.judged(one_of((second, 'd/Private' if 'folder' in kind else 'd/report')), None)
+	# away as the lines are said too, it has none here: that of its next event, as it comes back
+	vault.judged(one_of((second, 'd/Private' if 'folder' in kind else 'd/report')), list(vault.told()))
 	assert hidden and (new or second in vault.out)
 	vault.write({'d/k': '2'})
 	vault.backup(('modify', 'd/k'))
@@ -1080,19 +1144,21 @@ def test_of_two_new_names_one_cannot_be_read(job, monkeypatch, mode, which):
 	# FAILS: the other was in no version, beside a name of which the vault holds nothing; or the one that cannot be read had a row over the other's entry
 	vault = Vault(job, monkeypatch, mode, {'k': 'k'})
 	vault.write({'Makefile': 'M', 'makefile': 'mm'})
-	vault.chmod(which, 0)
 	other, = {'Makefile', 'makefile'} - {which}
-	events = ('create', 'Makefile'), ('create', 'makefile'), ('attrib', which)
+	# as cp fails on a file it may not read: root reads any file, whatever its mode
+	refused = 'printf "%s\\n" "cp: cannot open \'$1\' for reading: Permission denied" >&2; exit 1'
 	vault.two = True
-	for batch in (events, ()):
-		vault.backup(*batch)
-		assert vault.newest() == {'k': 'k', other: 'M' if other == 'Makefile' else 'mm'}
-		manifest = rv.VaultManifest(job.job_vault)
-		assert manifest.tracks(other) and not manifest.tracks(which)
-		manifest.close()
-	vault.chmod(which, 0o644)
+	with monkeypatch.context() as patched:
+		real = rv.copy_command
+		patched.setattr(rv, 'copy_command', lambda source, temp: ['sh', '-c', refused, 'cp', source] if os.path.basename(source) == which else real(source, temp))
+		for batch in ((('create', 'Makefile'), ('create', 'makefile')), ()):
+			vault.backup(*batch)
+			assert vault.newest() == {'k': 'k', other: 'M' if other == 'Makefile' else 'mm'}
+			manifest = rv.VaultManifest(job.job_vault)
+			assert manifest.tracks(other) and not manifest.tracks(which)
+			manifest.close()
 	vault.two = False
-	vault.backup(('attrib', which), out={which: other}, told=[which])
+	vault.backup(('modify', which), out={which: other}, told=[which])
 
 
 @pytest.mark.parametrize('beside', ['a_new_file', 'one_held'])
@@ -1336,7 +1402,7 @@ def test_a_second_name_beside_the_folder_of_a_disk_that_is_not_mounted_waits(job
 	monkeypatch.setattr(rv, 'read_mount_table', lambda: list(table[0]))
 	vault = Vault(job, monkeypatch, mode, {'disk/f': 'on the disk', 'k': 'k'})
 	vault.two = True
-	os.rename(disk, f'{job.root}/away')
+	os.rename(disk, f'{job.monitor}.away')
 	os.mkdir(disk)
 	table[0] = without
 	vault.write({'Disk/g': 'new', 'k': '2'})
@@ -1346,10 +1412,86 @@ def test_a_second_name_beside_the_folder_of_a_disk_that_is_not_mounted_waits(job
 	os.rmdir(disk)
 	vault.backup(('delete', 'disk/'))
 	assert vault.newest() == {'Disk/g': 'new', 'k': '2'}
-	os.rename(f'{job.root}/away', disk)
+	os.rename(f'{job.monitor}.away', disk)
 	table[0] = [*without, (disk, _fake_disk('disk'))]
 	vault.backup()
 	assert vault.newest() == {'Disk/g': 'new', 'k': '2'} and vault.told() == {'disk': 'Disk'}
+
+
+# ---- what the change list tells
+
+
+# {what changes below a folder renamed in case alone, of a tree Photos/{a, x, s/b}, f and g/h: its events, each rel below the folder starting with @/}
+WITHIN = {'nothing': [], 'a_delete': [('delete', '@/x')], 'a_folder_deleted': [('delete', '@/s/b'), ('delete', '@/s/')], 'a_create': [('create', '@/new')], 'a_folder_made': [('create', '@/n/'), ('create', '@/n/new')],
+	'a_change': [('modify', '@/a')], 'a_move_within': [('move', '@/y', '@/x')], 'a_folder_moved_within': [('move', '@/t/', '@/s/')], 'a_move_out': [('move', 'x', '@/x')], 'a_move_in': [('move', '@/f', 'f')],
+	'a_folder_moved_in': [('move', '@/g/', 'g/')], 'a_move_over_another': [('move', '@/a', '@/x')], 'a_name_taken_anew': [('move', '@/y', '@/x'), ('create', '@/x')],
+	'a_move_within_and_a_write': [('move', '@/y', '@/x'), ('modify', '@/y')], 'a_move_over_another_and_a_write': [('move', '@/a', '@/x'), ('modify', '@/a')], 'a_file_made_and_deleted': [('create', '@/new'), ('delete', '@/new')],
+	'all_of_it_deleted': [('delete', '@/s/b'), ('delete', '@/s/'), ('delete', '@/a'), ('delete', '@/x')], 'a_folder_in_it_renamed_in_case_and_a_delete': [('move', '@/S/', '@/s/'), ('delete', '@/S/b')],
+	'each_in_it_renamed_in_case': [('move', '@/s/B', '@/s/b'), ('move', '@/S/', '@/s/'), ('move', '@/A', '@/a')],
+	'another_folder_made_and_deleted': [('create', 'Albums/x'), ('delete', 'Albums/x'), ('delete', 'Albums/')]}
+
+
+def as_the_list_tells(rows: list, before: dict, after: dict) -> dict:
+	'''What the version before, {rel: text} with None for a folder, becomes by the rows of the next one's change list, each (event, rel, the rel it moved from): its entries are those of after wherever a row says that one was made or changed.'''
+	told, ever = dict(before), set(before)
+	at = lambda rel, tree: {name: tree.pop(name) for name in list(tree) if (name + '/').startswith(rel.rstrip('/') + '/')}
+	for event, rel, source in rows:
+		assert event != 'delete' or rel.rstrip('/') in ever, 'the delete of what was never there'
+		moved = at(source, told) if event == 'move' else {}
+		at(rel, told) if event in ('move', 'delete') else None
+		told.update({rel.rstrip('/') + name[len(source.rstrip('/')):]: text for name, text in moved.items()} if event == 'move' else {} if event == 'delete' else {name: text for name, text in after.items() if name == rel.rstrip('/')})
+		ever.update(told)
+	return told
+
+
+@pytest.mark.parametrize('when', ['before_the_rename', 'after_it'])
+@pytest.mark.parametrize('change', WITHIN)
+@pytest.mark.parametrize('vault_of', ['casefold', 'share', 'ordinary'])
+def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed_in_case(job, monkeypatch, vault_of, change, when):
+	# FAILS: such a rename is a copy of what the folder holds by then, so what was deleted in it after the rename was in no row
+	vault = Vault(job, monkeypatch, 'share' if vault_of == 'share' else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
+	def happens(top):
+		events = [(event, *(rel.replace('@', top) for rel in rels)) for event, *rels in WITHIN[change]]
+		for event, rel, *source in events:
+			if event == 'move':
+				vault.move(source[0].rstrip('/'), rel.rstrip('/'))
+			elif event == 'delete':
+				vault.remove(rel) if not rel.endswith('/') else os.rmdir(os.path.join(job.monitor, rel))
+			else:
+				vault.write({rel: 'new ' + rel[len(top):]})
+		return events
+	before, events = vault.texts(), happens('Photos') if when == 'before_the_rename' else []
+	vault.move('Photos', 'photos')
+	events.append(('move', 'photos/', 'Photos/'))
+	events += happens('photos') if when == 'after_it' else []
+	vault.backup(*events)
+	assert as_the_list_tells(vault.rows(), before, vault.texts()) == vault.texts(), vault.rows()
+
+
+@pytest.mark.parametrize('goes', ['its_folder', 'its_file'])
+@pytest.mark.parametrize('mode', ['casefold', 'share'])
+def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_one_that_went(job, monkeypatch, mode, goes):
+	# FAILS where the folder alone is compared: its copy brought the files in, and the list had no row of them, so its history counted none
+	held = {'Sub/k': 'k'} if goes == 'its_folder' else {'Sub': 'a file'}
+	vault = Vault(job, monkeypatch, mode, {**held, 'k': 'k'})
+	vault.write({'sub/l': 'l', 'sub/d/m': 'm'})
+	vault.backup(('create', 'sub/'), out={'sub': 'Sub'}, told=['sub'])
+	before = vault.texts()
+	vault.remove('Sub/' if goes == 'its_folder' else 'Sub')
+	vault.backup(*([('delete', 'Sub/k'), ('delete', 'Sub/')] if goes == 'its_folder' else [('delete', 'Sub')]), out={})
+	assert as_the_list_tells(vault.rows(), before, vault.texts()) == vault.texts(), vault.rows()
+
+
+@pytest.mark.parametrize('comes', [None, 'ReadMe'], ids=['nothing', 'a_third_name'])
+@pytest.mark.parametrize('mode', ['casefold', 'share'])
+def test_the_change_list_tells_no_rename_of_an_entry_gone_before_its_copy(job, monkeypatch, mode, comes):
+	# FAILS where a rename that was not made counts as made whatever stands in its place: the monitored folder is ahead, the new name gone again, with nothing in its place or another file
+	vault = Vault(job, monkeypatch, mode, {'readme': 'r', 'other': 'o', 'k': 'k'})
+	vault.remove('readme')
+	if comes:
+		vault.move('other', comes)
+	vault.backup(('move', 'README', 'readme'), *([('move', comes, 'other')] if comes else []))
+	assert vault.rows() == [('delete', 'readme', None), *([('move', comes, 'other')] if comes else [])]
 
 
 # ---- what it costs
@@ -1426,6 +1568,8 @@ def test_a_folder_renamed_while_another_of_its_name_changes_is_no_copy_and_no_ve
 	{'Photos/s': 'Photos/S'}, {'caf\u00e9': 'cafe\u0301', 'caf\u00e9/\u2764\ufe0f': 'cafe\u0301/\u2764'}], ids=['at_each_level', 'at_the_top', 'below_the_top', 'in_how_it_is_written'])
 def test_a_rename_in_case_alone_copies_nothing_and_no_version_goes_for_its_size(job, monkeypatch, mode, names):
 	# FAILS: each entry was copied anew, and versions went to make room for them under a Backup Size Limit
+	if '\u2764' in ''.join(names):
+		by_number_alone(mode)
 	big = lambda text: text + 'x' * 60000
 	tree = {**{f'Photos/{n}': big(str(n)) for n in range(15)}, 'Photos/a': big('a'), 'Photos/s/b': big('b'), 'readme': big('r'), 'caf\u00e9/c': big('c'), 'caf\u00e9/\u2764\ufe0f': big('h'), 'k': 'k'}
 	vault = Vault(job, monkeypatch, mode, tree, one_name=by_case_and_accents, backup_size_limit='2MiB')
@@ -1474,15 +1618,16 @@ def test_a_changed_file_of_a_vault_that_folds_costs_no_listing_of_the_version(jo
 	assert asked.calls == {}
 	# a new one lists nothing where nothing stands
 	vault.write({f'd/new{n}': 'x' for n in range(20)})
-	listed, scandir, looked, kind = [], os.scandir, Counter(), rv.kind_in_version
+	listed, scandir, looked, forced, kind, there_now = [], os.scandir, Counter(), Counter(), rv.kind_in_version, rv.there_now
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'scandir', lambda path='.': listed.append(os.fspath(path)) or scandir(path))
 		patched.setattr(rv, 'kind_in_version', lambda path, *args, **kwargs: looked.update(re.findall('/V2--[^/]*/d/(new.*)', path)) or kind(path, *args, **kwargs))
+		patched.setattr(rv, 'there_now', lambda path, *args: forced.update(re.findall('/V[12]--[^/]*/d/(new.*)', path)) or there_now(path, *args))
 		assert vault.attempt(*(('create', f'd/new{n}') for n in range(20))) is True
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
 	assert listed.count(newest + '/d') <= 3
-	# one look as the copy is queued and one as it is put in place, which the placing itself goes by
-	assert {looked[f'new{n}'] for n in range(20)} == {2}
+	# one look as the copy is queued; the one as it is put in place, which the placing itself goes by, is a forced one, as those before a write are
+	assert {looked[f'new{n}'] for n in range(20)} == {1} and {forced[f'new{n}'] for n in range(20)} == {4}
 	vault.judged(None, ())
 
 
@@ -1535,6 +1680,10 @@ def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, mon
 	Folding(monkeypatch, str(tmp_path / 'vault'), 'casefold', by_case_and_accents)
 	assert [rv.listed_name(str(version / folder), 'x') for folder in ('Sub', 'link', 'gone')] == ['X', None, None]
 	assert rv.listed_name(str(version), '\u2764') == '\u2764\ufe0f'
+	# two names of one file, as whoever links a vault's equal files leaves them, have one number
+	os.link(version / 'Sub' / 'X', version / 'Sub' / 'a.txt')
+	os.link(version / 'Sub' / 'X', version / 'Sub' / 'b.txt')
+	assert [rv.listed_name(str(version / 'Sub'), name) for name in ('x', 'A.TXT', 'B.TXT', 'b.txt')] == ['X', 'a.txt', 'b.txt', 'b.txt']
 	# a share's client can number an entry anew under each name
 	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
 	assert [rv.listed_name(str(version / 'Sub'), 'x'), rv.listed_name(str(version), '\u2764')] == ['X', '\u2764']
@@ -1723,13 +1872,20 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	askers.clear()
 	assert attempt_events(job, [(False, 'create', 'makefile', None), (False, 'move', 'MAKEFILE', 'Makefile'), (True, 'attrib', 'Sub', None)]) is True
 	assert not askers & {'settle', 'untracked_folder_above'}
+	# a move that the replay does not apply: its source is not in the version, and its folder moved on
+	put('dir/new', 'n')
+	assert attempt_events(job, [(True, 'create', 'dir', None)]) is True
+	put('dir/unseen', 'u')
+	os.rename(at('dir/unseen'), at('dir/moved'))
+	os.rename(at('dir'), at('Dir2'))
+	assert attempt_events(job, [(False, 'move', 'dir/moved', 'dir/unseen'), (True, 'move', 'Dir2', 'dir')]) is True
 	# one over another, whose old copy is linked in with no look at its place
 	os.replace(at('Sub/file'), at('sub/file'))
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
 	assert 'old_copy' not in askers
-	assert len(asked) == len(opened) == 3
+	assert len(asked) == len(opened) == 5
 	newest = max(filter(rv.is_version_folder_name, os.listdir(job.job_vault)), key=rv.vault_version_number)
-	assert sorted(os.listdir(os.path.join(job.job_vault, newest))) == ['MAKEFILE', 'Sub', 'link', 'makefile', 'sub']
+	assert sorted(os.listdir(os.path.join(job.job_vault, newest))) == ['Dir2', 'MAKEFILE', 'Sub', 'link', 'makefile', 'sub']
 
 
 # ---- a batch cut at each of its steps, as tests/test_crash_harness.py cuts one
@@ -1868,7 +2024,9 @@ def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_
 			for file in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
 				if os.path.lexists(os.path.join(job.job_vault, file)):
 					os.remove(os.path.join(job.job_vault, file))
-		vault.first, vault.out = dict(first), {}
+		vault.first, vault.out, vault.cut = dict(first), {}, True
+		# a start comes later than a second after a cut
+		vault.folding.later()
 		try:
 			vault.backup(out=out)
 			made = vault.versions()

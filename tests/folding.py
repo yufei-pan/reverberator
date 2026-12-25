@@ -1,20 +1,26 @@
 '''
 A stand-in for a vault whose filesystem takes names that differ in case alone for one: a Samba share, an ext4 or f2fs folder with casefold. Every call of os.* on a path
 below the vault, rename_exchange() and the cp and rm a backup runs find an entry whatever the case its name is given in, and what is made keeps the name it was first made
-under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); two things differ among them, the modes:
+under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); three things differ among them, the modes:
 - what a rename of an entry onto its own name in other letters does: renames it (Samba), or answers done and does nothing (the kernel's vfs_rename(), where both names are
   one inode: ext4, f2fs);
-- whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames.
+- whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames;
+- whether an answer outlives its entry (a share; run on one, kernel 7.0, 2026-12-24): the kernel's SMB client keeps what a look found under each spelling it was asked for, for a second (its
+  actimeo). So under other letters than the entry that went had it is still there to a look, and to a mkdir, which answers that it exists, while the server knows of nothing below it. A listing
+  is the server's own, and so is a look that is forced past what the client keeps (there_now()), which mends the answer too. Here an answer is kept until later() is called, and goes along where a folder above it is renamed. Such a client also
+  gives an entry another inode number under each name it is asked for.
 '''
+import contextlib
 import errno
 import os
 import stat
 import unicodedata
+import zlib
 
 import reverberator as rv
 
-# the name of a mode: (a rename onto the entry's own name does something, there is a RENAME_EXCHANGE). The middle one is no filesystem run: each difference alone
-MODES = {'casefold': (False, True), 'renames': (True, True), 'share': (True, False)}
+# the name of a mode: (a rename onto the entry's own name does something, there is a RENAME_EXCHANGE, an answer outlives its entry). The middle one is no filesystem run: the first difference alone
+MODES = {'casefold': (False, True, False), 'renames': (True, True, False), 'share': (True, False, True)}
 
 BY_PATH = ('lstat', 'stat', 'readlink', 'scandir', 'listdir', 'mkdir', 'rmdir', 'unlink', 'remove', 'open', 'utime', 'chmod', 'chown', 'lchown', 'getxattr', 'setxattr', 'listxattr',
 	'removexattr', 'truncate', 'access', 'statvfs', 'pathconf')
@@ -37,16 +43,27 @@ def by_case_and_accents(name: str) -> str:
 
 
 class Folding:
-	'''The stand-in, from its making to the end of the test (monkeypatch), for everything below root, which must be a real path. reached holds each name found under another spelling than it was given.'''
+	'''
+	The stand-in, from its making to the end of the test (monkeypatch), for everything below root, which must be a real path. reached holds each name found under another spelling than it was given;
+	answers, where a client keeps them, {a path as it was asked for: the lstat of what was there}.
+	'''
 
 	def __init__(self, monkeypatch, root: str, mode: str, one_name=by_case):
 		self.root, self.one_name, self.reached = root, one_name, set()
 		self.real = {name: getattr(os, name) for name in BY_PATH + BY_TWO_PATHS}
-		renames, exchanges = MODES[mode]
+		renames, exchanges, keeps = MODES[mode]
+		self.answers = {} if keeps else None
+		# {a handle: (the number of its entry, the path it was opened by)}
+		self.handles, self.fstat = {}, os.fstat
+		def fstat(handle):
+			st = self.fstat(handle)
+			number, asked = self.handles.get(handle, (None, None))
+			return self.numbered(asked, st) if number == st.st_ino else st
+		monkeypatch.setattr(os, 'fstat', fstat)
 		for name in BY_PATH:
-			monkeypatch.setattr(os, name, self.by_path(self.real[name]))
+			monkeypatch.setattr(os, name, self.by_path(name))
 		for name in BY_TWO_PATHS:
-			monkeypatch.setattr(os, name, self.by_two_paths(self.real[name], renames))
+			monkeypatch.setattr(os, name, self.by_two_paths(name, renames))
 		# what a function can do is asked of the function itself (shutil.copystat())
 		for able in ('supports_dir_fd', 'supports_fd', 'supports_follow_symlinks', 'supports_effective_ids'):
 			held = getattr(os, able)
@@ -61,6 +78,12 @@ class Folding:
 			[command[0], *(self.spelled(word) if word.startswith('/') else word for word in command[1:])], *args, **kwargs))
 		# there_now() and links_now() ask by os.lstat() then
 		monkeypatch.setattr(rv, 'LIBC_STATX', None)
+		there_now = rv.there_now
+		def forced(path, *args, **kwargs):
+			if self.answers:
+				self.answers.pop(os.path.normpath(path), None)
+			return there_now(path, *args, **kwargs)
+		monkeypatch.setattr(rv, 'there_now', forced)
 
 	def spelled(self, path):
 		'''path with each part below root as its folder lists it; from the first part that is not there on, as given.'''
@@ -85,20 +108,93 @@ class Folding:
 			here = os.path.join(here, part)
 		return os.fsencode(here) if isinstance(path, bytes) else here
 
-	def by_path(self, call):
-		return lambda path='.', *args, **kwargs: call(path if kwargs.get('dir_fd') is not None else self.spelled(path), *args, **kwargs)
+	def later(self) -> None:
+		'''The time is over for which a client keeps an answer.'''
+		if self.answers:
+			self.answers.clear()
 
-	def by_two_paths(self, call, renames: bool):
+	@contextlib.contextmanager
+	def afterwards(self):
+		'''What is asked in the block is asked once that time is over; after it the client goes on with what it kept until then, as the next batch can come at once.'''
+		kept = self.answers
+		self.answers = None if kept is None else {}
+		try:
+			yield
+		finally:
+			self.answers = kept
+
+	def outlived(self, path: str) -> 'os.stat_result | None':
+		'''What a client still answers for path, asked for as it is given, whose entry went; None where it knows no better than the server.'''
+		kept = None if self.answers is None else self.answers.get(os.path.normpath(path))
+		try:
+			return None if kept is None or self.real['lstat'](self.spelled(path)).st_ino == kept.st_ino else kept
+		except OSError:
+			return kept
+
+	def answered(self, path: str, gone: bool = False) -> None:
+		'''A client had an answer for path, asked for as it is given, and keeps it where the entry has another name: what goes by its own is gone for the client too. gone: what was there before is known to be gone, and all below it.'''
+		if self.answers is None or not (path + '/').startswith(self.root + '/'):
+			return
+		path = os.path.normpath(path)
+		# (a comparison looks from several threads)
+		for name in [name for name in list(self.answers) if (name + '/').startswith(path + '/')] if gone else ():
+			self.answers.pop(name, None)
+		there = self.spelled(path)
+		if there != path:
+			with contextlib.suppress(OSError):
+				self.answers[path] = self.real['lstat'](there)
+
+	def numbered(self, path: str, st: os.stat_result) -> os.stat_result:
+		'''st, as a client gives it for path: under another name than its own an entry has another inode number, one for each.'''
+		if self.answers is None or os.path.normpath(path) == self.spelled(os.path.normpath(path)):
+			return st
+		made, (fields, more) = st.__reduce__()
+		return made((fields[0], zlib.crc32(os.fsencode(path)) << 32 | fields[1] & 0xffffffff, *fields[2:]), more)
+
+	def by_path(self, name: str):
+		call = self.real[name]
+		def of_one(path='.', *args, **kwargs):
+			if kwargs.get('dir_fd') is not None or isinstance(path, int):
+				return call(path, *args, **kwargs)
+			asked = os.fsdecode(path)
+			kept = self.outlived(asked) if name in ('lstat', 'stat', 'mkdir') else None
+			if kept is not None:
+				if name == 'mkdir':
+					raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+				return self.numbered(asked, kept)
+			gone = name in ('mkdir', 'rmdir', 'unlink', 'remove')
+			try:
+				answer = call(self.spelled(path), *args, **kwargs)
+			finally:
+				self.answered(asked, gone)
+			if name == 'open' and self.answers is not None:
+				self.handles[answer] = self.fstat(answer).st_ino, asked
+			return self.numbered(asked, answer) if name in ('lstat', 'stat') else answer
+		return of_one
+
+	def by_two_paths(self, name: str, renames: bool):
+		call = self.real[name]
 		def of_two(source, target, *args, **kwargs):
-			if call is self.real['symlink']:
+			asked = os.fsdecode(target)
+			if name in ('link', 'symlink') and self.outlived(asked) is not None:
+				raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), source, None, target)
+			if name == 'symlink':
 				# its first word is a text, not a path
-				return call(source, self.spelled(target), *args, **kwargs)
+				call(source, self.spelled(target), *args, **kwargs)
+				return self.answered(asked, True)
 			held, place = self.spelled(source), self.spelled(target)
-			if call is not self.real['link'] and held == place and os.fsdecode(source) != os.fsdecode(target):
+			if name != 'link' and held == place and os.fsdecode(source) != asked:
 				if not renames:
 					return None
 				place = os.path.join(os.path.dirname(place), os.path.basename(target))
-			return call(held, place, *args, **kwargs)
+			call(held, place, *args, **kwargs)
+			top = os.path.normpath(os.fsdecode(source)) + '/'
+			# what is known below a folder goes with it
+			along = {os.path.join(os.path.normpath(asked), below[len(top):]): st for below, st in list((self.answers or {}).items()) if name != 'link' and below.startswith(top)}
+			for path in (os.fsdecode(source), asked) if name != 'link' else (asked,):
+				self.answered(path, True)
+			if along:
+				self.answers.update(along)
 		return of_two
 
 	def followed(self, path: str):

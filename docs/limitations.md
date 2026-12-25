@@ -1267,23 +1267,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     0.56 and before backed it up on ntfs3 too. One a version already holds is "On
     an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its
     last copy, and the versions before read it slashed".
-  - On a vault that takes two names that differ in case alone for one (a share, unless its server tells upper case from lower; an ext4 or f2fs folder with casefold), of two such names in one folder of the
-    monitored one, `Makefile` and `makefile`, or a folder `Sub` and a file or a link `sub`, one is left out, a folder with all under it. The one that the newest version holds already stays; of two new ones the
-    first by name, upper case before lower; one that the skip list leaves out does not count. `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem takes two names that differ in case alone for
-    one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells upper case from lower, it is backed up at its next change or the
-    next full comparison` comes at each backup that meets it, a start among them, once for each name left out: `<path>` is the first entry met at or under it. Way out: rename one of the two, or remove it, and
-    the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5 holds Makefile
-    there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`, which is backed up as a new copy). The first start on a
-    vault that an older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
-    - Two names that Unicode takes for one but for case, and the server does not (`straße` and `STRASSE`): one is left out all the same.
-    - Two ways to write an accent, which an ext4 or f2fs folder with casefold takes for one too: the newest version holds one file for both, one of the two, with no line. Once one of them is deleted or renamed it
-      lacks the other until the next start, and the one renamed can have taken the other's contents along, until it changes.
-      The same holds, for case too, on a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, where a restore of the way of writing that the version does not
-      list can also place a broken link, exit 0, with no line (reasoned).
-    - A new name in a monitored folder that cannot be listed as the backup asks (a failing disk) goes over the other one in the newest version, with no line; the next start puts that right.
-    - A monitored folder that takes two such names for one itself: where a program deletes a file under another spelling than its folder lists, new versions hold the file until the next start.
+  - On a vault that takes two names that differ in case alone for one (a share, unless its server tells upper case from lower; an ext4 or f2fs folder with casefold, which takes two ways to write an
+    accent for one too), of two such names in one folder of the monitored one, `Makefile` and `makefile`, or a folder `Sub` and a file or a link `sub`, one is left out, a folder with all under it.
+    The vault's filesystem decides which names are one: of two that the server tells apart (`straße` and `STRASSE`) both are held. The one that the newest version holds already stays, a file saved
+    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held, a folder before a file or a link, and so it is in a folder
+    renamed in case alone, which is put there anew. A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
+    filesystem takes two names for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, it is
+    backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
+    it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
+    holds Makefile there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`). Such a rename copies
+    nothing where the vault takes hard links and keeps modes and owners (a share mounted without posix does not); else, and where it was made while the daemon was down, it is backed up as a new copy.
+    Of two new names both are copied once and counted by the Backup Size Limit, and one copy is let go: where both are large, older versions can go for the second. The first start on a vault that an
+    older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
+    - Two names that differ in a character that shows nothing (a heart with and without U+FE0F, which asks for its picture), which ext4 and f2fs with casefold take for one: one is left out with its line, but
+      once the one held is removed or renamed, new versions lack the other until its next change or the next start. Of such a pair that an older release backed up the newest version keeps one file for both,
+      with no line, until one of them is removed and the daemon started again.
+    - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
+      can place a broken link, exit 0, with no line (reasoned).
 
-    (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned; not run yet on real ones.)
+    (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. On real folders with casefold, ext4's and f2fs's, the same
+    tests ran in the test VM, 2026-12-24, before the last changes to this; on a real share not since then.)
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
