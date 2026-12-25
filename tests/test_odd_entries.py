@@ -1,6 +1,6 @@
 '''
 Round 0.56.5: one odd entry of the monitored folder is backed up as far as the vault can hold it, and is no reason for a job's backups to fail:
-a time past what a row holds, lengths that sum past 1 EiB.
+a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault.
 '''
 import os
 from collections import OrderedDict
@@ -170,3 +170,19 @@ def test_a_folder_of_long_sparse_files_leaves_with_a_name_that_reads_back(job, l
 	assert len(run_backup(job)) == 2
 	assert [version.size < 1 << 20 for version in rv.list_versions(job.job_vault)] == [True, True]
 	assert len(run_backup(job)) == 2
+
+
+# ---- a link in a file's place that leads to a folder holding the vault
+
+@pytest.mark.parametrize('how', ['a comparison', 'its events'])
+@pytest.mark.parametrize('leads_to', ['/', 'the folder above the vault'])
+def test_a_link_to_a_folder_above_the_vault_takes_a_files_place(job, how, leads_to):
+	# FAILS on 0.56.4: the version keeps the file (Cannot copy ... as it is a subpath of the source), and each comparison makes a version that changes nothing
+	seed_monitor(job, {'x': 'old', 'keep': '0'})
+	run_backup(job)
+	path, text = os.path.join(job.monitor, 'x'), '/' if leads_to == '/' else job.root
+	os.remove(path)
+	os.symlink(text, path)
+	versions = run_backup(job, None if how == 'a comparison' else OrderedDict([event_entry(job, 'x', 'create')]))
+	assert len(versions) == 2 and os.readlink(os.path.join(versions[-1], 'x')) == text
+	assert run_backup(job) == versions

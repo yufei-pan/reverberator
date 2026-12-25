@@ -14517,7 +14517,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, not being a link, a subpath of the source; or [Q126], with names (the batch's VaultNames, which a
+	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or [Q126], with names (the batch's VaultNames, which a
 	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is a device node the vault's
 	filesystem cannot keep (device_left_out(), from the same lstat), logged once a batch with its NOT BACKED UP line
 	(report_device_left_out(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
@@ -14552,8 +14552,8 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 			return False
 		# a symlink there is replaced, never followed: realpath follows the link (e.g.
 		# .venv/bin/python3.13 -> python3 -> /usr/bin/python3), so dest and source
-		# can resolve to the same path and falsely trip the subpath guard.
-		if held != 'l' and is_subpath(dest_path,source_path):
+		# can resolve to the same path and falsely trip the subpath guard. a link is copied as itself, wherever it leads ( a folder above the vault )
+		if held != 'l' and not link and is_subpath(dest_path,source_path):
 			backuperTeeLogToTl(path=source_path,error=True,message=f'Cannot copy {source_path} to {dest_path} as it is a subpath of the source')
 			return False
 	dest_parent = os.path.dirname(dest_path)
