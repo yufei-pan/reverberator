@@ -200,6 +200,12 @@ def test_free_file_meta_leaves_out_only_the_metadata_of_a_shared_inode(osa_r_vau
 	# what free_file_meta leaves out of a shared inode, a link between two names of equal bytes would pass: the links' shape is read too, and the
 	# lists
 	assert check_vault(job_vault, expected, set(), free_file_meta=True) + view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault) == []
+	# a file that both older versions read and the newest does not: its mtime is compared all the same
+	shared = real_file(job_vault, 1, 'c/z.txt')
+	st = os.lstat(shared)
+	os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
+	assert [line.partition(': ')[0] for line in check_vault(job_vault, expected, set(), free_file_meta=True)] == ["V1:'c/z.txt'", "V2:'c/z.txt'"]
+	os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns))
 	damage_content(job_vault)
 	assert check_vault(job_vault, expected, set(), free_file_meta=True) != []
 

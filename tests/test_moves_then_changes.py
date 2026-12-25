@@ -1978,6 +1978,9 @@ def test_a_vouched_row_whose_chain_end_changed_before_the_commit_is_hashed(job, 
 	after = record_of(job, 'x')
 	# hashed from the copy, which the commit flushed: recorded checked
 	assert hashed and after.mtime_ns == 10 ** 18 and after.unchecked == 0
+	# the stand-in moved the mtime of the copy that both versions read, as no batch does: the plugin's one line
+	assert len(WRONG) == 1 and ":'x': read " in WRONG[0], WRONG
+	WRONG.clear()
 
 
 def test_a_touch_then_a_chmod_in_one_batch_is_recorded_from_the_new_copy(job, monkeypatch):

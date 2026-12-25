@@ -395,13 +395,17 @@ def snapshot_tree(path: str) -> dict:
 
 
 def compared(view: EntryView, folder_times: bool, loose: bool) -> EntryView:
-	'''view with what the check is told not to compare taken out; loose: a file, link or special file of a shared inode, whose metadata is not compared.'''
+	'''
+	view with what the check is told not to compare taken out; loose: a file, link or special file of a shared inode, whose metadata is not compared,
+	but for a file's mtime: an attribute change is synced onto a shared copy only while the mtime is the recorded one, a file whose mtime moved is
+	copied, and an old copy given the new mtime would read as unchanged from then on.
+	'''
 	if view is None:
 		return None
 	if view.kind == 'd' and not folder_times:
 		return view._replace(mtime_ns=None)
 	if view.kind in ('f', 'l', 'special') and loose:
-		return view._replace(mode=None, uid=None, gid=None, mtime_ns=None, xattrs=None)
+		return view._replace(mode=None, uid=None, gid=None, mtime_ns=view.mtime_ns if view.kind == 'f' else None, xattrs=None)
 	return view
 
 
@@ -614,7 +618,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 
 	expected: {version number: its view (snapshot_tree() form)}, every version the vault may keep. A number in allowed_new
 	may be missing, as a batch cut before its commit leaves it; any other must be there, and no other may. folder_times
-	False leaves folder mtimes out; free_file_meta leaves out everything of a file but its contents, and of a user's link but
+	False leaves folder mtimes out; free_file_meta leaves out everything of a file but its contents and mtime, and of a user's link but
 	its text (a special file's device number stays), as an Only Sync Attributes change reaches every version sharing it (spec
 	section 2.4): in the versions before the newest, and only for an inode that more than one version reads. A file no other
 	version shares, and every file of the newest version, are compared whole. A cut batch's tree, a version folder with no list,
