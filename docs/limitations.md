@@ -517,10 +517,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the copy stays recorded checked, and no comparison syncs or reads it back. If a power loss or a metadata write error
   loses the copy's new mode or owner in the seconds after the commit, the vault keeps the old mode or owner while its
   record says the new one, until the file next changes, and restores give the old mode or owner. The data is
-  unaffected; folders and symlinks already worked this way. Also under Only Sync Attributes: a backup killed after it synced an
-  extended attribute (an ACL among them) onto a file that the version before shares is finished at the next start with the attribute
-  in both versions, and no change list names the change, so `history` does not tell it. A chmod or chown cut the same way is listed,
-  unless the vault database is lost before that start.
+  unaffected; folders and symlinks already worked this way. Also under Only Sync Attributes: a backup killed after it synced a change
+  of extended attributes alone (an ACL's too, where the mode stays) onto a file that the version before shares is finished at the next
+  start with the change in both versions, and no change list names it, so `history` does not tell it. A chmod or chown cut the same way
+  is listed, unless the vault database is lost before that start.
 - **Why:** marking such copies unchecked would make the next full comparison read each one back, the vault reads this round
   removed for a chmod or chown over a large tree, for a loss confined to a few seconds after a commit. Of a killed backup: the rows
   hold no extended attributes, and a lost database takes the rows' modes and owners with it, so nothing is left to tell either by.
