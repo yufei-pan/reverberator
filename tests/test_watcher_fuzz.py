@@ -43,11 +43,13 @@ PATTERNS = ['t/', '/n0/c/', '/a/n1/', '/keep/s/']
 
 
 def folders_of(root):
-	return [os.path.relpath(os.path.join(base, name), root) for base, names, _ in os.walk(root) for name in names]
+	# a link to a folder is a name like a file's (files_of()): nothing is made in what it leads to by its name, and rm removes it
+	return [os.path.relpath(os.path.join(base, name), root) for base, names, _ in os.walk(root) for name in names if not os.path.islink(os.path.join(base, name))]
 
 
 def files_of(root):
-	return [os.path.relpath(os.path.join(base, name), root) for base, _, names in os.walk(root) for name in names if not name.startswith(('.probe', 'mark'))]
+	return [os.path.relpath(os.path.join(base, name), root) for base, folders, names in os.walk(root)
+		for name in names + [name for name in folders if os.path.islink(os.path.join(base, name))] if not name.startswith(('.probe', 'mark'))]
 
 
 def step(r, monitor, outside, log):
@@ -118,7 +120,8 @@ def step(r, monitor, outside, log):
 			open(at(path), 'a').write('z')
 		elif kind == 'chmod' and (folders or files):
 			path = r.choice(folders + files)
-			mode = r.choice([0o700, 0o750, 0o755] if path in folders else [0o600, 0o640, 0o644])
+			# of what a link leads to, as chmod does
+			mode = r.choice([0o700, 0o750, 0o755] if os.path.isdir(at(path)) else [0o600, 0o640, 0o644])
 			log.append(('chmod', path, oct(mode)))
 			os.chmod(at(path), mode)
 		elif kind == 'touch' and (folders or files):
