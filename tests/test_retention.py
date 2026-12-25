@@ -79,3 +79,35 @@ def test_inode_limit_i1_attempts_stepper(job, monkeypatch):
 		vaultInfo=rv.get_vault_info(job.job_vault),
 	)[1].close()
 	assert called
+
+
+# a vault filesystem of 1,000 bytes and 200 inodes, and a cell's (bytes, inodes), 0 for no limit
+CELLS = [
+	# read as 0.56.4 reads them
+	('', (0, 0)), ('0', (0, 0)), ('5%', (50, 0)), ('i5%', (0, 10)), ('5%,i5%', (50, 10)), ('2.5%', (25, 0)), ('.5%', (5, 0)), ('0.01%', (1, 0)), ('i0.01%', (0, 1)), ('5%,', (50, 0)),
+	('500', (500, 0)), ('1G,500M', (500_000_000, 0)), ('i1000,i500', (0, 500)), ('1.5 GiB', (1_610_612_736, 0)), ('1B,i1', (1, 1)), ('2KB', (2000, 0)), ('0,i5%', (0, 10)), ('i2K,5T', (5 * 10 ** 12, 2000)),
+	# FAIL on 0.56.4: a space after the comma lost the second limit; a share of 0 was one byte
+	('5%, i5%', (50, 10)), (' 5% , i500 ', (50, 500)), ('0%', (0, 0)), ('.5G', (500_000_000, 0)),
+	# FAIL on 0.56.4: what a comma or a space left of the number was a limit of a few bytes. Now the cell is none
+	('1,500GB', None), ('1,5T', None), ('2,5%', None), ('1,500', None), ('1,500,000', None), ('5%,500', None), ('i1,500', None), ('100 000 MB', None), ('1.500.000', None),
+	# pins but for the last: a part that was passed over takes the others with it now, as the cell says something else than what is left of it
+	('5 apples', None), ('-5%', None), ('ten', None), ('5%,10X', None),
+	# FAIL on 0.56.4 and, but for i1,000,000, on 8a1f7b1: a bare count of up to three digits with a digit right after its comma is a number cut there
+	('i1,5%', None), ('i1,500K', None), ('0,5T', None), ('0,5%', None), ('i0,5%', None), ('i1,000,000', None), ('i500,5%', None), ('5.,5%', None), ('0,0', None),
+	# pins: a longer count, one after the others, and one with a space after its comma stay two limits
+	('i100000,5%', (50, 100000)), ('i1000,5%', (50, 1000)), ('5%,0', (50, 0)), ('i500, 5%', (50, 500)), ('5%,i500', (50, 500)),
+	# a number may end in its point, as 0.56.4 took 5.% (on 8a1f7b1 none of these limits); 0.56.4 read 5.G as 5 bytes
+	('5.%', (50, 0)), ('i5.%', (0, 10)), ('5.G', (5_000_000_000, 0)),
+]
+
+
+@pytest.mark.parametrize('cell, limits', CELLS, ids=[repr(cell) for cell, _ in CELLS])
+def test_a_size_limit_cell_is_read_whole_or_limits_nothing(cell, limits):
+	assert rv.get_backup_limits_from_str(cell, 1000, 200) == (limits or (0, 0))
+	assert (rv.read_size_limits(cell) is None) == (limits is None)
+
+
+def test_a_keep_n_below_0_is_no_limit():
+	# FAILS on 0.56.4, which kept one version for it
+	rule = rv.ReverbRule('j', '/m', '/v', *[''] * 5, '-1', *[''] * 3)
+	assert rv.rule_keep_n(rule) == 0

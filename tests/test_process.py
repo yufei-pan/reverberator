@@ -1,6 +1,5 @@
 import contextlib
 import ctypes
-import errno
 import os
 import re
 import shlex
@@ -14,7 +13,7 @@ import types
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
-from tests.test_restore import chain, destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link
+from tests.test_restore import destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
 	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths, reverberator_script,
@@ -468,47 +467,6 @@ def test_the_restore_a_waiting_line_prints_names_its_job_where_two_back_one_fold
 	assert sorted(os.listdir(two.monitor)) == ['a.txt', 'sub'] and tree(two.monitor) == {'a.txt': 'v0', 'sub/': None, 'sub/b.txt': 'b'}
 
 
-@pytest.mark.parametrize('error', ['OSError', 'RecursionError'])
-def test_real_path_takes_the_path_as_written_where_realpath_raises(error, tmp_path, monkeypatch):
-	# os.path.realpath() raises on Python 3.11 and 3.12 where 3.13 answers, stood in for here: one helper resolves every path. FAILS on a draft of round 0.56.4
-	top = os.path.realpath(tmp_path)
-	if error == 'RecursionError':
-		path, raised = chain(top, 1500, top), RecursionError()
-	else:
-		path, raised = f'{top}/link', OSError(errno.EINVAL, os.strerror(errno.EINVAL))
-		os.symlink(top, path)
-	real = os.path.realpath
-
-	def realpath(asked, **kwargs):
-		if os.fspath(asked) == path:
-			raise raised
-		return real(asked, **kwargs)
-	monkeypatch.setattr(os.path, 'realpath', realpath)
-	assert rv.real_path(path) == path and rv.real_path(f'{top}/./x') == f'{top}/x'
-
-
-@pytest.mark.parametrize('error', ['OSError', 'RecursionError'])
-def test_a_start_of_two_jobs_where_realpath_raises_for_a_path(error, job, tmp_path, run_reverberator):
-	# os.path.realpath() raises on Python 3.11 and 3.12 where 3.13 answers: one helper resolves every path. FAILS on a draft of round 0.56.4. A stand-in in the daemon's
-	# process raises for the first job's path
-	other = create_job(str(tmp_path / 'other'), 'other')
-	seed_monitor(job, {'a.txt': 'a'})
-	seed_monitor(other, {'b.txt': 'b'})
-	write_rule(job, extra_rows=[rule_row(other)])
-	launcher = tmp_path / 'realpath_raises.py'
-	launcher.write_text('import os, runpy\n'
-		'real = os.path.realpath\n'
-		'def realpath(path, **kwargs):\n'
-		f'\tif os.fspath(path) == {job.monitor!r}:\n'
-		f'\t\traise {error}\n'
-		'\treturn real(path, **kwargs)\n'
-		'os.path.realpath = realpath\n'
-		f"runpy.run_path({reverberator_script()!r}, run_name='__main__')\n")
-	proc = run_reverberator(job.rule_path, script=str(launcher))
-	wait_for_committed_count(other, 1, timeout=30)
-	assert proc.poll() is None
-
-
 def test_a_blank_answer_of_df_is_no_signature(tmp_path, monkeypatch):
 	# FAILS on a draft of round 0.56.4: a filesystem whose source is blank raised IndexError
 	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', '']))
@@ -593,3 +551,27 @@ def test_what_a_copy_in_the_vaults_place_lacks_is_told_by_the_running_job(job, p
 		rv.rename_exchange(job.vault, job.vault + '.new')
 		return newest
 	told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, 'N/A')
+
+
+@pytest.mark.parametrize('size_limit, keep_n', [('1,500GB', '0'), ('0', '-1')], ids=['a comma in the size limit', 'a keep n below 0'])
+def test_a_limit_written_otherwise_prunes_no_version(job, tmp_path, process_env, run_reverberator, size_limit, keep_n):
+	# FAILS on 0.56.4: each backup prunes every version but the newest, for a limit of 1 byte, or of -1 versions
+	seed_monitor(job, {'a.txt': '0'})
+	write_rule(job, backup_size_limit=size_limit, keep_n_versions=keep_n)
+	proc = run_reverberator(job.rule_path)
+	for count in (1, 2, 3):
+		wait_for_committed_count(job, count, timeout=30)
+		with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+			f.write(str(count))
+	assert [os.path.basename(version).partition('--')[0] for version in wait_for_committed_count(job, 4, timeout=30)] == ['V0', 'V1', 'V2', 'V3']
+	proc.terminate()
+	proc.wait(timeout=20)
+	said = [line for line in proc._out_buf + proc._err_buf if 'Backup Size Limit that cannot be read' in line]
+	assert len(said) == (size_limit != '0')
+	if said:
+		assert '[WARNING]' in said[0] and f'Rule {job.job_name} has' in said[0] and f' {size_limit}. ' in said[0]
+	# the cell stays as it was written, and status shows no limit
+	with open(job.rule_path, encoding='utf-8') as f:
+		assert size_limit in f.read().splitlines()[1].split('\t')
+	shown = subprocess.run([sys.executable, reverberator_script(), 'status', '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')], env=process_env, capture_output=True, text=True, timeout=60)
+	assert '4 versions (no limit)' in shown.stdout and ' / no limit, ' in shown.stdout, shown

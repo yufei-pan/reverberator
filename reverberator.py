@@ -115,12 +115,32 @@ BackupEntryValues = namedtuple('BackupEntryValues', BACKUP_ENTRY_VALUES_HEADER)
 
 def real_path(path:str) -> str:
 	'''
-	os.path.realpath(path), and where that raises the path made absolute as it is written: it raises on Python 3.11 and 3.12 where 3.13 answers.
+	Where path leads, every symlink on the way followed, as os.path.realpath() gives it on Python 3.13, what is not there or cannot be looked at taken as a name; but
+	with an end, past which it is path made absolute as it is written (os.path.abspath()): at the 41st link, one past the kernel's own limit, and so at a loop, as the
+	kernel refuses such a path; and past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, so that a path through very many links of long texts
+	cannot keep every look at it going for minutes. It does not call os.path.realpath(), which follows any number of links.
 	'''
-	try:
-		return os.path.realpath(path)
-	except (OSError, RecursionError):
-		return os.path.abspath(path)
+	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
+	while names:
+		name, taken = names.pop(), taken + 1
+		if taken > 4096:
+			return os.path.abspath(path)
+		if name in ('', '.', '..'):
+			at = os.path.dirname(at) if name == '..' else at
+			continue
+		here = os.path.join(at, name)
+		try:
+			text = os.readlink(here) if stat.S_ISLNK(os.lstat(here).st_mode) else None
+		except OSError:
+			text = None
+		if text is None:
+			at = here
+			continue
+		if followed == 40:
+			return os.path.abspath(path)
+		followed += 1
+		at, names = '/' if text.startswith('/') else at, names + text.split('/')[::-1]
+	return at
 
 def strip_suffix(s, suffix):
 	'''
@@ -1751,6 +1771,9 @@ COMMANDS = ('status', 'history', 'restore')
 
 def main(argv:list = None):
 	'''The console entry point: runs a command when argv starts with one, else the daemon, and exits 1 with a marker line when it fails.'''
+	# os.makedirs(), and the shutil.rmtree() of Python 3.11 and 3.12.3, call themselves once a folder, and Python stops at 1,000 calls: a path holds up to 2,047 folders ( PATH_LIMIT ), and 5,000 is
+	# over twice that. without it a deeper tree that a cut backup left in the vault fails every later scan of its job there
+	sys.setrecursionlimit(5000)
 	argv = sys.argv[1:] if argv is None else argv
 	if argv and argv[0] in COMMANDS:
 		sys.exit(run_command(argv))
@@ -1870,12 +1893,15 @@ def run_daemon():
 			only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
 		keep_n_versions = DEFAULT_KEEP_N_VERSIONS
 		try:
-			keep_n_versions = int(reverb_rule.keep_n_versions)
+			# below 0 is no limit, as 0 is
+			keep_n_versions = max(int(reverb_rule.keep_n_versions), 0)
 		except Exception as _:
 			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid keep_n_versions value: {reverb_rule.keep_n_versions}'))
 			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_KEEP_N_VERSIONS}"))
 		full_comparison_interval = read_full_comparison_interval(reverb_rule.full_comparison_interval, job_name)
 		backup_size_limit = reverb_rule.backup_size_limit
+		if read_size_limits(backup_size_limit) is None:
+			tl.teelog(log_text(f'Warning: Rule {job_name} has a Backup Size Limit that cannot be read, so its vault has no limit of size or inodes: {backup_size_limit}. Write each limit with a decimal point, no thousands separator and a unit or %, as in 1.5T, 2.5% or 500G,i5%, and a count with no unit after the others (5%,i500)'),level='warning')
 		vault_path_signature = reverb_rule.vault_fs_signature
 		# the queue every attempt's threads share: what a failed attempt left in it is absorbed by the next attempt's start, which
 		# compares the whole tree, so nothing is replayed from it
@@ -5305,12 +5331,23 @@ def there_now(path:str, raising:bool = False) -> bool:
 		return e.errno not in HELD_NAME_ERRORS
 	return True
 
+def read_pool_attribute(mount_point:str, name:str) -> str:
+	'''
+	What the control file of the mergerfs pool mounted at mount_point answers for the attribute name, decoded: one getxattr, whose OSError is raised as it is. An answer with a NUL is
+	none of mergerfs's, as no path and no option holds one, and an OSError(EINVAL), a pool that cannot be read: os.path.realpath() would raise a ValueError for it, which no caller expects.
+	'''
+	path = os.path.join(mount_point, MERGERFS_CONTROL_FILE)
+	value = os.getxattr(path, name)
+	if b'\0' in value:
+		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+	return os.fsdecode(value)
+
 def read_pool_branches(mount_point:str) -> list:
 	'''
 	The branches (disks) of the mergerfs pool mounted at mount_point, as mergerfs lists them: expanded absolute paths.
-	Raises OSError as os.getxattr does (ENODATA, ENOTSUP, EIO).
+	Raises OSError as read_pool_attribute() does (ENODATA, ENOTSUP, EIO, EINVAL).
 	'''
-	value = os.fsdecode(os.getxattr(os.path.join(mount_point, MERGERFS_CONTROL_FILE), MERGERFS_BRANCHES_XATTR))
+	value = read_pool_attribute(mount_point, MERGERFS_BRANCHES_XATTR)
 	return [branch for branch in value.split(':') if branch]
 
 def parse_branch_modes(value:str) -> tuple:
@@ -5367,12 +5404,11 @@ def read_pool_option(mount_point:str, name:str) -> 'str | None':
 	decoded; None for ENODATA, mergerfs's answer to a name it does not know (a mergerfs older than the option). Raises any other OSError.
 	'''
 	try:
-		value = os.getxattr(os.path.join(mount_point, MERGERFS_CONTROL_FILE), f'user.mergerfs.{name}')
+		return read_pool_attribute(mount_point, f'user.mergerfs.{name}')
 	except OSError as e:
 		if e.errno == errno.ENODATA:
 			return None
 		raise
-	return os.fsdecode(value)
 
 def mergerfs_mount(mount_table:list, path:str) -> 'str | None':
 	'''
@@ -7485,6 +7521,24 @@ def command_to_close(job_vault:str) -> str:
 	quoted = shlex.quote(job_vault)
 	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
 
+def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
+	'''
+	Why a user other than root and the daemon's could change the way to job_vault, as a restore judges the way to its target, in the words the messages give it: the first
+	symlink on the way, as job_vault is written, that such a user could turn (resolve_through_own_links()), or else the first folder above its real path that they could change
+	(unsafe_folder_on_path()), and on a mergerfs pool on each disk, the vault's own place there too (unsafe_folder_on_disks()), as the pool shows one disk's folder; with
+	above_alone, of a vault that a start's other line already says to close, the folders above it alone, as that closes its own folder. None when there is none, and where
+	the pool's disks cannot be listed for its folders, which the pool check of the scan that follows says; a link whose pool lists none, as a bind mount of a pool's folder
+	does, is nothing to say either, and the folders are judged.
+	'''
+	vault, why = resolve_through_own_links(job_vault)
+	if why is None or why.startswith('the disks of the pool'):
+		try:
+			folder = unsafe_folder_on_path(os.path.dirname(vault)) or unsafe_folder_on_disks(os.path.dirname(vault) if above_alone else vault, vault)
+		except CommandError:
+			return None
+		why = folder and unsafe_folder_reason(folder)
+	return why
+
 def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,monitor_path:str,vault_path:str,vault_path_signature:str,
 			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event=None,
 			 only_sync_attributes:bool = DEFAULT_ONLY_SYNC_ATTRIBUTES, keep_n_versions:int = DEFAULT_KEEP_N_VERSIONS, 
@@ -7558,8 +7612,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if job is not None and running() and not job.vault_looked_at:
 			# once a start, over all its attempts, now that the vault is there. A daemon that is not root's has a vault of its own to share
 			job.vault_looked_at = True
-			if os.geteuid() == 0 and (close := command_to_close(job_vault)):
-				backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
+			if os.geteuid() == 0:
+				if close := command_to_close(job_vault):
+					backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
+				if why := changeable_way(job_vault, bool(close)):
+					backuperTeeLogToTl(job_name,f'{why}, on the way to {job_vault}: move the vault below folders that only root can change, unless you trust them with it',warning=True)
 		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
 		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
@@ -8603,7 +8660,7 @@ def do_backup(backup_entries:dict,
 		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3); and
 		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
 		# round 0.56.1, spec §3 [Q102] )
-		# [Q126] with the job name and the batch's reported set, so the device rule's door ( cp_af_copy_path() ) logs its line once a batch
+		# with the job name and the batch's reported set, so the door that leaves out what the vault cannot keep ( cp_af_copy_path() ) logs its line once a batch
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported)
 		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
 		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
@@ -8757,11 +8814,12 @@ def do_backup(backup_entries:dict,
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
 						manifest.add(relativePath,dirty=True)
-						os.makedirs(backupEntryPath,exist_ok=True)
+						# the daemon's alone until it gets the monitored folder's mode with its metadata, once every copy is in place
+						os.makedirs(backupEntryPath,0o700,exist_ok=True)
 						folders.append((monitorEntry,backupEntryPath))
 					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
-						# lived file ), or [Q126] when it is a device node the vault's filesystem cannot keep, left out with its line, and a row
+						# lived file ), or when it is an entry the vault cannot keep for what it is ( vault_cannot_keep() ), left out with its line, and a row
 						# for a file the version lacks would be committed as unverified
 						manifest.add(relativePath,dirty=True)
 				for rel, answer in too_long:
@@ -10773,7 +10831,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 			path = path.rstrip('/')
 			st = os.lstat(path)
 			record = manifest.lookup(rel)
-			if record is not None and record.mtime_ns is not None and record.mtime_ns != st.st_mtime_ns:
+			if record is not None and record.mtime_ns is not None and record.mtime_ns != row_time(st.st_mtime_ns):
 				os.utime(path, ns=(st.st_atime_ns, record.mtime_ns), follow_symlinks=False)
 		elif forwards_to_version(path, rel, number + 1):
 			continue
@@ -10822,7 +10880,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		if rel.endswith('/'):
 			if kind_at(held) != 'd':
 				remove_entry(held)
-				os.mkdir(held)
+				os.mkdir(held, 0o700)
 				changed = True
 			continue
 		if not pooled:
@@ -11167,7 +11225,7 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 			continue
 		found = record._replace(mode=st.st_mode, uid=st.st_uid, gid=st.st_gid)
 		if record.kind == 'd':
-			found = found._replace(mtime_ns=st.st_mtime_ns)
+			found = found._replace(mtime_ns=row_time(st.st_mtime_ns))
 		elif record.kind == 'l':
 			found = found._replace(link=os.readlink(path))
 		if record.mode == META_RETRY_MODE:
@@ -12835,58 +12893,68 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 		reported.add(key)
 	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
 
-def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
+def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
 	'''
-	[Q126] The cause of the NOT BACKED UP line of a monitored entry whose lstat is st where the batch's name rule names (VaultNames.devices) a
+	The cause of the NOT BACKED UP line of a monitored entry whose lstat is st that the job vault cannot keep for what it is; None for anything else, and with
+	names (the batch's name rule) None. Such an entry is left out before anything is counted or written for it, and a version that holds one keeps what it holds.
+	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.takes_no()), of a file of LONG_FILE_FROM or more
+	alone: a length that filesystem takes, or a full disk, answers nothing here.
+	[Q126] A character or block device node whose number (st_rdev) is not 0:0, where names.devices names a
 	mount at the job vault's place of a type that may not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST:
-	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a character or block device node whose
-	number (st_rdev) is not 0:0, which a version would hold as 0:0 after the vault's next mount under such a kernel, and restore so with no
-	line, the line's own words, true on every kernel; None for anything else, a node at 0:0 among it (an overlayfs whiteout is a
-	real c 0:0, which reads back right), and with names None or its devices None (no table, or no such mount). On a pool the disk is named
-	after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read 0:0 once it is
-	mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of 2026-12-20;
-	the monitored half the main session's pick). Cost: an attribute test a call, and with devices set a mode test.
+	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a version would hold it as 0:0 after the
+	vault's next mount under such a kernel, and restore so with no line, the line's own words, true on every kernel. A node at 0:0 is kept (an
+	overlayfs whiteout is a real c 0:0, which reads back right), and so is every node with devices None (no table, or no such mount). On a pool
+	the disk is named after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read
+	0:0 once it is mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of
+	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, and for a file of LONG_FILE_FROM or more the answer for its length.
 
 	Examples:
 		>>> from types import SimpleNamespace
-		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False)
-		>>> def node(kind, rdev):
-		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': rdev})
-		>>> device_left_out(node(stat.S_IFCHR, os.makedev(1, 3)), names)
+		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, takes_no=lambda length: length > 16 << 40)
+		>>> def node(kind, rdev, size=0):
+		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, size, 1, 1, 1), {'st_rdev': rdev})
+		>>> vault_cannot_keep(node(stat.S_IFCHR, os.makedev(1, 3)), names)
 		"the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
-		>>> device_left_out(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
+		>>> vault_cannot_keep(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
 		"the vault's filesystem (ntfs3 on the pool's disk /mnt/disk2) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
-		>>> [device_left_out(node(kind, rdev), given) for kind, rdev, given in ((stat.S_IFCHR, 0, names), (stat.S_IFBLK, 0, names),
-		...     (stat.S_IFIFO, 0, names), (stat.S_IFREG, 0, names), (stat.S_IFCHR, os.makedev(1, 3), SimpleNamespace(devices=None, pooled=False)),
-		...     (stat.S_IFCHR, os.makedev(1, 3), None))]
-		[None, None, None, None, None, None]
+		>>> vault_cannot_keep(node(stat.S_IFREG, 0, 18 << 40), names)
+		"a file longer than the vault's filesystem takes"
+		>>> [vault_cannot_keep(node(kind, rdev, size), given) for kind, rdev, size, given in ((stat.S_IFCHR, 0, 0, names), (stat.S_IFBLK, 0, 0, names),
+		...     (stat.S_IFIFO, 0, 0, names), (stat.S_IFREG, 0, 0, names), (stat.S_IFREG, 0, 1 << 40, names),
+		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, pooled=False)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
+		[None, None, None, None, None, None, None, None]
 	'''
-	if names is None or names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
+	if names is None:
+		return None
+	if stat.S_ISREG(st.st_mode):
+		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.takes_no(st.st_size) else None
+	if names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
 		return None
 	point, fstype = names.devices
 	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
 	return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 
-def report_device_left_out(job_name:str, path:str, cause:str, reported:'set | None') -> None:
+def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
-	[Q126] The NOT BACKED UP line of path, a device node left out of the version (device_left_out()'s cause), once per batch through reported
-	(None: always), by the key ('refused device', path), never the plain path, in report_link_refused()'s form: a node left out is no file the
-	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, so
-	each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true whether or not the
-	version holds a copy at that path (an older one at 0:0, or a file or folder that was there, stays as it was: TreeWriter.record()).
+	The NOT BACKED UP line of path, an entry the vault cannot keep for what it is (vault_cannot_keep()'s cause), once per batch through reported
+	(None: always), by the key ('refused entry', path), never the plain path, in report_link_refused()'s form: an entry left out so is no file the
+	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, or the row of
+	the copy the version keeps, so each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true
+	whether or not the version holds a copy at that path (a file that has grown too long since, a device node's older copy at 0:0, or a file or folder
+	that was there, stays as it was: TreeWriter.record()).
 
 	Examples:
 		>>> from types import SimpleNamespace
 		>>> reported = set()
-		>>> cause = device_left_out(os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': os.makedev(1, 3)}),
+		>>> cause = vault_cannot_keep(os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': os.makedev(1, 3)}),
 		...     SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False))
-		>>> report_device_left_out('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
+		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again; the vault keeps what it holds of it, and this version adds nothing of it
-		>>> report_device_left_out('job', '/m/n', cause, reported)
+		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)
 		>>> reported, unreadable_reported(reported)
-		({('refused device', '/m/n')}, False)
+		({('refused entry', '/m/n')}, False)
 	'''
-	key = ('refused device', path)
+	key = ('refused entry', path)
 	if reported is not None:
 		if key in reported:
 			return
@@ -12960,7 +13028,7 @@ def monitored_stat(path:str) -> 'os.stat_result | bool':
 	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
 	is no folder, as os.path.lexists() answers): its result; False only when nothing is there (ENOENT, ENOTDIR); True when the look failed
 	otherwise (EACCES, EIO), so the copy is tried, and its own failure says what it was (monitored_there()). cp_af_copy_path() takes the kind of
-	its source from the result, and asks its device rule of it [Q126] (device_left_out()), so a copy costs the one lstat it always made.
+	its source from the result, and asks it what the vault cannot keep for what it is (vault_cannot_keep()), so a copy costs the one lstat it always made.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13167,7 +13235,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	Whether every folder between version_path and the entry of rel in it (a folder's rel ending with /) is a real folder
 	there: not a link, a file or nothing. Only then does what is written or removed at rel stay inside version_path, as
 	the path to it follows no link. With make, the missing ones are made, as real folders, the rel of each (no trailing
-	/) appended to made when it is given, outermost first; with missing_ok, a missing
+	/) appended to made when it is given, outermost first (each 0700 then, as the caller gives it its metadata); with missing_ok, a missing
 	one is no obstacle (nothing below it exists to follow), and nothing is made. A rel that is no entry below the
 	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
 	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
@@ -13209,7 +13277,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 				return False
 			try:
 				# its parent was found or made a real folder just before
-				os.mkdir(path)
+				os.mkdir(path, 0o777 if made is None else 0o700)
 				if made is not None:
 					made.append('/'.join(parts[:depth]))
 			except FileExistsError:
@@ -13266,7 +13334,7 @@ def file_in_place_of_folder(version_path:str, rel:str, links:bool = False):
 def make_real_folder(path:str, errors:list = None) -> bool:
 	'''
 	Make path, in a real folder of a version being written (real_folders_to()), a real folder: an entry of another kind
-	there is removed first, a link as a link, never followed. False, with an error line, when that cannot be done; errors, when given,
+	there is removed first, a link as a link, never followed. One it makes is 0700 until its metadata comes. False, with an error line, when that cannot be done; errors, when given,
 	gets the OSError then, for the caller that raises a failure of its own from it (TreeWriter.make_folder()).
 	'''
 	try:
@@ -13276,7 +13344,7 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 			os.remove(path)
 		except FileNotFoundError:
 			pass
-		os.mkdir(path)
+		os.mkdir(path, 0o700)
 		return True
 	except OSError as e:
 		backuperTeeLogToTl(path=path,error=True,message=f'Cannot make the folder {path}: {e}')
@@ -13346,8 +13414,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   rule's path judges; off a pool they pass its backslash step alone [Q98], every other rule judging them as any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
-	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: a character or block device node the vault's
-	   filesystem cannot keep (device_left_out(), vault_names' devices [Q126]: round 0.56.2, spec section 7), which drops out with its NOT
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: an entry the vault cannot keep for what it
+	   is (vault_cannot_keep(): a file longer than its filesystem takes; a character or block device node, by vault_names' devices [Q126], round
+	   0.56.2, spec section 7), whether or not newest_path holds it, which drops out with its NOT
 	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless its parent folder is one newest_path does not hold as a real
 	   folder (below: the replay then copies that folder whole, a change); and the attrib of a regular file or of a
 	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
@@ -13582,13 +13651,13 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
-		# [Q126] a device node the vault's filesystem cannot keep: its copy is left out with its line ( cp_af_copy_path() ), so it drops out,
-		# with that line, but under a folder the version has no row of, which the replay copies whole
-		cause = device_left_out(st, vault_names)
+		# an entry the vault cannot keep for what it is ( a device node [Q126], a file too long ): its copy is left out with its line ( cp_af_copy_path() ), so
+		# it drops out, with that line, but under a folder the version has no row of, which the replay copies whole
+		cause = vault_cannot_keep(st, vault_names)
 		if cause is not None:
 			if under_untracked_folder(path):
 				return False
-			lines.append(('refused device', path, cause))
+			lines.append(('refused entry', path, cause))
 			continue
 		if not stat.S_ISREG(mode):
 			return False
@@ -13675,9 +13744,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			# a link the vault refuses: a key of its own, never the plain path, so it holds no matched time (report_link_refused())
 			report_link_refused(job_name, path, error, reported)
 			continue
-		if kind == 'refused device':
-			# [Q126] a device node the vault's filesystem cannot keep: a key of its own too (report_device_left_out())
-			report_device_left_out(job_name, path, error, reported)
+		if kind == 'refused entry':
+			# an entry the vault cannot keep for what it is: a key of its own too (report_vault_cannot_keep())
+			report_vault_cannot_keep(job_name, path, error, reported)
 			continue
 		if path in reported:
 			continue
@@ -13698,6 +13767,12 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 LINK_TOO_LONG = "a symlink whose text or path is longer than the vault's filesystem takes"
 LINK_UNSTORED = "a symlink whose text the vault's filesystem cannot store (its bytes are not UTF-8)"
 LINK_READ_BACK = "a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash)"
+# why a regular file is left out that the vault's filesystem refuses for its length (vault_cannot_keep(); finish_copies() for one that grew after that look, and
+# a restore's target, finish_restore_copies()): ext4 takes 16 TiB, f2fs 3.94 TiB (4 KiB blocks, asked of
+# each by an lseek, 2026-12-24), so a sparse file from XFS, btrfs or ZFS can be longer
+FILE_TOO_LONG = "a file longer than the vault's filesystem takes"
+# a file below this length is copied without asking the vault about it (vault_cannot_keep()): FAT32 takes 4 GiB, the least of the filesystems in use
+LONG_FILE_FROM = 1 << 32
 
 def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	'''
@@ -13736,6 +13811,31 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 		with contextlib.suppress(OSError):
 			os.unlink(probe)
 	return None
+
+def file_refused_by_vault(length:int, job_vault:str) -> bool:
+	'''
+	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
+	vault's staging folder is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it with the file, which costs a
+	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
+	create policy puts it, as a copy would, so one of mixed filesystems can leave out a file that another disk would take, with its line. Asked through
+	VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     file_refused_by_vault(LONG_FILE_FROM, job_vault), os.listdir(staging_path(job_vault))
+		(False, [])
+	'''
+	probe = os.path.join(staging_path(job_vault), f'.length-probe-{uuid.uuid4().hex}')
+	try:
+		os.makedirs(staging_path(job_vault), exist_ok=True)
+		with open(probe, 'xb') as f:
+			f.truncate(length)
+	except OSError as e:
+		return e.errno == errno.EFBIG
+	finally:
+		with contextlib.suppress(OSError):
+			os.unlink(probe)
+	return False
 
 # the end of the NOT BACKED UP line of an entry the name rule leaves out ( VaultNames ), on UNREADABLE_END's model: true whether or
 # not a version holds the entry
@@ -13776,7 +13876,7 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
 # [Q126] the filesystem types, as the mount table names them, that do not read a device node's number back once they load the node again, so
 # that a version's copy of a character or block device node would read as 0:0 after the vault's next mount, and restore so, with no line: such
-# a node is left out there ( VaultNames.devices, device_left_out() ), judged by the type with no write. ntfs3 writes the number into the node's
+# a node is left out there ( VaultNames.devices, vault_cannot_keep() ), judged by the type with no write. ntfs3 writes the number into the node's
 # $LXDEV attribute and, before Linux 7.1, cannot read it back: its lookup of $LXDEV asks with a length one byte too long (V-LX2 (a) and (c), the
 # test VM on 7.0.14, 2026-12-19: c 240 7 and b 240 8 read 0:0 after a remount, made by mknod or by cp -a; the length read in v7.0.14's
 # fs/ntfs3/xattr.c), which bb82fe0872de ("fs/ntfs3: fix $LXDEV xattr lookup", first in Linux 7.1) fixes. The rule holds on every kernel: a
@@ -13833,15 +13933,33 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 	return max((TIME_UNITS.get(fstype, 1) for place in ([root] if state is None else pool_places(root, state))
 		for fstype in (mount_fingerprint(mount_table, place) or ())[4:5]), default=1)
 
+# the earliest time ext4 and XFS keep, -2**31 s in ns, 1901-12-13 20:45:52 UTC: a vault on either reads an earlier one, which a tmpfs, btrfs or ZFS holds, back as this
+# one, so times_differ() takes it for itself or any before it, else every full comparison found such an entry changed and made a version of nothing
+EARLIEST_KEPT = -(1 << 31) * 10 ** 9
+
+def row_time(ns:int) -> int:
+	'''
+	ns, an entry's time, as a row of the vault database holds it: its column takes 64 bits, the times from 1677 to 2262, and a time past them (touch -d 2300-01-01, a
+	program that writes ms where s belong) is the nearest one it takes. Every time that goes into a row or is compared with one goes through it, so such an entry reads as
+	its row says at every comparison; the vault's copy keeps the real time, where its filesystem holds it. Two times past one end are one here: an entry's time alone changed from
+	one to the other is found by no comparison, and its attribute event alone makes no version, so the versions keep the earlier one.
+
+	Examples:
+		>>> row_time(10413792000000000000) == row_time(2 ** 63) == 2 ** 63 - 1, row_time(-2 ** 63 - 1) == -2 ** 63, row_time(1797234351784360917)
+		(True, True, 1797234351784360917)
+	'''
+	return max(-2 ** 63, min(ns, 2 ** 63 - 1))
+
 def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()), or a restore's copy's and
 	the vault file's it was copied from, at 100 ns (already_restored(), round 0.56.2: it covers a target that keeps ns or cuts to 100 ns, NTFS
 	and CIFS; one that cuts coarser than 100 ns (1 s, 2 s or 10 ms) has a copy copied again at a resumed run where the vault file's time is
 	finer than its unit, see RESTORE_TIME_UNIT): equal times cost one comparison,
-	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
+	and only times that differ are cut to what a row holds (row_time()) and divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
-	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
+	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns. Where the later of the two is EARLIEST_KEPT they are one: a vault that ends there holds no
+	earlier time, so a change from before 1901 to that very instant is not seen.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
@@ -13856,8 +13974,10 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		(True, False, True)
 		>>> times_differ(1200, 1299, 100), times_differ(1299, 1300, 100)
 		(False, True)
+		>>> times_differ(-5364662400 * 10 ** 9, EARLIEST_KEPT, 100), times_differ(-2366841600 * 10 ** 9, -2335305600 * 10 ** 9, 100)
+		(False, True)
 	'''
-	return a != b and a // unit != b // unit
+	return a != b and max(a, b) != EARLIEST_KEPT and row_time(a) // unit != row_time(b) // unit
 
 def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 	'''
@@ -14130,8 +14250,9 @@ class VaultNames:
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
-	written on a pool's disks to ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
-	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
+	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
+	staging: takes_no()). answers: the vault's answer for each name
+	asked this batch (probe()), and for each length (takes_no()); disk, unstoring()'s answer once disks_read.
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
 	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
 	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
@@ -14150,11 +14271,12 @@ class VaultNames:
 	devices (round 0.56.2, spec section 7) [Q126]: (mount point, type) of the first mount, of a type of DEVICE_NUMBERS_LOST (ntfs3), that does
 	not read a device node's number back once it loads the node again under a kernel before Linux 7.1, over the places slashes reads, by one
 	more unstoring_disk() call on the same table; None where no such mount is there, and where slashes has no table or state to read. Where it
-	is set, device_left_out() leaves out a character or block device node whose number is not 0:0, at the one door of every copy of the
+	is set, vault_cannot_keep() leaves out a character or block device node whose number is not 0:0, and, with devices set or not, a file longer
+	than the vault's filesystem takes (takes_no()), at the one door of every copy of the
 	monitored tree into a version (cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()), at the drop-out check
-	(entries_all_drop_out()) and in the size estimate, which charges such a node nothing (get_unskipped_size_inodes()). job_name and
+	(entries_all_drop_out()) and in the size estimate, which charges such an entry nothing (get_unskipped_size_inodes()). job_name and
 	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
-	(report_device_left_out()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
+	(report_vault_cannot_keep()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
 	constructions, none of which reaches a door that logs: the doctests below that give a table read slashes and devices alone, and a test's
 	gives no table, so devices is None, or asks the size estimate alone, which logs nothing).
 	'''
@@ -14394,6 +14516,12 @@ class VaultNames:
 						+ (f", on the pool's disk {self.slashes[0]}" if self.pooled else ''))
 		return None
 
+	def takes_no(self, length:int) -> bool:
+		'''Whether the vault's filesystem refuses a file of length bytes (file_refused_by_vault()), asked once a length a batch.'''
+		if length not in self.answers:
+			self.answers[length] = file_refused_by_vault(length, self.job_vault)
+		return self.answers[length]
+
 	def unstoring(self) -> 'tuple | None':
 		'''
 		[Q60] On a pool, its first disk, in the pool's order, of a filesystem type that cannot store a name whose bytes are not UTF-8
@@ -14505,11 +14633,12 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, not being a link, a subpath of the source; or [Q126], with names (the batch's VaultNames, which a
-	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is a device node the vault's
-	filesystem cannot keep (device_left_out(), from the same lstat), logged once a batch with its NOT BACKED UP line
-	(report_device_left_out(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
-	made, and a node the version holds stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
+	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or, with names (the batch's VaultNames, which a
+	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is an entry the vault
+	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
+	batch with its NOT BACKED UP line
+	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
+	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
 	through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
@@ -14525,10 +14654,10 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	if seen is not True:
-		# [Q126] a device node the vault's filesystem reads back as 0:0 once it loads it again: left out with its line, before any write
-		cause = device_left_out(seen, names)
+		# what the vault cannot keep for what it is: left out with its line, before any write
+		cause = vault_cannot_keep(seen, names)
 		if cause is not None:
-			report_device_left_out(names.job_name, source_path, cause, names.reported)
+			report_vault_cannot_keep(names.job_name, source_path, cause, names.reported)
 			return False
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
@@ -14540,8 +14669,8 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 			return False
 		# a symlink there is replaced, never followed: realpath follows the link (e.g.
 		# .venv/bin/python3.13 -> python3 -> /usr/bin/python3), so dest and source
-		# can resolve to the same path and falsely trip the subpath guard.
-		if held != 'l' and is_subpath(dest_path,source_path):
+		# can resolve to the same path and falsely trip the subpath guard. a link is copied as itself, wherever it leads ( a folder above the vault )
+		if held != 'l' and not link and is_subpath(dest_path,source_path):
 			backuperTeeLogToTl(path=source_path,error=True,message=f'Cannot copy {source_path} to {dest_path} as it is a subpath of the source')
 			return False
 	dest_parent = os.path.dirname(dest_path)
@@ -14743,15 +14872,21 @@ def link_too_long(source_path:str, temp_path:str, lines:list) -> bool:
 
 def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | None':
 	'''
-	Why a failed copy of source_path into temp_path is a symlink the filesystem written into refuses: LINK_TOO_LONG when link_too_long() says
+	Why a failed copy of source_path into temp_path is one the filesystem written into refuses for what it is. A file: FILE_TOO_LONG when cp's lines say so of the copy, by EFBIG,
+	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A backup meets either only for a file that grew after
+	vault_cannot_keep() looked at it, which looks before every copy into a version. A symlink: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
-	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED alone, to count a failure no run again fixes
+	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED and FILE_TOO_LONG, to count a failure no run again fixes
 	(finish_restore_copies(), which keeps cp's own words for it).
 
 	Examples:
 		>>> temp = '/v/.0f.reverberator-partial'
 		>>> line = f"cp: cannot create symbolic link '{temp}': Invalid argument"
+		>>> [link_refused_by_copy('/', temp, [f"cp: {said} '{temp}': {error}"]) for said, error in (('failed to extend', 'File too large'), ('cannot lseek', 'Invalid argument'))] == [FILE_TOO_LONG] * 2
+		True
+		>>> link_refused_by_copy('/', temp, ["cp: cannot lseek '/': Invalid argument", "cp: error writing '/x': File too large"]) is None
+		True
 		>>> link_refused_by_copy('/', temp, [line]) is None
 		True
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -14760,6 +14895,8 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 		...     [link_refused_by_copy(os.path.join(folder, name), temp, [line]) for name in ('plain', 'bytes')]
 		[None, "a symlink whose text the vault's filesystem cannot store (its bytes are not UTF-8)"]
 	'''
+	if copy_refused(temp_path, lines, (errno.EFBIG,)) or copy_refused(temp_path, [line for line in lines if cp_message(line) == 'cp: cannot lseek '], (errno.EINVAL,)):
+		return FILE_TOO_LONG
 	if link_too_long(source_path, temp_path, lines):
 		return LINK_TOO_LONG
 	if copy_refused(temp_path, lines, NAME_UNSTORED_ERRORS):
@@ -14786,7 +14923,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry, a file's, folder's or 'o' row ( do_backup(), VaultManifest.mark_meta_retry(),
 	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
-	vault is what failed, JobFailure is raised once every copy is dealt with, except for a symlink whose text or path the
+	vault is what failed, JobFailure is raised once every copy is dealt with, except for a file longer than the vault's filesystem takes (one that grew after
+	vault_cannot_keep() looked, say), left out with its line as there, the version keeping what it holds of it, and a symlink whose text or path the
 	vault's filesystem refuses as too long, or whose text it cannot store, its bytes not being UTF-8 (link_refused_by_copy(), [Q60]): it
 	is left out of the version, as a delete leaves an entry
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
@@ -14878,6 +15016,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					# it went with the folder it was made in, which a link or a file has replaced: removing it would reach through
 					backuperTeeLogToTl(path=copy.source_path,message=f'Leaving the partial copy {copy.temp_path}: a folder above it in the version is not a real folder')
 				cause = link_refused_by_copy(copy.source_path, copy.temp_path, lines)
+				if cause == FILE_TOO_LONG:
+					# it grew after vault_cannot_keep() looked, or a pool put it on a disk that takes less: as there, the version keeps what it holds
+					if not real or kind_in_version(copy.dest_path) is None:
+						manifest.discard(os.path.relpath(copy.dest_path, version_path))
+					report_vault_cannot_keep(job_name, copy.source_path, cause, reported)
+					done += 1
+					continue
 				if cause is not None:
 					rel = os.path.relpath(copy.dest_path, version_path)
 					try:
@@ -15224,6 +15369,8 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 		500000000
 		>>> format_bytes('512Mi', to_int=True)
 		536870912
+		>>> format_bytes(2 ** 60, to_str=True), format_bytes(5 * 10 ** 18, use_1024_bytes=False, to_str=True)
+		('1024.00 Pi', '5000.00 P')
 		>>> format_bytes(0, to_str=True)
 		'0.00 '
 	"""
@@ -15281,7 +15428,7 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 			power = 2**10
 			n = 0
 			power_labels = {0 : '', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti', 5: 'Pi'}
-			while size >= power:
+			while size >= power and n < max(power_labels):
 				size /= power
 				n += 1
 			return f"{size:{str_format}}{' '}{power_labels[n]}"
@@ -15289,7 +15436,7 @@ def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_forma
 			power = 10**3
 			n = 0
 			power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T', 5: 'P'}
-			while size >= power:
+			while size >= power and n < max(power_labels):
 				size /= power
 				n += 1
 			return f"{size:{str_format}}{' '}{power_labels[n]}"
@@ -16038,7 +16185,7 @@ class VaultManifest:
 
 	def set_folder_mtimes(self, pairs):
 		'''Record the mtime of each folder row of (mtime_ns, folder rel ending with /) pairs that holds a record; the caller holds the transaction.'''
-		self.conn.executemany("UPDATE entries SET mtime_ns = ? WHERE path = ? AND kind = 'd'", ((mtime_ns, storable_name(rel)) for mtime_ns, rel in pairs))
+		self.conn.executemany("UPDATE entries SET mtime_ns = ? WHERE path = ? AND kind = 'd'", ((row_time(mtime_ns), storable_name(rel)) for mtime_ns, rel in pairs))
 
 	def mark_meta_retry(self, rels:list) -> None:
 		'''
@@ -16083,20 +16230,34 @@ class VaultManifest:
 
 	# a row's own size is that of a file, none for a link and for a row with no record yet (one that kept its room over a stay on 0.56.2
 	# too, which tree_totals() looks at): its room once one is stored, where that is less than its length, else its length
-	ROW_LENGTHS = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END), 0)"
-	ROW_BYTES = f"coalesce(sum(CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END), 0)"
+	ROW_LENGTHS = f"CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE size END"
+	ROW_BYTES = f"CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END"
+
+	def summed(self, row:str, where:str = '', parameters:tuple = ()) -> tuple:
+		'''
+		(bytes, inodes) of the rows where takes, their bytes the sum of row over them, exact whatever it comes to: sum() fails past 8 EiB (integer overflow), which sparse
+		files can pass, and it is then taken in two halves of 32 bits each, which Python's ints put together.
+		'''
+		try:
+			return self.conn.execute(f'SELECT coalesce(sum({row}), 0), count(*) FROM entries{where}', parameters).fetchone()
+		except sqlite3.OperationalError as e:
+			if str(e) != 'integer overflow':
+				raise
+		halves = f'coalesce(sum(({row}) >> 32), 0), coalesce(sum(({row}) & 4294967295), 0)'
+		high, low, inodes = self.conn.execute(f'SELECT {halves}, count(*) FROM entries{where}', parameters).fetchone()
+		return (high << 32) + low, inodes
 
 	def totals(self, lengths:bool = False) -> tuple:
 		'''
 		(bytes, inodes) of the rows: each file's length, or once its room is stored (store_rooms()) the room its copy takes, where that is
 		less, and 4 KiB per folder, each row an inode. With lengths each file by its length, as 0.56.2 and older releases count it.
 		'''
-		return self.conn.execute(f'SELECT {self.ROW_LENGTHS if lengths else self.ROW_BYTES}, count(*) FROM entries').fetchone()
+		return self.summed(self.ROW_LENGTHS if lengths else self.ROW_BYTES)
 
 	def size_under(self, folder:str) -> tuple:
 		'''(bytes, inodes) as totals() counts them of the rows strictly under folder: its own row is left out.'''
 		folder = storable_name(folder.rstrip('/') + '/')
-		return self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
+		return self.summed(self.ROW_BYTES, ' WHERE path > ? AND path < ?', (folder, folder_range_end(folder)))
 
 	def look_at_rooms(self, tree:str, folder:str = '') -> tuple:
 		'''
@@ -16122,7 +16283,7 @@ class VaultManifest:
 				st = os.lstat(os.path.join(tree, stored_name(path)))
 			except OSError:
 				continue
-			if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (size, mtime_ns):
+			if stat.S_ISREG(st.st_mode) and (st.st_size, row_time(st.st_mtime_ns)) == (size, mtime_ns):
 				room = vault_room(st)
 				spared += size - room
 				if st.st_ctime_ns <= settled:
@@ -16385,7 +16546,7 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None, un
 			return False
 		if path is not None:
 			end = os.lstat(path)
-			if (record.size, record.mtime_ns) != (end.st_size, end.st_mtime_ns):
+			if (record.size, record.mtime_ns) != (end.st_size, row_time(end.st_mtime_ns)):
 				return False
 		return stat.S_ISREG(source.st_mode) and source.st_size == record.size and hash_file(source_path,source.st_size) == record.hash
 	except OSError:
@@ -16456,18 +16617,19 @@ def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 	entry = os.path.abspath(os.path.join(version_path, rel))
 	try:
 		st = os.lstat(entry)
+		mtime_ns = row_time(st.st_mtime_ns)
 		if rel.endswith('/'):
 			if not stat.S_ISDIR(st.st_mode):
 				return None
 			# its mtime, which full comparisons compare ( compare_monitor_entry() )
-			return ManifestRecord('d', None, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
+			return ManifestRecord('d', None, mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
 		if stat.S_ISLNK(st.st_mode):
 			return ManifestRecord('l', None, None, st.st_mode, st.st_uid, st.st_gid, None, os.readlink(entry), 0)
 		kind = entry_kind(st.st_mode)
-		if kind == 'f' and known is not None and known.kind == 'f' and (st.st_size, st.st_mtime_ns) == (known.size, known.mtime_ns):
-			return ManifestRecord(kind, st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None, known.unchecked)
+		if kind == 'f' and known is not None and known.kind == 'f' and (st.st_size, mtime_ns) == (known.size, known.mtime_ns):
+			return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None, known.unchecked)
 		file_hash = hash_file(entry, st.st_size) if kind == 'f' else None
-		return ManifestRecord(kind, st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None, 0)
+		return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None, 0)
 	except OSError:
 		return None
 
@@ -16540,7 +16702,7 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 	kind = entry_kind(st.st_mode)
 	if kind not in ('f', 'd') or kind != record.kind or (st.st_mode, st.st_uid, st.st_gid) != (record.mode, record.uid, record.gid):
 		return False
-	return kind == 'd' or (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
+	return kind == 'd' or (st.st_size, row_time(st.st_mtime_ns)) == (record.size, record.mtime_ns)
 
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
 		unit:int = 1):
@@ -17300,8 +17462,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	counted, as the replay copies each name of a hard-linked file on its own. version_bytes is the length of the version
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
-	out (vault_names.refused(), spec 5; None: no name rule), asked first, and a device node the copy leaves out (device_left_out() with
-	vault_names, round 0.56.2 [Q126]), so a batch's estimate does not prune a version for inodes the copy never makes.
+	out (vault_names.refused(), spec 5; None: no name rule), asked first, and an entry the copy leaves out (vault_cannot_keep() with
+	vault_names: a device node [Q126], a file too long), so a batch's estimate prunes no version for a copy that never comes.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -17327,8 +17489,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		return 0, 0
 	if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(entry_rel, st):
 		return 0, 0
-	# [Q126] a device node the copy leaves out (cp_af_copy_path() asks device_left_out() of the same lstat) takes nothing
-	if device_left_out(st, vault_names) is not None:
+	# an entry the copy leaves out (cp_af_copy_path() asks vault_cannot_keep() of the same lstat) takes nothing
+	if vault_cannot_keep(st, vault_names) is not None:
 		return 0, 0
 	size, inodes = vault_charge(st, block), 1
 	if not path.endswith('/'):
@@ -17350,7 +17512,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(base + rel, st):
 			continue
 		# [Q126] as for the entry itself
-		if device_left_out(st, vault_names) is not None:
+		if vault_cannot_keep(st, vault_names) is not None:
 			continue
 		size += vault_charge(st, block)
 		inodes += 1
@@ -17390,7 +17552,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 			attrib below a folder no row tracks ( an error state ) replays that folder's create ( copy_untracked_folder() ), whose
 			walk can link the file: it is then charged whole though linked, the estimate high by that file
 		vault_names (VaultNames): the batch's name rule ( spec 5 ), None for none: what it leaves out is charged nothing, a folder with
-			all under it, as what the length rule leaves out, and so is a device node the copy leaves out ( device_left_out() [Q126] )
+			all under it, as what the length rule leaves out, and so is an entry the copy leaves out ( vault_cannot_keep() )
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
@@ -17462,11 +17624,35 @@ def get_path_fs_info(path:str):
 		backuperTeeLogToTl(path=path,error=True,message=f'Error getting filesystem info for {path}: {e}')
 	return 0,0
 
+# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point (one it ends in says nothing), and %, a unit format_bytes() knows, or nothing
+SIZE_LIMIT_PART = re.compile(r'(i?)\s*([0-9]*\.?[0-9]+)\.?\s*(%|(?:[kmgtp]i?)?b?)')
+
+def read_size_limits(cell:str) -> 'list | None':
+	'''
+	The limits a Backup Size Limit cell names, each (i or nothing, its number, its unit), [] for an empty cell; None for a cell with a part that is no limit, whose other parts
+	then count for nothing either, as what is left of a number cut at a comma (1,500GB; 2,5%) would prune for a few bytes. So a size with neither % nor unit is one only where it
+	stands alone, or is 0, no limit. And a number with no unit, of up to three digits, with a digit right after its comma, is one cut there (0,5T; i1,5%; i1,500K): the cell is none.
+
+	Examples:
+		>>> read_size_limits('5%, i5%'), read_size_limits('1.5 GiB'), read_size_limits('500'), read_size_limits('0')
+		([('', '5', '%'), ('i', '5', '%')], [('', '1.5', 'gib')], [('', '500', '')], [('', '0', '')])
+		>>> [read_size_limits(cell) for cell in ('1,500GB', '2,5%', '100 000 MB', '5 apples')]
+		[None, None, None, None]
+	'''
+	parts = [part for part in cell.lower().split(',') if part.strip()]
+	limits = [match.groups() for match in map(SIZE_LIMIT_PART.fullmatch, map(str.strip, parts)) if match]
+	if len(limits) < len(parts) or (len(parts) > 1 and any(not inodes and not unit and number != '0' for inodes, number, unit in limits)):
+		return None
+	# the parts keep a space after their comma, which tells two limits from one number
+	if any(not unit and len(number) < 4 and part[:1].isdigit() for (_, number, unit), part in zip(limits, parts[1:])):
+		return None
+	return limits
+
 def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_inode:int) -> tuple:
 	'''
 	This function gets the backup limits from a string.
 	Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes, use comma to seperate multiple rules
-	Stricter (smaller) limits take precedence
+	Stricter (smaller) limits take precedence. A cell read_size_limits() cannot read limits nothing
 
 	Parameters:
 		backup_size_limit (str): The backup size limit string
@@ -17490,48 +17676,21 @@ def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_
 		>>> get_backup_limits_from_str('i1000,i500', 1000, 200)
 		(0, 500)
 	'''
-	backup_size_limit = backup_size_limit.strip().lower()
-	if not backup_size_limit or backup_size_limit == '0':
-		return 0, 0
-	backup_size_limits = backup_size_limit.split(',')
 	rtn_size_limit = 0
 	rtn_inode_limit = 0
-	for limit in backup_size_limits:
-		size_limit = -1
-		inode_limit = -1
-		if limit.endswith('%'):
-			limit = strip_suffix(limit, '%')
-			if limit.startswith('i'):
-				try:
-					inode_limit = int(float(strip_prefix(limit, 'i')) * vault_fs_inode // 100)
-					if vault_fs_inode and inode_limit == 0:
-						# if vault has inodes but we cannot use any, set inode limit to 1
-						inode_limit = 1
-				except Exception as _:
-					pass
-			else:
-				try:
-					size_limit = int(float(limit) * vault_fs_size // 100)
-					if vault_fs_size and size_limit == 0:
-						size_limit = 1
-				except Exception as _:
-					pass
-		elif limit.startswith('i'):
-			try:
-				inode_limit = int(format_bytes(strip_prefix(limit, 'i'),to_int=True))
-			except Exception as _:
-				pass
+	for inodes, number, unit in read_size_limits(backup_size_limit) or ():
+		if unit == '%':
+			total = vault_fs_inode if inodes else vault_fs_size
+			limit = int(float(number) * total // 100)
+			if total and float(number):
+				# a share too small to hold one byte or inode is a limit all the same: 0 is none
+				limit = max(limit, 1)
 		else:
-			try:
-				size_limit = int(format_bytes(limit,to_int=True))
-			except Exception as _:
-				pass
-		if inode_limit > 0:
-			if rtn_inode_limit == 0 or inode_limit < rtn_inode_limit:
-				rtn_inode_limit = inode_limit
-		if size_limit > 0:
-			if rtn_size_limit == 0 or size_limit < rtn_size_limit:
-				rtn_size_limit = size_limit
+			limit = format_bytes('0' + number + unit,to_int=True)
+		if limit > 0 and inodes:
+			rtn_inode_limit = min(limit, rtn_inode_limit or limit)
+		elif limit > 0:
+			rtn_size_limit = min(limit, rtn_size_limit or limit)
 	return rtn_size_limit, rtn_inode_limit
 
 def change_list_path(version_path:str, size:int, inodes:int) -> str:
@@ -18144,8 +18303,9 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	numbers = [record.get(key) for key in ('uid', 'gid', 'mode', 'atime_ns', 'mtime_ns')]
 	if not all(type(number) is int for number in numbers):
 		raise ValueError('an owner, mode or time is not a whole number')
-	# what chown(), chmod() and utime() take; a time before 1970 is negative
-	bounds = ((0, 2 ** 32 - 2), (0, 2 ** 32 - 2), (0, 0o7777), (-2 ** 63, 2 ** 63 - 1), (-2 ** 63, 2 ** 63 - 1))
+	# what chown(), chmod() and utime() take, its seconds 64 bits ( a time past 2262 is one no row holds, row_time(), and this record does ); a time before 1970 is negative
+	times = (-2 ** 63 * 10 ** 9, 2 ** 63 * 10 ** 9 - 1)
+	bounds = ((0, 2 ** 32 - 2), (0, 2 ** 32 - 2), (0, 0o7777), times, times)
 	if not all(low <= number <= high for number, (low, high) in zip(numbers, bounds)):
 		raise ValueError('an owner, mode or time is out of range')
 	xattrs = record.get('xattrs')
@@ -18821,8 +18981,8 @@ class TreeWriter:
 	RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of the sizes (BatchSizes).
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
-	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for its device rule [Q126] (round 0.56.2,
-	spec section 7); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for what the vault cannot keep for what it is
+	(vault_cannot_keep(): a device node [Q126], a file too long); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None):
 		self.tree = tree
@@ -19142,14 +19302,14 @@ class TreeWriter:
 
 	def make_staged_folder(self, dest:str, rel:str) -> None:
 		'''
-		os.mkdir(dest), a folder in staging on its way to rel in the previous version (unfold(), hard_link_tree()). An OSError of HELD_NAME_ERRORS
+		os.mkdir(dest), 0700 until its metadata comes, a folder in staging on its way to rel in the previous version (unfold(), hard_link_tree()). An OSError of HELD_NAME_ERRORS
 		(a refusal of a name, or ENAMETOOLONG, which a staged path past PATH_MAX gives too, and which held_name_line() then does not read as a name's)
 		names rel in the previous version as its second file name, as held_name_line() reads it: the line of a refused name names the entry the way out acts on
 		(p/d\\xff), not the staged path (.reverberator_staging/<random>/d\\xff). The error is the same one, raised as it was, but for that second name
 		(OSError shows it in its text too); an error of any other errno is raised as it is.
 		'''
 		try:
-			os.mkdir(dest)
+			os.mkdir(dest, 0o700)
 		except OSError as e:
 			# only HELD_NAME_ERRORS: any other error's text stays as it was
 			if e.errno in HELD_NAME_ERRORS and e.filename2 is None and self.previous is not None:
@@ -19358,8 +19518,8 @@ class TreeWriter:
 	def copy(self, source:str, rel:str, mcae:multiCMD.AsyncExecutor, pending:list):
 		'''
 		Queue a copy of source to rel on mcae (cp_af_copy_path()), which place() or discard_temp() ends: its task, or False when nothing is copied.
-		[Q126] The batch's name rule (vault_names) goes with it, whose device rule leaves out a node the vault's filesystem cannot keep, with its
-		line, the version keeping what it holds there.
+		The batch's name rule (vault_names) goes with it, by which what the vault cannot keep for what it is (vault_cannot_keep()) is left out
+		with its line, the version keeping what it holds there.
 		'''
 		self.record(rel, True)
 		self.flush_if_needed()
@@ -21218,12 +21378,12 @@ VaultNumbers = namedtuple('VaultNumbers', ['present', 'versions', 'size', 'inode
 
 def rule_keep_n(rule:ReverbRule) -> int:
 	'''
-	How many versions a rule keeps, 0 for no limit (and for a value that is not a number).
+	How many versions a rule keeps, 0 for no limit (and for a value below 0, or one that is not a number).
 	>>> rule_keep_n(ReverbRule('j', '/m', '/v', *[''] * 5, '5', *[''] * 3)), rule_keep_n(ReverbRule('j', '/m', '/v', *[''] * 9))
 	(5, 0)
 	'''
 	try:
-		return int(rule.keep_n_versions)
+		return max(int(rule.keep_n_versions), 0)
 	except (TypeError, ValueError):
 		return 0
 
@@ -22869,7 +23029,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	empty pending. A copy that succeeded takes its destination's place and counts as restored, as does one for which cp
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
-	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place only while
+	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), and a file longer than the target's filesystem takes (FILE_TOO_LONG), with cp's own words. Each copy is put in place only while
 	nothing is there (place_new_entry()): a name found taken is left as it is, a failure of that entry. By a hard link, whose failing otherwise than as a name taken leaves a look and a
 	rename, which leaves a window, where pooled (the target is on a mergerfs pool, or nothing tells that it is not) and for the report's target itself, a file or symlink in a folder
 	anyone may write in; inside a folder target off a pool by a look and a rename alone. The report's target off a pool whose copy nobody may write (no write bit in its mode) goes
@@ -22968,10 +23128,10 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
+				# refused again by a run again, as is a file longer than the target's filesystem takes: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
 				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
-					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) == LINK_UNSTORED)
+					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
 			done += 1

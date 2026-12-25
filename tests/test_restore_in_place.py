@@ -1460,7 +1460,7 @@ def test_a_record_of_a_root_dated_before_1970_encodes_and_decodes(tmp_path):
 		assert os.lstat(dest).st_mtime_ns == meta.mtime_ns
 
 
-@pytest.mark.parametrize('field,value', [('uid', 2 ** 32), ('gid', -1), ('mode', 0o10000), ('atime_ns', 2 ** 63), ('mtime_ns', -2 ** 63 - 1), ('uid', True), ('mtime_ns', 1.5)])
+@pytest.mark.parametrize('field,value', [('uid', 2 ** 32), ('gid', -1), ('mode', 0o10000), ('atime_ns', 2 ** 63 * 10 ** 9), ('mtime_ns', -2 ** 63 * 10 ** 9 - 1), ('uid', True), ('mtime_ns', 1.5)])
 def test_a_record_with_a_number_out_of_range_is_not_one(field, value):
 	record = {'v': 1, 'uid': 0, 'gid': 0, 'mode': 0o755, 'atime_ns': 1, 'mtime_ns': 1, 'xattrs': {}}
 	record[field] = value

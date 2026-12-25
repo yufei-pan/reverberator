@@ -1030,6 +1030,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   backslash onto a target that reads it back as a slash failing that entry, with no run again asked (the clause above, round
   0.56.2): chief's decision, 2026-12-17 (Q123 (a)).
 
+### A file longer than the vault's filesystem takes is left out
+
+- **Kind:** known limitation.
+- **What the operator sees:** a regular file longer than the vault's filesystem takes, a sparse image of 17 TiB on a vault on ext4, say, which ends at 16 TiB (f2fs
+  at 3.94 TiB, both with 4 KiB blocks), is left out: each batch that meets it logs `reverberator job <name> NOT BACKED UP: <path>: a file longer than the vault's
+  filesystem takes; the vault keeps what it holds of it, and this version adds nothing of it`, which alerts, and everything else is backed up. A file a version holds
+  that grows past that length keeps its last copy.
+- **Why:** the vault's filesystem has no room for its length, however little is in it, and a version holds a file as itself, to be browsed. A vault on XFS takes it.
+- **Revisit when:** somebody's vault meets it and cannot move.
+- **Approved:** chief's decision, 2026-12-25, under the user's pick of 2026-11-09, "Accept: leave it out, warn (Recommended)"; undo words: "a file too long for the
+  vault's filesystem must be backed up some other way".
+
 ### A path the vault can't hold is left out
 
 - **Kind:** known limitation.
