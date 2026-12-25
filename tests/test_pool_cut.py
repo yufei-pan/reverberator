@@ -1079,6 +1079,8 @@ class MixedBatchManifestLost(MixedBatch):
 	batch = 'mixed-manifest-lost'
 	folder_times = False
 	database = 'lost'
+	# the folders whose missing row wrong() passes over: again() names them (folders_made())
+	untold = frozenset()
 
 	def planned(self, trace: list) -> list:
 		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
@@ -1093,7 +1095,26 @@ class MixedBatchManifestLost(MixedBatch):
 	def again(self, job, fault, points=None):
 		lose_the_manifest(job)
 		open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+		self.untold = self.folders_made(job, points.disks)
 		return super().again(job, fault, points)
+
+	def folders_made(self, job, disks: list) -> set:
+		'''
+		The folders that the cut batch made in version 3's tree and version 2 lacks, as the retry finds them on a disk of the pool: the retry keeps them, over the lost database,
+		and its list names none of them (docs/limitations.md, "After a cut on a pool with the vault database lost, a version's change list leaves out its new folders"). None where a list of
+		version 3 is there, at its name or whole in a private folder: the batch's own, which names each. Read on each disk, as a look through the pool before the scan's repairs is a
+		state of its own (looked_into()).
+		'''
+		vaults = [glob.escape(os.path.join(disk, job.job_name)) for disk in disks]
+		if any(not os.path.isdir(path) for vault in vaults for folder in ('', rv.WHOLE_LIST_FOLDER_PREFIX + '*') for path in glob.glob(os.path.join(vault, folder, 'V3--*'))):
+			return set()
+		made = {os.path.relpath(os.path.join(folder, name), tree) for vault in vaults for tree in glob.glob(os.path.join(vault, 'V3--*')) for folder, names, _ in os.walk(tree) for name in names}
+		return made - set(self.wanted[2])
+
+	def wrong(self, job) -> tuple:
+		lines, wanted = super().wrong(job)
+		untold = tuple(f"V3:{rel!r}: no row of its change list names it: V2 holds None, V3 EntryView(kind='d'," for rel in self.untold)
+		return [line for line in lines if not line.startswith(untold)], wanted
 
 
 # what the changed file holds at the retry of MixedBatchManifestLostChanged
