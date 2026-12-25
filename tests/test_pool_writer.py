@@ -33,7 +33,7 @@ from tests.harness import committed_versions, create_job, event_entry, recording
 from tests.scratch_images import LoopImage, missing, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
-from tests.vault_oracle import check_vault, read_view, sha256_of, snapshot_tree, unfinished_tree_of, version_number
+from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, unfinished_tree_of, unlisted_changes, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -94,13 +94,15 @@ def forget_the_vaults():
 
 def wrong_after_retry(vault):
 	'''
-	What is wrong with the vault once a batch or a retry ended: every version read by the oracle, each list against what the oracle counts, and the
+	What is wrong with the vault once a batch or a retry ended: every version read by the oracle, each list against what the oracle counts, each
+	checked row against the entry it names (rows_match_vault()), each change of a version against its list's rows (unlisted_changes()), and the
 	shape of the links (link_shape_wrong()).
 	'''
 	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
-	return (check_vault(job_vault, after_retries(job_vault, vault.expected), {3}, free_file_meta=bool(vault.options.get('only_sync_attributes')))
-		+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
+	want = after_retries(job_vault, vault.expected)
+	return (check_vault(job_vault, want, {3}, free_file_meta=bool(vault.options.get('only_sync_attributes')))
+		+ view_truth.wrong_lists(job_vault) + rows_match_vault(job_vault) + unlisted_changes(job_vault, vault.job.monitor, want) + link_shape_wrong(job_vault))
 
 
 def sweep(vault, fault=None, default=DEFAULT_KILL_POINTS):
