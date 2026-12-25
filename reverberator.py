@@ -12870,8 +12870,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
 	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), link_refused_by_copy(): LINK_TOO_LONG,
-	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), or a file that grew too long for the vault after
-	vault_cannot_keep() looked at it (link_refused_by_copy(): FILE_TOO_LONG), which this version loses, once per batch through
+	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), once per batch through
 	reported (None: always), by the key ('refused link', path), never the plain path: a link is
 	no file the comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. A
 	link is skipped by the extended-attribute read the held time bounds, so holding it would only cost every later full comparison.
@@ -14920,7 +14919,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry, a file's, folder's or 'o' row ( do_backup(), VaultManifest.mark_meta_retry(),
 	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
-	vault is what failed, JobFailure is raised once every copy is dealt with, except for a file longer than the vault's filesystem takes, and a symlink whose text or path the
+	vault is what failed, JobFailure is raised once every copy is dealt with, except for a file longer than the vault's filesystem takes (one that grew after
+	vault_cannot_keep() looked, say), left out with its line as there, the version keeping what it holds of it, and a symlink whose text or path the
 	vault's filesystem refuses as too long, or whose text it cannot store, its bytes not being UTF-8 (link_refused_by_copy(), [Q60]): it
 	is left out of the version, as a delete leaves an entry
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
@@ -15012,6 +15012,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					# it went with the folder it was made in, which a link or a file has replaced: removing it would reach through
 					backuperTeeLogToTl(path=copy.source_path,message=f'Leaving the partial copy {copy.temp_path}: a folder above it in the version is not a real folder')
 				cause = link_refused_by_copy(copy.source_path, copy.temp_path, lines)
+				if cause == FILE_TOO_LONG:
+					# it grew after vault_cannot_keep() looked, or a pool put it on a disk that takes less: as there, the version keeps what it holds
+					if not real or kind_in_version(copy.dest_path) is None:
+						manifest.discard(os.path.relpath(copy.dest_path, version_path))
+					report_vault_cannot_keep(job_name, copy.source_path, cause, reported)
+					done += 1
+					continue
 				if cause is not None:
 					rel = os.path.relpath(copy.dest_path, version_path)
 					try:

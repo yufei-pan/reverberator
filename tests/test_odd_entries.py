@@ -369,6 +369,32 @@ def test_a_file_the_version_holds_that_grows_too_long_keeps_its_last_copy(job, n
 	assert [read(version, 'x') for version in versions] == ['old', 'old']
 
 
+@pytest.mark.parametrize('held', [True, False], ids=['a held file', 'a new one'])
+@pytest.mark.unit
+def test_a_file_that_grows_too_long_as_it_is_copied_is_left_out_as_one_that_was_so_before(job, not_read_whole, capsys, monkeypatch, takes_1_gib, held):
+	# FAILS on c10c5d3: a held file left the newest version, so its last copy went with the older ones; the line of a new one had other words
+	seed_monitor(job, {'keep': '0', **({'x': 'old'} if held else {})})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'x')
+	write(job, 'x', 'new')
+	write(job, 'keep', '1')
+	command = rv.copy_command
+	def grows(source, *args):
+		# the batch has looked at the file by now
+		if source == path:
+			long_file(path, 0)
+		return command(source, *args)
+	capsys.readouterr()
+	with monkeypatch.context() as patch:
+		patch.setattr(rv, 'copy_command', grows)
+		versions = batch(job, ('keep', 'modify'), ('x', 'modify'))
+	assert read(versions[-1], 'keep') == '1' and [os.path.lexists(os.path.join(version, 'x')) for version in versions] == [held, held]
+	assert not held or read(versions[-1], 'x') == 'old'
+	assert not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
+	assert batch(job) == versions and not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
+	assert os.listdir(rv.staging_path(job.job_vault)) == []
+
+
 @pytest.mark.parametrize('rel, entry', [('x', ('x', 'create')), ('d/x', ('d/', 'create')), ('d/x', None)], ids=['its event', 'its folder\'s event', 'a comparison'])
 @pytest.mark.unit
 def test_a_file_too_long_prunes_no_version_at_a_size_limit_and_nothing_of_it_is_written(job, not_read_whole, monkeypatch, takes_1_gib, rel, entry):
