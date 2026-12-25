@@ -3243,29 +3243,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a folder holding two such names (`Makefile` and `makefile`) is restored onto exFAT, FAT or a Windows share, which can hold only one of them. The restore names the second,
-  `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both.
+  `FAILED <path>: ... appeared while restoring; left untouched; restore that entry alone into another folder`, and finishes without it, exit 1. Two folders whose names differ so become one, with the files of both and the owner and mode of one of them.
   A restore run again, after a stop or a failure, puts the second file over the first with no word: onto such a filesystem, rather than run it again, restore into an empty folder again, or onto a filesystem that tells
   upper case from lower. Up to 0.56.3 every such restore did so, exit 0. The vault holds both all the while. (Run on exFAT and on a Samba share in the test VM, 2026-12-23.)
 - **Why:** a run again replaces what the run before left, and cannot tell that from the other name without listing the folder for each entry it replaces.
 - **Revisit when:** someone meets it.
-- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another".
+- **Approved:** chief's decision, 2026-12-23 (Q154 (a)); undo words: "a restore run again must name both files of such a pair"; widened from a stopped restore to any run again: chief's decision, 2026-12-23 (Q162 (a)); undo words: "a restore run again must not put one name over another". The owner and mode of one of two such folders: chief's decision, 2026-12-24 (Q180 (a)); undo words: "refuse the second folder".
 
 ### A read-only file restored onto a mergerfs pool with a Windows share among its disks comes out hidden and writable
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** a file that nobody may write (mode 0444, as git's objects have), restored alone or with its folder onto a mergerfs pool, lands on a disk of the pool that is an SMB share: its contents are right, but it is hidden and no longer
   read-only there, exit 0, with no line. (Run on a pool with a Samba share in the test VM, 2026-12-24; in 0.56.3 only a file restored alone meets it: read, not run.) Way out: restore into a folder off that pool, on the share itself too, where the file keeps its mode; or set the attributes on the share.
+  Restored alone onto the share itself, such a file can, in two rare moments, replace with no line a file that another machine made there while it copied: one whose name differs in case alone, where a program on this machine lists the folder just as the copy ends, or one of any name made in the few milliseconds of the last step
+  (read in the kernel's source; the outcome run on a stand-in). Restore such a file into a folder where no other machine writes. 0.56.4 leaves that file and says so, but there every read-only file restored alone comes out hidden and writable.
 - **Why:** on a pool a copy goes in place by a hard link, and its hidden name is removed after, as a rename there takes the name off every other disk, and so the files of a disk that comes back while the restore runs. The server refuses to remove a read-only name, so the client takes the read-only attribute off, sets the
   hidden one and removes it then; both names are one file, which keeps the change (read from the client's and Samba's source). Making each read-only copy writable before its link, and read-only again after it, would be two more calls for each such file on every pool. Off a pool such a file restored alone, and no other, goes in place by a rename that refuses a taken name, so that it has one name all the while; a share's client asks its server to replace all the same, so there the refusal is this machine's knowledge alone.
-- **Revisit when:** the next round, once the question whether it stays so is answered (Q172).
+- **Revisit when:** somebody has such a pool, or loses a file on a share so.
+- **Approved:** chief's decision, 2026-12-24 (Q172 (a)); undo words: "restore read-only files right on a pool with a share". The two moments on a share itself: chief's decision, 2026-12-24 (Q182 (a)); undo words: "leave a lone read-only file on a share as in 0.56.4".
 
 ### A failed look at the journal starts it anew
 
-- **Kind:** deferred.
-- **What the operator sees:** with `--journal`, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
-  rows alone. No version, restore or history reads that file (read from tsvz 3.39's source, not run).
-- **Why:** tsvz takes any look that fails for "not there" and may then make the file. The fix is tsvz's: only a file that is not there may be made.
-- **Revisit when:** the next round: tsvz 5.21 makes the file only where none is there, and this program asks for 3.39.
+- **Kind:** known limitation.
+- **What the operator sees:** with `--journal` and a tsvz older than 5.0, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
+  rows alone. No version, restore or history reads that file. Way out, where `--journal` is used: `pip install -U tsvz`; a new install has a newer one already (run in the container: 3.39 and 4.9 lose the rows, 5.0, 5.20 and 5.21 keep them).
+- **Why:** an older tsvz takes any look that fails for "not there" and may then make the file; from 5.0 on it makes one only where none is there. This program asks for 3.39: a higher floor would put a newer one on every daemon, whose import takes more memory (7.4 MiB in 5.24 where 3.39's takes 1.7: run), for a file that nothing reads.
+- **Revisit when:** something reads that file, or this program needs a newer tsvz for another reason.
+- **Approved:** chief's decision, 2026-12-24 (Q178 (a)); undo words: "ask for tsvz 5.21".
 
 ### A job can wait for a pool that another user's mount hides or stands in for
 
@@ -3279,18 +3283,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A cut backup with a part of its folder on a disk out at the daemon's first look is finished without that part
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** on a mergerfs pool a version's folder can have a part on each disk. A backup is cut part way, and at the daemon's next start one of the disks with a part of its folder is out of the pool's list
   and in no record ("A disk already out of a pool's list when the daemon first looks is not seen"). The part that shows is taken for the whole and finished. One WARNING counts what is gone from it
   (`<n> entries of <version>, <the first> the first, are gone from <job vault>, or on a disk out of the pool's list: ...`), and the version is whole, as those files are copied again; but the
-  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. Where a file or a folder that is on that disk alone is one the version before leads to by a link
+  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. That part still holds the old copy of each file that was copied again, and the pool shows the copy of the disk listed first (mergerfs's default search policy): where that disk
+  comes first, a file that changed meanwhile reads as it was at the cut backup, in that version and those after it, with no line, until it changes again (reasoned, not run). Where a file or a folder that is on that disk alone is one the version before leads to by a link
   of its own (any at the top of the tree, and deeper where a file beside it changed since, as `d/sub` and `d/sub.txt` after a change of `d/x.txt`), every
   attempt fails after that WARNING
   until the disk is listed again (`<its place in the version before> forwards to <its place in the cut one>, which is not there. If a disk is missing, it comes back at the next attempt; ...`), and nothing is lost: list the disk, and do not remove
   the link that line speaks of. (Run in the container on the tests' stand-in pool, a backup cut at seven places of its replay; not run on a real pool.)
 - **Why:** the scan makes the version before ready for the roll-forward before anything asks whether the cut folder is whole. The look that the roll-forward makes would tell it there, but not on which
   disk the part is: the job would then wait for a disk it cannot name, and a way out for one that is gone for good has to come with it.
-- **Revisit when:** the round after 0.56.4.
+- **Revisit when:** it is met, or a vault goes on a pool.
+- **Approved:** chief's decision, 2026-12-24 (Q177 (a)); undo words: "stop the job until every disk is listed".
 
 ### On a vault that does not tell upper case from lower, the newest version keeps one file for two names that differ in case alone
 
@@ -3317,13 +3323,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** the disk of a mergerfs pool that holds the restore's marker is full to the last block: exit 1, `its marker could not be
-  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there, and the same restore run again copies everything
-  again. (Run in the test VM.)
+  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there. (Run in the test VM.) Off a pool a restore onto a disk that its last file fills to the last block ends so too (read from the code, not run).
+  Way out: free some room on that disk and run the same restore again, which copies everything again and then ends.
 - **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
-  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further.
-- **Revisit when:** the next round.
+  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further. A way on without that write was drafted, and is out: a restore stopped while its folders get their owners could then be finished by no command (run).
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2026-12-24 (Q173 (a)); undo words: "build the fix for the full disk".
 
 ### Files taken out of the newest version by hand while the daemon runs are told at its next start
 
@@ -3336,4 +3343,4 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** 0.56.4 looked before each comparison, which reads every folder of the newest version at each full comparison interval: 7 to 8.5 s for 100,000 from a cold disk (run in the test VM, 2026-12-24, one f2fs
   disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault, or a file server behind its one mount, can have taken anything out. 0.56.3 never looked for files.
 - **Revisit when:** files taken out so were missed.
-- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: asked (Q181).
+- **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: chief's decision, 2026-12-24 (Q181 (a)); undo words: "look at each comparison on a network filesystem".

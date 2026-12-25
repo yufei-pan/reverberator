@@ -412,7 +412,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
   or with a 0-byte one.
 - It holds four copies of the rows it is given to append, so a change list is given to it 10,000 rows at a time (`prepare_change_list()`, round 0.56.4).
 - Its look for the file it appends to is `os.path.isfile()`, so a look that fails (EIO, ESTALE) reads as "not there", and with `createIfNotExist=True` the file is made
-  anew, empty (`_verifyFileExistence()`, 3.39): only the first part of a change list passes it. The two appends of `--journal` still do (docs/limitations.md).
+  anew, empty (`_verifyFileExistence()`, 3.39 and 4.9; from 5.0 on it is made only where none is there: run on 5.0, 5.20 and 5.21): only the first part of a change list passes it. The two appends of `--journal` still do (docs/limitations.md).
 - tsvz 3.39 declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
   none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
   `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.
