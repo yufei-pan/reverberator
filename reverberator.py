@@ -21858,7 +21858,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	A folder's rows are read even when its walk lands where the one below does: an attribute change under Only Sync Attributes
 	is recorded nowhere else. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, a version is read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
-	by the version below's name as well; a move of the path to itself in other letters is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
+	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
 	'''
 	if not versions:
 		return
@@ -21899,8 +21899,9 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 				event, source = held_event(changes, walked, held_before)
 				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
 		else:
-			# where the vault takes the two for one, moved to the path in other letters is gone: a rename of a folder above took it there before its delete
-			event = 'delete' if changes.moved_to is None or reading.listed is not None and changes.moved_to.lower() == path.lower() else 'moved_away'
+			# where the vault takes the two for one, moved to the path written another way, with nothing there by that name, is gone: a rename of a folder above took it there before its delete. The version is
+			# asked, as a server can hold the two apart (Strasse beside Straße)
+			event = 'delete' if changes.moved_to is None or reading.listed is not None and letters(changes.moved_to) == letters(path) and read_walked(job_vault, version.number, os.path.relpath(changes.moved_to, then), reading).kind == 'missing' else 'moved_away'
 			yield HistoryRow(version, event, None, changes.moved_to if event == 'moved_away' else None, changes.counts, changes.files, made_as)
 
 def path_kind(job_vault:str, versions:list, rel:str, reading:VaultReading = None) -> str:

@@ -231,15 +231,26 @@ def test_of_two_folders_that_a_server_tells_apart_neither_has_the_others_rows(jo
 		assert told(asked(typed, '--files')[0])[1][1] == [f'modify {below}']
 
 
-def test_a_file_deleted_in_the_batch_that_renamed_its_folder_in_case_reads_as_deleted(job, monkeypatch, asked, mode):
-	# FAILS: "moved to" the very path in other letters, where the folder's move took it before it went
-	vault = Vault(job, monkeypatch, mode, {'Photos/x': 'x', 'Photos/z': 'z', 'k': 'k'})
-	vault.move('Photos', 'photos')
-	vault.remove('photos/x')
-	vault.backup(('move', 'photos/', 'Photos/'), ('delete', 'photos/x'))
+@pytest.mark.parametrize('mode, folder, renamed', [('share', 'Photos', 'photos'), ('casefold', 'Photos', 'photos'), ('casefold', 'caf\u00e9', 'cafe\u0301'), ('casefold', 'stra\u00dfe', 'STRASSE')],
+	ids=['share', 'casefold', 'accent', 'sharp_s'])
+def test_a_file_deleted_in_the_batch_that_renamed_its_folder_reads_as_deleted(job, monkeypatch, asked, mode, folder, renamed):
+	# FAILS: "moved to" the very path written another way, where the folder's move took it before it went
+	vault = Vault(job, monkeypatch, mode, {f'{folder}/x': 'x', f'{folder}/z': 'z', 'k': 'k'}, one_name=by_case_and_accents)
+	vault.move(folder, renamed)
+	vault.remove(f'{renamed}/x')
+	vault.backup(('move', f'{renamed}/', f'{folder}/'), ('delete', f'{renamed}/x'))
 	write_rule(job)
-	for typed in ('Photos/x', 'photos/x'):
+	for typed in (f'{folder}/x', f'{renamed}/x'):
 		assert told(asked(typed)[0])[1][0] == 'deleted'
+
+
+def test_a_move_to_a_name_that_the_server_tells_apart_stays_a_move(job, monkeypatch, asked):
+	# pins that the version is asked for the new name: by letters() alone Stra\u00dfe and Strasse are one name, and a server that lowers letters one to one holds them apart
+	vault = Vault(job, monkeypatch, 'share', {'Stra\u00dfe/x': 'x', 'k': 'k'}, one_name=by_lower_case)
+	vault.move('Stra\u00dfe', 'Strasse')
+	vault.backup(('move', 'Strasse/', 'Stra\u00dfe/'))
+	write_rule(job)
+	assert told(asked('Stra\u00dfe/x')[0])[1][0] == f'moved to {job.monitor}/Strasse/x'
 
 
 def test_two_folders_of_a_vault_that_tells_the_cases_apart_have_their_own_rows_and_files(job, asked, restored):
