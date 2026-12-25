@@ -13816,8 +13816,9 @@ def file_refused_by_vault(length:int, job_vault:str) -> bool:
 	'''
 	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
 	vault's staging folder is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it with the file, which costs a
-	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the create policy puts it, as a copy would, so one of mixed filesystems can leave out a file
-	that another disk would take, with its line. Asked through VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
+	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
+	create policy puts it, as a copy would, so one of mixed filesystems can leave out a file that another disk would take, with its line. Asked through
+	VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
