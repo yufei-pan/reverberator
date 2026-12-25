@@ -1,16 +1,18 @@
 '''
 Round 0.56.5: one odd entry of the monitored folder is backed up as far as the vault can hold it, and is no reason for a job's backups to fail:
-a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault.
+a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault, a file longer than the vault's filesystem takes.
 '''
 import os
+import resource
+import subprocess
+import sys
 from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
+from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, needs_mount
 from tests.test_restore import destination, restore
 from tests.test_restore_in_place import root_meta_store
-
-pytestmark = pytest.mark.unit
 
 # 2300-01-01, in ns: past the 64 bits a row's column takes, which end in 2262
 FAR = 10_413_792_000 * 10 ** 9
@@ -44,6 +46,7 @@ def cut(monkeypatch, job):
 # ---- a time past 2262
 
 @pytest.mark.parametrize('when', ['the first version', 'a later one'])
+@pytest.mark.unit
 def test_a_file_a_folder_and_the_monitored_folder_dated_past_2262_are_backed_up_and_restored_with_their_time(job, tmp_path, monkeypatch, capsys, when):
 	# FAILS on 0.56.4: OverflowError, Python int too large to convert to SQLite INTEGER, at every attempt
 	root_meta_store(monkeypatch)
@@ -66,6 +69,7 @@ def test_a_file_a_folder_and_the_monitored_folder_dated_past_2262_are_backed_up_
 
 
 @pytest.mark.parametrize('rel', ['d/x', 'd/'])
+@pytest.mark.unit
 def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_makes_no_version(job, rel):
 	# FAILS on 0.56.4 at the first version
 	seed_monitor(job, {'d/x': 'a'})
@@ -74,6 +78,7 @@ def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_mak
 	assert run_backup(job, OrderedDict([event_entry(job, rel, 'attrib')])) == versions
 
 
+@pytest.mark.unit
 def test_a_folder_dated_past_2262_keeps_its_time_in_the_vault_over_a_cut_backup(job, monkeypatch):
 	# FAILS on 0.56.4 at the first version. The roll-forward gives each folder the time its row records only where the folder's is another
 	seed_monitor(job, {'d/x': 'a', 'keep': '0'})
@@ -85,6 +90,7 @@ def test_a_folder_dated_past_2262_keeps_its_time_in_the_vault_over_a_cut_backup(
 	assert [os.lstat(os.path.join(os.path.realpath(version), 'd')).st_mtime_ns for version in versions] == [FAR, FAR]
 
 
+@pytest.mark.unit
 def test_a_large_file_dated_past_2262_counts_what_its_copy_takes_at_a_size_limit(job):
 	# FAILS on 0.56.4 at the first version
 	seed_monitor(job, {'keep': '0', 'image': ''})
@@ -107,6 +113,7 @@ EIB = 1 << 60
 
 
 @pytest.mark.parametrize('size, inodes', [(1023 << 50, 12), (EIB, 999 * 10 ** 15), (EIB + (EIB >> 1), 10 ** 18), (16 * EIB, 25 * 10 ** 20), (3 << 90, 10 ** 30)])
+@pytest.mark.unit
 def test_the_name_of_a_version_reads_back_whatever_it_counts(tmp_path, size, inodes):
 	# FAILS on 0.56.4 but for the first: KeyError: 6. The name's last unit is Pi (P for inodes), as every release reads it
 	folder = 'V1--2021-01-01_00-00-00_-0800'
@@ -124,6 +131,7 @@ def test_the_name_of_a_version_reads_back_whatever_it_counts(tmp_path, size, ino
 
 @pytest.mark.parametrize('lengths', [[EIB], [2 ** 63 - 1] * 2], ids=['1 EiB', '16 EiB in two files'])
 @pytest.mark.parametrize('when', ['the first version', 'a later one'])
+@pytest.mark.unit
 def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_restored(job, tmp_path, capsys, when, lengths):
 	# FAILS on 0.56.4: KeyError: 6, and for the two files sqlite3.OperationalError: integer overflow, at every attempt
 	seed_monitor(job, {'keep': '0', 'd/': None})
@@ -160,6 +168,7 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 
 
 @pytest.mark.parametrize('length', [EIB, (1 << 62) + 100], ids=['1 EiB', 'a length no float holds'])
+@pytest.mark.unit
 def test_a_folder_of_long_sparse_files_leaves_with_a_name_that_reads_back(job, length):
 	# FAILS on 0.56.4 at the first version. The folder is taken whole into the version before, whose name then counts it, less the holes
 	seed_monitor(job, {'keep': '0', 'd/': None})
@@ -176,6 +185,7 @@ def test_a_folder_of_long_sparse_files_leaves_with_a_name_that_reads_back(job, l
 
 @pytest.mark.parametrize('how', ['a comparison', 'its events'])
 @pytest.mark.parametrize('leads_to', ['/', 'the folder above the vault'])
+@pytest.mark.unit
 def test_a_link_to_a_folder_above_the_vault_takes_a_files_place(job, how, leads_to):
 	# FAILS on 0.56.4: the version keeps the file (Cannot copy ... as it is a subpath of the source), and each comparison makes a version that changes nothing
 	seed_monitor(job, {'x': 'old', 'keep': '0'})
@@ -186,3 +196,95 @@ def test_a_link_to_a_folder_above_the_vault_takes_a_files_place(job, how, leads_
 	versions = run_backup(job, None if how == 'a comparison' else OrderedDict([event_entry(job, 'x', 'create')]))
 	assert len(versions) == 2 and os.readlink(os.path.join(versions[-1], 'x')) == text
 	assert run_backup(job) == versions
+
+
+# ---- a file longer than the vault's filesystem takes
+
+@pytest.fixture
+def takes_1_gib(monkeypatch):
+	'''
+	The vault's filesystem takes no file past 1 GiB: a file size limit of this process stands in for one of a filesystem (ext4's 16 TiB), as the
+	kernel answers both with EFBIG, to cp and to the program's own probe. Python ignores the signal that comes with it, cp has to be told to.
+	'''
+	command, limits = rv.copy_command, resource.getrlimit(resource.RLIMIT_FSIZE)
+	monkeypatch.setattr(rv, 'copy_command', lambda *args: ['sh', '-c', 'trap "" XFSZ; exec "$@"', 'sh', *command(*args)])
+	resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 30, limits[1]))
+	yield lambda: resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+	resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+
+
+def long_file(path, data_at):
+	'''A sparse file of 5 GiB with a few bytes at data_at, made by a process with no size limit.'''
+	subprocess.run([sys.executable, '-c', 'import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (resource.getrlimit(resource.RLIMIT_FSIZE)[1],) * 2); '
+		'f = open(sys.argv[1], "r+b" if os.path.exists(sys.argv[1]) else "wb"); f.seek(int(sys.argv[2])); f.write(b"data"); f.truncate(5 << 30)', path, str(data_at)], check=True)
+
+
+def not_backed_up(capsys):
+	out = capsys.readouterr()
+	return [line.partition('NOT BACKED UP: ')[2] for line in (out.out + out.err).splitlines() if 'NOT BACKED UP: ' in line]
+
+
+@pytest.mark.parametrize('data_at', [0, 3 << 30], ids=['a hole at the limit', 'data past it'])
+@pytest.mark.parametrize('when', ['the first version', 'a later one', 'a file the version holds grown'])
+@pytest.mark.unit
+def test_a_file_longer_than_the_vaults_filesystem_takes_is_left_out_with_its_line(job, capsys, takes_1_gib, when, data_at):
+	# FAILS on 0.56.4: JobFailure, copying ... into the vault failed: cp: failed to extend (or error writing) ...: File too large, at every attempt
+	seed_monitor(job, {'keep': '0', **({'d/x': 'old'} if when.endswith('grown') else {'d/': None})})
+	path = os.path.join(job.monitor, 'd', 'x')
+	if when != 'the first version':
+		run_backup(job)
+	long_file(path, data_at)
+	write(job, 'keep', '1')
+	capsys.readouterr()
+	line = f"{path}: a file longer than the vault's filesystem takes; left out of this version"
+	versions = run_backup(job)
+	assert not_backed_up(capsys) == [line]
+	assert [os.path.lexists(os.path.join(version, 'd', 'x')) for version in versions] == [when.endswith('grown')] * (len(versions) - 1) + [False]
+	with open(os.path.join(versions[-1], 'keep')) as f:
+		assert f.read() == '1'
+	# as a link the vault refuses: with nothing else changed no version comes, and the line is said again
+	assert run_backup(job) == versions and not_backed_up(capsys) == [line]
+	assert run_backup(job, OrderedDict([event_entry(job, 'd/x', 'modify')])) == versions and not_backed_up(capsys) == [line]
+	assert os.listdir(rv.staging_path(job.job_vault)) == []
+	# a vault that takes it, from the next comparison on
+	takes_1_gib()
+	versions = run_backup(job)
+	assert os.lstat(os.path.join(versions[-1], 'd', 'x')).st_size == 5 << 30 and not_backed_up(capsys) == []
+
+
+@pytest.mark.unit
+def test_a_file_under_4_gib_is_not_asked_about(job, monkeypatch):
+	# pin: the probe is for a file that could be too long alone, so no other batch pays for it
+	seed_monitor(job, {'keep': '0', 'x': ''})
+	run_backup(job)
+	os.truncate(os.path.join(job.monitor, 'x'), rv.LONG_FILE_FROM - 1)
+	asked, real = [], os.unlink
+	monkeypatch.setattr(os, 'unlink', lambda path, *args, **kwargs: asked.append(str(path)) or real(path, *args, **kwargs))
+	run_backup(job)
+	assert [path for path in asked if '.length-probe-' in path] == []
+
+
+@pytest.mark.privileged
+@needs_ext4
+@needs_mount
+@pytest.mark.parametrize('data_at', [None, 0, 17 << 40], ids=['all hole', 'data at its start', 'data past 16 TiB'])
+def test_a_file_of_18_tib_is_left_out_of_a_vault_on_ext4(job, capsys, data_at):
+	# FAILS on 0.56.4: JobFailure at every attempt. The refusals of a real filesystem: File too large, and for data past 16 TiB cp's cannot lseek,
+	# Invalid argument (put together from an lseek on ext4 and cp's words for a refused one, never yet run whole)
+	seed_monitor(job, {})
+	with ScratchTmpfs(job.monitor), LoopImage(os.path.join(SCRATCH, 'odd-entries'), 64, mount_point=job.vault, filesystem='ext4'):
+		seed_monitor(job, {'keep': '0'})
+		run_backup(job)
+		path = os.path.join(job.monitor, 'x')
+		with open(path, 'wb') as f:
+			if data_at is not None:
+				f.seek(data_at)
+				f.write(b'data')
+			f.truncate(18 << 40)
+		write(job, 'keep', '1')
+		capsys.readouterr()
+		versions = run_backup(job)
+		line = f"{path}: a file longer than the vault's filesystem takes; left out of this version"
+		assert len(versions) == 2 and not_backed_up(capsys) == [line]
+		assert not os.path.lexists(os.path.join(versions[-1], 'x'))
+		assert run_backup(job) == versions and not_backed_up(capsys) == [line]
