@@ -226,8 +226,8 @@ def session(job, poll_fast, monkeypatch):
 
 
 def content_view(views: dict) -> dict:
-	'''What a version must hold: each entry's kind, contents and metadata, a folder's times among them.'''
-	return {rel: (view.kind, view.data, view.mode, view.uid, view.gid, view.mtime_ns if view.kind == 'd' else None, view.xattrs) for rel, view in views.items() if rel and not rel.startswith('.probe')}
+	'''What a version must hold: each entry's kind, contents and metadata, its mtime among them but for a link's, which is no change.'''
+	return {rel: (view.kind, view.data, view.mode, view.uid, view.gid, None if view.kind == 'l' else view.mtime_ns, view.xattrs) for rel, view in views.items() if rel and not rel.startswith('.probe')}
 
 
 def live_view(job) -> dict:

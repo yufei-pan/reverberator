@@ -1,6 +1,7 @@
 '''
 Random batches through the real watcher on real inotify: folders made, files and folders moved (into new folders most of all),
-written, removed, moved out of the tree and back in, files copied into a new folder under their own names and then removed (a
+written, removed, moved out of the tree and back in, given another mode or time, links made, a file where a folder of its name was
+and the other way round, files copied into a new folder under their own names and then removed (a
 twin, poked one time in two), with takes landing anywhere. After each round everything settles, a marker goes into every folder
 (one with no working watch shows then), and the newest version must equal the tree. The tests behind it are hand-picked orders;
 this found what they did not.
@@ -12,8 +13,9 @@ watcher, so a failure may need several runs to show again.
 
 Besides the version equalling the tree, the suite's ground truth plugin (tests/version_view_ground_truth.py) checks that no
 older version changed, and each change list's size record; after each round no version holds two paths on one inode
-(paths_sharing_an_inode()), where a change synced onto one would reach the other; and at the end each change of a version is named by its
-change list (unlisted_changes()).
+(paths_sharing_an_inode()), where a change synced onto one would reach the other. At the end each change of a version is named by its
+change list (unlisted_changes()), each checked row describes its entry (rows_match_vault()), and a comparison of the whole tree, as a
+start makes it, finds nothing and makes no version.
 '''
 import os
 import random
@@ -23,9 +25,9 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions
+from tests.harness import committed_versions, run_backup
 from tests.test_moves_into_new_folders import live_view, session, version_view  # session is the fixture
-from tests.vault_oracle import paths_sharing_an_inode, unlisted_changes
+from tests.vault_oracle import paths_sharing_an_inode, rows_match_vault, unlisted_changes
 
 pytestmark = pytest.mark.inotify
 
@@ -33,7 +35,8 @@ SEEDS = int(os.environ.get('REVERB_WATCH_FUZZ', '64'))
 FIRST = int(os.environ.get('REVERB_WATCH_FUZZ_FROM', '0'))
 ROUNDS = 8
 FOLDER_NAMES = ['a', 'b', 'c', 's', 't']
-FILE_NAMES = ['f', 'g', 'h']
+# s is a folder's name too: a name that changes its kind, which the collapse keeps under two keys
+FILE_NAMES = ['f', 'g', 'h', 's']
 TREE = {'a/f': 'a' * 3000, 'a/s/g': 'b' * 3000, 'a/s/t/h': 'c' * 3000, 'b/f': 'd' * 3000, 'b/s/g': 'e' * 3000, 'c/h': 'f' * 3000, 'f': 'g' * 3000, 'g': 'h' * 3000, 'keep/': None}
 # by name and by place, for a seed in six
 PATTERNS = ['t/', '/n0/c/', '/a/n1/', '/keep/s/']
@@ -52,7 +55,8 @@ def step(r, monitor, outside, log):
 	folders, files = folders_of(monitor), files_of(monitor)
 	where = lambda: r.choice(['.'] + folders)
 	at = lambda rel: os.path.normpath(os.path.join(monitor, rel))
-	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new', 'twin'], [4, 6, 4, 2, 1, 1, 1, 2, 2, 8, 5, 3])[0]
+	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new', 'twin', 'chmod', 'touch', 'link'],
+		[4, 6, 4, 2, 1, 1, 1, 2, 2, 8, 5, 3, 2, 2, 2])[0]
 	try:
 		if kind == 'mkdir':
 			path = os.path.normpath(os.path.join(where(), r.choice(FOLDER_NAMES)))
@@ -112,6 +116,21 @@ def step(r, monitor, outside, log):
 			path = r.choice(files)
 			log.append(('append', path))
 			open(at(path), 'a').write('z')
+		elif kind == 'chmod' and (folders or files):
+			path = r.choice(folders + files)
+			mode = r.choice([0o700, 0o750, 0o755] if path in folders else [0o600, 0o640, 0o644])
+			log.append(('chmod', path, oct(mode)))
+			os.chmod(at(path), mode)
+		elif kind == 'touch' and (folders or files):
+			path = r.choice(folders + files)
+			log.append(('touch', path))
+			st = os.stat(at(path))
+			os.utime(at(path), ns=(st.st_atime_ns, st.st_mtime_ns - r.randrange(1, 10 ** 10)))
+		elif kind == 'link':
+			# ln -s: to a file, a folder or nothing, whatever that name is beside it
+			path, text = os.path.normpath(os.path.join(where(), r.choice(FILE_NAMES + FOLDER_NAMES))), r.choice(FILE_NAMES + FOLDER_NAMES)
+			log.append(('link', path, text))
+			os.symlink(text, at(path))
 		elif kind == 'rm' and files:
 			path = r.choice(files)
 			log.append(('rm', path))
@@ -229,7 +248,14 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 				fail(f'round {rnd}: {e}')
 			if shared:
 				fail(f'round {rnd}: {folder} holds paths on one inode: {shared}')
-
 	unlisted = unlisted_changes(job.job_vault, job.monitor)
 	if unlisted:
 		fail('changes that no row of their change list names: ' + '\n'.join(unlisted[:10]))
+	rows = rows_match_vault(job.job_vault)
+	if rows:
+		fail('rows that do not describe their entry: ' + '\n'.join(rows[:10]))
+	made = committed_versions(job)
+	again = run_backup(job, matched_since=time.time_ns(), **one.options)
+	if again != made:
+		newest = next(name for name in os.listdir(job.job_vault) if rv.change_list_names(name, os.path.basename(again[-1])))
+		fail('a comparison of the whole tree still found: ' + str([row[::2] for row in rv.iter_change_list(os.path.join(job.job_vault, newest))]))
