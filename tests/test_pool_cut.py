@@ -45,7 +45,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import HANG_SECONDS, note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kernel_wait_of, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
+from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule, write_tree
 from tests.scratch_images import flush_scratch, LoopImage, MOUNT_OPTIONS, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import backuper_on, EPMFS_OPTIONS, exdev_pool, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
@@ -53,7 +53,7 @@ from tests.test_r_scan import (a_change_backed_up, a_daemons_start, batches_ende
 	empty_manifest, folder_of, folder_of_its_list_not_shown, gone_from, kept_versions_wrong, list_of, no_database_on_a_pool, not_at_its_name,
 	not_vouched, privates, the_next_second, told, two_folders_of, two_versions, untouched, walked_name, walks_counted, zero_list)
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
-from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -1040,12 +1040,12 @@ class MixedBatch(Shape):
 		return retry(job, fault=fault, options=self.options, points=points)
 
 	def wrong(self, job) -> tuple:
-		'''(what is wrong, as lines; {version number: view} of the versions kept.) The lists, and the shape of the links (link_shape_wrong()), too.'''
+		'''(what is wrong, as lines; {version number: view} of the versions kept.) The lists, their names and their rows, and the shape of the links (link_shape_wrong()), too.'''
 		from tests.crash_batches import link_shape_wrong
 		job_vault = job.job_vault
 		wanted = after_retries(job_vault, self.wanted)
 		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
-			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
+			+ view_truth.wrong_lists(job_vault) + unlisted_changes(job_vault, job.monitor, wanted) + link_shape_wrong(job_vault))
 		return lines, wanted
 
 
@@ -1154,7 +1154,7 @@ class MixedBatchManifestLostChanged(MixedBatchManifestLost):
 		views = {**self.wanted, **{number: self.changed for number in range(4, newest + 1)}}
 		wanted = {number: views[number] for number in range(max(1, newest - KEEP + 1), newest + 1)}
 		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
-			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
+			+ view_truth.wrong_lists(job_vault) + unlisted_changes(job_vault, job.monitor, wanted) + link_shape_wrong(job_vault))
 		if self.changed is not None and newest <= 3:
 			# a retry that never saw the changed tree makes no version above 3, and V1 to V3 alone would read right: the state is not reached.
 			# self.changed is set by again() alone: run_uncut() asks this method for a batch with no retry, whose newest is 3 and which holds
@@ -1187,13 +1187,30 @@ def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 		return json.load(f), held
 
 
-def judged(shape: Shape, job, work: str, seed: str) -> list:
+def on_two_disks(folders: list) -> list:
 	'''
-	What is wrong in the vault after a run, as lines: the oracle's, and a file of each version read through the commands. Reading the vault is the
-	run's result: a vault wrong enough that a read of it fails (a link that shows a file and opens none) is a wrong run, never a failure of the rig.
+	What stands in more than one of folders (the job vault's part on each disk of the pool) and is not a folder in each, as lines. The pool shows the
+	first disk's part alone, so another disk's older one is read by no oracle, and is what a version holds once the disks are listed in another
+	order. Under these pools' create policy (pfrd) a name is made on one disk, and mergerfs's rename and unlink take every disk's part.
+	'''
+	held = {}
+	for disk in folders:
+		for folder, names, files in os.walk(disk):
+			for name in names + files:
+				path = os.path.join(folder, name)
+				held.setdefault(os.path.relpath(path, disk), []).append(stat.S_ISDIR(os.lstat(path).st_mode))
+	return [f'{rel!r}: on {len(found)} disks of the pool' for rel, found in sorted(held.items()) if len(found) > 1 and not all(found)]
+
+
+def judged(shape: Shape, job, work: str, seed: str, branches: list) -> list:
+	'''
+	What is wrong in the vault after a run, as lines: the oracle's, the row oracle's (judged_rows()), the names two disks hold (on_two_disks()), and,
+	with none of these, a file of each version read through the commands. Reading the vault is the run's result: a vault wrong enough that a read
+	of it fails (a link that shows a file and opens none) is a wrong run, never a failure of the rig.
 	'''
 	try:
 		wrong, wanted = shape.wrong(job)
+		wrong = wrong + judged_rows(job) + on_two_disks([os.path.join(branch, job.job_name) for branch in branches])
 		return wrong or shape.read_through_the_commands(job, wanted, work, random.Random(seed))
 	except OSError as e:
 		return [f'the vault cannot be read: {type(e).__name__}: {e}']
@@ -1217,9 +1234,9 @@ def looked_into(folder: str) -> None:
 				os.lstat(os.path.join(root, name))
 
 
-def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None, rows: bool = False, look: str = None) -> list:
+def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None, look: str = None) -> list:
 	'''
-	What is wrong after the run (kill, cuts), as lines. Empty means it passed. With rows, the row oracle reads the vault too. With look, a
+	What is wrong after the run (kill, cuts), as lines (judged()). Empty means it passed. With look, a
 	folder name in the job vault, that folder is looked into through the pool once the pool is back, before the retry's scan (looked_into()).
 	'''
 	job = shape.job_paths()
@@ -1256,9 +1273,7 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		if again.error is not None or again.committed is not True:
 			lines += [f'the retry: {again.error or again}']
 		else:
-			lines += judged(shape, job, work, f'{kill} {cuts}')
-			if rows:
-				lines += judged_rows(job)
+			lines += judged(shape, job, work, f'{kill} {cuts}', pool.branches)
 		lines += pool.broken()
 		if lines and shape.keep_failed():
 			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-{kill}-{"-".join(map(str, cuts))}'))
@@ -1619,7 +1634,7 @@ def no_pre_record_flush(module):
 	module.TreeWriter.pre_record = pre_record
 
 
-def wrong_runs(name: str, request, plan, tag: str, cut_fault=None, retry_fault=None, runner=None) -> list:
+def wrong_runs(name: str, request, plan, tag: str, cut_fault=None, retry_fault=None) -> list:
 	"""
 	The runs of plan(trace, disks) that go wrong with these faults, on the first template where any do, or on every one of CONTROL_TEMPLATES: where a pool
 	put a file decides whether some windows show at all, as the comparison copies again all but a file that cannot be read. [] when none does.
@@ -1629,7 +1644,7 @@ def wrong_runs(name: str, request, plan, tag: str, cut_fault=None, retry_fault=N
 		shape = built_shape(name, request)
 		trace, held = steps_of(shape, cut_fault)
 		runs = plan(trace, shape.disks)
-		wrong = run_all(shape, runs, held, tag, cut_fault, retry_fault, runner)
+		wrong = run_all(shape, runs, held, tag, cut_fault, retry_fault)
 		print(f'{tag}, template {attempt + 1}: {len(wrong)} of {len(runs)} runs wrong')
 		if wrong:
 			return wrong
@@ -1688,6 +1703,16 @@ def test_the_flush_reaches_every_disk(request):
 	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong: {wrong[:3]}'
 
 
+@pytest.mark.unit
+def test_a_name_on_two_disks_is_a_line_and_a_folder_on_both_is_none(tmp_path):
+	# the oracle reads the pool's path, which shows the first disk's part: an older copy on the second gave no line
+	first, second = (str(tmp_path / disk) for disk in ('d0', 'd1'))
+	write_tree(first, {'V1/f': 'new', 'V1/kind/': None, 'V1/own': 'a'})
+	write_tree(second, {'V1/f': 'old', 'V1/other': 'b'})
+	os.symlink('../V2/kind', os.path.join(second, 'V1/kind'))
+	assert on_two_disks([first, second]) == ["'V1/f': on 2 disks of the pool", "'V1/kind': on 2 disks of the pool"]
+
+
 def skipping(name: str):
 	def fault(module):
 		setattr(module, name, lambda *args: False)
@@ -1744,8 +1769,7 @@ def test_a_skipped_tree_rename_repair_leaves_every_version_exact(request):
 	shutil.rmtree(reached_in, ignore_errors=True)
 	os.makedirs(reached_in)
 	try:
-		wrong = wrong_runs('mixed-2', request, control_runs, '-control-finish_tree_rename-exact', retry_fault=skipping_the_tree_rename_and_noting_it(reached_in),
-			runner=functools.partial(one_run, rows=True))
+		wrong = wrong_runs('mixed-2', request, control_runs, '-control-finish_tree_rename-exact', retry_fault=skipping_the_tree_rename_and_noting_it(reached_in))
 		reached = 0
 		for name in os.listdir(reached_in):
 			with open(os.path.join(reached_in, name)) as f:
@@ -1900,7 +1924,7 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 		pool.start()
 		again = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
 		found['retry'] = (again.committed, again.error)
-		found['wrong'] = judged(shape, job, work, f'start {kill} {when}') + judged_rows(job) + pool.broken()
+		found['wrong'] = judged(shape, job, work, f'start {kill} {when}', pool.branches) + pool.broken()
 		if found['wrong'] and shape.keep_failed():
 			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-start-{when}'))
 	return found

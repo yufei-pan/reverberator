@@ -4,8 +4,9 @@ control-group kill or a power loss cuts the daemon. The child is forked from the
 kill point), under isolated_runtime()'s patches: no real syncfs can reach the filesystem under the vault.
 
 An audit hook counts each mutating call under the job vault; VaultManifest.commit and rename_exchange, which no audit
-event sees, count through wrappers. The kill goes to the child's own process group. The cp and rm it started are in groups of their own (multiCMD),
-and the parent waits until the group is gone and none of them is at the vault any more, so nothing races the retry.
+event sees, count through wrappers. The kill goes to the child's own process group, which every command it starts stays in
+(in_this_group()), so the cp and rm it started die with it, a copy half written, and the parent waits until the group is gone, so
+nothing races the retry.
 '''
 import errno
 import itertools
@@ -13,6 +14,7 @@ import json
 import os
 import select
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -61,6 +63,19 @@ def kill_own_group() -> None:
 	if ANSWER_FD is not None:
 		os.write(ANSWER_FD, KILL_POINT_BYTE)
 	os.killpg(0, signal.SIGKILL)
+
+
+def in_this_group(start):
+	'''
+	subprocess.Popen's __init__ (start), which leaves the command in the process group of the process that starts it. multiCMD gives each command
+	a group of its own (Popen's process_group), which no kill of the crash child's group reaches: the cp of a killed batch would run on to its
+	end beside the retry, and no kill point leave a copy half written, as the service's control-group kill does. The kernel kills a group whole,
+	a command that another thread is starting among it, where a list of the child's commands would miss that one. multiCMD stops a command
+	that has no group as a process (its _send()), so what the batch stops itself still ends.
+	'''
+	def started(self, *args, process_group=None, **kwargs):
+		start(self, *args, **kwargs)
+	return started
 
 
 class KillPoints:
@@ -136,12 +151,12 @@ def failing_copy_command(real):
 
 
 def enospc_at(number: int, job_vault: str) -> None:
-	'''From now on in this child, the number-th link, symlink or mkdir under job_vault fails as a full disk fails it.'''
+	'''From now on in this child, the number-th link, symlink or mkdir under job_vault and every one after it fails as a full disk fails it.'''
 	prefix = os.path.abspath(job_vault) + '/'
 	calls = itertools.count(1)
 	def failing(real, at):
 		def call(*args, **kwargs):
-			if (os.path.abspath(os.fsdecode(args[at])) + '/').startswith(prefix) and next(calls) == number:
+			if (os.path.abspath(os.fsdecode(args[at])) + '/').startswith(prefix) and next(calls) >= number:
 				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), args[at])
 			return real(*args, **kwargs)
 		return call
@@ -176,19 +191,6 @@ def reset_module_state() -> None:
 	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
-def at_work_on(path: str) -> bool:
-	'''Whether a process other than this one has path, or a path below it, among its arguments: a cp or rm of a batch that was cut. One that ends while it is looked at has gone.'''
-	for pid in filter(str.isdigit, os.listdir('/proc')):
-		try:
-			with open(f'/proc/{pid}/cmdline', 'rb') as f:
-				words = f.read().split(b'\0')
-		except OSError:
-			continue
-		if int(pid) != os.getpid() and any((word + b'/').startswith(os.fsencode(path) + b'/') for word in words):
-			return True
-	return False
-
-
 def kernel_wait_of(pid: int) -> str:
 	'''The kernel function a process waits in (its /proc/<pid>/wchan), "unknown" where that cannot be read.'''
 	try:
@@ -202,7 +204,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	'''
 	Run work(), which gives do_backup's committed answer, in a forked child that dies before its kill_at-th mutating call
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
-	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
+	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault and each after it fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
 	The seconds from the fork to the end of the child's pipe (as it ends, or its kill point kills it; not a child the deadline kills, below)
 	go in the session's record (conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry'
@@ -241,6 +243,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 				os.setpgid(0, 0)
 				points = points or KillPoints(job.job_vault, kill_at, before_kill, flush_at)
 				reset_module_state()
+				subprocess.Popen.__init__ = in_this_group(subprocess.Popen.__init__)
 				rv.copy_command = failing_copy_command(rv.copy_command)
 				rv.VaultManifest.commit = points.counted('commit', rv.VaultManifest.commit)
 				if hasattr(rv, 'rename_exchange'):
@@ -318,19 +321,20 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			f'later, in the kernel at {kernel_wait_of(pid)}: most likely a FUSE request its filesystem has taken, which is waited out whatever the signal, '
 			'so the filesystem has to end first')
 	_, status = os.waitpid(pid, 0)
-	# until the group is gone, and the cp and rm it started, each in a group of its own, which could still be writing into the vault
+	# until the group is gone: its cp or rm could still be writing into the vault
 	waited = time.monotonic()
 	gone_by = waited + KILLED_GONE_SECONDS
 	while True:
 		try:
 			os.killpg(pid, 0)
-		except (ProcessLookupError, PermissionError):
-			if not at_work_on(job.job_vault):
-				break
+		except ProcessLookupError:
+			break
+		except PermissionError:
+			break
 		if time.monotonic() >= gone_by:
 			# recorded before the failure, as the reap's wait above is, so a wait that reached its bound is in the record too
 			note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
-			raise AssertionError(f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later, or a command it started')
+			raise AssertionError(f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later')
 		time.sleep(0.001)
 	note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
@@ -366,6 +370,12 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 
 
 def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
-	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs. points, when given, counts in place of a KillPoints, as in_child() has it.'''
-	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points, kind='retry',
-		deadline=CHILD_ANSWER_SECONDS)
+	'''
+	What the daemon's restart runs (backuper()): the scan, over a connection of its own to the vault database that goes with it, then a full comparison
+	and a backup of what differs, given the scan's answer and a second connection: what the scan leaves uncommitted, the batch does not have.
+	points, when given, counts in place of a KillPoints, as in_child() has it.
+	'''
+	def work():
+		scanned = rv.get_vault_info(job.job_vault)
+		return run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns(), vaultInfo=scanned, manifest=rv.VaultManifest(job.job_vault))
+	return in_child(job, kill_at, work, fault, points=points, kind='retry', deadline=CHILD_ANSWER_SECONDS)

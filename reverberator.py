@@ -11220,8 +11220,11 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 	The rows of version n as far as they say what is in the tree of a cut batch: each row's mode and owner, a folder's mtime and a
 	link's text are read from the tree, and a row whose entry is gone or of another kind has no record, which the comparison
 	treats as a new entry. That batch may have changed any of them, and the monitored tree may have gone back since: a
-	comparison with the old row would say nothing differs. A row's mark ( META_RETRY_MODE ), a folder's, a file's or an 'o' row's
-	[Q69], stays in place of its mode, as the entry's metadata is still to be copied again. Over a standing manifest the scan made each name the batch recorded
+	comparison with the old row would say nothing differs. A row whose mode, owner or group the tree no longer holds gets owner -1,
+	which no entry has, so the comparison gives its entry an attrib whatever the monitored tree holds, and the version's list names
+	it: under Only Sync Attributes a cut batch syncs them onto the file the version before shares, where nothing else tells the
+	change. A row's mark ( META_RETRY_MODE ), a folder's, a file's or an 'o' row's [Q69], stays in place of its mode, as the entry's
+	metadata is still to be copied again, and that row's comparison finds it. Over a standing manifest the scan made each name the batch recorded
 	version n's entry again (prepare_roll_forward()), so a row read here reads version n's entry, and what the roll-forward does not
 	copy again keeps version n's record. So does a row whose path in the tree passes PATH_LIMIT, which no look reaches: no call of the
 	batch reached the entry either, and nothing could give a record taken from it back. The caller holds the transaction, as these rows
@@ -11254,6 +11257,8 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 			# a row marked to have its metadata copied again keeps the mark, which the comparison finds: a folder's, and [Q69] a file's or
 			# an 'o' row's ( mark_meta_retry() marks no link's )
 			found = found._replace(mode=META_RETRY_MODE)
+		elif (st.st_mode, st.st_uid, st.st_gid) != (record.mode, record.uid, record.gid):
+			found = found._replace(uid=-1)
 		if found != record:
 			changed.append((rel, found))
 	manifest.set_records(changed)

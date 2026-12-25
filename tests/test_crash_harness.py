@@ -1,15 +1,15 @@
 '''
-The crash harness and its oracle, proven on the crash vault, design R from its first version (first built on the 0.54 layout, whose
-name crash_vault and test_every_kill_point_on_the_054_layout keep): the oracle finds each kind of damage, a batch uncut is exact,
-and a batch killed before any of its changes of the vault is exact once retried. Everything of round 20 runs on these.
+The crash harness and its oracle, proven on the crash vault, design R from its first version: the oracle finds each kind of damage, a batch uncut
+is exact, and a batch killed before any of its changes of the vault is exact once retried. Everything of round 20 runs on these.
 
-On design R the same kill points run with Only Sync Attributes off and on, then a kill during the retry, both also with the
+The kill points run with Only Sync Attributes off and on, then a kill during the retry, both also with the
 vault database removed before each restart (round 0.55.6, spec section 6), the monitored tree changing after the crash, a full disk at each record, and two negative controls proving the oracle sees what each rule
-of the roll-forward is there for. tests/test_crash_power_loss.py holds the power loss model.
+of the roll-forward is there for. A first backup is cut at each kill point too. tests/test_crash_power_loss.py holds the power loss model.
 
 REVERB_CRASH_FULL=1 runs every kill point; by default a stride of them, keeping the test under a minute. REVERB_CRASH_ROOT
 places the job on a given mount.
 '''
+import contextlib
 import datetime
 import fcntl
 import functools
@@ -29,10 +29,10 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, UNREADABLE
-from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_run, retry, run_do_backup
+from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_own_group, kill_run, retry, run_do_backup
 from tests.harness import create_job
-from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = [pytest.mark.unit, pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')]
 
@@ -200,6 +200,12 @@ def test_free_file_meta_leaves_out_only_the_metadata_of_a_shared_inode(osa_r_vau
 	# what free_file_meta leaves out of a shared inode, a link between two names of equal bytes would pass: the links' shape is read too, and the
 	# lists
 	assert check_vault(job_vault, expected, set(), free_file_meta=True) + view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault) == []
+	# a file that both older versions read and the newest does not: its mtime is compared all the same
+	shared = real_file(job_vault, 1, 'c/z.txt')
+	st = os.lstat(shared)
+	os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
+	assert [line.partition(': ')[0] for line in check_vault(job_vault, expected, set(), free_file_meta=True)] == ["V1:'c/z.txt'", "V2:'c/z.txt'"]
+	os.utime(shared, ns=(st.st_atime_ns, st.st_mtime_ns))
 	damage_content(job_vault)
 	assert check_vault(job_vault, expected, set(), free_file_meta=True) != []
 
@@ -421,6 +427,17 @@ def sizes_not_told(rv, fired):
 	rv.BatchSizes.linked = linked
 
 
+def test_a_change_list_that_lacks_a_row_is_caught(plain_r_vault):
+	# the list is what history reads and nothing else is wrong with the vault: the row of a modified file left out as the list is written
+	def fault(rv):
+		real = rv.prepare_change_list
+		rv.prepare_change_list = lambda name, rows, *args, **kwargs: real(name, (row for row in rows if not row[0].endswith('/a/x.txt')), *args, **kwargs)
+	outcome = cut_batch(plain_r_vault, fault=fault)
+	assert outcome.error is None and outcome.committed is True, outcome
+	[line] = wrong_after_retry(plain_r_vault)
+	assert line.startswith("V3:'a/x.txt': no row of its change list names it: ")
+
+
 def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vault, tmp_path):
 	# FAILS: ImportError of link_shape_wrong, the test's own import of it (the parent's tests/crash_batches.py has none). The whole way, as
 	# test_a_daemon_gone_wrong_is_caught(): a real batch 3 in the child, whose first link also leaves a second name of the kept file in the version
@@ -435,7 +452,7 @@ def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vau
 
 
 def test_a_daemon_that_does_not_tell_the_books_of_its_links_is_caught(plain_r_vault, tmp_path):
-	# pin: what it checks, the lists check (view_truth.wrong_lists()) of wrong_after_retry()'s sweeps and of the 0.54 layout's, exists already,
+	# pin: what it checks, the lists check (view_truth.wrong_lists()) of wrong_after_retry()'s sweeps, exists already,
 	# and on Task 4's code batch 3's moves link, so the stand-in is reached (fired written, which no batch that links nothing writes). On
 	# plain_r_vault (one rename) both linked files came into the version before by their deletes' rename and exchange, not into shared, so the
 	# stand-in puts back what linked() took off it, and the version before's list names more than it alone holds
@@ -480,40 +497,6 @@ def kill_points(total, default=DEFAULT_KILL_POINTS):
 	return sorted({*every[::stride], *every[-5:]})
 
 
-def test_every_kill_point_on_the_054_layout(crash_vault):
-	from tests.crash_batches import link_shape_wrong
-	job = crash_vault.job
-	total = kill_run(job).steps
-	assert total > 0
-	wrong = []
-	points = kill_points(total)
-	for point in points:
-		restore(crash_vault)
-		cut = kill_run(job, point)
-		if cut.error is not None:
-			wrong.append((point, 'the cut run failed', cut.error))
-			continue
-		if point <= total and not cut.killed:
-			wrong.append((point, 'not killed', cut))
-			continue
-		again = retry(job)
-		if again.error is not None or again.committed is not True:
-			wrong.append((point, 'the retry failed', again))
-			continue
-		if max(version_number(name) or 0 for name in os.listdir(job.job_vault)) < 3:
-			wrong.append((point, 'no version 3 after the retry'))
-			continue
-		# batch 3 runs on design R here (the fixture is design R from its first version, its name older), so it links, and each list is read
-		# against what the oracle counts; folder times are read too, as test_every_kill_point_on_r() reads them at the same points with the
-		# manifest kept
-		problems = (check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}) + view_truth.wrong_lists(job.job_vault)
-			+ link_shape_wrong(job.job_vault))
-		if problems:
-			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
-	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:6]}'
-
-
 def free_meta(vault):
 	return bool(vault.options.get('only_sync_attributes'))
 
@@ -526,17 +509,18 @@ def retried(vault, point=None, fault=None):
 	return retry(vault.job, point, fault=fault, options=vault.options)
 
 
-def wrong_after_retry(vault, expected=None, allowed_new=frozenset({3}), folder_times=True):
+def wrong_after_retry(vault, expected=None, folder_times=True):
 	'''
 	What is wrong with the vault once a retry ran: every version read by the oracle, each list against what the oracle counts,
-	each checked row's record against the entry it names (rows_match_vault()), and the shape of the links (link_shape_wrong()).
+	each checked row's record against the entry it names (rows_match_vault()), each change of a version against its list's rows
+	(unlisted_changes()), and the shape of the links (link_shape_wrong()).
 	folder_times False leaves folder mtimes out.
 	'''
 	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
 	want = after_retries(job_vault, vault.expected) if expected is None else expected
-	return (check_vault(job_vault, want, set(allowed_new), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
-		+ rows_match_vault(job_vault) + link_shape_wrong(job_vault))
+	return (check_vault(job_vault, want, set(), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
+		+ rows_match_vault(job_vault) + unlisted_changes(job_vault, vault.job.monitor, want) + link_shape_wrong(job_vault))
 
 
 def lose_the_manifest(job):
@@ -662,7 +646,8 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 	runs = 500 if os.environ.get('REVERB_CRASH_FULL') else 40
 	wrong = []
 	for _ in range(runs):
-		first, second = generator.randint(1, total + 2), generator.randint(1, 120)
+		# the retry makes batch 3 again, so it has about as many steps: its records and its commit are cut too, and a kill never reached is a retry uncut
+		first, second = generator.randint(1, total + 2), generator.randint(1, total + 40)
 		restore(r_vault)
 		cut = cut_batch(r_vault, first)
 		# round 0.56.1 (spec Q105 (a)): where the cut, or the kill during the retry, left a list whole in a private folder, the retry's scan over
@@ -741,7 +726,7 @@ def test_the_tree_changed_after_the_crash(r_vault):
 			if cut.error is not None or again.error is not None or again.committed is not True:
 				wrong.append((point, cut, again))
 				continue
-			problems = wrong_after_retry(r_vault, expected_after_the_change(r_vault), frozenset())
+			problems = wrong_after_retry(r_vault, expected_after_the_change(r_vault))
 			if problems:
 				wrong.append((point, problems[:8]))
 	finally:
@@ -1025,7 +1010,7 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 		expected = snapshot_tree(job.monitor)
 		if scenario in WATCHER_ONLY and 'big.bin' not in info.recorded:
 			expected['big.bin'] = before['big.bin']
-		problems = check_vault(job.job_vault, {0: before, 1: expected}, set()) + view_truth.wrong_lists(job.job_vault)
+		problems = check_vault(job.job_vault, {0: before, 1: expected}, set()) + view_truth.wrong_lists(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, {0: before, 1: expected})
 		if problems:
 			wrong.append((point, problems[:4]))
 	assert rolled > 0
@@ -1034,6 +1019,10 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 
 
 def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
+	# the disk full from a record call on, a start that meets it as full, which may fail too, and one with room again
+	def by_the_full_disk(outcome):
+		# make_real_folder() has logged why
+		return 'No space left' in outcome.error or 'in the version failed' in outcome.error
 	uncut = cut_batch(r_vault)
 	total = sum(uncut.counts.get(kind, 0) for kind in ('link', 'symlink', 'mkdir'))
 	assert total > 0
@@ -1049,10 +1038,13 @@ def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
 			went_on.append(number)
 		else:
 			failed += 1
-			# make_real_folder() has logged why
-			if 'No space left' not in cut.error and 'in the version failed' not in cut.error:
+			if not by_the_full_disk(cut):
 				wrong.append((number, 'failed otherwise', cut.error))
 				continue
+		still_full = retried(r_vault, fault='enospc:1')
+		if still_full.committed is not True and not (still_full.error and by_the_full_disk(still_full)):
+			wrong.append((number, 'the start on the full disk', still_full))
+			continue
 		again = retried(r_vault)
 		if again.error is not None or again.committed is not True:
 			wrong.append((number, 'the retry', again))
@@ -1060,7 +1052,7 @@ def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
 		problems = wrong_after_retry(r_vault)
 		if problems:
 			wrong.append((number, problems[:8]))
-	print(f'{len(every[::stride])} of {total} record calls failed with ENOSPC, {failed} attempts failed by it, those at {went_on} went on; {len(wrong)} wrong')
+	print(f'the disk full from {len(every[::stride])} of {total} record calls on, {failed} attempts failed by it, those at {went_on} went on; {len(wrong)} wrong')
 	assert failed > 0
 	assert not wrong, wrong[:4]
 
@@ -1171,7 +1163,9 @@ def test_a_refused_commit_is_finished_once_its_empty_list_is_made_not_once_the_m
 	open(list_path, 'x').close()
 	again = retried(vault)
 	assert again.error is None and again.committed is True, again
-	assert wrong_after_retry(vault) == []
+	# the list V3 was given by hand names no change of it, and nothing else is wrong
+	problems = wrong_after_retry(vault)
+	assert problems and all(line.startswith('V3:') and ': no row of its change list names it: ' in line for line in problems), problems
 	# the next backup (the file the retry cannot copy still differs) made one more version, and current_version names the newest
 	numbers = [number for number in map(version_number, os.listdir(job_vault)) if number is not None]
 	assert 3 in numbers and rv.vault_version_number(os.readlink(os.path.join(job_vault, 'current_version'))) == max(numbers)
@@ -1206,16 +1200,16 @@ def wrong_at(vault, point, fault=None, change=None):
 		change()
 	again = retried(vault, fault=fault)
 	assert cut.error is None and again.error is None, (point, cut, again)
-	return wrong_after_retry(vault, expected_after_the_change(vault), frozenset()) if change is not None else wrong_after_retry(vault)
+	return wrong_after_retry(vault, None if change is None else expected_after_the_change(vault))
 
 
-def first_wrong(vault, fault=None, change=None):
-	'''The (kill point, problems) of the first kill point whose retry, fault in it, leaves something wrong, where the same retry without the fault leaves nothing wrong; None when none does.'''
+def first_wrong(vault, text, fault=None, change=None):
+	'''The (kill point, problems) of the first kill point whose retry, fault in it, leaves a problem that holds text, where the same retry without the fault leaves nothing wrong; None when none does.'''
 	total, points = sweep_points(vault)
 	try:
 		for point in points:
 			problems = wrong_at(vault, point, fault, change)
-			if problems:
+			if any(text in line for line in problems):
 				assert wrong_at(vault, point, None, change) == [], point
 				return point, problems
 	finally:
@@ -1238,8 +1232,8 @@ def test_no_copy_again_and_no_put_back_fails_the_oracle(plain_r_vault):
 		real = rv.prepare_roll_forward
 		rv.put_back_recorded = lambda previous, tree, recorded, remove_made, guard: False
 		rv.prepare_roll_forward = lambda info, manifest, guard: (real(info, manifest, guard), [])[1]
-	found = first_wrong(vault, neither, change=lambda: put_a_file_back(vault))
-	assert found is not None and any("'a/x.txt'" in line for line in found[1]), found
+	# (without the put-back V3's list lacks rows too, from an earlier kill point on)
+	assert first_wrong(vault, "'a/x.txt': the vault holds", neither, change=lambda: put_a_file_back(vault)) is not None
 
 
 def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
@@ -1254,8 +1248,116 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 				rv.os.utime = real_utime
 		real_give_back = rv.give_back_folder_times
 		rv.give_back_folder_times = give_back
-	found = first_wrong(vault, no_times)
-	assert found is not None and any('mtime_ns' in line for line in found[1]), found
+	assert first_wrong(vault, ": the vault holds EntryView(kind='d'", no_times) is not None
+
+
+# ---- a copy half written at the cut, and a first backup cut at each kill point
+
+# large enough that cp takes tens of milliseconds over the half of it, so that the kill at a size it has written comes before its end on a busy host too
+LARGE = 128 << 20
+
+
+def killed_in_the_large_copy(written):
+	'''
+	A fault for a batch: killed once cp has written that many bytes of the copy of large.bin. No kill point falls there, as the daemon changes nothing
+	while it waits for its copies. cp copies the bytes also where the filesystem could clone the file, as a clone is whole at once.
+	'''
+	def fault(module):
+		real = module.copy_command
+		def watch(copy):
+			while True:
+				with contextlib.suppress(FileNotFoundError):
+					if written <= os.stat(copy).st_size < LARGE:
+						kill_own_group()
+				time.sleep(0.0002)
+		def command(source, dest):
+			if os.path.basename(source) != 'large.bin':
+				return real(source, dest)
+			threading.Thread(target=watch, args=(dest,), daemon=True).start()
+			return ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
+		module.copy_command = command
+	return fault
+
+
+@pytest.mark.parametrize('backup', ['first', 'later'])
+def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path, backup):
+	# a kill while cp writes leaves some of the bytes under the copy's partial name: the next start removes it, a first backup's with its whole version,
+	# and copies the file again
+	job = create_job(str(tmp_path))
+	os.makedirs(job.job_vault)
+	def change(text):
+		with open(os.path.join(job.monitor, 'large.bin'), 'wb') as f:
+			f.write(random.Random(text).randbytes(LARGE))
+		put_text(job.monitor, 'd/f', text)
+	expected = {}
+	if backup == 'later':
+		change('before')
+		expected[0] = snapshot_tree(job.monitor)
+		assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+	template = str(tmp_path / 'template')
+	subprocess.run(['cp', '-a', job.vault, template], check=True)
+	change('after')
+	expected[len(expected)] = snapshot_tree(job.monitor)
+	raw = raw_events(job.monitor, [(False, 'modify', 'large.bin', None), (False, 'modify', 'd/f', None)] if backup == 'later' else [])
+	def work():
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor) if raw else None, matched_since=time.time_ns())
+	for written in (1, LARGE // 4, LARGE // 2):
+		shutil.rmtree(job.vault)
+		subprocess.run(['cp', '-a', template, job.vault], check=True)
+		cut = in_child(job, None, work, killed_in_the_large_copy(written), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		assert cut.killed, (written, cut)
+		[partial] = [os.path.join(folder, name) for folder, _, names in os.walk(job.job_vault) for name in names
+			if name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) > len('after')]
+		assert written <= os.path.getsize(partial) < LARGE
+		again = retry(job)
+		assert again.error is None and again.committed is True, (written, again)
+		assert (check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+			+ unlisted_changes(job.job_vault, job.monitor, expected)) == [], written
+
+
+def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path):
+	# the longest backup a job makes, so the likeliest to be cut, and no version stands behind it: a V0 with no list goes at the next scan and is
+	# made again, one whose list has its name is placed, and from the commit on the rest is finished. Whatever the step, the next start commits
+	# and the vault holds V0 alone, the tree as it is: no state between two steps is one the scan refuses, and none makes a version for nothing.
+	# On the mount REVERB_CRASH_ROOT names, as prepared() does, when one is set
+	place = os.environ.get('REVERB_CRASH_ROOT')
+	root = tempfile.mkdtemp(prefix='reverb-crash-', dir=place) if place else str(tmp_path)
+	if place:
+		ROOTS.append(root)
+	job = create_job(root)
+	seed_base(job.monitor)
+	# a file that cannot be read makes a version at each start that finds it differing
+	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
+	expected = {0: snapshot_tree(job.monitor)}
+	def work():
+		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
+	def fresh():
+		shutil.rmtree(job.vault)
+		os.makedirs(job.job_vault)
+	def wrong_now():
+		return check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+	fresh()
+	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
+	assert uncut.error is None and uncut.committed is True, uncut
+	assert wrong_now() == []
+	total = uncut.steps
+	wrong = []
+	points = kill_points(total, 55)
+	for point in points:
+		fresh()
+		cut = in_child(job, point, work, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		if cut.error is not None or (point <= total and not cut.killed):
+			wrong.append((point, 'the cut run', cut))
+			continue
+		again = retry(job)
+		if again.error is not None or again.committed is not True:
+			wrong.append((point, 'the retry', again))
+			continue
+		problems = wrong_now()
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
 
 
 # ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
@@ -1342,7 +1444,7 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 			tracked = manifest.lookup(rel) is not None
 		finally:
 			manifest.close()
-		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, expected)
 		if tracked:
 			problems.append(f'{rel[-20:]} is still tracked')
 		if problems:
@@ -1417,7 +1519,7 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 			tracked = [rel for rel in rels if manifest.lookup(rel) is not None]
 		finally:
 			manifest.close()
-		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, expected)
 		if tracked:
 			problems.append(f'{[rel[-20:] for rel in tracked]} still tracked')
 		if problems:

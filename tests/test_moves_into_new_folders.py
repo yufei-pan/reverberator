@@ -34,7 +34,7 @@ TIMINGS = ('apart', 'unread')
 
 class Session:
 	'''A real watcher on job's monitor, with the batches it signals backed up.'''
-	def __init__(self, job, monkeypatch, patterns=(), only_sync_attributes=True, **options):
+	def __init__(self, job, monkeypatch, patterns=(), only_sync_attributes=True, carried=False, **options):
 		self.job, self.monkeypatch = job, monkeypatch
 		self.skip_list = rv.SkipList(job.monitor, list(patterns))
 		self.options = dict(only_sync_attributes=only_sync_attributes, skip_list=self.skip_list, **options)
@@ -44,6 +44,9 @@ class Session:
 		self.thread = None
 		# the batches a take step took (apply()), backed up before the next one
 		self.held = []
+		# carried: what the last batch gave back, the vault's state and its open database, goes into the next one, as the backuper hands them on. None:
+		# each batch scans the vault and opens the database for itself
+		self.given = dict(vaultInfo=None, manifest=None) if carried else None
 
 	def start(self):
 		watching = threading.Event()
@@ -66,6 +69,8 @@ class Session:
 		rv.GREEN_LIGHT.clear()
 		self.thread.join(timeout=5)
 		rv.GREEN_LIGHT.set()
+		if self.given and self.given['manifest'] is not None:
+			self.given['manifest'].close()
 
 	def events(self):
 		with self.lock:
@@ -98,8 +103,18 @@ class Session:
 		scopes = rv.touched_scopes(batch, self.job.monitor)
 		if scans:
 			root_mount = rv.mount_fingerprint(rv.current_mount_table(), os.path.realpath(self.job.monitor))
-			rv.compare_scanned_folders(entries, scans, self.job.job_name, self.job.monitor, self.job.vault, skip_list=self.skip_list, root_mount=root_mount)[1].close()
-		return run_backup(self.job, entries, touched=scopes if scopes.subtrees or scopes.paths else None, matched_since=batch.read_wall_ns, **self.options)
+			info, manifest, _ = rv.compare_scanned_folders(entries, scans, self.job.job_name, self.job.monitor, self.job.vault, skip_list=self.skip_list, root_mount=root_mount, **(self.given or {}))
+			if self.given is None:
+				manifest.close()
+			else:
+				self.given = dict(vaultInfo=info, manifest=manifest)
+		options = dict(self.options, touched=scopes if scopes.subtrees or scopes.paths else None, matched_since=batch.read_wall_ns)
+		if self.given is None:
+			return run_backup(self.job, entries, **options)
+		info, manifest, committed = rv.do_backup(entries, job_name=self.job.job_name, monitor_path=self.job.monitor, vault_path=self.job.vault, **options, **self.given)
+		self.given = dict(vaultInfo=info, manifest=manifest)
+		assert committed is True
+		return committed_versions(self.job)
 
 	def back_up_next(self):
 		held, self.held = self.held, []
@@ -201,9 +216,10 @@ def session(job, poll_fast, monkeypatch):
 		one = Session(job, monkeypatch, **kwargs)
 		one.options.setdefault('keep_n_versions', 0)
 		one.options.setdefault('backup_size_limit', '0')
-		run_backup(job, **one.options)
+		# watched before the first backup, as a start of the daemon has it: what start() leaves in the tree is in the first version
 		one.start()
 		sessions.append(one)
+		run_backup(job, **one.options)
 		return one
 	yield start
 	for one in sessions:
@@ -211,8 +227,8 @@ def session(job, poll_fast, monkeypatch):
 
 
 def content_view(views: dict) -> dict:
-	'''What a version must hold: each entry's kind, contents and metadata, a folder's times among them.'''
-	return {rel: (view.kind, view.data, view.mode, view.uid, view.gid, view.mtime_ns if view.kind == 'd' else None, view.xattrs) for rel, view in views.items() if rel and not rel.startswith('.probe')}
+	'''What a version must hold: each entry's kind, contents and metadata, its mtime among them but for a link's, which is no change.'''
+	return {rel: (view.kind, view.data, view.mode, view.uid, view.gid, None if view.kind == 'l' else view.mtime_ns, view.xattrs) for rel, view in views.items() if rel and not rel.startswith('.probe')}
 
 
 def live_view(job) -> dict:

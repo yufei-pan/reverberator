@@ -395,13 +395,17 @@ def snapshot_tree(path: str) -> dict:
 
 
 def compared(view: EntryView, folder_times: bool, loose: bool) -> EntryView:
-	'''view with what the check is told not to compare taken out; loose: a file, link or special file of a shared inode, whose metadata is not compared.'''
+	'''
+	view with what the check is told not to compare taken out; loose: a file, link or special file of a shared inode, whose metadata is not compared,
+	but for a file's mtime: an attribute change is synced onto a shared copy only while the mtime is the recorded one, a file whose mtime moved is
+	copied, and an old copy given the new mtime would read as unchanged from then on.
+	'''
 	if view is None:
 		return None
 	if view.kind == 'd' and not folder_times:
 		return view._replace(mtime_ns=None)
 	if view.kind in ('f', 'l', 'special') and loose:
-		return view._replace(mode=None, uid=None, gid=None, mtime_ns=None, xattrs=None)
+		return view._replace(mode=None, uid=None, gid=None, mtime_ns=view.mtime_ns if view.kind == 'f' else None, xattrs=None)
 	return view
 
 
@@ -614,7 +618,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 
 	expected: {version number: its view (snapshot_tree() form)}, every version the vault may keep. A number in allowed_new
 	may be missing, as a batch cut before its commit leaves it; any other must be there, and no other may. folder_times
-	False leaves folder mtimes out; free_file_meta leaves out everything of a file but its contents, and of a user's link but
+	False leaves folder mtimes out; free_file_meta leaves out everything of a file but its contents and mtime, and of a user's link but
 	its text (a special file's device number stays), as an Only Sync Attributes change reaches every version sharing it (spec
 	section 2.4): in the versions before the newest, and only for an inode that more than one version reads. A file no other
 	version shares, and every file of the newest version, are compared whole. A cut batch's tree, a version folder with no list,
@@ -849,7 +853,8 @@ def rows_match_vault(job_vault: str) -> list:
 	META_RETRY_MODE), which no entry has: its kind, owner and group are checked, and a file's size, mtime and tail hash. A row of 0.54's
 	referenced backups (kind 'r') is left out. A line too for each row that counts a room (round 0.56.3), checked or not, which is not what
 	its copy takes, or that no row should hold: of a file shorter than LARGE_FILE, of an entry that is no file or is not there, of a row with
-	no record; a table with no such column has none. [] when every such row matches, or when there is no manifest.
+	no record; a table with no such column has none. And one where the manifest names no version and the vault holds one with a change list: its rows
+	are told of nothing. [] when every such row matches, or when there is no manifest.
 
 	The rows' names and their tail hash are in the daemon's own formats, so those two are read with its own functions
 	(stored_name(), hash_file()): what is checked is which entry each record describes, not how a hash is made.
@@ -868,7 +873,8 @@ def rows_match_vault(job_vault: str) -> list:
 	finally:
 		conn.close()
 	if version is None:
-		return []
+		listed = sorted(name for name in os.listdir(job_vault) if VERSION_LIST.fullmatch(name))
+		return [f'the database names no version, and the vault holds {listed}'] if listed else []
 	top = os.path.join(job_vault, version[0])
 	lines = []
 	for stored, kind, room in roomed:
@@ -908,4 +914,42 @@ def rows_match_vault(job_vault: str) -> list:
 			held += (link_text(entry),)
 		if wanted != held:
 			lines.append(f'{rel!r}: its row records {wanted}, the version holds {held}')
+	return lines
+
+
+def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> list:
+	'''
+	The paths a committed version reads otherwise than the version before it, where that one is kept too, that no row of its change list names, one
+	line each; [] when each has its row. history and the counts of a folder go by the rows alone, so what no row names is told nowhere.
+	A path reads otherwise when its kind, contents, mode, owner, group or extended attributes differ, or a file's mtime: a folder's mtime moves with
+	what changes in it, and a link's times are no change. A row names its path and, a move's, its source, each with all below it, as one row
+	stands for a folder made, moved or gone; an attrib row names its path alone, and a recopy row tells no change. The root record is the
+	monitored root's own ('.' in a line). monitor_path is the job's, which the rows' paths lie below. views, {version number: its view}, says what each
+	version was made of, where the caller knows it (check_vault()'s expected), and is compared in place of what the version reads now: under Only Sync
+	Attributes an attribute change shows in the versions before it too, and its row alone tells it (path_history()).
+
+	The lists are read with the daemon's own reader (iter_change_list()), as their names and fields are in its format.
+	'''
+	import reverberator as rv
+	def told(view):
+		return None if view is None else view._replace(mtime_ns=view.mtime_ns if view.kind == 'f' else None)
+	names = os.listdir(job_vault)
+	lists = {match[1]: match[0] for match in map(VERSION_LIST.fullmatch, names) if match is not None}
+	folders = {version_number(name): name for name in names if name in lists}
+	lines = []
+	before = None
+	for number in sorted(folders):
+		now = (views or {}).get(number) or read_view(job_vault, folders[number])
+		if number - 1 in folders:
+			alone, trees = set(), set()
+			for row in rv.iter_change_list(os.path.join(job_vault, lists[folders[number]])):
+				if row.event != 'recopy':
+					(alone if row.event == 'attrib' else trees).update(os.path.relpath(path, monitor_path) for path in (row.path, row.source_path) if path is not None)
+			for rel in sorted(set(before) | set(now)):
+				if told(before.get(rel)) == told(now.get(rel)):
+					continue
+				parts = rel.split('/')
+				if (rel or '.') not in alone and not any('/'.join(parts[:count]) in trees for count in range(1, len(parts) + 1)):
+					lines.append(f'V{number}:{rel or "."!r}: no row of its change list names it: V{number - 1} holds {before.get(rel)}, V{number} {now.get(rel)}')
+		before = now
 	return lines

@@ -5,8 +5,8 @@ nothing of the daemon but two definitions (its row oracle, rows_match_vault(), u
 attributes the kernel's namespaces, rv.XATTR_NAMESPACES, where the code under test has it: 0.56.1's has not, and every name is read there,
 vault_oracle.namespaced()).
 
-Only file metadata under Only Sync Attributes may differ, as spec section 2.4 has an attribute change reach every version
-sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
+Only file metadata under Only Sync Attributes may differ, but for a file's mtime (vault_oracle.compared()), as spec section 2.4 has an attribute
+change reach every version sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
 version pruned by the batch is not compared. A vault with no staging folder is not read (one lexists), so the suite's cost
 stays flat: a new vault's first batch, a 0.54 vault the layout check refuses, or one that lost its staging folder (which the check
 makes again where versions show and the database records no layout, V0's start where no version folder shows, hand_over() before the next

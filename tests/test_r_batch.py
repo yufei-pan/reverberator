@@ -19,11 +19,11 @@ import pytest
 
 import reverberator as rv
 from tests import crash_child, version_view_ground_truth as view_truth
-from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
-from tests.crash_child import failing_copy_command, in_child
+from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, attempt_events, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, retry
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
-from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
 
@@ -1112,6 +1112,120 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 		os.killpg(child, 0)
 
 
+def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_path):
+	# FAILS: on 0.56.4 the sleep below runs on after the call returned: multiCMD starts each command in a process group of its own, which the kill of
+	# the child's group did not reach, so the cp of a killed batch went on to its end and no sweep met a copy half written.
+	# A command as the daemon runs its cp and rm, on a thread of the child's; the child's next change of the vault is its kill point
+	started = str(tmp_path / 'started')
+	def work():
+		threading.Thread(target=rv.multiCMD.run_command, args=(['sh', '-c', 'echo $$ > "$0"; exec sleep 600', started],), kwargs=dict(quiet=True), daemon=True).start()
+		wait_until(lambda: os.path.exists(started) and os.path.getsize(started))
+		os.makedirs(os.path.join(r_job.job_vault, 'changed'))
+	outcome = in_child(r_job, 1, work, deadline=CHILD_ANSWER_SECONDS)
+	assert outcome.killed, outcome
+	with open(started) as f:
+		command = int(f.read())
+	try:
+		# a process killed and not reaped yet still answers: the call waits for that too
+		os.kill(command, 0)
+	except ProcessLookupError:
+		return
+	os.kill(command, signal.SIGKILL)
+	pytest.fail(f'the command {command} of the killed child ran on')
+
+
+# the chmods and chowns of these three tests are synced under Only Sync Attributes onto the file that the version before shares, so nothing of the old
+# mode or owner is left in that version: the list of the newer version is all that tells the change (path_history())
+OSA_KEPT = dict(KEPT, only_sync_attributes=True)
+
+
+def killed_at_the_list(module):
+	'''A batch killed once all of its work is done, as its change list is to be written.'''
+	module.prepare_change_list = lambda *args, **kwargs: crash_child.kill_own_group()
+
+
+def osa_batch_cut_at_its_list(job, events):
+	batch = in_child(job, None, lambda: attempt_events(job, events, **OSA_KEPT), killed_at_the_list, deadline=CHILD_ANSWER_SECONDS)
+	assert batch.killed and batch.error is None, batch
+
+
+def next_start(job):
+	again = retry(job, options=OSA_KEPT)
+	assert again.error is None and again.committed is True, again
+
+
+def rows_of_version(job, number):
+	'''(event, rel) of each row of version number's change list, but the monitored root's own, whose time moves with a file removed from it.'''
+	name = next(name for name in os.listdir(job.job_vault) if name.startswith(f'V{number}--') and name.endswith(rv.CONTENT_FILE_EXTENSION_NAME))
+	rows = ((row.event, os.path.relpath(row.path, job.monitor)) for row in rv.iter_change_list(os.path.join(job.job_vault, name)))
+	return sorted((event, rel) for event, rel in rows if rel != '.')
+
+
+@pytest.mark.parametrize('ending', ['finished', 'killed'])
+def test_a_chmod_under_osa_is_in_the_change_list_whether_its_batch_was_killed_or_not(r_job, root_records, ending):
+	# the roll-forward of a killed batch reads each row's mode from the tree, which holds the new one of f already. It finds f's by the row, which
+	# holds the mode of before the batch: an attrib, as the uncut batch lists. A folder's mode is in the version before, which the scan puts back
+	put_text(r_job.monitor, 'f', 'f0')
+	put_text(r_job.monitor, 'd/h', 'h0')
+	put_text(r_job.monitor, 'g', 'g0')
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **OSA_KEPT)
+	os.chmod(at(r_job.monitor, 'f'), 0o600)
+	os.chmod(at(r_job.monitor, 'd'), 0o700)
+	put_text(r_job.monitor, 'g', 'g1')
+	expected[1] = snapshot_tree(r_job.monitor)
+	events = [(False, 'attrib', 'f', None), (True, 'attrib', 'd', None), (False, 'modify', 'g', None)]
+	if ending == 'killed':
+		osa_batch_cut_at_its_list(r_job, events)
+		next_start(r_job)
+	else:
+		backup_events(r_job, events, **OSA_KEPT)
+	# without root the records of the monitored root are the fixture's, in this process, which the child's do not reach
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	assert rows_of_version(r_job, 1) == [('attrib', 'd'), ('attrib', 'f'), ('modify', 'g')]
+
+
+@pytest.mark.parametrize('after, listed', [('changed_back', 'attrib'), ('removed', 'delete')])
+def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job, root_records, after, listed):
+	# pin: the roll-forward lists what it does to the version. A mode changed back while the daemon was down goes back onto the file both
+	# versions share, which read the cut batch's mode meanwhile, so f is an attrib, as a batch of a chmod and its undoing is one. A file
+	# removed meanwhile is a delete
+	put_text(r_job.monitor, 'f', 'f0')
+	backup_events(r_job, [], **OSA_KEPT)
+	mode = os.stat(at(r_job.monitor, 'f')).st_mode
+	os.chmod(at(r_job.monitor, 'f'), 0o600)
+	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None)])
+	if after == 'changed_back':
+		os.chmod(at(r_job.monitor, 'f'), mode)
+	else:
+		os.remove(at(r_job.monitor, 'f'))
+	next_start(r_job)
+	assert rows_of_version(r_job, 1) == [(listed, 'f')]
+	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith('V1--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
+	assert read_view(r_job.job_vault, newest).get('f') == snapshot_tree(r_job.monitor).get('f')
+
+
+# a group to give a file that is not its own: as root any, else one of the process's others
+OTHER_GROUP = 1234 if os.geteuid() == 0 else next((group for group in os.getgroups() if group != os.getegid()), None)
+
+
+@pytest.mark.skipif(OTHER_GROUP is None, reason='a chown needs root, or a second group')
+def test_an_owner_changed_under_osa_in_a_killed_batch_is_in_the_change_list(r_job, root_records):
+	# a file's and a link's, whose row is compared by its owner and group alone
+	put_text(r_job.monitor, 'f', 'f0')
+	os.symlink('f', at(r_job.monitor, 'l'))
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **OSA_KEPT)
+	for rel in ('f', 'l'):
+		os.chown(at(r_job.monitor, rel), -1, OTHER_GROUP, follow_symlinks=False)
+	expected[1] = snapshot_tree(r_job.monitor)
+	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None), (False, 'attrib', 'l', None)])
+	next_start(r_job)
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	assert rows_of_version(r_job, 1) == [('attrib', 'f'), ('attrib', 'l')]
+
+
 def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp_path, monkeypatch):
 	# FAILS: on 0.56.1 the parent makes no process group for the child: the child's own os.setpgid(0, 0), stalled past the deadline, has not run,
 	# so no group of its number is there, and the deadline's killpg raises ProcessLookupError with the child running on.
@@ -1313,33 +1427,6 @@ def test_a_member_of_the_group_of_a_child_that_ended_is_named_with_the_child(r_j
 	assert f'the crash child {child} (direct, ' in str(failed.value) and ' ended, and a member of its process group is still there 1 s later' in str(failed.value), failed.value
 	# the bound, and no more than three times it (the busy host's margin), not the stand-in's 4 s
 	assert 1 <= took < 3, took
-
-
-def test_a_cut_waits_for_the_copies_the_batch_started(tmp_path, monkeypatch):
-	# FAILS where the child's own process group alone is waited for: multiCMD gives each command a group of its own, so a cp that the batch started wrote on after the cut, under the start that
-	# follows it, whose version then could hold the partial copy (a slow cp, stood in for)
-	job = create_job(str(tmp_path))
-	put_text(job.monitor, 'a', 'a')
-	assert crash_child.run_do_backup(job, OrderedDict()) is True
-	# several, as a batch goes on to queue the next while one is copied, and then waits
-	for name in ('b', 'c', 'd'):
-		put_text(job.monitor, name, name)
-	real, running, at_work_on = rv.copy_command, [], crash_child.at_work_on
-	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'sleep .3; exec "$@"', 'sh', *real(source, dest)])
-	monkeypatch.setattr(crash_child, 'at_work_on', lambda path: running.append(at_work_on(path)) or running[-1])
-	def vault():
-		return sorted(os.path.join(top, name) for top, folders, files in os.walk(job.job_vault) for name in folders + files)
-	kept = str(tmp_path / 'kept')
-	shutil.copytree(job.vault, kept, symlinks=True)
-	for point in range(1, 60):
-		assert in_child(job, point, lambda: crash_child.run_do_backup(job, OrderedDict()), kind='kill_run', deadline=crash_child.CHILD_ANSWER_SECONDS).killed, 'no cut met a copy'
-		left = vault()
-		if any(running):
-			break
-		shutil.rmtree(job.vault)
-		shutil.copytree(kept, job.vault, symlinks=True)
-	time.sleep(.5)
-	assert vault() == left and any(name.endswith(rv.PARTIAL_COPY_SUFFIX) for name in left)
 
 
 def test_a_crash_child_whose_failure_text_cannot_be_made_is_ended_and_no_second_session_runs_on(r_job):
