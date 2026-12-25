@@ -985,6 +985,15 @@ def file_is_gone(monitor):
 	os.remove(os.path.join(monitor, 'dd/f'))
 
 
+def folder_is_back(monitor):
+	put_text(monitor, 'dd/f', 'f0', STAMP + 1)
+	put_text(monitor, 'dd/new', 'n')
+
+
+# rm -r dd, as the watcher gives it: the folder goes into the version before by one exchange, the deletes in it with it
+RM_DD = (lambda m: shutil.rmtree(os.path.join(m, 'dd')), [(False, 'delete', 'dd/f', None), (False, 'delete', 'dd/g', None), (True, 'delete', 'dd', None)])
+
+
 # (what the batch changes, its events, what happens to the tree while the daemon is down)
 CUT_BATCHES = {
 	'rewrite': (lambda m: (put_text(m, 'a.txt', 'a1'), rewrite_in_place(m)), [(False, 'modify', 'a.txt', None), (False, 'modify', 'big.bin', None)], lambda m: None),
@@ -995,6 +1004,8 @@ CUT_BATCHES = {
 	'modified_file_becomes_folder': (lambda m: put_text(m, 'dd/f', 'f1'), [(False, 'modify', 'dd/f', None)], file_becomes_folder),
 	'parent_becomes_file': (lambda m: put_text(m, 'dd/g', 'g1'), [(False, 'modify', 'dd/g', None)], folder_becomes_file),
 	'modified_file_is_gone': (lambda m: put_text(m, 'dd/f', 'f1'), [(False, 'modify', 'dd/f', None)], file_is_gone),
+	'folder_is_deleted': (*RM_DD, lambda m: None),
+	'deleted_folder_is_back': (*RM_DD, folder_is_back),
 }
 
 
