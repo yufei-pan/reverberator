@@ -20999,7 +20999,8 @@ def as_listed(version_path:str, rel:str, listed:dict) -> str:
 	for part in rel.split('/'):
 		names = listed[held] = listed.get(held) or {entry.name: entry.inode() for entry in os.scandir(held)}
 		if part not in names:
-			part = listed[held, part] = listed.get((held, part)) or name_in(names, part, os.lstat(os.path.join(held, part)).st_ino)
+			# the key first: it is the name asked for, which the last target of the line replaces
+			listed[held, part] = part = listed.get((held, part)) or name_in(names, part, os.lstat(os.path.join(held, part)).st_ino)
 		held = os.path.join(held, part)
 	return held[len(version_path) + 1:]
 

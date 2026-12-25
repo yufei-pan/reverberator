@@ -611,16 +611,22 @@ def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monk
 	vault.write({'Top/Photos/x': 'xx'})
 	vault.backup(('modify', 'Top/Photos/x'))
 	write_rule(job)
+	asks, name_in = [], rv.name_in
+	monkeypatch.setattr(rv, 'name_in', lambda names, name, number: asks.append(name) or name_in(names, name, number))
 	found = listings()
-	counts = []
+	counts, sought = [], []
 	for typed in ('Top/Photos', 'top/photos'):
 		found.clear()
+		asks.clear()
 		got, err = restored(typed, '--version', '0')
 		assert len(got) == 301 and set(got.values()) == {'x'} and notes(err) == ([] if typed == 'Top/Photos' else [whose(0, 'Top/Photos', typed)])
 		assert found.pop(None) == 1
 		counts.append(sum(found.values()))
+		sought.append(list(asks))
 	# the two folders above it for the name that the version lists, and the folder by the walk; under another spelling the folder once more, for the names of its entries
 	assert counts == [3, 4]
+	# and each name above it that the version lists otherwise is sought among the folder's names once, not for each of the 301 entries that lead on
+	assert sought == [[], ['top', 'photos']]
 
 
 def test_the_walks_of_a_command_share_what_was_listed(job, monkeypatch, restored, listings):
