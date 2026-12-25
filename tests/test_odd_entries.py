@@ -12,7 +12,7 @@ import sys
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import committed_versions, deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
+from tests.harness import deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, needs_mount
 from tests.test_restore import destination, restore
 from tests.test_restore_in_place import root_meta_store
@@ -34,6 +34,11 @@ def write(job, rel, text):
 def date(job, *rels, ns=FAR):
 	for rel in rels:
 		os.utime(os.path.join(job.monitor, rel), ns=(ns, ns))
+
+
+def sparse(job, rel, length):
+	with open(os.path.join(job.monitor, rel), 'wb') as f:
+		os.truncate(f.fileno(), length)
 
 
 def cut(monkeypatch, job):
@@ -94,23 +99,21 @@ def test_a_folder_dated_past_2262_keeps_its_time_in_the_vault_over_a_cut_backup(
 
 
 @pytest.mark.unit
-def test_a_large_file_dated_past_2262_counts_what_its_copy_takes_at_a_size_limit(job):
-	# FAILS on 0.56.4 at the first version
-	seed_monitor(job, {'keep': '0', 'image': ''})
-	os.truncate(os.path.join(job.monitor, 'image'), 64 << 20)
-	date(job, 'image')
-	run_backup(job)
-	write(job, 'keep', '1')
-	# the copy is all hole, so both versions fit
-	assert len(run_backup(job, backup_size_limit='1Mi')) == 2 == len(committed_versions(job))
+@pytest.mark.parametrize('dated', ['today', '2300-01-01'])
+def test_a_large_sparse_file_prunes_no_version_at_a_size_limit_whatever_its_time(job, dated):
+	# FAILS on 0.56.4 for 2300 (OverflowError), and without row_time() in VaultManifest.look_at_rooms(): the copy, all hole, then counts its length, 1 TiB, and the older versions go
+	seed_monitor(job, {'keep': '0'})
+	run_backup(job, backup_size_limit='30M')
+	for i in range(1, 9):
+		write(job, 'keep', str(i))
+		if i == 5:
+			sparse(job, 'x', 1 << 40)
+			if dated != 'today':
+				date(job, 'x')
+		assert len(run_backup(job, backup_size_limit='30M')) == i + 1
 
 
 # ---- lengths that sum past 1 EiB, or past what 64 bits hold: sparse files take no room, and a version counts each by its length until a look at a size limit
-
-def sparse(job, rel, length):
-	with open(os.path.join(job.monitor, rel), 'wb') as f:
-		os.truncate(f.fileno(), length)
-
 
 EIB = 1 << 60
 
