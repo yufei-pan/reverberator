@@ -8761,9 +8761,9 @@ def do_backup(backup_entries:dict,
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
 					if isDir:
 						manifest.add(relativePath,dirty=True)
-						# as the replay makes one ( TreeWriter.make_folder() ): a real folder, never one reached through a link that a copy has put there
+						# the verb the replay makes a folder with: a real folder, never one reached through a link that a copy has put there
 						errors = []
-						if not make_real_folder(backupEntryPath,errors):
+						if not first.make_folder(relativePath,errors):
 							raise JobFailure(f'making the folder {backupEntryPath} in the version failed') from errors[0]
 						folders.append((monitorEntry,relativePath.rstrip('/')))
 					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
@@ -14475,7 +14475,7 @@ class VaultNames:
 		rel = rel.rstrip('/')
 		if held is not None:
 			return None if held(rel) else NAME_TAKEN
-		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel, first=True).split('/')
+		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel).split('/')
 		at = next((at for at, part in enumerate(parts) if part != others[at]), None)
 		if at is None:
 			return None
@@ -16105,12 +16105,12 @@ class VaultManifest:
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
 
-	def held_as(self, version:str, rel:str, first:bool = False) -> str:
+	def held_as(self, version:str, rel:str, whole:bool = False) -> str:
 		'''
 		rel (no trailing /) as the folder version, the one these rows describe, lists what stands at its place: rel itself where it has a row, or nothing stands there, else the path of another
 		name's entry, where the vault takes the two names for one (folds). One query for a rel with a row; for another one more for each level up to a folder with a row, and one lstat, with a
-		listing of the version's folder only where that finds something. An entry listed under rel's own name that has no row is rel's. With first, the way ends at the first part that another name holds,
-		the rest staying as given: that part alone tells a name left out, and the rest would list the held folder once for each name below the one left out.
+		listing of the version's folder only where that finds something. An entry listed under rel's own name that has no row is rel's. The way ends at the first part that another name holds, the rest
+		staying as given: that part alone tells a name left out, and the rest would list the held folder once for each name below the one left out. With whole, it is walked to its end.
 		'''
 		parts = rel.split('/')
 		held = next(at for at in range(len(parts), -1, -1) if not at or self.tracks('/'.join(parts[:at])))
@@ -16119,7 +16119,7 @@ class VaultManifest:
 			if name is None:
 				break
 			asked, parts[at] = parts[at], name
-			if first and asked != name:
+			if not whole and asked != name:
 				break
 		return '/'.join(parts)
 
@@ -16852,7 +16852,7 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 			# one with its row that a look finds has nothing to tell of, and needs no listing: a change of one file in a large folder costs that folder nothing
 			if manifest.tracks(rel) and os.path.lexists(os.path.join(monitor_path, rel)) or listed_in_version(monitor_path, rel, listings):
 				continue
-		held = manifest.held_as(version_path, rel)
+		held = manifest.held_as(version_path, rel, whole=True)
 		if held == rel:
 			gone.setdefault(os.path.dirname(rel), set()).add(letters(os.path.basename(rel)))
 		else:
@@ -19520,8 +19520,8 @@ class TreeWriter:
 			self.flush_if_needed()
 		return real_folders_to(self.tree, rel, make=True, made=made, strict=True)
 
-	def make_folder(self, rel:str) -> bool:
-		'''make_real_folder() at rel, whose parent is a real folder: with no version before, False, with an error line, when that cannot be done; with one, JobFailure instead, from the OSError (a version with the folder left out would read as if it went). A folder already there stays, and its entries are recorded one by one as they are written.'''
+	def make_folder(self, rel:str, errors:list = None) -> bool:
+		'''make_real_folder() at rel, whose parent is a real folder: with no version before, False, with an error line, when that cannot be done (errors, when given, gets the OSError); with one, JobFailure instead, from the OSError (a version with the folder left out would read as if it went). A folder already there stays, and its entries are recorded one by one as they are written.'''
 		if self.previous is not None:
 			if kind_in_version(self.path(rel)) == 'd':
 				self.ensure_real(rel)
@@ -19535,7 +19535,7 @@ class TreeWriter:
 				# refused name gets its plain line (held_name_line())
 				raise JobFailure(f'making the folder {self.path(rel)} in the version failed') from (errors[0] if errors else None)
 			return True
-		return make_real_folder(self.path(rel))
+		return make_real_folder(self.path(rel), errors)
 
 	def _folders_for_copy(self, source:str, rel:str) -> None:
 		# a copy of a source already gone makes nothing; one that cannot be looked at is tried ( monitored_there() )
