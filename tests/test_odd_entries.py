@@ -71,9 +71,9 @@ def test_a_file_a_folder_and_the_monitored_folder_dated_past_2262_are_backed_up_
 	assert [os.lstat(os.path.join(versions[-1], rel)).st_mtime_ns for rel in ('d/x', 'd')] == [FAR, FAR]
 	write_rule(job)
 	out = destination(tmp_path)
-	code, _, err = restore(tmp_path, capsys, job.monitor + '/', out)
+	code, _, err = restore(tmp_path, capsys, job.monitor + '/', out, '--version', str(len(versions) - 1))
 	assert (code, err) == (0, '')
-	assert [os.lstat(os.path.join(out, rel)).st_mtime_ns for rel in ('d/x', 'd', '')] == [FAR, FAR, FAR]
+	assert [os.lstat(os.path.join(out, os.path.basename(job.monitor), rel)).st_mtime_ns for rel in ('d/x', 'd', '')] == [FAR, FAR, FAR]
 
 
 @pytest.mark.parametrize('rel', ['d/x', 'd/'])
@@ -95,7 +95,8 @@ def test_a_folder_dated_past_2262_keeps_its_time_in_the_vault_over_a_cut_backup(
 	write(job, 'keep', '1')
 	cut(monkeypatch, job)
 	versions = run_backup(job)
-	assert [os.lstat(os.path.join(os.path.realpath(version), 'd')).st_mtime_ns for version in versions] == [FAR, FAR]
+	# V0 leads to V1's
+	assert [os.stat(os.path.join(version, 'd')).st_mtime_ns for version in versions] == [FAR, FAR]
 
 
 @pytest.mark.unit
@@ -160,7 +161,7 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 	assert rv.run_command(['history', path, '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')]) == 0
 	assert f'{lengths[0] / 2 ** 50:.2f} PiB' in capsys.readouterr().out
 	out = destination(tmp_path)
-	code, stdout, err = restore(tmp_path, capsys, path, out)
+	code, stdout, err = restore(tmp_path, capsys, path, out, '--version', str(len(versions) - 1))
 	assert (code, err) == (0, '') and f'{lengths[0] / 2 ** 50:.2f} PiB' in stdout
 	assert os.lstat(os.path.join(out, '0')).st_size == lengths[0]
 
@@ -359,9 +360,8 @@ def test_a_folder_of_a_version_is_the_daemons_alone_until_it_gets_its_mode(job, 
 			versions = run_backup(job)
 	finally:
 		os.umask(old)
-	# the first look at each is at a folder just made
-	assert {name: [found for path, found in seen.items() if os.path.basename(path) == name][:1] for name in ('e',)} == {'e': [(0o700, ['f'])]}
-	assert [mode for mode, held in seen.values() if 'e' in held][:1] == [0o700]
+	# the first look at each is at a folder just made: d by what it holds, and d/e, as a folder on its way through staging has another name
+	assert [[mode for mode, held in seen.values() if held == name][:1] for name in (['e'], ['f'])] == [[0o700], [0o700]]
 	for version in versions:
 		for rel in ('d', 'd/e'):
 			if os.path.isdir(os.path.join(version, rel)):
