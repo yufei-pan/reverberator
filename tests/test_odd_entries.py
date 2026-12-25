@@ -3,6 +3,7 @@ Round 0.56.5: one odd entry of the monitored folder is backed up as far as the v
 a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault, a file longer than the vault's filesystem takes,
 a tree deeper than Python's own limit of calls. And the mode of a folder's copy while a backup works.
 '''
+import errno
 import os
 import random
 import resource
@@ -51,7 +52,13 @@ def date(job, *rels, ns=FAR):
 
 def sparse(job, rel, length):
 	with open(os.path.join(job.monitor, rel), 'wb') as f:
-		os.truncate(f.fileno(), length)
+		try:
+			os.truncate(f.fileno(), length)
+		except OSError as e:
+			if e.errno != errno.EFBIG:
+				raise
+			# ext4 takes 16 TiB, f2fs 3.94 TiB
+			pytest.skip(f'the filesystem of the test folder takes no file of {length:,} bytes')
 
 
 def cut(monkeypatch, job):
@@ -514,6 +521,20 @@ def test_a_folder_of_a_version_is_the_daemons_alone_until_it_gets_its_mode(job, 
 		for rel in ('d', 'd/e'):
 			if os.path.isdir(os.path.join(version, rel)):
 				assert stat.S_IMODE(os.stat(os.path.join(version, rel)).st_mode) == 0o755
+
+
+@pytest.mark.unit
+def test_the_folders_a_caller_asks_about_are_made_for_the_daemon_alone(tmp_path):
+	# FAILS on 0.56.4: as the umask leaves them. The replay asks which folders it made on the way to an entry, and gives each its monitored folder's mode at its end; a
+	# caller that does not ask gets the umask's mode
+	old = os.umask(0o022)
+	try:
+		made = []
+		assert rv.real_folders_to(str(tmp_path), 'd/e/f', make=True, made=made) and made == ['d', 'd/e']
+		assert rv.real_folders_to(str(tmp_path), 'g/h/f', make=True)
+	finally:
+		os.umask(old)
+	assert [stat.S_IMODE(os.stat(tmp_path / rel).st_mode) for rel in ('d', 'd/e', 'g', 'g/h')] == [0o700, 0o700, 0o755, 0o755]
 
 
 # ---- a path through very many links
