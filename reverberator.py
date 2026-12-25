@@ -13149,11 +13149,12 @@ def letters(name:str) -> str:
 
 def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> 'str | None':
 	'''
-	The name under which folder, of a version, lists the entry that a look at name finds there; None where the look finds nothing (one that fails tells nothing: a write there meets the same
-	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one: told by the inode number that the listing gives (of names of one number,
-	hard links of one file, by the letters), or, where it gives that
-	number to none (a client of a share can number an entry anew under each name), by its letters; name itself where neither tells. A listing only where a look finds something; one that fails
-	is look_in_version()'s to raise. found: the lstat that a caller has made at name, in a folder it knows is a real one: no look is made again.
+	The name under which folder, of a version, lists the entry that a look at name finds there; None where nothing is there, or folder is no real folder. It is another than name only where the
+	vault's filesystem takes the two for one: told by the inode number that the listing gives (of names of one number, hard links of one file, by the letters), or, where it gives that number to
+	none (a share's client gives an entry another one under each name it is asked for), by its letters; name itself where neither tells. A listing only where a look finds something. found: the
+	lstat that a caller has made at name, in a folder it knows is a real one: no look is made again.
+	The look is one that the kernel takes to the filesystem (there_now()): under other letters than its entry has a share's client goes on for a second to find what has gone, and a folder to be
+	made there is then not made. Whoever asks this before a write there has that answer mended by it. A look or a listing that fails is a VersionLookError, as look_in_version() has it.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13163,14 +13164,15 @@ def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> '
 	'''
 	path = os.path.join(folder, name)
 	if found is None:
-		if not os.path.lexists(path) or kind_in_version(folder) != 'd':
+		if not there_now(path) or kind_in_version(folder) != 'd':
 			return None
 		found = lstat_in_version(path)
 	with look_in_version(os.scandir, folder) as entries:
 		listed = {entry.name: entry.inode() for entry in entries}
 	numbered = [other for other in listed if listed[other] == found.st_ino]
 	alike = [other for other in numbered or listed if letters(other) == letters(name)] or numbered
-	return name if name in listed or not alike else alike[0]
+	# (of two that a server tells apart, straße and strasse, the one that is the same in lower case)
+	return name if name in listed or not alike else min(alike, key=lambda other: other.lower() != name.lower())
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
@@ -14449,8 +14451,7 @@ class VaultNames:
 		'''
 		refused()'s first step on a vault that takes two names for one (folds): None where the version holds rel under its own name, or can, else the cause of its line, as what stands at its place
 		is another name's entry (VaultManifest.held_as()): the name that is in the version first stays, and each other is left out, a folder with all under it. The name left out, at or above rel, goes
-		into second, for its line. With held, a name the batch removes is refused where the version does not hold it, as what a look finds by it is the other's entry. NAME_TAKEN alone, a cause with
-		no line, for that one, and for a second spelling of one entry, as a monitored folder that takes the two for one too can name it: the monitored folder finds one entry by both, and lists one.
+		into second, for its line. With held, a name the batch removes is refused where the version does not hold it, as what a look finds by it is the other's entry: NAME_TAKEN alone, with no line.
 		'''
 		rel = rel.rstrip('/')
 		if held is not None:
@@ -14461,19 +14462,21 @@ class VaultNames:
 			return None
 		name, other = '/'.join(parts[:at + 1]), '/'.join(others[:at + 1])
 		self.second.add(name)
-		with contextlib.suppress(OSError):
-			if same_inode(*(os.lstat(os.path.join(self.monitor_path, one)) for one in (name, other))) and parts[at] not in os.listdir(os.path.join(self.monitor_path, *parts[:at])):
-				return NAME_TAKEN
 		return f'{NAME_TAKEN}{name} beside {other}'
 
 	def say_second(self) -> None:
-		'''The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses a name.'''
-		said = {None, NAME_TAKEN}
+		'''
+		The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses
+		a name. None for a name that the monitored folder does not list: it is gone, or a second spelling of one entry, as a monitored folder that takes the two for one too can name it.
+		'''
+		said, listings = {None}, {}
 		for name in sorted(self.second):
-			path = os.path.join(self.monitor_path, name)
-			if os.path.lexists(path) and (cause := self.second_name(name)) not in said:
+			with contextlib.suppress(OSError, VersionLookError):
+				if not listed_in_version(self.monitor_path, name, listings):
+					continue
+			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
-				job_log(self.job_name, f'NOT BACKED UP: {path}: {cause}; {NAME_TAKEN_END}')
+				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
 
 	def unstoring(self) -> 'tuple | None':
 		'''
@@ -14906,9 +14909,9 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
 			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
 			# where the vault takes two names for one ( VaultNames.second_name() ), the place of a copy that nothing stood at as it was queued is looked at again: the other of two new names can be there since.
-			# None: nothing stands there still, False: not asked
-			stands = manifest.folds and copy.new and real and kind_in_version(copy.dest_path)
-			if stands and listed_name(*os.path.split(copy.dest_path)) != os.path.basename(rel):
+			# the name that stands there, None for nothing, '' where it is not asked
+			stands = listed_name(*os.path.split(copy.dest_path)) if manifest.folds and copy.new and real else ''
+			if stands and stands != os.path.basename(rel):
 				# it stays, whatever became of this copy
 				writer.discard_temp(copy.temp_path)
 				manifest.discard(rel)
@@ -15900,7 +15903,7 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids, gets
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids or its letters(), gets
 		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
@@ -15972,13 +15975,13 @@ class VaultManifest:
 			if not below:
 				second = found not in (True, False) and twins.get(letters(path.rstrip('/'))) is not None
 			if found is True or found and found[0] == path.endswith('/') and not second:
-				there.add(found)
+				there.update((found, letters(path.rstrip('/')) if self.folds else found))
 				continue
 			gone.append((path, None if second else kind))
 			if path.endswith('/') and not below:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
-		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there))
+		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there and letters(path.rstrip('/')) not in there))
 		if twins:
 			self.set_records([(stored_name(path), None) for path in twins.values() if path is not None])
 		self.held = None if errors or True in there or disk != self.disk else disk
@@ -20668,8 +20671,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
 			done = rel not in queued and path not in refused
 			removed = fallen_back.get(path) if values.event == 'move' and values.source_path is not None else None
-			if values.event == 'move' and path in refused and letters(path) == letters(values.source_path):
-				# renamed in case alone in a folder that the batch renames so too: that one's copy took the entry along under this name, and the version finds it by the folder's other name as well
+			if values.event == 'move' and path in refused and letters(path) == letters(values.source_path) and not os.path.lexists(path):
+				# renamed in case alone in a folder that the batch renames so too, as its path is gone by now: that folder's copy took the entry along under this name, and the version finds it by the
+				# folder's other name as well
 				there = manifest.held_as(backup_folder,rel.rstrip('/'))
 				done = manifest.tracks(there) and os.path.basename(there) == os.path.basename(rel.rstrip('/'))
 			if done:
