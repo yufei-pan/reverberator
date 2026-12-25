@@ -55,10 +55,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 ## Open parts
 
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their "Revisit when". Behind it: a deferral is planned work; the
-user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.3 LIVE (2026-12-23, Q155 (a), the user's answer; its record `docs/progress/r0563.md`: each part with its commits, the gates, the roll-out), pushed the same day at a1f4707. Next: the round after it.
-
-For the round after 0.56.3 (0.56.4 proposed, branch `r0565`; spec `specs/2026-12-23-r0565-design.md` and plan `plans/2026-12-23-r0565.md` written there on 2026-12-23, twelve tasks, row P8's memory of a large batch first among them; its questions, Q156 to Q166, decided that day (Closed); all its tasks merged there, with them the fix of a stop that a start could lose and two tasks more: a job whose lost folder became a link into its own vault waits, where it backed the vault up into itself; a restore looks at no name in its own new folder before its copy. The final review of the whole branch, a security review beside it, one fix pass and its re-review: done on 2026-12-24, nothing open. The release gates and the return to 0.56.3 in the test VM: through on 2026-12-24 (its record `docs/progress/r0565.md`). Next: the user's pick for the release, Q171): row P26 first, then the deferred entries whose "Revisit when" names it, the first a vault entry past the path limit, which two replays of an older design check would have the
-first backup leave out (found by another session, run on this round's code on 2026-12-22). The row's history, word for word: `docs/progress/p1.md`.
+user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.4 LIVE (2026-12-24, Q171 (a), the user's answer; its record `docs/progress/r0565.md`: each part with its commits, the gates, the roll-out). The round after it, 0.56.5 proposed, is being built on branch `r0566`: rows P28 to P32. The round after that: rows P33 and P34. The row's history, word for word: `docs/progress/p1.md`.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
 the known limitation "A folder or file moved into a new folder is copied whole". Behind it: the user's pick 2026-11-12, "Fixes +
@@ -68,13 +65,21 @@ backups (the replay time of the first linked move against the same job's latest 
 the first `Reused` line in the daemon's log (none from the deploy to 2026-12-15 09:13 PST). The row's history, word for word:
 `docs/progress/p3.md`.
 
-**P26. The restore in today's form: what its reviews left, fixed where a small fix is there, else asked as a known limitation.** Source: the findings of round 0.56.3's reviews that were left to row P25's new form, which is not built (Closed, 2026-12-22). Behind it: the user's answers of that day, "Fill it in place, as today" and "Close it itself, as today" (Q147, Q148). State: SORTED on 2026-12-23 (27 findings: 12 fixed by three small changes, 2 known limitations, Q153 and Q154, decided that day (Closed): the second's entry is written with the build, with its way out, 12 no issue, 1 a design of its own: the deferred entry on a path given through a link); a prototype ran the same day in the container: on the stand-in pool a disk that came back lost files in 28 of 72 cases on 0.56.3 and in none with A and B. BUILDING on branch `r0565` (from 0.56.3 as gated). The changes, for the round after 0.56.3:
-- A: each file is put in place by a hard link, which replaces nothing, in place of a rename: a pool's disk that is mounted back while a restore copies keeps its files, and a folder of the operator's at a file's name is never removed.
-- B: the look at the pool's disks comes before a batch is put in place, not after it, and stops the restore where a disk has come back or joined: what a run again needs, as it does replace.
-- C: a disk that /etc/fstab names inside the restored folder and that is not mounted is refused where the version holds files there; a whole job about to be refused for space is judged by what its newest version really takes; three printed ways out put right.
-BUILT (15 code lines more; 0 of 72 cases lose a file) and reviewed on 2026-12-23: its fix round, which also refuses a folder's restore in place while another disk is mounted inside it, was reviewed the same day. A second, small one: `--accept` stopped part way hands nothing over, and one rule takes the place of the questions asked of a disk that comes late: one that was not there when the restore began, and is there now, stops it. Its re-review cleared it for the test VM and found one part to take out: what a restore's last sync asks of a disk that joined, which had the same restore run again copy everything. A closing pass took it out with the last small points, and the marker of a stopped restore stays on the disk that holds it: MERGED on `r0565` on 2026-12-23, some 40 code lines fewer than before it. On a real pool in the test VM on 2026-12-23 and 24: its tests pass as root, a disk that comes back keeps its files. It closes with 0.56.4's release.
+The round after 0.56.4 (0.56.5 proposed), rows P28 to P32. Source: the deferred entries of `docs/limitations.md` that name it; specs `specs/2026-12-24-r0566-restore-design.md` and `specs/2026-12-24-r0566-daemon-design.md` on branch `r0566`, both checked by fresh readers on 2026-12-24. Behind them: "Fixes round (Recommended)" (2026-11-14).
 
-**P27. How the daemon writes its later copies into a version's folders.** Source: a reading of the code around row P26 (2026-12-23), outside its change. State: ANSWERED by the user on 2026-12-23; what they picked is built, reviewed and merged on `r0565`. It closes with 0.56.4's release, whose record holds their words.
+**P28. On a vault that does not tell upper case from lower, no version loses anything through a second name.** Graver than its entry said (run in the test VM, 2026-12-24): a rename that changes the case alone, or a new folder `sub` beside `Sub`, can take the first out of every version, older ones too. Two steps: A, older versions never lose anything: MERGED on `r0566` (2026-12-24), reviewed three times, its run on a real share and folders with casefold waits for the test VM; B, the second of two such names is left out with its line, as the user picked for what a vault cannot hold ("Accept: leave it out, warn (Recommended)", 2026-11-09; Q179 (a), chief's decision, 2026-12-24): BUILT on `r0566g`; its reviews held it (three times a newest version came out wrong where the monitored folder had moved on since the batch), and a design check names a simpler rule: the version itself, asked at the place about to be written, says who holds a name. Being rebuilt so, in two halves (`r0566g`: what a backup holds; `r0566h`: `history` and `restore`). The release takes both steps or neither.
+
+**P29. History and restore after a change of a job's path.** Each version is read by the path its job went by then; a restore says whose files it hands out, where today it hands out another folder's with no word. State: a first build (`r0566b`) guessed the path from the files and is dropped after its reviews; built anew, each version writes down the path its job went by: MERGED on `r0566` (2026-12-24), reviewed twice; a cold reading on f2fs and a share wait for the test VM. Q183 (a).
+
+**P30. A restore run again onto a filesystem that takes `Sub` and `sub` for one folder; a read-only file restored alone onto a Windows share.** State: MERGED on `r0566` (2026-12-24), reviewed twice; its tests on real filesystems wait for the test VM. Q180 (a), Q182 (a).
+
+**P31. A lighter comparison of the whole tree, and its look on a CIFS vault.** The newest version's folders are read once a start, not at each comparison (Q175 (a), chief's decision); links that a share lists as files are told apart; the monitor thread's wake-ups (Q176 (a), chief's decision). State: MERGED on `r0566` (2026-12-24), reviewed twice; its tests on real disks and a share wait for the test VM. Q181 (a).
+
+**P32. A file with more than one name, changed through one of them.** Its other names keep the old contents until the next start or full comparison: a known limitation with the Full Comparison Interval as its way out, and one line a start where it matters (Q184 (a), chief's decision, 2026-12-24). State: BUILDING on `r0566i`.
+
+**P33. The known limitations read anew.** Behind it: the user's words, 2026-12-24: "anything we have not done yet? and maybe scrub stuff that previously we have on hold?" Each of the some 100 entries of `docs/limitations.md` is read against the program as it is: no longer true, ended by a simple change or by a part taken out, or its words put right. State: BEGUN on 2026-12-24, in eight areas side by side; what would reverse a pick of the user's becomes a question.
+
+**P34. The deferred entries and what reviews found on the way, designed for the round after 0.56.5.** Behind it: the same words. State: the spec is being written (2026-12-24); then a fresh reader checks it.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes
@@ -90,7 +95,7 @@ none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime
 where the day before's had 2,522): the daemon alone peaked at 940 MiB (anonymous, resident and swap), about 1.3 KiB an entry, went back to 312 MiB at the commit and to 258 later, 175 before it: so the peak follows the batch, and what is kept grew by 83 to 138 MiB, live or not given back, not told apart. Its memory peak (13.5 GB) counts the page cache and says nothing here.
 Read at 38 hours' uptime on 2026-12-23, idle: 263.5 MB anonymous (13.1 resident, 250.5 in swap), flat for the 13.7 hours since that batch, peak 1,059 MB; no child process in the service. That batch was 717,857 rows, 587,671 of them deletes (folders with many
 files removed). So the cause is the batch, and the answer the round after 0.56.3's part E1: its first part and its one release after a batch are merged on branch `r0565` (a delete holds 1,031 bytes an entry before it, 626 after; run), its copies in parts too (a first version of 300,000 files peaks at 65 MiB in place of 473; run).
-0.56.3's daemon runs since 2026-12-23 13:43:33 PST: the count of days starts anew there (housekeepd reads it on 2026-12-25).
+0.56.4's daemon runs since 2026-12-24 21:37:02 PST: the count of days starts anew there. Its first batch, 50,238 entries of the same job right after the start: peak 193.5 MB; right after it 100.5 MB anonymous resident and 44.6 MB in swap (not an idle reading). A restart of the host starts the count again.
 Another lead (2026-12-22): the footprint test's daemon keeps some 14 MB more after its burst in about one whole suite of eight (48.6 to 53.0 MB against 35 to 40 alone), on heads far apart; what holds it is not known.
 The readings, word for word: `docs/progress/p8.md`.
 
@@ -98,11 +103,9 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169 and Q170 on 2026-12-24 (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169, Q170 and Q172 to Q184 on 2026-12-24 (all Closed); Q171 (the roll-out of 0.56.4) answered by the user that day.
 
-**Q171 (round 0.56.4). Roll out 0.56.4 now?** Its reviews and gates are through (`docs/progress/r0565.md`). What you get: a large batch takes a fraction of the memory (a first version of 300,000 files peaks at 65 MiB in place of 473); a stop is heard within 3 seconds while a backup runs; a restore onto a pool keeps the files of a disk that is mounted back meanwhile; files missing from the newest version are told and copied again; new vaults and a new log folder are closed to other users. The roll-out: the rule file backed up, main fast-forwarded, one restart, whose first pass compares every tree once, a health check, then the push. Going back to 0.56.3 was run in five states. What waits on it: the push, and rows P26 and P27.
-- (a) Roll out now (Recommended).
-- (b) With the host's next reboot: one restart fewer, the push a day later.
+None waits now.
 
 ## Candidates, never agreed
 
@@ -123,8 +126,6 @@ Kept so they are not lost; none is planned until the user picks it.
   about an inode write per unchanged entry per version.
 - Two mergerfs oddities round 22's first design saw on a scratch pool and did not run down: a folder mtime a few ms
   off, and `add_watch` through an open parent making the pool list folders that were not there.
-- The monitor thread wakes every 3 seconds (POLL_WAIT_SECONDS) to run a pass that is due once a minute (round 0.55.7's final review,
-  2026-12-05; 0.55.6 does the same): waiting for the time left would wake it once a minute on an idle daemon.
 - The main thread wakes every 3 seconds too from 0.56.4 on, to hear a stop that the kernel gave to another thread (round 0.56.4's final review: 140 wake-ups a minute
   on an idle daemon in place of 120, CPU not measurable): signal.set_wakeup_fd() and a select would cost none, for some five lines.
 - The pool restore tests could put the real syncfs back, as tests/test_restore_power_loss.py does (round 0.55.7's final review).
