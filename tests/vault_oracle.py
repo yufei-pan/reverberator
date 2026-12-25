@@ -917,13 +917,26 @@ def rows_match_vault(job_vault: str) -> list:
 	return lines
 
 
+def attributes_alone(was, now) -> bool:
+	'''
+	Whether two readings of a path, as unlisted_changes() compares them, differ in what an attrib row tells and no more: the entry is there in
+	both, of one kind, with the same contents and, of a file, the same time. A root with no record ('no record') tells none of these.
+	'''
+	if was is None or now is None:
+		return False
+	if isinstance(was, str) or isinstance(now, str):
+		return True
+	return (was.kind, was.data, was.mtime_ns) == (now.kind, now.data, now.mtime_ns)
+
+
 def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> list:
 	'''
 	The paths a committed version reads otherwise than the version before it, where that one is kept too, that no row of its change list names, one
 	line each; [] when each has its row. history and the counts of a folder go by the rows alone, so what no row names is told nowhere.
 	A path reads otherwise when its kind, contents, mode, owner, group or extended attributes differ, or a file's mtime: a folder's mtime moves with
 	what changes in it, and a link's times are no change. A row names its path and, a move's, its source, each with all below it, as one row
-	stands for a folder made, moved or gone; an attrib row names its path alone, and a recopy row tells no change. The root record is the
+	stands for a folder made, moved or gone; an attrib row names its path alone, and only a change of its attributes (attributes_alone()), and a
+	recopy row tells no change. The root record is the
 	monitored root's own ('.' in a line). monitor_path is the job's, which the rows' paths lie below. views, {version number: its view}, says what each
 	version was made of, where the caller knows it (check_vault()'s expected), and is compared in place of what the version reads now: under Only Sync
 	Attributes an attribute change shows in the versions before it too, and its row alone tells it (path_history()).
@@ -954,7 +967,8 @@ def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> l
 				if told(before.get(rel)) == told(now.get(rel)):
 					continue
 				parts = rel.split('/')
-				if (rel or '.') not in alone and not any('/'.join(parts[:count]) in trees for count in range(1, len(parts) + 1)):
+				named = (rel or '.') in alone and attributes_alone(told(before.get(rel)), told(now.get(rel)))
+				if not named and not any('/'.join(parts[:count]) in trees for count in range(1, len(parts) + 1)):
 					lines.append(f'V{number}:{rel or "."!r}: no row of its change list names it: V{number - 1} holds {before.get(rel)}, V{number} {now.get(rel)}')
 		before = now
 	return lines
