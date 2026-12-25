@@ -4,8 +4,9 @@ control-group kill or a power loss cuts the daemon. The child is forked from the
 kill point), under isolated_runtime()'s patches: no real syncfs can reach the filesystem under the vault.
 
 An audit hook counts each mutating call under the job vault; VaultManifest.commit and rename_exchange, which no audit
-event sees, count through wrappers. The kill goes to the child's own process group, so the cp and rm it started die with it,
-and the parent waits until the group is gone, so nothing races the retry.
+event sees, count through wrappers. The kill goes to the child's own process group, which every command it starts stays in
+(in_this_group()), so the cp and rm it started die with it, a copy half written, and the parent waits until the group is gone, so
+nothing races the retry.
 '''
 import errno
 import itertools
@@ -13,6 +14,7 @@ import json
 import os
 import select
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -61,6 +63,19 @@ def kill_own_group() -> None:
 	if ANSWER_FD is not None:
 		os.write(ANSWER_FD, KILL_POINT_BYTE)
 	os.killpg(0, signal.SIGKILL)
+
+
+def in_this_group(start):
+	'''
+	subprocess.Popen's __init__ (start), which leaves the command in the process group of the process that starts it. multiCMD gives each command
+	a group of its own (Popen's process_group), which no kill of the crash child's group reaches: the cp of a killed batch would run on to its
+	end beside the retry, and no kill point leave a copy half written, as the service's control-group kill does. The kernel kills a group whole,
+	a command that another thread is starting among it, where a list of the child's commands would miss that one. multiCMD stops a command
+	that has no group as a process (its _send()), so what the batch stops itself still ends.
+	'''
+	def started(self, *args, process_group=None, **kwargs):
+		start(self, *args, **kwargs)
+	return started
 
 
 class KillPoints:
@@ -228,6 +243,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 				os.setpgid(0, 0)
 				points = points or KillPoints(job.job_vault, kill_at, before_kill, flush_at)
 				reset_module_state()
+				subprocess.Popen.__init__ = in_this_group(subprocess.Popen.__init__)
 				rv.copy_command = failing_copy_command(rv.copy_command)
 				rv.VaultManifest.commit = points.counted('commit', rv.VaultManifest.commit)
 				if hasattr(rv, 'rename_exchange'):

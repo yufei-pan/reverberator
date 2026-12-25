@@ -20,7 +20,7 @@ import pytest
 import reverberator as rv
 from tests import crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
-from tests.crash_child import failing_copy_command, in_child
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
@@ -1110,6 +1110,28 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 	assert group == child, (group, child)
 	with pytest.raises(ProcessLookupError):
 		os.killpg(child, 0)
+
+
+def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_path):
+	# FAILS: on 0.56.4 the sleep below runs on after the call returned: multiCMD starts each command in a process group of its own, which the kill of
+	# the child's group did not reach, so the cp of a killed batch went on to its end and no sweep met a copy half written.
+	# A command as the daemon runs its cp and rm, on a thread of the child's; the child's next change of the vault is its kill point
+	started = str(tmp_path / 'started')
+	def work():
+		threading.Thread(target=rv.multiCMD.run_command, args=(['sh', '-c', 'echo $$ > "$0"; exec sleep 600', started],), kwargs=dict(quiet=True), daemon=True).start()
+		wait_until(lambda: os.path.exists(started) and os.path.getsize(started))
+		os.makedirs(os.path.join(r_job.job_vault, 'changed'))
+	outcome = in_child(r_job, 1, work, deadline=CHILD_ANSWER_SECONDS)
+	assert outcome.killed, outcome
+	with open(started) as f:
+		command = int(f.read())
+	try:
+		# a process killed and not reaped yet still answers: the call waits for that too
+		os.kill(command, 0)
+	except ProcessLookupError:
+		return
+	os.kill(command, signal.SIGKILL)
+	pytest.fail(f'the command {command} of the killed child ran on')
 
 
 def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp_path, monkeypatch):
