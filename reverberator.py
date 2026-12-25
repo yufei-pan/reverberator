@@ -14475,7 +14475,7 @@ class VaultNames:
 		rel = rel.rstrip('/')
 		if held is not None:
 			return None if held(rel) else NAME_TAKEN
-		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel).split('/')
+		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel, first=True).split('/')
 		at = next((at for at, part in enumerate(parts) if part != others[at]), None)
 		if at is None:
 			return None
@@ -16105,11 +16105,12 @@ class VaultManifest:
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
 
-	def held_as(self, version:str, rel:str) -> str:
+	def held_as(self, version:str, rel:str, first:bool = False) -> str:
 		'''
 		rel (no trailing /) as the folder version, the one these rows describe, lists what stands at its place: rel itself where it has a row, or nothing stands there, else the path of another
 		name's entry, where the vault takes the two names for one (folds). One query for a rel with a row; for another one more for each level up to a folder with a row, and one lstat, with a
-		listing of the version's folder only where that finds something. An entry listed under rel's own name that has no row is rel's.
+		listing of the version's folder only where that finds something. An entry listed under rel's own name that has no row is rel's. With first, the way ends at the first part that another name holds,
+		the rest staying as given: that part alone tells a name left out, and the rest would list the held folder once for each name below the one left out.
 		'''
 		parts = rel.split('/')
 		held = next(at for at in range(len(parts), -1, -1) if not at or self.tracks('/'.join(parts[:at])))
@@ -16117,7 +16118,9 @@ class VaultManifest:
 			name = listed_name(os.path.join(version, *parts[:at]), parts[at])
 			if name is None:
 				break
-			parts[at] = name
+			asked, parts[at] = parts[at], name
+			if first and asked != name:
+				break
 		return '/'.join(parts)
 
 	def paths_longer_than(self, min_bytes:int) -> list:
@@ -16841,12 +16844,13 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 	- the entry of another name that the version holds at its place (VaultManifest.held_as()), compared alone, a folder without its contents: a monitored folder that takes the two for one too
 	  can have named that entry so;
 	- where there is none, the names alike beside it (letters()) with no row, a folder with all under it: they were left out while it was held, and one of them can be held now.
-	One listing of each monitored folder that they name something in.
+	A name with its row that a look finds is passed over at once. Else one listing of each monitored folder that they name something in.
 	'''
 	listings, gone, others = {}, {}, set()
 	for rel in {rel.rstrip('/') for rel in (*scopes.subtrees, *scopes.paths)}:
 		with contextlib.suppress(OSError, VersionLookError):
-			if listed_in_version(monitor_path, rel, listings):
+			# one with its row that a look finds has nothing to tell of, and needs no listing: a change of one file in a large folder costs that folder nothing
+			if manifest.tracks(rel) and os.path.lexists(os.path.join(monitor_path, rel)) or listed_in_version(monitor_path, rel, listings):
 				continue
 		held = manifest.held_as(version_path, rel)
 		if held == rel:

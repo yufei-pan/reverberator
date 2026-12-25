@@ -3,6 +3,7 @@ What listed_name() answers for a name whose holder it cannot tell, what it looks
 '''
 import errno
 import os
+from collections import Counter
 
 import pytest
 
@@ -77,3 +78,49 @@ def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, 
 	monkeypatch.setattr(os, 'lstat', failing)
 	with pytest.raises(rv.JobFailure, match='cannot open the vault database'):
 		rv.VaultManifest(job.job_vault)
+
+
+class Listed:
+	'''The folders that os.listdir() and os.scandir() list while the block runs, each counted.'''
+
+	def __init__(self, monkeypatch):
+		self.monkeypatch, self.counts = monkeypatch, Counter()
+
+	def __enter__(self):
+		self.patched = self.monkeypatch.context()
+		patch = self.patched.__enter__()
+		listdir, scandir = os.listdir, os.scandir
+		patch.setattr(os, 'listdir', lambda path='.': self.counts.update([str(path)]) or listdir(path))
+		patch.setattr(os, 'scandir', lambda path='.': self.counts.update([str(path)]) or scandir(path))
+		return self.counts
+
+	def __exit__(self, *error):
+		return self.patched.__exit__(*error)
+
+
+def test_a_change_in_a_large_folder_lists_no_folder_whole(job, monkeypatch, mode):
+	# FAILS where each touched name lists its monitored folder, so a change of one file beside many cost all of them
+	vault = Vault(job, monkeypatch, mode, {**{f'd/{n:04d}': str(n) for n in range(1000)}, 'k': 'k'})
+	vault.write({'d/0500': 'changed'})
+	with Listed(monkeypatch) as listed:
+		assert vault.attempt(('modify', 'd/0500')) is True
+	assert not [path for path in listed if path == os.path.join(job.monitor, 'd')], listed
+	vault.look()
+	assert vault.newest()['d/0500'] == 'changed'
+
+
+def test_names_below_a_folder_left_out_list_the_held_one_no_time_each(job, monkeypatch, mode):
+	# FAILS where each name below a folder left out is walked to its end: the held folder was listed once for each of them
+	count = 1000
+	vault = Vault(job, monkeypatch, mode, {**{f'Photos/{n:04d}': 'held' for n in range(count)}, 'k': 'k'})
+	vault.write({f'PHOTOS/{n:04d}': 'left out' for n in range(count)})
+	out = {'PHOTOS': 'Photos'}
+	vault.backup(('create', 'PHOTOS/'), out=out, told=out)
+	made = vault.versions()
+	vault.write({f'PHOTOS/{n:04d}': 'left out, changed' for n in range(count)})
+	with Listed(monkeypatch) as listed:
+		assert vault.attempt(*(('modify', f'PHOTOS/{n:04d}') for n in range(count))) is True
+	held = sum(times for path, times in listed.items() if os.path.basename(path) == 'Photos' and path.startswith(job.job_vault))
+	assert held <= 2, held
+	vault.look()
+	assert vault.versions() == made
