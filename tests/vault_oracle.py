@@ -920,13 +920,14 @@ def rows_match_vault(job_vault: str) -> list:
 def attributes_alone(was, now) -> bool:
 	'''
 	Whether two readings of a path, as unlisted_changes() compares them, differ in what an attrib row tells and no more: the entry is there in
-	both, of one kind, with the same contents and, of a file, the same time. A root with no record ('no record') tells none of these.
+	both, of one kind and with the same contents. A file's time may differ, as a touch is listed as an attrib. A root with no record ('no record')
+	tells none of these.
 	'''
 	if was is None or now is None:
 		return False
 	if isinstance(was, str) or isinstance(now, str):
 		return True
-	return (was.kind, was.data, was.mtime_ns) == (now.kind, now.data, now.mtime_ns)
+	return (was.kind, was.data) == (now.kind, now.data)
 
 
 def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> list:
