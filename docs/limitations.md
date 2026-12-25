@@ -1340,7 +1340,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** on a vault such as ZFS with normalization, of two names that differ only in how an accent is written the second one's contents are read under the first one's name, with no line,
-  not at a start either. Of a folder and a link the backup at each start makes a version again, the folder in one and the link in the next, so under Keep N Versions the older versions go (run on a stand-in;
+  not at a start either. Of a folder and a link, or a folder and a file, the backup at each start makes a version again, the folder in one and the other in the next, so under Keep N Versions the older versions go (run on a stand-in;
   not on ZFS).
 - **Why:** whether a vault takes two names for one is asked by their case alone, and such a vault tells the cases apart.
 - **Revisit when:** such a vault is used; the vault's filesystem type, read from the same mount table as its time unit, can say it too.

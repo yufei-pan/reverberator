@@ -253,7 +253,8 @@ class Vault:
 			assert not [rel for rel in set(self.read(newest)) - ever if rel not in said and not rel.startswith(below) and not (rel + '/').startswith(whole)]
 		for event, rel, source in rows:
 			rel, gone = rel.rstrip('/'), rel.rstrip('/') if event == 'delete' else source and source.rstrip('/')
-			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it, and a half-written copy, which the start removes and tells)
+			# (the tree of a cut batch can list what one name's folder held under the other name, which is how the start then tells it, and a copy left half written
+			# by a command that outlived the cut, which the start removes and tells)
 			assert event != 'delete' or rel in ever or self.cut and (one_name(rel) in map(one_name, ever) or rv.PARTIAL_COPY_NAME.fullmatch(os.path.basename(rel))), (event, rel)
 			ever.update(rel + name[len(gone):] for name in list(ever) if event == 'move' and (name + '/').startswith(gone + '/'))
 			ever.add(rel)

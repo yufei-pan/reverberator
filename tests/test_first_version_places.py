@@ -280,6 +280,14 @@ def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, mon
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
 	assert seen(outside) == before
+	if size == 2:
+		# the link's copy goes, and its row with it (before the bound the link's row stays beside the folder's)
+		assert not [rel for rel in holds(newest(job)) if rv.PARTIAL_COPY_NAME.fullmatch(os.path.basename(rel))]
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			assert link not in {*manifest.iter_folders(), *manifest.iter_files()}
+		finally:
+			manifest.close()
 
 
 # (how the name is listed, the bound that falls inside the folder listed last)

@@ -158,8 +158,8 @@ def test_which_of_two_names_is_held_stays_as_the_folder_above_is_renamed(job, mo
 
 
 def test_a_monitored_folder_ahead_of_its_batch_is_held_at_once(job, monkeypatch, mode):
-	# the rename is made in the version, and its verification finds the third name in place of the second: the old names' delete, and the third ones copied once. FAILS without the rename by way of staging: the
-	# second name is then no rename, and the list tells a delete of the first
+	# the rename is made in the version, and its verification finds the third name in place of the second: the old names' delete, and the third ones copied once. FAILS where the move is not
+	# taken for a rename in case: the list then tells a delete of the first
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Photos/s/b': 'b', 'readme': 'r', 'k': 'k'})
 	vault.move('Photos', 'PHOTOS')
 	vault.move('readme', 'ReadMe')
