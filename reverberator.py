@@ -678,6 +678,8 @@ class JobControl:
 		self._vault_refusal = None
 		# whether this start has looked at who can get into the job's vault ( backuper() ), across attempts
 		self.vault_looked_at = False
+		# whether this start has said that the job holds files with more than one name ( backuper() ), across attempts
+		self.many_names_told = False
 
 	def start_attempt(self):
 		with self._lock:
@@ -7756,6 +7758,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					break
 				if full_comparison:
 					last_full_comparison = time.monotonic()
+					if not full_comparison_interval and job is not None and not job.many_names_told and manifest is not None and manifest.many_names:
+						job.many_names_told = True
+						backuperTeeLogToTl(job_name,f'Files with more than one name (hard links) in {monitor_path}: {manifest.many_names}, each name counted. A change made through one name, '
+							'inside the folder or outside it, is backed up under the others only at the next start or full comparison. This job has no Full Comparison Interval: '
+							'with one (column 13 of its rule, 1d say) it compares that often',warning=True)
 				if job is not None:
 					job.mark_committed()
 			# what this batch could not read joins the set, after a comparison of scans alone too, so a retried folder that read at its
@@ -15543,6 +15550,9 @@ class VaultManifest:
 		# the state of the mergerfs pool the vault is on in the step's guard (PoolGuard.state_of()), None off one, whose WARNING of a loss names a disk out of the
 		# pool's list too (hold_to_folder()). Set beside time_unit
 		self.pool = None
+		# how many regular files with more than one name the last comparison with these rows met, each name counted ( delta_generate_backup_entries() ); not those it found new, which it
+		# does not look at
+		self.many_names = 0
 		# the number (st_dev) of the database's own filesystem (disk, _open()) once these rows were held against the newest version's folder on it (hold_to_folder()), None until then, and
 		# after a look whose folder was on another, or that could not read a folder or tell a name. A rollback leaves it, as one after a look ends the attempt, and each attempt opens the database anew
 		self.held = None
@@ -16542,6 +16552,10 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 		return False
 	return kind == 'd' or (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
 
+# while a comparison runs ( delta_generate_backup_entries() ): {the path of the version it compares with: its count of the regular files with more than one name}. compare_entry()
+# takes a step of the count ( next() ) for each, on any of the comparison's threads and with no lock, as a step is one call in C
+MANY_NAMES = {}
+
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
 		unit:int = 1):
 	'''
@@ -16572,6 +16586,8 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 	except OSError:
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as create')
 		return 'create', found
+	if monitor_stat.st_nlink > 1 and stat.S_ISREG(monitor_stat.st_mode) and version_path in MANY_NAMES:
+		next(MANY_NAMES[version_path])
 	try:
 		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit)
 		# past PATH_LIMIT no call reaches the vault's copy, so its attributes are not compared
@@ -17083,6 +17099,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 		manifest.rebuild(version_path)
 	elif not scope_rel:
 		said = manifest.hold_to_folder(version_path)
+	many_names = MANY_NAMES[version_path] = itertools.count()
 	try:
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
 			folder_times=not isinstance(scope_rel, TouchedScopes))
@@ -17091,6 +17108,10 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	except JobFailure:
 		manifest.rollback()
 		raise
+	finally:
+		del MANY_NAMES[version_path]
+	# a count's next step is how many were taken
+	manifest.many_names = next(many_names)
 	for line in said:
 		backuperTeeLogToTl(path=os.path.dirname(version_path),message=line,warning=True)
 	# what was read from the vault holds whether or not a new version follows
