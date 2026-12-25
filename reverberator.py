@@ -20668,6 +20668,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
 			done = rel not in queued and path not in refused
 			removed = fallen_back.get(path) if values.event == 'move' and values.source_path is not None else None
+			if values.event == 'move' and path in refused and letters(path) == letters(values.source_path):
+				# renamed in case alone in a folder that the batch renames so too: that one's copy took the entry along under this name, and the version finds it by the folder's other name as well
+				there = manifest.held_as(backup_folder,rel.rstrip('/'))
+				done = manifest.tracks(there) and os.path.basename(there) == os.path.basename(rel.rstrip('/'))
 			if done:
 				yield (path, values) if removed is not False else (path, BackupEntryValues(values.iso_time, 'create', None))
 			elif removed:
