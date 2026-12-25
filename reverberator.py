@@ -12278,20 +12278,42 @@ def is_subpath(child, parent):
 	common = os.path.commonpath([child, parent])
 	return common == parent
 
-def prune_entries_covered_by_dir_creates(backup_entries:dict) -> dict:
+def prune_entries_covered_by_dir_creates(backup_entries:dict, left_out = None) -> dict:
 	'''
-	Drop the create, modify and attrib entries the walk of a folder create above them copies.
+	Drop the create, modify and attrib entries the walk of a folder create above them copies, and, with left_out, the
+	deletes the delete of a folder above them takes along.
 
 	A folder create copies its tree, so the changes inside it (nested folder creates too) are redundant, and unsafe to
 	replay first. Its walk skips the batch's move destinations, which arrive by their moves (mkdir n; mv d n/d), so an
 	entry at or under one of them inside the create is kept (chmod n/d/y), unless a create below that destination copies
-	it (mkdir n/d/s; echo > n/d/s/f). Deletes and moves are kept. The cost is the depth of each entry.
+	it (mkdir n/d/s; echo > n/d/s/f). Moves are kept, and so are deletes without left_out. The cost is the depth of each entry.
+
+	A folder's delete puts it into the version before whole, by one exchange (TreeWriter.record(); on a pool by hard links, then one rm), and drops every row under
+	it, where a delete below it replayed first has that version list the folder's entries, a link each, and puts each deleted
+	one in the place of its link. A delete below a folder a move takes away is kept, as the move would carry what it deletes
+	along (rm d/s/k; mv d/s e; rm -r d), and so is one left_out(path) says a rule keeps out of the replay: it is judged alone,
+	and the version keeps it where it keeps the folder.
 	Returns a dict in the order of backup_entries.
+
+	Examples:
+		>>> entries = OrderedDict((path, BackupEntryValues('t', event, source)) for path, event, source in [('/m/d/a', 'delete', None),
+		...     ('/m/d/s/k', 'delete', None), ('/m/e/', 'move', '/m/d/s/'), ('/m/d/t/b', 'delete', None), ('/m/d/t/', 'delete', None), ('/m/d/', 'delete', None)])
+		>>> list(prune_entries_covered_by_dir_creates(entries, left_out=lambda path: path == '/m/d/a'))
+		['/m/d/a', '/m/d/s/k', '/m/e/', '/m/d/']
 	'''
 	dir_creates = {path for path, values in backup_entries.items() if values.event == 'create' and path.endswith('/')}
 	move_destinations = {path for path, values in backup_entries.items() if values.event == 'move'}
+	dir_deletes = set() if left_out is None else {path for path, values in backup_entries.items() if values.event == 'delete' and path.endswith('/')}
+	move_sources = {backup_entries[path].source_path.rstrip('/') for path in move_destinations}
 	pruned = {}
 	for path, values in backup_entries.items():
+		if values.event == 'delete' and dir_deletes:
+			# the nearest folder above it that a move takes away or the batch deletes
+			folder = path.rstrip('/').rpartition('/')[0]
+			while folder and folder not in move_sources and folder + '/' not in dir_deletes:
+				folder = folder.rpartition('/')[0]
+			if folder and folder not in move_sources and not left_out(path):
+				continue
 		if values.event in ('create', 'modify', 'attrib') and dir_creates:
 			# each folder above it, nearest first: a create there copies it unless its walk skipped a destination below
 			skipped = False
@@ -12411,9 +12433,9 @@ def order_backup_entries_for_replay(backup_entries:dict) -> dict:
 		ordered += behind.get(i, ())
 	return dict(ordered + after)
 
-def prepare_backup_entries_for_replay(backup_entries:dict) -> dict:
-	'''Prune redundant child ops under dir creates, then order for safe replay.'''
-	return order_backup_entries_for_replay(prune_entries_covered_by_dir_creates(backup_entries))
+def prepare_backup_entries_for_replay(backup_entries:dict, left_out = None) -> dict:
+	'''Prune redundant child ops under dir creates, and with left_out under dir deletes, then order for safe replay.'''
+	return order_backup_entries_for_replay(prune_entries_covered_by_dir_creates(backup_entries, left_out))
 
 def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	'''
@@ -20201,16 +20223,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		unsynced = []
 	# a clock compare between checks, so it runs per entry
 	poll_pools = (lambda: None) if pool_guard is None else pool_guard.poll
-	# the entries as the caller gave them, which the change list is judged over ( applied ): one a folder create covers is pruned below
+	# the entries as the caller gave them, which the change list is judged over ( applied ): one a folder create or delete covers is pruned below
 	given = backup_entries
-	backup_entries = prepare_backup_entries_for_replay(backup_entries)
 	# the rels the batch's moves land on ( a folder's ending with / ): a folder create copies its tree without them, as
 	# they arrive by their moves ( mkdir n; mv d n/d )
 	move_targets = {os.path.relpath(path,monitor_path) + ('/' if path.endswith('/') else '') for path, values in backup_entries.items() if values.event == 'move'}
 	walk_skip = None if skip_list is None else skip_list.skips
 	if move_targets:
 		walk_skip = (lambda rel: rel in move_targets) if skip_list is None else (lambda rel: rel in move_targets or skip_list.skips(rel))
-	backuperTeeLogToTl(path=monitor_path,message=f'Running reverb backup with {len(backup_entries)} entires to {backup_folder}',ok=True)
 	# the length rule ( vault_path_too_long() ) adds each entry's path to the version folder's, in bytes, and on a pool the longest
 	# branch's surplus over the mount point ( pool_surplus() ). what is written is measured in the version after this one, which the
 	# next hand-over moves the tree to ( V9's 4,095 bytes are V10's 4,096 ), so no version holds an entry past the limit; a delete in
@@ -20230,6 +20250,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if line and not (kept and not manifest.tracks(rel)):
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False if answer is not None else kept,name=answer)
 		return True
+	def delete_left_out(path):
+		# whether the replay leaves the delete at path out ( delete_path() ), its line left to the replay: the prune asks
+		return left_out(os.path.relpath(path,monitor_path),False,kept=True,line=False)
+	backup_entries = prepare_backup_entries_for_replay(backup_entries,delete_left_out)
+	backuperTeeLogToTl(path=monitor_path,message=f'Running reverb backup with {len(backup_entries)} entires to {backup_folder}',ok=True)
 	def renamed_in_place(source_rel,target_rel,itself):
 		# whether a move can be renamed in the version: a rename writes no temporary name, so its own two paths are all the rule
 		# measures, its source in this version, where the rename reaches it now ( kept_bytes ), its target in the next. one of them past
@@ -20854,8 +20879,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# kept being what it left, a folder's ending with /: the walk of that folder makes or copies each as its own, so each is queued before the
 		# replay, and its making ( a folder: the walk's make_folder() ) or its landing ( a file: any wait ) removes it from queued, which says it was
 		# applied ( applied_fixes() ). one the walk never makes or copies stays there: its folder create not applied, a folder or a file left out or
-		# skipped, under a folder that could not be made or listed, gone before the walk lists it, or a file whose copy was never queued or failed
-		return {os.path.relpath(path,monitor_path) + ('/' if path.endswith('/') else '') for path in entries if path not in kept}
+		# skipped, under a folder that could not be made or listed, gone before the walk lists it, or a file whose copy was never queued or failed.
+		# a delete is none: it went with the delete of a folder above it, which no rule left out, so it is applied
+		return {os.path.relpath(path,monitor_path) + ('/' if path.endswith('/') else '') for path, values in entries.items() if path not in kept and values.event != 'delete'}
 	def pre_record(make_ops):
 		# the phase's ops are made only on two renames, where they are recorded first; elsewhere each record is made inline
 		if writer.two_renames:
@@ -20883,8 +20909,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its folders' deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none. a file's is
 			# not added, as the growth scan is over ( gone )
 			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete' and path.endswith('/'))
-			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
-			prepared = prepare_backup_entries_for_replay(fixes)
+			prepared = prepare_backup_entries_for_replay(fixes,delete_left_out)
+			pre_record(lambda: replay_ops(prepared,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 			queued.update(pruned_entries(fixes,prepared))
 			refused = replay(prepared)
 			wait_for_async_commands(mcae)
