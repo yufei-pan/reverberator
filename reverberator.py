@@ -10787,7 +10787,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 	'''
 	Each real folder of previous, the version a cut batch was recording into, gets the mtime its manifest row records, written
 	only where it differs, as version n's rows stand until the batch commits and a cut can fall between a change in a
-	folder and giving its times back. A rename never moves the atime. A folder with no row or a row with no record keeps
+	folder and giving its times back. A rename never moves the atime. A folder with no row or a row with no record, or whose row holds a time cut (row_time()), keeps
 	its time. Returns the recorded paths: what previous's real part holds, its forward links left out, folders ending
 	with /. Raises OSError when a folder cannot be read or given its time. Idempotent.
 	With past_left an entry whose path passes PATH_LIMIT, which no call reaches, is passed over, a folder with all under it: for the removal
@@ -10805,7 +10805,8 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 			path = path.rstrip('/')
 			st = os.lstat(path)
 			record = manifest.lookup(rel)
-			if record is not None and record.mtime_ns is not None and record.mtime_ns != row_time(st.st_mtime_ns):
+			# a time the row holds cut (row_time()) is not the folder's own, which stays
+			if record is not None and record.mtime_ns not in (None, st.st_mtime_ns, *ROW_TIMES):
 				os.utime(path, ns=(st.st_atime_ns, record.mtime_ns), follow_symlinks=False)
 		elif forwards_to_version(path, rel, number + 1):
 			continue
@@ -13907,17 +13908,23 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 	return max((TIME_UNITS.get(fstype, 1) for place in ([root] if state is None else pool_places(root, state))
 		for fstype in (mount_fingerprint(mount_table, place) or ())[4:5]), default=1)
 
+# the times a row of the vault database holds, in ns: its column takes 64 bits, which end in 2262, and they begin at -2**31 s, 1901-12-13 20:45:52 UTC, the earliest ext4 and XFS
+# keep: a time before it, which a tmpfs, btrfs or ZFS holds, is read back as that one from a vault on either, and as the row held the real one, every full comparison found
+# the entry changed and made a version of nothing
+ROW_TIMES = (-(1 << 31) * 10 ** 9, (1 << 63) - 1)
+
 def row_time(ns:int) -> int:
 	'''
-	ns, an entry's time, as a row of the vault database holds it: its column takes 64 bits, the times from 1677 to 2262, and a time past them (touch -d 2300-01-01, a
-	program that writes ms where s belong) is the nearest one it takes. Every time that goes into a row or is compared with one goes through it, so such an entry reads as
-	its row says at every comparison; the vault's copy keeps the real time. Two such times are one here: a change from one to the other is found by its event alone.
+	ns, an entry's time, as a row of the vault database holds it: within ROW_TIMES, so a time past either end (touch -d 2300-01-01, a
+	program that writes ms where s belong) is the nearer end. Every time that goes into a row or is compared with one goes through it, so such an entry reads as
+	its row says at every comparison; the vault's copy keeps the real time, where its filesystem holds it. Two times past one end are one here: an entry's time alone changed from
+	one to the other is found by no comparison, and its attribute event alone makes no version, so the versions keep the earlier one.
 
 	Examples:
-		>>> row_time(10413792000000000000) == row_time(2 ** 63) == 2 ** 63 - 1, row_time(-2 ** 63 - 1) == -2 ** 63, row_time(1797234351784360917)
-		(True, True, 1797234351784360917)
+		>>> row_time(10413792000000000000) == row_time(2 ** 63) == 2 ** 63 - 1, row_time(-5364662400 * 10 ** 9), row_time(1797234351784360917)
+		(True, -2147483648000000000, 1797234351784360917)
 	'''
-	return max(-2 ** 63, min(ns, 2 ** 63 - 1))
+	return max(ROW_TIMES[0], min(ns, ROW_TIMES[1]))
 
 def times_differ(a:int, b:int, unit:int) -> bool:
 	'''

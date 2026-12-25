@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections import OrderedDict
 import pytest
 import reverberator as rv
@@ -21,6 +22,8 @@ from tests.test_restore_in_place import root_meta_store
 
 # 2300-01-01, in ns: past the 64 bits a row's column takes, which end in 2262
 FAR = 10_413_792_000 * 10 ** 9
+# 1800-01-01, before the earliest time ext4 and XFS keep, 1901-12-13
+OLD = -5_364_662_400 * 10 ** 9
 
 
 @pytest.fixture(autouse=True)
@@ -92,19 +95,58 @@ def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_mak
 	date(job, 'd/x', 'd')
 	versions = run_backup(job)
 	assert run_backup(job, OrderedDict([event_entry(job, rel, 'attrib')])) == versions
+	# two times past a row's end are one there: from the one to the other the attribute event alone makes no version
+	date(job, 'd/x', 'd', ns=FAR + 10 ** 9)
+	assert run_backup(job, OrderedDict([event_entry(job, rel, 'attrib')])) == versions
 
 
+@pytest.mark.parametrize('at', ['the flush', "the folder's time"])
 @pytest.mark.unit
-def test_a_folder_dated_past_2262_keeps_its_time_in_the_vault_over_a_cut_backup(job, monkeypatch):
-	# FAILS on 0.56.4 at the first version. The roll-forward gives each folder the time its row records only where the folder's is another
+def test_a_folder_dated_past_2262_is_not_given_the_time_its_row_holds_cut_over_a_cut_backup(job, monkeypatch, at):
+	# FAILS on 0.56.4 at the first version, and on 8a1f7b1 for a cut between a record in the folder and its time given back: the version before kept 2262-04-11.
+	# the cut batch changes an entry of d, so the version before records it there, and the roll-forward gives that folder its row's time only where the row holds it whole
 	seed_monitor(job, {'d/x': 'a', 'keep': '0'})
 	date(job, 'd')
 	run_backup(job)
-	write(job, 'keep', '1')
-	cut(monkeypatch, job)
-	versions = run_backup(job)
-	# V0 leads to V1's
-	assert [os.stat(os.path.join(version, 'd')).st_mtime_ns for version in versions] == [FAR, FAR]
+	write(job, 'd/x', 'b')
+	date(job, 'd')
+	if at == 'the flush':
+		cut(monkeypatch, job)
+	else:
+		def fails(self, folder):
+			raise rv.JobFailure('a disk was full')
+		with monkeypatch.context() as patch:
+			patch.setattr(rv.TreeWriter, 'give_back_times', fails)
+			with pytest.raises(rv.JobFailure):
+				run_backup(job)
+	before, newest = [os.stat(os.path.join(version, 'd')).st_mtime_ns for version in run_backup(job)]
+	assert newest == FAR
+	assert before == FAR if at == 'the flush' else before != 2 ** 63 - 1
+
+
+@pytest.fixture
+def on_tmpfs(job):
+	'''job with its monitored folder on the tmpfs at /dev/shm, which holds a time before 1901-12-13, as the vault's XFS or ext4 does not.'''
+	try:
+		top = tempfile.mkdtemp(prefix='reverb-old-', dir='/dev/shm')
+	except OSError as e:
+		pytest.skip(f'no folder can be made in /dev/shm: {e}')
+	try:
+		os.utime(top, ns=(OLD, OLD))
+		if os.stat(top).st_mtime_ns != OLD:
+			pytest.skip('/dev/shm does not hold a time before 1901')
+		yield job._replace(monitor=top)
+	finally:
+		shutil.rmtree(top)
+
+
+@pytest.mark.unit
+def test_a_file_and_a_folder_dated_before_1901_make_no_version_of_nothing(on_tmpfs):
+	# FAILS on 8a1f7b1: each full comparison found them changed, as the row held the time and the vault's copy the earliest its filesystem keeps
+	seed_monitor(on_tmpfs, {'d/x': 'a'})
+	date(on_tmpfs, 'd/x', 'd', ns=OLD)
+	versions = run_backup(on_tmpfs)
+	assert run_backup(on_tmpfs) == versions and run_backup(on_tmpfs) == versions
 
 
 @pytest.mark.unit
