@@ -22908,7 +22908,7 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 	outside = False
 	if names == []:
 		try:
-			outside = of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not row.path.startswith(within) for row in iter_change_list(change_list)), job_vault, version, reading)
+			outside = of_change_list(lambda change_list, within = os.path.join(rule.mon_path, ''): any(not name.startswith(within) for row in iter_change_list(change_list) for name in (row.path, row.source_path) if name), job_vault, version, reading)
 		except OSError:
 			names = None
 	if names is None:

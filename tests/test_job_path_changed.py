@@ -587,7 +587,8 @@ def test_history_reads_the_lists_of_an_older_release_as_that_release_did(change,
 	([('data/sub/a', 'modify', None), ('sub/a', 'modify', None)], True),
 	([('data/sub/a', 'modify', None), ('data/', 'attrib', None)], False),
 	([('data2/a', 'modify', None)], True),
-	([], False)], ids=['outside', 'one_of_two_outside', 'inside', 'a_name_that_begins_like_todays_path', 'no_row'])
+	([('data/sub/b', 'move', 'sub/a')], True),
+	([], False)], ids=['outside', 'one_of_two_outside', 'inside', 'a_name_that_begins_like_todays_path', 'a_move_from_outside', 'no_row'])
 def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tmp_path, capsys, monkeypatch):
 	# FAILS on 0.56.4 where a line is said; inside and no_row are pins. The path was the top folder and is data in it. Where every name of the list lies inside today's path nothing tells (docs/limitations.md).
 	# inside holds the job's own row too, which names the path itself with a slash after it
