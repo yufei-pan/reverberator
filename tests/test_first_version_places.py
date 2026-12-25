@@ -265,11 +265,11 @@ def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, mon
 	# FAILS where the folder is made by a call that follows a link, and, the bound inside it, where the copy of the link queued before is put over the folder the walk is in: on a vault that takes two ways to
 	# write an accent for one and tells the cases apart, nothing asks of the second name
 	outside = elsewhere(job)
-	put(os.path.join(outside, 'victim'), 'theirs')
+	put(os.path.join(outside, 'same'), 'theirs')
 	mon = job.monitor
 	link, folder = 'caf\u00e9', 'cafe\u0301'
 	os.symlink(outside, f'{mon}/{link}')
-	for rel in ('there/more', 'f', 'victim/in'):
+	for rel in ('there/more', 'f', 'same/in'):
 		put(f'{mon}/{folder}/{rel}', 'mine')
 	os.chmod(f'{mon}/{folder}/there', 0o777)
 	before = seen(outside)
@@ -288,9 +288,9 @@ TWICE_LATER = {'link_then_folder': 3, 'folder_link_folder': 9}
 
 @pytest.mark.parametrize('kind', TWICE_LATER)
 def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
-	# FAILS where the walk goes on below a folder whose place the link queued before it took, as the copies are put in place a part at a time: what the folder holds was then written where the link leads
+	# FAILS where the walk goes on below a folder whose place the link queued before it took, as the copies are put in place a part at a time: the rest of what the folder holds then did not go into the version
 	outside = elsewhere(job)
-	put(os.path.join(outside, 'victim'), 'theirs')
+	put(os.path.join(outside, 'same'), 'theirs')
 	mon = job.monitor
 	put(f'{mon}/k', 'k')
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
@@ -299,7 +299,7 @@ def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
 	def folder():
 		if os.path.islink(name):
 			os.remove(name)
-		for rel in ('there/more', 'victim/in', 'x0', 'x1', 'x2', 'x3'):
+		for rel in ('there/more', 'same/in', 'x0', 'x1', 'x2', 'x3'):
 			put(f'{name}/{rel}', 'mine ' + rel)
 	def link():
 		shutil.rmtree(name)

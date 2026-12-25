@@ -431,3 +431,98 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 		assert open(os.path.join(job.job_vault, vault.versions()[-1], 'photos')).read() == 'not the entry'
 	vault.backup(out={})
 	assert vault.newest() == {'photos/a': 'a', 'k': 'k'}
+
+
+def test_a_source_named_as_held_as_tells_of_no_name_is_not_renamed_in_case(job, monkeypatch):
+	# FAILS where that answer is taken for the source's own name: on a share that finds a folder by a short name too, a file of that very name moved to the short one was taken for a rename in case, and
+	# failed the attempt
+	by_short_names = lambda name: {'privat~1': 'private documents'}.get(name.casefold(), name.casefold())
+	vault = Vault(job, monkeypatch, 'share', {'d/Private Documents/a': 'p', f'd/{rv.UNTOLD_NAME}': 'u', 'k': 'k'}, one_name=by_short_names)
+	vault.move(f'd/{rv.UNTOLD_NAME}', 'd/PRIVAT~1')
+	# the short name is left out, and its line cannot tell whose it is
+	out = {'d/PRIVAT~1': f'd/{rv.UNTOLD_NAME}'}
+	vault.backup(('move', 'd/PRIVAT~1', f'd/{rv.UNTOLD_NAME}'), out=out, told=out)
+	assert vault.newest() == {'d/Private Documents/a': 'p', 'k': 'k'}
+
+
+@pytest.mark.parametrize('kind', ['files', 'folders'])
+def test_three_names_that_change_places_in_one_batch(job, monkeypatch, mode, kind):
+	# Sub is held, sub and SUB beside it are left out: each takes the next one's name, by way of a fourth. The newest version is right under whichever it holds then, and each older one stays as it was
+	inside, end = ('/x', '/') if kind == 'folders' else ('', '')
+	vault = Vault(job, monkeypatch, mode, {f'd/Sub{inside}': 'first', 'k': 'k'})
+	vault.write({f'd/sub{inside}': 'second', f'd/SUB{inside}': 'third'})
+	out = {'d/sub': 'd/Sub', 'd/SUB': 'd/Sub'}
+	vault.backup(('create', 'd/sub' + end), ('create', 'd/SUB' + end), out=out, told=out)
+	for source, target in (('d/Sub', 'd/t'), ('d/sub', 'd/Sub'), ('d/SUB', 'd/sub'), ('d/t', 'd/SUB')):
+		vault.move(source, target)
+	vault.two = True
+	vault.backup(*(('move', target + end, source + end) for target, source in (('d/t', 'd/Sub'), ('d/Sub', 'd/sub'), ('d/sub', 'd/SUB'), ('d/SUB', 'd/t'))))
+	vault.two = False
+	# the batch's own version is right already, and a start gives each name left out its line
+	vault.out = one_of(('d/Sub', 'd/sub', 'd/SUB'))(vault)
+	vault.right()
+	vault.backup(out=one_of(('d/Sub', 'd/sub', 'd/SUB')))
+
+
+@pytest.mark.parametrize('event', ['with_its_event', 'before_its_event'])
+def test_a_file_renamed_in_case_and_written_again_before_its_batch(job, monkeypatch, mode, event):
+	vault = Vault(job, monkeypatch, mode, {'readme': 'old', 'k': 'k'})
+	before = vault.versions()[-1]
+	vault.move('readme', 'README')
+	vault.write({'README': 'written again'})
+	vault.backup(('move', 'README', 'readme'), *([('modify', 'README')] if event == 'with_its_event' else []))
+	assert vault.newest() == {'README': 'written again', 'k': 'k'}
+	# the version before keeps the old text, under the name it had
+	assert vault.read(before)['readme'][1] == 'old'
+	made = vault.versions()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def test_a_folder_moved_over_its_own_twin_left_out_and_back(job, monkeypatch, mode):
+	# the twin is empty, as a rename goes over no other folder: the folder takes its name, and then its own again
+	vault = Vault(job, monkeypatch, mode, {'Sub/a': 'a', 'k': 'k'})
+	os.mkdir(os.path.join(job.monitor, 'sub'))
+	out = {'sub': 'Sub'}
+	vault.backup(('create', 'sub/'), out=out, told=out)
+	for source, target in (('Sub', 'sub'), ('sub', 'Sub')):
+		held = set(vault.inodes())
+		vault.move(source, target)
+		with Work(vault) as did:
+			vault.backup(('move', target + '/', source + '/'), out={})
+		assert did == {} and set(vault.inodes()) == held, did
+		assert vault.newest() == {f'{target}/a': 'a', 'k': 'k'} and vault.rows() == [('move', target + '/', source + '/')]
+	made = vault.versions()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def test_an_entry_with_a_hard_link_is_renamed_in_case(job, monkeypatch, mode):
+	vault = Vault(job, monkeypatch, mode, {'Name': 'n', 'd/x': 'x', 'k': 'k'})
+	for name, other in (('Name', 'other'), ('d/x', 'y')):
+		os.link(os.path.join(job.monitor, name), os.path.join(job.monitor, other))
+	vault.backup(('create', 'other'), ('create', 'y'))
+	held = set(vault.inodes())
+	vault.move('Name', 'name')
+	vault.move('d', 'D')
+	with Work(vault) as did:
+		vault.backup(('move', 'name', 'Name'), ('move', 'D/', 'd/'))
+	assert did == {} and set(vault.inodes()) == held, did
+	assert vault.newest() == {'name': 'n', 'other': 'n', 'D/x': 'x', 'y': 'x', 'k': 'k'}
+	assert sorted(vault.rows()) == [('move', 'D/', 'd/'), ('move', 'name', 'Name')]
+
+
+def test_a_rename_in_case_in_a_batch_on_a_pool(job, fake_pool, monkeypatch, mode):
+	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'readme': 'r', 'k': 'k'})
+	for branch in fake_pool.add(job.vault, ['a', 'b']):
+		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
+	pooled, respell = [], rv.TreeWriter.respell
+	monkeypatch.setattr(rv.TreeWriter, 'respell', lambda writer, *args: pooled.append(writer.pooled) or respell(writer, *args))
+	held = set(vault.inodes())
+	vault.move('Photos', 'photos')
+	vault.move('readme', 'README')
+	with Work(vault) as did:
+		vault.backup(('move', 'photos/', 'Photos/'), ('move', 'README', 'readme'))
+	assert pooled == [True, True] and did == {} and set(vault.inodes()) == held, (pooled, did)
+	assert sorted(vault.rows()) == [('move', 'README', 'readme'), ('move', 'photos/', 'Photos/')]
+	assert not os.listdir(rv.staging_path(job.job_vault))
