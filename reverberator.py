@@ -14032,7 +14032,7 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	and only times that differ are cut to what a row holds (row_time()) and divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns. Where the later of the two is EARLIEST_KEPT they are one: a vault that ends there holds no
-	earlier time, so a change from before 1901 to that very instant is not seen.
+	earlier time, so a change between that very instant and a time before it is not seen.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
@@ -14049,6 +14049,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		(False, True)
 		>>> times_differ(-5364662400 * 10 ** 9, EARLIEST_KEPT, 100), times_differ(-2366841600 * 10 ** 9, -2335305600 * 10 ** 9, 100)
 		(False, True)
+		>>> times_differ(0, EARLIEST_KEPT, 100)
+		True
 	'''
 	return a != b and max(a, b) != EARLIEST_KEPT and row_time(a) // unit != row_time(b) // unit
 
@@ -14989,8 +14991,8 @@ def link_too_long(source_path:str, temp_path:str, lines:list) -> bool:
 def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | None':
 	'''
 	Why a failed copy of source_path into temp_path is one the filesystem written into refuses for what it is. A file: FILE_TOO_LONG when cp's lines say so of the copy, by EFBIG,
-	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A backup meets either only for a file that grew after
-	vault_cannot_keep() looked at it, which looks before every copy into a version. A symlink: LINK_TOO_LONG when link_too_long() says
+	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A backup, where vault_cannot_keep() looks before every copy into a version, meets either only for a file that grew after
+	that look, or that a pool puts on a disk that takes less than the one asked. A symlink: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
 	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED and FILE_TOO_LONG, to count a failure no run again fixes

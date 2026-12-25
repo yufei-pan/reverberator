@@ -22,6 +22,7 @@ from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, n
 from tests.test_manifest import FOLDER_BYTES, FOLDER_ROW, file_row, manifest_of_rows
 from tests.test_restore import destination, restore
 from tests.test_restore_in_place import root_meta_store
+from tests.test_verify_replay import manifest_rows
 
 # 2300-01-01, in ns: past the 64 bits a row's column takes, which end in 2262
 FAR = 10_413_792_000 * 10 ** 9
@@ -112,7 +113,7 @@ def test_an_attribute_event_that_changes_nothing_of_an_entry_dated_past_2262_mak
 @pytest.mark.parametrize('at', ['the flush', "the folder's time"])
 @pytest.mark.unit
 def test_the_version_before_a_cut_backup_keeps_a_folders_time_past_2262_or_the_nearest_a_row_holds(job, monkeypatch, at):
-	# FAILS on 0.56.4 at the first version, and on c10c5d3 for a cut between a record in the folder and its time given back: the version before kept the time of the cut.
+	# FAILS on 0.56.4 at the first version, and on a68c616 for a cut between a record in the folder and its time given back: the version before kept the time of the cut.
 	# the cut batch changes an entry of d, so the version before records it there, and the roll-forward gives that folder its row's time where the folder's differs
 	seed_monitor(job, {'d/x': 'a', 'keep': '0'})
 	date(job, 'd')
@@ -168,7 +169,7 @@ def test_a_file_and_a_folder_dated_before_1901_make_no_version_of_nothing(on_tmp
 @pytest.mark.parametrize('how', ['a comparison', 'its event'])
 @pytest.mark.unit
 def test_a_change_from_one_time_before_1901_to_another_is_backed_up_where_the_vault_keeps_it(on_tmpfs, how):
-	# FAILS on c10c5d3: both were one time in the row, so no version came and a restore gave the earlier one
+	# FAILS on a68c616: both were one time in the row, so no version came and a restore gave the earlier one
 	seed_monitor(on_tmpfs, {'photo': 'a'})
 	# 1895 and 1896
 	first, then = -2_366_841_600 * 10 ** 9, -2_335_305_600 * 10 ** 9
@@ -395,7 +396,7 @@ def test_a_file_the_version_holds_that_grows_too_long_keeps_its_last_copy(job, n
 @pytest.mark.parametrize('held', [True, False], ids=['a held file', 'a new one'])
 @pytest.mark.unit
 def test_a_file_that_grows_too_long_as_it_is_copied_is_left_out_as_one_that_was_so_before(job, not_read_whole, capsys, monkeypatch, takes_1_gib, held):
-	# FAILS on c10c5d3: a held file left the newest version, so its last copy went with the older ones; the line of a new one had other words
+	# FAILS on a68c616: a held file left the newest version, so its last copy went with the older ones; the line of a new one had other words
 	seed_monitor(job, {'keep': '0', **({'x': 'old'} if held else {})})
 	run_backup(job)
 	path = os.path.join(job.monitor, 'x')
@@ -413,6 +414,8 @@ def test_a_file_that_grows_too_long_as_it_is_copied_is_left_out_as_one_that_was_
 		versions = batch(job, ('keep', 'modify'), ('x', 'modify'))
 	assert read(versions[-1], 'keep') == '1' and [os.path.lexists(os.path.join(version, 'x')) for version in versions] == [held, held]
 	assert not held or read(versions[-1], 'x') == 'old'
+	# a row for what the version holds, and none for what it does not
+	assert manifest_rows(job) == {'keep', *(['x'] if held else [])}
 	assert not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
 	assert batch(job) == versions and not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
 	assert os.listdir(rv.staging_path(job.job_vault)) == []

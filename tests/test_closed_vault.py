@@ -271,7 +271,7 @@ def test_a_vault_on_a_pool_is_judged_on_each_disk(job, fake_pool):
 
 @pytest.mark.unit
 def test_a_start_says_one_line_of_an_open_vault_on_a_pool_that_its_group_may_write_in(open_job, fake_pool, monkeypatch, poll_fast, capsys):
-	# FAILS on c10c5d3: a second line said to move the vault below other folders, of its own folder on a disk, where the first line's chmod 700 ends both
+	# FAILS on a68c616: a second line said to move the vault below other folders, of its own folder on a disk, where the first line's chmod 700 ends both
 	places = [os.path.join(disk, open_job.job_name) for disk in fake_pool.add(open_job.vault, [os.path.join(open_job.root, name) for name in ('a', 'b')])]
 	for folder in (open_job.job_vault, *places):
 		os.mkdir(folder)
@@ -287,7 +287,7 @@ def test_a_start_says_one_line_of_an_open_vault_on_a_pool_that_its_group_may_wri
 
 @pytest.mark.unit
 def test_a_link_on_a_pool_that_lists_no_disks_is_no_reason_for_a_line(job, fake_pool):
-	# FAILS on c10c5d3: each start warned of such a link, as on a bind mount of a pool's folder, and named nobody. The folders on the way are judged all the same
+	# FAILS on a68c616: each start warned of such a link, as on a bind mount of a pool's folder, and named nobody. The folders on the way are judged all the same
 	fake_pool.add(job.vault, ['a', 'b'])
 	other = os.path.join(job.root, 'other')
 	os.makedirs(os.path.join(other, job.job_name))
