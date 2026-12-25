@@ -1217,6 +1217,9 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 	expected[1] = snapshot_tree(r_job.monitor)
 	next_start(r_job)
 	rows_whole_and_the_next_start_quiet(r_job)
+	if after == 'removed':
+		# the cut batch had synced the new mode onto the file both versions read; with f gone, V0 alone reads it, with that mode
+		expected[0]['f'] = expected[0]['f']._replace(mode=0o600)
 	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert rows_of_version(r_job, 1) == [(listed, 'f')]
 	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith('V1--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
