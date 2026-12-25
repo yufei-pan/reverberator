@@ -14,7 +14,8 @@ watcher, so a failure may need several runs to show again.
 Besides the version equalling the tree, the suite's ground truth plugin (tests/version_view_ground_truth.py) checks that no
 older version changed, and each change list's size record; after each round no version holds two paths on one inode
 (paths_sharing_an_inode()), where a change synced onto one would reach the other. At the end each change of a version is named by its
-change list (unlisted_changes()), each checked row describes its entry (rows_match_vault()), and a comparison of the whole tree, as a
+change list (unlisted_changes()), each version as it read when it was made: under Only Sync Attributes a chmod goes onto the file the
+version before shares, so read later both hold the new mode and the row alone tells it. Each checked row describes its entry (rows_match_vault()), and a comparison of the whole tree, as a
 start makes it, finds nothing and makes no version.
 '''
 import os
@@ -27,7 +28,7 @@ import pytest
 import reverberator as rv
 from tests.harness import committed_versions, run_backup
 from tests.test_moves_into_new_folders import live_view, session, version_view  # session is the fixture
-from tests.vault_oracle import paths_sharing_an_inode, rows_match_vault, unlisted_changes
+from tests.vault_oracle import paths_sharing_an_inode, read_view, rows_match_vault, unlisted_changes, version_number
 
 pytestmark = pytest.mark.inotify
 
@@ -190,11 +191,19 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 	if seed % 4 == 3:
 		jitter(monkeypatch, random.Random(seed + 1))
 	log = []
+	views = {}
+	def as_made():
+		for name in map(os.path.basename, committed_versions(job)):
+			if version_number(name) not in views:
+				views[version_number(name)] = read_view(job.job_vault, name)
+	as_made()
 	real_back_up = one.back_up
 	def back_up(batch):
 		log.append(('batch', [(e.event, 'D' if e.is_dir else 'F', os.path.relpath(e.path, job.monitor), e.moved_from and os.path.relpath(e.moved_from, job.monitor))
 			for e in batch if '.probe' not in e.path and e.event != 'attrib']))
-		return real_back_up(batch)
+		given = real_back_up(batch)
+		as_made()
+		return given
 	one.back_up = back_up
 	def kept(views):
 		def left_out(rel, view):
@@ -251,7 +260,10 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 				fail(f'round {rnd}: {e}')
 			if shared:
 				fail(f'round {rnd}: {folder} holds paths on one inode: {shared}')
-	unlisted = unlisted_changes(job.job_vault, job.monitor)
+	# a version no batch of this run made would be read only now, with the later changes on the files it shares
+	unread = [name for name in map(os.path.basename, committed_versions(job)) if version_number(name) not in views]
+	assert not unread, f'seed {seed}: {unread} were not read as they were made'
+	unlisted = unlisted_changes(job.job_vault, job.monitor, views)
 	if unlisted:
 		fail('changes that no row of their change list names: ' + '\n'.join(unlisted[:10]))
 	rows = rows_match_vault(job.job_vault)
