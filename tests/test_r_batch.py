@@ -1155,9 +1155,10 @@ def next_start(job):
 
 
 def rows_of_version(job, number):
-	'''(event, rel) of each row of version number's change list.'''
+	'''(event, rel) of each row of version number's change list, but the monitored root's own, whose time moves with a file removed from it.'''
 	name = next(name for name in os.listdir(job.job_vault) if name.startswith(f'V{number}--') and name.endswith(rv.CONTENT_FILE_EXTENSION_NAME))
-	return sorted((row.event, os.path.relpath(row.path, job.monitor)) for row in rv.iter_change_list(os.path.join(job.job_vault, name)))
+	rows = ((row.event, os.path.relpath(row.path, job.monitor)) for row in rv.iter_change_list(os.path.join(job.job_vault, name)))
+	return sorted((event, rel) for event, rel in rows if rel != '.')
 
 
 @pytest.mark.parametrize('ending', ['finished', 'killed'])
