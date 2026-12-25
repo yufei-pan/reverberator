@@ -1,11 +1,10 @@
 '''
-The crash harness and its oracle, proven on the crash vault, design R from its first version (first built on the 0.54 layout, whose
-name crash_vault and test_every_kill_point_on_the_054_layout keep): the oracle finds each kind of damage, a batch uncut is exact,
-and a batch killed before any of its changes of the vault is exact once retried. Everything of round 20 runs on these.
+The crash harness and its oracle, proven on the crash vault, design R from its first version: the oracle finds each kind of damage, a batch uncut
+is exact, and a batch killed before any of its changes of the vault is exact once retried. Everything of round 20 runs on these.
 
-On design R the same kill points run with Only Sync Attributes off and on, then a kill during the retry, both also with the
+The kill points run with Only Sync Attributes off and on, then a kill during the retry, both also with the
 vault database removed before each restart (round 0.55.6, spec section 6), the monitored tree changing after the crash, a full disk at each record, and two negative controls proving the oracle sees what each rule
-of the roll-forward is there for. tests/test_crash_power_loss.py holds the power loss model.
+of the roll-forward is there for. A first backup is cut at each kill point too. tests/test_crash_power_loss.py holds the power loss model.
 
 REVERB_CRASH_FULL=1 runs every kill point; by default a stride of them, keeping the test under a minute. REVERB_CRASH_ROOT
 places the job on a given mount.
@@ -452,7 +451,7 @@ def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vau
 
 
 def test_a_daemon_that_does_not_tell_the_books_of_its_links_is_caught(plain_r_vault, tmp_path):
-	# pin: what it checks, the lists check (view_truth.wrong_lists()) of wrong_after_retry()'s sweeps and of the 0.54 layout's, exists already,
+	# pin: what it checks, the lists check (view_truth.wrong_lists()) of wrong_after_retry()'s sweeps, exists already,
 	# and on Task 4's code batch 3's moves link, so the stand-in is reached (fired written, which no batch that links nothing writes). On
 	# plain_r_vault (one rename) both linked files came into the version before by their deletes' rename and exchange, not into shared, so the
 	# stand-in puts back what linked() took off it, and the version before's list names more than it alone holds
@@ -497,40 +496,6 @@ def kill_points(total, default=DEFAULT_KILL_POINTS):
 	return sorted({*every[::stride], *every[-5:]})
 
 
-def test_every_kill_point_on_the_054_layout(crash_vault):
-	from tests.crash_batches import link_shape_wrong
-	job = crash_vault.job
-	total = kill_run(job).steps
-	assert total > 0
-	wrong = []
-	points = kill_points(total)
-	for point in points:
-		restore(crash_vault)
-		cut = kill_run(job, point)
-		if cut.error is not None:
-			wrong.append((point, 'the cut run failed', cut.error))
-			continue
-		if point <= total and not cut.killed:
-			wrong.append((point, 'not killed', cut))
-			continue
-		again = retry(job)
-		if again.error is not None or again.committed is not True:
-			wrong.append((point, 'the retry failed', again))
-			continue
-		if max(version_number(name) or 0 for name in os.listdir(job.job_vault)) < 3:
-			wrong.append((point, 'no version 3 after the retry'))
-			continue
-		# batch 3 runs on design R here (the fixture is design R from its first version, its name older), so it links, and each list is read
-		# against what the oracle counts; folder times are read too, as test_every_kill_point_on_r() reads them at the same points with the
-		# manifest kept
-		problems = (check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}) + view_truth.wrong_lists(job.job_vault)
-			+ link_shape_wrong(job.job_vault))
-		if problems:
-			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
-	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:6]}'
-
-
 def free_meta(vault):
 	return bool(vault.options.get('only_sync_attributes'))
 
@@ -543,7 +508,7 @@ def retried(vault, point=None, fault=None):
 	return retry(vault.job, point, fault=fault, options=vault.options)
 
 
-def wrong_after_retry(vault, expected=None, allowed_new=frozenset({3}), folder_times=True):
+def wrong_after_retry(vault, expected=None, folder_times=True):
 	'''
 	What is wrong with the vault once a retry ran: every version read by the oracle, each list against what the oracle counts,
 	each checked row's record against the entry it names (rows_match_vault()), each change of a version against its list's rows
@@ -553,7 +518,7 @@ def wrong_after_retry(vault, expected=None, allowed_new=frozenset({3}), folder_t
 	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
 	want = after_retries(job_vault, vault.expected) if expected is None else expected
-	return (check_vault(job_vault, want, set(allowed_new), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
+	return (check_vault(job_vault, want, set(), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
 		+ rows_match_vault(job_vault) + unlisted_changes(job_vault, vault.job.monitor, want) + link_shape_wrong(job_vault))
 
 
@@ -680,7 +645,8 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 	runs = 500 if os.environ.get('REVERB_CRASH_FULL') else 40
 	wrong = []
 	for _ in range(runs):
-		first, second = generator.randint(1, total + 2), generator.randint(1, 120)
+		# the retry makes batch 3 again, so it has about as many steps: its records and its commit are cut too, and a kill never reached is a retry uncut
+		first, second = generator.randint(1, total + 2), generator.randint(1, total + 40)
 		restore(r_vault)
 		cut = cut_batch(r_vault, first)
 		# round 0.56.1 (spec Q105 (a)): where the cut, or the kill during the retry, left a list whole in a private folder, the retry's scan over
@@ -759,7 +725,7 @@ def test_the_tree_changed_after_the_crash(r_vault):
 			if cut.error is not None or again.error is not None or again.committed is not True:
 				wrong.append((point, cut, again))
 				continue
-			problems = wrong_after_retry(r_vault, expected_after_the_change(r_vault), frozenset())
+			problems = wrong_after_retry(r_vault, expected_after_the_change(r_vault))
 			if problems:
 				wrong.append((point, problems[:8]))
 	finally:
@@ -1052,6 +1018,10 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 
 
 def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
+	# the disk full from a record call on, a start that meets it as full, which may fail too, and one with room again
+	def by_the_full_disk(outcome):
+		# make_real_folder() has logged why
+		return 'No space left' in outcome.error or 'in the version failed' in outcome.error
 	uncut = cut_batch(r_vault)
 	total = sum(uncut.counts.get(kind, 0) for kind in ('link', 'symlink', 'mkdir'))
 	assert total > 0
@@ -1067,10 +1037,13 @@ def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
 			went_on.append(number)
 		else:
 			failed += 1
-			# make_real_folder() has logged why
-			if 'No space left' not in cut.error and 'in the version failed' not in cut.error:
+			if not by_the_full_disk(cut):
 				wrong.append((number, 'failed otherwise', cut.error))
 				continue
+		still_full = retried(r_vault, fault='enospc:1')
+		if still_full.committed is not True and not (still_full.error and by_the_full_disk(still_full)):
+			wrong.append((number, 'the start on the full disk', still_full))
+			continue
 		again = retried(r_vault)
 		if again.error is not None or again.committed is not True:
 			wrong.append((number, 'the retry', again))
@@ -1078,7 +1051,7 @@ def test_enospc_at_every_record_call_keeps_every_version_exact(r_vault):
 		problems = wrong_after_retry(r_vault)
 		if problems:
 			wrong.append((number, problems[:8]))
-	print(f'{len(every[::stride])} of {total} record calls failed with ENOSPC, {failed} attempts failed by it, those at {went_on} went on; {len(wrong)} wrong')
+	print(f'the disk full from {len(every[::stride])} of {total} record calls on, {failed} attempts failed by it, those at {went_on} went on; {len(wrong)} wrong')
 	assert failed > 0
 	assert not wrong, wrong[:4]
 
@@ -1226,7 +1199,7 @@ def wrong_at(vault, point, fault=None, change=None):
 		change()
 	again = retried(vault, fault=fault)
 	assert cut.error is None and again.error is None, (point, cut, again)
-	return wrong_after_retry(vault, expected_after_the_change(vault), frozenset()) if change is not None else wrong_after_retry(vault)
+	return wrong_after_retry(vault, None if change is None else expected_after_the_change(vault))
 
 
 def first_wrong(vault, fault=None, change=None):

@@ -101,7 +101,7 @@ def wrong_after_retry(vault):
 	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
 	want = after_retries(job_vault, vault.expected)
-	return (check_vault(job_vault, want, {3}, free_file_meta=bool(vault.options.get('only_sync_attributes')))
+	return (check_vault(job_vault, want, set(), free_file_meta=bool(vault.options.get('only_sync_attributes')))
 		+ view_truth.wrong_lists(job_vault) + rows_match_vault(job_vault) + unlisted_changes(job_vault, vault.job.monitor, want) + link_shape_wrong(job_vault))
 
 

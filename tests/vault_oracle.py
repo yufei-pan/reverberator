@@ -853,7 +853,8 @@ def rows_match_vault(job_vault: str) -> list:
 	META_RETRY_MODE), which no entry has: its kind, owner and group are checked, and a file's size, mtime and tail hash. A row of 0.54's
 	referenced backups (kind 'r') is left out. A line too for each row that counts a room (round 0.56.3), checked or not, which is not what
 	its copy takes, or that no row should hold: of a file shorter than LARGE_FILE, of an entry that is no file or is not there, of a row with
-	no record; a table with no such column has none. [] when every such row matches, or when there is no manifest.
+	no record; a table with no such column has none. And one where the manifest names no version and the vault holds one with a change list: its rows
+	are told of nothing. [] when every such row matches, or when there is no manifest.
 
 	The rows' names and their tail hash are in the daemon's own formats, so those two are read with its own functions
 	(stored_name(), hash_file()): what is checked is which entry each record describes, not how a hash is made.
@@ -872,7 +873,8 @@ def rows_match_vault(job_vault: str) -> list:
 	finally:
 		conn.close()
 	if version is None:
-		return []
+		listed = sorted(name for name in os.listdir(job_vault) if VERSION_LIST.fullmatch(name))
+		return [f'the database names no version, and the vault holds {listed}'] if listed else []
 	top = os.path.join(job_vault, version[0])
 	lines = []
 	for stored, kind, room in roomed:

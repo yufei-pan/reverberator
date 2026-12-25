@@ -263,7 +263,7 @@ def sweep(only_sync, tmp_name, flush_step=None, filesystem='f2fs'):
 			if cut.error is not None or (point <= total and not cut.killed) or again.error is not None or again.committed is not True:
 				wrong.append((point, state, cut, again))
 				continue
-			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}, free_file_meta=only_sync) + view_truth.wrong_lists(job.job_vault)
+			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), set(), free_file_meta=only_sync) + view_truth.wrong_lists(job.job_vault)
 				+ rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, after_retries(job.job_vault, vault.expected)) + link_shape_wrong(job.job_vault))
 			if problems:
 				wrong.append((point, state, problems[:8]))
@@ -409,7 +409,7 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 			if listed and os.lstat(os.path.join(job.job_vault, now)).st_ino != inode:
 				wrong.append((point, state, 'the list at its name not placed'))
 				continue
-			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault)
+			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), set()) + view_truth.wrong_lists(job.job_vault)
 				+ rows_match_vault(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, after_retries(job.job_vault, vault.expected)) + link_shape_wrong(job.job_vault)
 				+ [f'a private folder left: {name}' for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)])
 			if problems:
@@ -548,7 +548,7 @@ def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkp
 		left = 'gone' if not os.path.lexists(link) else 'a link' if os.path.islink(link) else 'something else'
 		again = retry(job, fault=two_renames)
 		assert again.error is None and again.committed is True, (left, again)
-		problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
 			+ unlisted_changes(job.job_vault, job.monitor, after_retries(job.job_vault, vault.expected))
 			+ link_shape_wrong(job.job_vault))
 		assert problems == [], (left, problems[:8])

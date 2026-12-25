@@ -151,12 +151,12 @@ def failing_copy_command(real):
 
 
 def enospc_at(number: int, job_vault: str) -> None:
-	'''From now on in this child, the number-th link, symlink or mkdir under job_vault fails as a full disk fails it.'''
+	'''From now on in this child, the number-th link, symlink or mkdir under job_vault and every one after it fails as a full disk fails it.'''
 	prefix = os.path.abspath(job_vault) + '/'
 	calls = itertools.count(1)
 	def failing(real, at):
 		def call(*args, **kwargs):
-			if (os.path.abspath(os.fsdecode(args[at])) + '/').startswith(prefix) and next(calls) == number:
+			if (os.path.abspath(os.fsdecode(args[at])) + '/').startswith(prefix) and next(calls) >= number:
 				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), args[at])
 			return real(*args, **kwargs)
 		return call
@@ -204,7 +204,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	'''
 	Run work(), which gives do_backup's committed answer, in a forked child that dies before its kill_at-th mutating call
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
-	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
+	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault and each after it fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
 	The seconds from the fork to the end of the child's pipe (as it ends, or its kill point kills it; not a child the deadline kills, below)
 	go in the session's record (conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry'

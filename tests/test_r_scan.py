@@ -37,7 +37,11 @@ KEPT = {'keep_n_versions': 0}
 
 
 class Cut(BaseException):
-	'''A kill at this point of a batch: nothing after it runs.'''
+	'''
+	The end of a batch at this point, standing in for a kill, which it is not: the except and finally clauses above it run, so the copies are stopped and
+	their partial files removed, an empty private folder goes and the database is closed. What a kill leaves besides (a copy half written, a journal of
+	the database) is tests/crash_child.py's to make.
+	'''
 
 
 @pytest.fixture
