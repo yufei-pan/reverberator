@@ -335,6 +335,23 @@ def test_a_file_too_long_makes_no_version_of_nothing_on_a_pool(job, fake_pool, n
 	assert not_backed_up(capsys) == [f'{path}: {TOO_LONG}'] * 3
 
 
+@pytest.mark.parametrize('data_at', [0, 3 << 30], ids=['a hole at the limit', 'data past it'])
+@pytest.mark.unit
+def test_a_restore_onto_a_filesystem_that_takes_less_than_the_file_says_so_once(job, not_read_whole, tmp_path, capsys, takes_1_gib, data_at):
+	# FAILS on 8a1f7b1: a failure to try again, so every run of that restore said to run it again
+	limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+	takes_1_gib()
+	seed_monitor(job, {'d/keep': '0'})
+	long_file(os.path.join(job.monitor, 'd', 'x'), data_at)
+	run_backup(job)
+	resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 30, limits[1]))
+	write_rule(job)
+	out = destination(tmp_path)
+	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'd') + '/', out, '--version', '0')
+	assert code == 1 and 'File too large' in err and 'run the same restore again' not in err, err
+	assert os.listdir(os.path.join(out, 'd')) == ['keep']
+
+
 @pytest.mark.unit
 def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch):
 	# pin: the probe is for a file that could be too long alone, so no other batch pays for it

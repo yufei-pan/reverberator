@@ -14843,7 +14843,7 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 	vault_cannot_keep() looked at it, which looks before every copy into a version. A symlink: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
-	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED alone, to count a failure no run again fixes
+	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED and FILE_TOO_LONG, to count a failure no run again fixes
 	(finish_restore_copies(), which keeps cp's own words for it).
 
 	Examples:
@@ -22974,7 +22974,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	empty pending. A copy that succeeded takes its destination's place and counts as restored, as does one for which cp
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
-	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. Each copy is put in place only while
+	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or its step into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), and a file longer than the target's filesystem takes (FILE_TOO_LONG), with cp's own words. Each copy is put in place only while
 	nothing is there (place_new_entry()): a name found taken is left as it is, a failure of that entry. By a hard link, whose failing otherwise than as a name taken leaves a look and a
 	rename, which leaves a window, where pooled (the target is on a mergerfs pool, or nothing tells that it is not) and for the report's target itself, a file or symlink in a folder
 	anyone may write in; inside a folder target off a pool by a look and a rename alone. The report's target off a pool whose copy nobody may write (no write bit in its mode) goes
@@ -23073,10 +23073,10 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
+				# refused again by a run again, as is a file longer than the target's filesystem takes: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
 				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
-					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) == LINK_UNSTORED)
+					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
 			done += 1
