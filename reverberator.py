@@ -7521,17 +7521,19 @@ def command_to_close(job_vault:str) -> str:
 	quoted = shlex.quote(job_vault)
 	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
 
-def changeable_way(job_vault:str) -> 'str | None':
+def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
 	'''
 	Why a user other than root and the daemon's could change the way to job_vault, as a restore judges the way to its target, in the words the messages give it: the first
 	symlink on the way, as job_vault is written, that such a user could turn (resolve_through_own_links()), or else the first folder above its real path that they could change
-	(unsafe_folder_on_path()), and on a mergerfs pool on each disk, the vault's own place there too (unsafe_folder_on_disks()), as the pool shows one disk's folder. None when
-	there is none, and where the pool's disks cannot be listed for its folders, which the pool check of the scan that follows says.
+	(unsafe_folder_on_path()), and on a mergerfs pool on each disk, the vault's own place there too (unsafe_folder_on_disks()), as the pool shows one disk's folder; with
+	above_alone, of a vault that a start's other line already says to close, the folders above it alone, as that closes its own folder. None when there is none, and where
+	the pool's disks cannot be listed for its folders, which the pool check of the scan that follows says; a link whose pool lists none, as a bind mount of a pool's folder
+	does, is nothing to say either, and the folders are judged.
 	'''
 	vault, why = resolve_through_own_links(job_vault)
-	if why is None:
+	if why is None or why.startswith('the disks of the pool'):
 		try:
-			folder = unsafe_folder_on_path(os.path.dirname(vault)) or unsafe_folder_on_disks(vault, vault)
+			folder = unsafe_folder_on_path(os.path.dirname(vault)) or unsafe_folder_on_disks(os.path.dirname(vault) if above_alone else vault, vault)
 		except CommandError:
 			return None
 		why = folder and unsafe_folder_reason(folder)
@@ -7613,7 +7615,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if os.geteuid() == 0:
 				if close := command_to_close(job_vault):
 					backuperTeeLogToTl(job_name,f'{job_vault} can be entered by other users of this machine: close it with {close}, unless you trust each of them with it',warning=True)
-				if why := changeable_way(job_vault):
+				if why := changeable_way(job_vault, bool(close)):
 					backuperTeeLogToTl(job_name,f'{why}, on the way to {job_vault}: move the vault below folders that only root can change, unless you trust them with it',warning=True)
 		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
 		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt

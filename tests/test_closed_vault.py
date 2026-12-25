@@ -127,6 +127,19 @@ def folders_of_others(monkeypatch, *theirs):
 	monkeypatch.setattr(rv, 'command_to_close', asked)
 
 
+def owners_on_the_way(monkeypatch, theirs=None):
+	'''The owners as unsafe_folder_on_path() reads them, stood in as folders_of_others() does: root's, and theirs, when given, another user's.'''
+	real, real_lstat = rv.unsafe_folder_on_path, os.lstat
+	def owned(path, *args, **kwargs):
+		kind, (fields, rest) = real_lstat(path, *args, **kwargs).__reduce__()
+		return kind((*fields[:4], 5678 if path == theirs else 0, *fields[5:]), rest)
+	def asked(*args):
+		with monkeypatch.context() as patch:
+			patch.setattr(os, 'lstat', owned)
+			return real(*args)
+	monkeypatch.setattr(rv, 'unsafe_folder_on_path', asked)
+
+
 CHMOD, CHOWN = 'chmod 700 {0}', 'chown root {0}; chmod 700 {0}'
 
 
@@ -197,16 +210,7 @@ def test_a_start_names_the_folder_above_a_vault_that_another_user_can_change_onc
 	os.chmod(open_job.vault, above)
 	monkeypatch.setattr(os, 'geteuid', lambda: uid)
 	folders_of_others(monkeypatch)
-	# the owners as unsafe_folder_on_path() reads them: root's, and with theirs the Vault Path another user's
-	real, real_lstat = rv.unsafe_folder_on_path, os.lstat
-	def owned(path, *args, **kwargs):
-		kind, (fields, rest) = real_lstat(path, *args, **kwargs).__reduce__()
-		return kind((*fields[:4], 5678 if theirs and path == open_job.vault else 0, *fields[5:]), rest)
-	def asked(*args):
-		with monkeypatch.context() as patch:
-			patch.setattr(os, 'lstat', owned)
-			return real(*args)
-	monkeypatch.setattr(rv, 'unsafe_folder_on_path', asked)
+	owners_on_the_way(monkeypatch, open_job.vault if theirs else None)
 	assert start(open_job, monkeypatch, fails=2) == 3
 	lines = warnings_of_the_way(open_job, capsys)
 	assert len(lines) == told
@@ -263,6 +267,36 @@ def test_a_vault_on_a_pool_is_judged_on_each_disk(job, fake_pool):
 	assert rv.changeable_way(job.job_vault) == f'another user can change {places[1]}'
 	fake_pool.unreadable(os.path.realpath(job.vault))
 	assert rv.changeable_way(job.job_vault) is None
+
+
+@pytest.mark.unit
+def test_a_start_says_one_line_of_an_open_vault_on_a_pool_that_its_group_may_write_in(open_job, fake_pool, monkeypatch, poll_fast, capsys):
+	# FAILS on c10c5d3: a second line said to move the vault below other folders, of its own folder on a disk, where the first line's chmod 700 ends both
+	places = [os.path.join(disk, open_job.job_name) for disk in fake_pool.add(open_job.vault, [os.path.join(open_job.root, name) for name in ('a', 'b')])]
+	for folder in (open_job.job_vault, *places):
+		os.mkdir(folder)
+		os.chmod(folder, 0o775)
+	monkeypatch.setattr(os, 'geteuid', lambda: 0)
+	folders_of_others(monkeypatch)
+	owners_on_the_way(monkeypatch)
+	start(open_job, monkeypatch)
+	out = capsys.readouterr()
+	lines = [line for line in (out.out + out.err).splitlines() if 'can be entered by other users' in line or 'on the way to' in line]
+	assert len(lines) == 1 and 'close it with chmod 700' in lines[0], lines
+
+
+@pytest.mark.unit
+def test_a_link_on_a_pool_that_lists_no_disks_is_no_reason_for_a_line(job, fake_pool):
+	# FAILS on c10c5d3: each start warned of such a link, as on a bind mount of a pool's folder, and named nobody. The folders on the way are judged all the same
+	fake_pool.add(job.vault, ['a', 'b'])
+	other = os.path.join(job.root, 'other')
+	os.makedirs(os.path.join(other, job.job_name))
+	os.symlink('../other', os.path.join(job.vault, 'way'))
+	fake_pool.unreadable(os.path.realpath(job.vault))
+	through = os.path.join(job.vault, 'way', job.job_name)
+	assert rv.changeable_way(through) is None
+	os.chmod(other, 0o770)
+	assert rv.changeable_way(through) == f'another user can change {other}'
 
 
 # --- what a command says of a vault closed to its user ---
