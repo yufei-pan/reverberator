@@ -10773,7 +10773,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 			path = path.rstrip('/')
 			st = os.lstat(path)
 			record = manifest.lookup(rel)
-			if record is not None and record.mtime_ns is not None and record.mtime_ns != st.st_mtime_ns:
+			if record is not None and record.mtime_ns is not None and record.mtime_ns != row_time(st.st_mtime_ns):
 				os.utime(path, ns=(st.st_atime_ns, record.mtime_ns), follow_symlinks=False)
 		elif forwards_to_version(path, rel, number + 1):
 			continue
@@ -11167,7 +11167,7 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 			continue
 		found = record._replace(mode=st.st_mode, uid=st.st_uid, gid=st.st_gid)
 		if record.kind == 'd':
-			found = found._replace(mtime_ns=st.st_mtime_ns)
+			found = found._replace(mtime_ns=row_time(st.st_mtime_ns))
 		elif record.kind == 'l':
 			found = found._replace(link=os.readlink(path))
 		if record.mode == META_RETRY_MODE:
@@ -13833,13 +13833,25 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 	return max((TIME_UNITS.get(fstype, 1) for place in ([root] if state is None else pool_places(root, state))
 		for fstype in (mount_fingerprint(mount_table, place) or ())[4:5]), default=1)
 
+def row_time(ns:int) -> int:
+	'''
+	ns, an entry's time, as a row of the vault database holds it: its column takes 64 bits, the times from 1677 to 2262, and a time past them (touch -d 2300-01-01, a
+	program that writes ms where s belong) is the nearest one it takes. Every time that goes into a row or is compared with one goes through it, so such an entry reads as
+	its row says at every comparison; the vault's copy keeps the real time. Two such times are one here: a change from one to the other is found by its event alone.
+
+	Examples:
+		>>> row_time(10413792000000000000) == row_time(2 ** 63) == 2 ** 63 - 1, row_time(-2 ** 63 - 1) == -2 ** 63, row_time(1797234351784360917)
+		(True, True, 1797234351784360917)
+	'''
+	return max(-2 ** 63, min(ns, 2 ** 63 - 1))
+
 def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()), or a restore's copy's and
 	the vault file's it was copied from, at 100 ns (already_restored(), round 0.56.2: it covers a target that keeps ns or cuts to 100 ns, NTFS
 	and CIFS; one that cuts coarser than 100 ns (1 s, 2 s or 10 ms) has a copy copied again at a resumed run where the vault file's time is
 	finer than its unit, see RESTORE_TIME_UNIT): equal times cost one comparison,
-	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
+	and only times that differ are cut to what a row holds (row_time()) and divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
@@ -13857,7 +13869,7 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		>>> times_differ(1200, 1299, 100), times_differ(1299, 1300, 100)
 		(False, True)
 	'''
-	return a != b and a // unit != b // unit
+	return a != b and row_time(a) // unit != row_time(b) // unit
 
 def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 	'''
@@ -16038,7 +16050,7 @@ class VaultManifest:
 
 	def set_folder_mtimes(self, pairs):
 		'''Record the mtime of each folder row of (mtime_ns, folder rel ending with /) pairs that holds a record; the caller holds the transaction.'''
-		self.conn.executemany("UPDATE entries SET mtime_ns = ? WHERE path = ? AND kind = 'd'", ((mtime_ns, storable_name(rel)) for mtime_ns, rel in pairs))
+		self.conn.executemany("UPDATE entries SET mtime_ns = ? WHERE path = ? AND kind = 'd'", ((row_time(mtime_ns), storable_name(rel)) for mtime_ns, rel in pairs))
 
 	def mark_meta_retry(self, rels:list) -> None:
 		'''
@@ -16122,7 +16134,7 @@ class VaultManifest:
 				st = os.lstat(os.path.join(tree, stored_name(path)))
 			except OSError:
 				continue
-			if stat.S_ISREG(st.st_mode) and (st.st_size, st.st_mtime_ns) == (size, mtime_ns):
+			if stat.S_ISREG(st.st_mode) and (st.st_size, row_time(st.st_mtime_ns)) == (size, mtime_ns):
 				room = vault_room(st)
 				spared += size - room
 				if st.st_ctime_ns <= settled:
@@ -16385,7 +16397,7 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None, un
 			return False
 		if path is not None:
 			end = os.lstat(path)
-			if (record.size, record.mtime_ns) != (end.st_size, end.st_mtime_ns):
+			if (record.size, record.mtime_ns) != (end.st_size, row_time(end.st_mtime_ns)):
 				return False
 		return stat.S_ISREG(source.st_mode) and source.st_size == record.size and hash_file(source_path,source.st_size) == record.hash
 	except OSError:
@@ -16456,18 +16468,19 @@ def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 	entry = os.path.abspath(os.path.join(version_path, rel))
 	try:
 		st = os.lstat(entry)
+		mtime_ns = row_time(st.st_mtime_ns)
 		if rel.endswith('/'):
 			if not stat.S_ISDIR(st.st_mode):
 				return None
 			# its mtime, which full comparisons compare ( compare_monitor_entry() )
-			return ManifestRecord('d', None, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
+			return ManifestRecord('d', None, mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
 		if stat.S_ISLNK(st.st_mode):
 			return ManifestRecord('l', None, None, st.st_mode, st.st_uid, st.st_gid, None, os.readlink(entry), 0)
 		kind = entry_kind(st.st_mode)
-		if kind == 'f' and known is not None and known.kind == 'f' and (st.st_size, st.st_mtime_ns) == (known.size, known.mtime_ns):
-			return ManifestRecord(kind, st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None, known.unchecked)
+		if kind == 'f' and known is not None and known.kind == 'f' and (st.st_size, mtime_ns) == (known.size, known.mtime_ns):
+			return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None, known.unchecked)
 		file_hash = hash_file(entry, st.st_size) if kind == 'f' else None
-		return ManifestRecord(kind, st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None, 0)
+		return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None, 0)
 	except OSError:
 		return None
 
@@ -16540,7 +16553,7 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 	kind = entry_kind(st.st_mode)
 	if kind not in ('f', 'd') or kind != record.kind or (st.st_mode, st.st_uid, st.st_gid) != (record.mode, record.uid, record.gid):
 		return False
-	return kind == 'd' or (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
+	return kind == 'd' or (st.st_size, row_time(st.st_mtime_ns)) == (record.size, record.mtime_ns)
 
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
 		unit:int = 1):
@@ -18144,8 +18157,9 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	numbers = [record.get(key) for key in ('uid', 'gid', 'mode', 'atime_ns', 'mtime_ns')]
 	if not all(type(number) is int for number in numbers):
 		raise ValueError('an owner, mode or time is not a whole number')
-	# what chown(), chmod() and utime() take; a time before 1970 is negative
-	bounds = ((0, 2 ** 32 - 2), (0, 2 ** 32 - 2), (0, 0o7777), (-2 ** 63, 2 ** 63 - 1), (-2 ** 63, 2 ** 63 - 1))
+	# what chown(), chmod() and utime() take, its seconds 64 bits ( a time past 2262 is one no row holds, row_time(), and this record does ); a time before 1970 is negative
+	times = (-2 ** 63 * 10 ** 9, 2 ** 63 * 10 ** 9 - 1)
+	bounds = ((0, 2 ** 32 - 2), (0, 2 ** 32 - 2), (0, 0o7777), times, times)
 	if not all(low <= number <= high for number, (low, high) in zip(numbers, bounds)):
 		raise ValueError('an owner, mode or time is out of range')
 	xattrs = record.get('xattrs')
