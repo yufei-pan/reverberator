@@ -108,15 +108,11 @@ The readings, word for word: `docs/progress/p8.md`.
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169, Q170 and Q172 to Q183 on 2026-12-24 (all Closed).
+Q136 to Q140, Q142 to Q146, Q149 and Q150 were decided on 2026-12-22, and Q147 and Q148 answered by the user that day; Q151 and Q152 fell away with them; Q153, Q154, Q156 to Q166 were decided on 2026-12-23, Q155 (the roll-out of 0.56.3) answered by the user that day, Q167 and Q168 decided that day too, and Q169, Q170 and Q172 to Q184 on 2026-12-24 (all Closed).
 
 **Q171 (round 0.56.4). Roll out 0.56.4 now?** Its reviews and gates are through (`docs/progress/r0565.md`). What you get: a large batch takes a fraction of the memory (a first version of 300,000 files peaks at 65 MiB in place of 473); a stop is heard within 3 seconds while a backup runs; a restore onto a pool keeps the files of a disk that is mounted back meanwhile; files missing from the newest version are told and copied again; new vaults and a new log folder are closed to other users. The roll-out: the rule file backed up, main fast-forwarded, one restart, whose first pass compares every tree once, a health check, then the push. Going back to 0.56.3 was run in five states. What waits on it: the push, and rows P26 and P27.
 - (a) Roll out now (Recommended).
 - (b) With the host's next reboot: one restart fewer, the push a day later.
-
-**Q184 (the round after 0.56.4). A file with more than one name in the monitored folder (hard links), changed through one of them: its other names keep the old contents in the newest version. A known limitation?** Found on 2026-12-24 by a review of row P28, run with the daemon on an ordinary vault: `a` and `b` are one file, a program writes through `b`: the next version holds `b` new and `a` as it was, with no line; the next start, or the next full comparison (Full Comparison Interval, off by default), puts `a` right. Older than this round. The kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. You did not ask for this; your words: "I want this to be as light and as fast as possible" (2026-11-03). What waits on it: one entry and one line in the README, for 0.56.5.
-- (a) A known limitation, said in the README, with its way out: a Full Comparison Interval for such a folder (Recommended).
-- (b) Compare the whole tree after each batch that changes a file with more than one name: right at once, but such a folder is walked at every change.
 
 ## Candidates, never agreed
 
