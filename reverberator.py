@@ -8660,7 +8660,7 @@ def do_backup(backup_entries:dict,
 		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3); and
 		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
 		# round 0.56.1, spec §3 [Q102] )
-		# [Q126] with the job name and the batch's reported set, so the device rule's door ( cp_af_copy_path() ) logs its line once a batch
+		# with the job name and the batch's reported set, so the door that leaves out what the vault cannot keep ( cp_af_copy_path() ) logs its line once a batch
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported)
 		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
 		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
@@ -8819,7 +8819,7 @@ def do_backup(backup_entries:dict,
 						folders.append((monitorEntry,backupEntryPath))
 					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
-						# lived file ), or [Q126] when it is a device node the vault's filesystem cannot keep, left out with its line, and a row
+						# lived file ), or when it is an entry the vault cannot keep for what it is ( vault_cannot_keep() ), left out with its line, and a row
 						# for a file the version lacks would be committed as unverified
 						manifest.add(relativePath,dirty=True)
 				for rel, answer in too_long:
@@ -12906,7 +12906,7 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 	overlayfs whiteout is a real c 0:0, which reads back right), and so is every node with devices None (no table, or no such mount). On a pool
 	the disk is named after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read
 	0:0 once it is mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of
-	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call.
+	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, and for a file of LONG_FILE_FROM or more the answer for its length.
 
 	Examples:
 		>>> from types import SimpleNamespace
@@ -13815,8 +13815,8 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 def file_refused_by_vault(length:int, job_vault:str) -> bool:
 	'''
 	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
-	vault's staging folder is given that length, which writes nothing, and unlinked at once. False for any other error, as a copy is
-	tried then, which says what it is. On a pool the probe lands where the create policy puts it, as a copy would, so one of mixed filesystems can leave out a file
+	vault's staging folder is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it with the file, which costs a
+	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the create policy puts it, as a copy would, so one of mixed filesystems can leave out a file
 	that another disk would take, with its line. Asked through VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
 
 	Examples:
@@ -18980,8 +18980,8 @@ class TreeWriter:
 	RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of the sizes (BatchSizes).
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
-	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for its device rule [Q126] (round 0.56.2,
-	spec section 7); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for what the vault cannot keep for what it is
+	(vault_cannot_keep(): a device node [Q126], a file too long); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None):
 		self.tree = tree
@@ -19517,8 +19517,8 @@ class TreeWriter:
 	def copy(self, source:str, rel:str, mcae:multiCMD.AsyncExecutor, pending:list):
 		'''
 		Queue a copy of source to rel on mcae (cp_af_copy_path()), which place() or discard_temp() ends: its task, or False when nothing is copied.
-		[Q126] The batch's name rule (vault_names) goes with it, whose device rule leaves out a node the vault's filesystem cannot keep, with its
-		line, the version keeping what it holds there.
+		The batch's name rule (vault_names) goes with it, by which what the vault cannot keep for what it is (vault_cannot_keep()) is left out
+		with its line, the version keeping what it holds there.
 		'''
 		self.record(rel, True)
 		self.flush_if_needed()

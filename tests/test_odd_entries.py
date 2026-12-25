@@ -469,6 +469,21 @@ def test_a_restore_onto_a_filesystem_that_takes_less_than_the_file_says_so_once(
 
 
 @pytest.mark.unit
+def test_the_vault_is_asked_about_a_length_once_a_batch(job, not_read_whole, monkeypatch, takes_1_gib):
+	# pin: the size estimate, the drop-out look and each copy share one answer, so a batch writes one probe for each length
+	seed_monitor(job, {'keep': '0'})
+	run_backup(job, backup_size_limit='1Gi')
+	for name in ('x', 'y'):
+		long_file(os.path.join(job.monitor, name), 0)
+	real, asked = rv.file_refused_by_vault, []
+	monkeypatch.setattr(rv, 'file_refused_by_vault', lambda length, job_vault: asked.append(length) or real(length, job_vault))
+	write(job, 'keep', '1')
+	entries = OrderedDict(event_entry(job, rel, 'create') for rel in ('keep', 'x', 'y'))
+	run_backup(job, entries, backup_size_limit='1Gi')
+	assert asked == [5 << 30]
+
+
+@pytest.mark.unit
 def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch):
 	# pin: the probe is for a file that could be too long alone, so no other batch pays for it
 	seed_monitor(job, {'keep': '0'})
