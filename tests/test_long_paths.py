@@ -6101,7 +6101,7 @@ def test_a_device_node_on_an_ntfs3_vault_is_left_out(job, fake_pool, root_record
 	# no line. pin: [char_at_0_0_on_an_ntfs3_vault] [block_at_0_0_on_an_ntfs3_vault] [char_at_0_0_on_xfs] [char_on_xfs] [fifo] [regular_file] V0
 	# holds n, with no line, on both ([block_at_0_0_on_an_ntfs3_vault] added with Task 14b's device part's leftovers).
 	# Spec section 7's test 9 as Q126 (a) was decided (chief's decision of 2026-12-20, the vault side; a node at 0:0 kept), through the daemon's door
-	# (run_backup(): V0's walk, whose copies cp_af_copy_path() makes, asking device_left_out() of each source's lstat): a monitored n beside a.txt, on
+	# (run_backup(): V0's walk, whose copies cp_af_copy_path() makes, asking vault_cannot_keep() of each source's lstat): a monitored n beside a.txt, on
 	# a vault the mount table types ntfs3 (fake_pool.add_mount()) or xfs, or on a stand-in pool of an xfs disk and an ntfs3 one at its place
 	# (fake_pool.add()); n a character device node at 1:3, a block one at 7:0, or a character or block one at 0:0 (each a FIFO device_nodes()
 	# answers as the node, asserted reached), a FIFO or a regular file. A node at a number other than 0:0 on ntfs3 is left out of V0 with its NOT

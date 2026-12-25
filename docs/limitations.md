@@ -1824,13 +1824,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a batch, or a full comparison such as the one at each start, whose only differences are
-  entries it leaves out (an unreadable file, an entry whose path the vault refuses, a file longer than the vault's
-  filesystem takes, a symlink whose text the vault's
+  entries it leaves out (an unreadable file, an entry whose path the vault refuses, a symlink whose text the vault's
   filesystem can't hold) commits no version, but for three cases, each of which commits one version that changes
   nothing; with Keep N Versions, that version pushes the oldest one out:
   - a file readable when the batch is checked and unreadable or gone when it is copied a moment later;
-  - on a mergerfs pool, a file longer than the vault's filesystem takes, or a symlink whose text it can't hold, with its NOT BACKED UP line: there the
-    check counts every such file and every symlink as a change, as 0.55.4 did;
+  - on a mergerfs pool, a symlink whose text the vault's filesystem can't hold, with its NOT BACKED UP line: there the
+    check counts every symlink as a change, as 0.55.4 did;
   - a folder the vault already holds, moved out and back (or made again) with nothing in it changed, whose listing finds
     a name a backup would copy, readable or not: the check counts the folder as a change by the first such name, without
     reading on into it, so the version comes both when every name in it is unreadable (each with its UNREADABLE line)

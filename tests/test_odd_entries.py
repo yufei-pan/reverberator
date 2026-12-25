@@ -229,10 +229,11 @@ def takes_1_gib(monkeypatch):
 	resource.setrlimit(resource.RLIMIT_FSIZE, limits)
 
 
-def long_file(path, data_at):
-	'''A sparse file of 5 GiB with a few bytes at data_at, made by a process with no size limit.'''
+def long_file(path, data_at, data=4):
+	'''A sparse file of 5 GiB with data bytes at data_at, made by a process with no size limit.'''
 	subprocess.run([sys.executable, '-c', 'import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (resource.getrlimit(resource.RLIMIT_FSIZE)[1],) * 2); '
-		'f = open(sys.argv[1], "r+b" if os.path.exists(sys.argv[1]) else "wb"); f.seek(int(sys.argv[2])); f.write(b"data"); f.truncate(5 << 30)', path, str(data_at)], check=True)
+		'f = open(sys.argv[1], "r+b" if os.path.exists(sys.argv[1]) else "wb"); f.seek(int(sys.argv[2])); f.write(b"d" * int(sys.argv[3])); f.truncate(5 << 30)',
+		path, str(data_at), str(data)], check=True)
 
 
 def not_backed_up(capsys):
@@ -240,27 +241,43 @@ def not_backed_up(capsys):
 	return [line.partition('NOT BACKED UP: ')[2] for line in (out.out + out.err).splitlines() if 'NOT BACKED UP: ' in line]
 
 
+# the end of the line of a file left out for its length, after its path
+TOO_LONG = "a file longer than the vault's filesystem takes; the vault keeps what it holds of it, and this version adds nothing of it"
+
+
+def batch(job, *entries):
+	'''A batch of events, (rel, event) each, or with none a full comparison: the versions there then.'''
+	return run_backup(job, OrderedDict([event_entry(job, rel, event) for rel, event in entries]) if entries else None)
+
+
+def read(version, rel):
+	with open(os.path.join(version, rel)) as f:
+		return f.read()
+
+
 @pytest.mark.parametrize('data_at', [0, 3 << 30], ids=['a hole at the limit', 'data past it'])
 @pytest.mark.parametrize('when', ['the first version', 'a later one', 'a file the version holds grown'])
 @pytest.mark.unit
 def test_a_file_longer_than_the_vaults_filesystem_takes_is_left_out_with_its_line(job, not_read_whole, capsys, takes_1_gib, when, data_at):
 	# FAILS on 0.56.4: JobFailure, copying ... into the vault failed: cp: failed to extend (or error writing) ...: File too large, at every attempt
-	seed_monitor(job, {'keep': '0', **({'d/x': 'old'} if when.endswith('grown') else {'d/': None})})
+	held = when.endswith('grown')
+	seed_monitor(job, {'keep': '0', **({'d/x': 'old'} if held else {'d/': None})})
 	path = os.path.join(job.monitor, 'd', 'x')
 	if when != 'the first version':
 		run_backup(job)
 	long_file(path, data_at)
 	write(job, 'keep', '1')
 	capsys.readouterr()
-	line = f"{path}: a file longer than the vault's filesystem takes; left out of this version"
+	line = f'{path}: {TOO_LONG}'
 	versions = run_backup(job)
 	assert not_backed_up(capsys) == [line]
-	assert [os.path.lexists(os.path.join(version, 'd', 'x')) for version in versions] == [when.endswith('grown')] * (len(versions) - 1) + [False]
-	with open(os.path.join(versions[-1], 'keep')) as f:
-		assert f.read() == '1'
-	# as a link the vault refuses: with nothing else changed no version comes, and the line is said again
-	assert run_backup(job) == versions and not_backed_up(capsys) == [line]
-	assert run_backup(job, OrderedDict([event_entry(job, 'd/x', 'modify')])) == versions and not_backed_up(capsys) == [line]
+	# a version that held the file keeps its last copy
+	assert [os.path.lexists(os.path.join(version, 'd', 'x')) for version in versions] == [held] * len(versions)
+	assert not held or read(versions[-1], 'd/x') == 'old'
+	assert read(versions[-1], 'keep') == '1'
+	# with nothing else changed no version comes, and the line is said again
+	assert batch(job) == versions and not_backed_up(capsys) == [line]
+	assert batch(job, ('d/x', 'modify')) == versions and not_backed_up(capsys) == [line]
 	assert os.listdir(rv.staging_path(job.job_vault)) == []
 	# a vault that takes it, from the next comparison on
 	takes_1_gib()
@@ -268,12 +285,62 @@ def test_a_file_longer_than_the_vaults_filesystem_takes_is_left_out_with_its_lin
 	assert os.lstat(os.path.join(versions[-1], 'd', 'x')).st_size == 5 << 30 and not_backed_up(capsys) == []
 
 
+@pytest.mark.parametrize('how', ['a comparison', 'its events'])
+@pytest.mark.unit
+def test_a_file_the_version_holds_that_grows_too_long_keeps_its_last_copy(job, not_read_whole, capsys, takes_1_gib, how):
+	# FAILS on 8a1f7b1: a batch of that file alone made a version, without it
+	seed_monitor(job, {'keep': '0', 'x': 'old'})
+	versions = run_backup(job)
+	path = os.path.join(job.monitor, 'x')
+	long_file(path, 0)
+	events = lambda *rels: batch(job, *((rel, 'modify') for rel in rels if how == 'its events'))
+	capsys.readouterr()
+	assert events('x') == versions and not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
+	write(job, 'keep', '1')
+	versions = events('keep', 'x')
+	assert not_backed_up(capsys) == [f'{path}: {TOO_LONG}']
+	assert [read(version, 'x') for version in versions] == ['old', 'old']
+
+
+@pytest.mark.parametrize('rel, entry', [('x', ('x', 'create')), ('d/x', ('d/', 'create')), ('d/x', None)], ids=['its event', 'its folder\'s event', 'a comparison'])
+@pytest.mark.unit
+def test_a_file_too_long_prunes_no_version_at_a_size_limit_and_nothing_of_it_is_written(job, not_read_whole, monkeypatch, takes_1_gib, rel, entry):
+	# FAILS on 8a1f7b1: the estimate counts the file's data, so the older versions go, and cp writes all of it before it is refused
+	seed_monitor(job, {'keep': '0'})
+	for i in range(1, 4):
+		write(job, 'keep', str(i))
+		assert len(run_backup(job, backup_size_limit='1Mi')) == i
+	os.makedirs(os.path.dirname(os.path.join(job.monitor, rel)), exist_ok=True)
+	long_file(os.path.join(job.monitor, rel), 0, data=2 << 20)
+	command, copied = rv.copy_command, []
+	monkeypatch.setattr(rv, 'copy_command', lambda source, *args: copied.append(source) or command(source, *args))
+	write(job, 'keep', '4')
+	entries = None if entry is None else OrderedDict([event_entry(job, *event) for event in (('keep', 'modify'), entry)])
+	assert len(run_backup(job, entries, backup_size_limit='1Mi')) == 4
+	assert os.path.join(job.monitor, rel) not in copied and os.path.join(job.monitor, 'keep') in copied
+
+
+@pytest.mark.unit
+def test_a_file_too_long_makes_no_version_of_nothing_on_a_pool(job, fake_pool, not_read_whole, capsys, takes_1_gib):
+	# FAILS on 8a1f7b1: a pool's batch of that file alone made a version that changed nothing, which Keep N Versions counts
+	for branch in fake_pool.add(job.vault, ['a', 'b']):
+		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
+	seed_monitor(job, {'keep': '0'})
+	versions = run_backup(job)
+	path = os.path.join(job.monitor, 'x')
+	long_file(path, 0)
+	capsys.readouterr()
+	for event in ('create', 'modify', 'modify'):
+		assert batch(job, ('x', event)) == versions
+	assert not_backed_up(capsys) == [f'{path}: {TOO_LONG}'] * 3
+
+
 @pytest.mark.unit
 def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch):
 	# pin: the probe is for a file that could be too long alone, so no other batch pays for it
-	seed_monitor(job, {'keep': '0', 'x': ''})
+	seed_monitor(job, {'keep': '0'})
 	run_backup(job)
-	os.truncate(os.path.join(job.monitor, 'x'), rv.LONG_FILE_FROM - 1)
+	sparse(job, 'x', rv.LONG_FILE_FROM - 1)
 	asked, real = [], os.unlink
 	monkeypatch.setattr(os, 'unlink', lambda path, *args, **kwargs: asked.append(str(path)) or real(path, *args, **kwargs))
 	run_backup(job)
@@ -285,8 +352,7 @@ def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch)
 @needs_mount
 @pytest.mark.parametrize('data_at', [None, 0, 17 << 40], ids=['all hole', 'data at its start', 'data past 16 TiB'])
 def test_a_file_of_18_tib_is_left_out_of_a_vault_on_ext4(job, capsys, data_at):
-	# FAILS on 0.56.4: JobFailure at every attempt. The refusals of a real filesystem: File too large, and for data past 16 TiB cp's cannot lseek,
-	# Invalid argument (put together from an lseek on ext4 and cp's words for a refused one, never yet run whole)
+	# FAILS on 0.56.4: JobFailure at every attempt. A real filesystem's own refusal of a length, which the probe asks before any copy
 	seed_monitor(job, {})
 	with ScratchTmpfs(job.monitor), LoopImage(os.path.join(SCRATCH, 'odd-entries'), 64, mount_point=job.vault, filesystem='ext4'):
 		seed_monitor(job, {'keep': '0'})
@@ -300,7 +366,7 @@ def test_a_file_of_18_tib_is_left_out_of_a_vault_on_ext4(job, capsys, data_at):
 		write(job, 'keep', '1')
 		capsys.readouterr()
 		versions = run_backup(job)
-		line = f"{path}: a file longer than the vault's filesystem takes; left out of this version"
+		line = f'{path}: {TOO_LONG}'
 		assert len(versions) == 2 and not_backed_up(capsys) == [line]
 		assert not os.path.lexists(os.path.join(versions[-1], 'x'))
 		assert run_backup(job) == versions and not_backed_up(capsys) == [line]

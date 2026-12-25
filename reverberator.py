@@ -12844,8 +12844,9 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 
 def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
-	The NOT BACKED UP line of path, a file too long for the vault (file_refused_by_vault(), link_refused_by_copy(): FILE_TOO_LONG), a symlink it refuses (link_refused_by_vault(), link_refused_by_copy(): LINK_TOO_LONG,
-	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), once per batch through
+	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), link_refused_by_copy(): LINK_TOO_LONG,
+	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), or a file that grew too long for the vault after
+	vault_cannot_keep() looked at it (link_refused_by_copy(): FILE_TOO_LONG), which this version loses, once per batch through
 	reported (None: always), by the key ('refused link', path), never the plain path: a link is
 	no file the comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. A
 	link is skipped by the extended-attribute read the held time bounds, so holding it would only cost every later full comparison.
@@ -12867,58 +12868,68 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 		reported.add(key)
 	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
 
-def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
+def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
 	'''
-	[Q126] The cause of the NOT BACKED UP line of a monitored entry whose lstat is st where the batch's name rule names (VaultNames.devices) a
+	The cause of the NOT BACKED UP line of a monitored entry whose lstat is st that the job vault cannot keep for what it is; None for anything else, and with
+	names (the batch's name rule) None. Such an entry is left out before anything is counted or written for it, and a version that holds one keeps what it holds.
+	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.takes_no()), of a file of LONG_FILE_FROM or more
+	alone: a length that filesystem takes, or a full disk, answers nothing here.
+	[Q126] A character or block device node whose number (st_rdev) is not 0:0, where names.devices names a
 	mount at the job vault's place of a type that may not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST:
-	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a character or block device node whose
-	number (st_rdev) is not 0:0, which a version would hold as 0:0 after the vault's next mount under such a kernel, and restore so with no
-	line, the line's own words, true on every kernel; None for anything else, a node at 0:0 among it (an overlayfs whiteout is a
-	real c 0:0, which reads back right), and with names None or its devices None (no table, or no such mount). On a pool the disk is named
-	after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read 0:0 once it is
-	mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of 2026-12-20;
-	the monitored half the main session's pick). Cost: an attribute test a call, and with devices set a mode test.
+	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a version would hold it as 0:0 after the
+	vault's next mount under such a kernel, and restore so with no line, the line's own words, true on every kernel. A node at 0:0 is kept (an
+	overlayfs whiteout is a real c 0:0, which reads back right), and so is every node with devices None (no table, or no such mount). On a pool
+	the disk is named after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read
+	0:0 once it is mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of
+	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call.
 
 	Examples:
 		>>> from types import SimpleNamespace
-		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False)
-		>>> def node(kind, rdev):
-		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': rdev})
-		>>> device_left_out(node(stat.S_IFCHR, os.makedev(1, 3)), names)
+		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, takes_no=lambda length: length > 16 << 40)
+		>>> def node(kind, rdev, size=0):
+		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, size, 1, 1, 1), {'st_rdev': rdev})
+		>>> vault_cannot_keep(node(stat.S_IFCHR, os.makedev(1, 3)), names)
 		"the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
-		>>> device_left_out(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
+		>>> vault_cannot_keep(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
 		"the vault's filesystem (ntfs3 on the pool's disk /mnt/disk2) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
-		>>> [device_left_out(node(kind, rdev), given) for kind, rdev, given in ((stat.S_IFCHR, 0, names), (stat.S_IFBLK, 0, names),
-		...     (stat.S_IFIFO, 0, names), (stat.S_IFREG, 0, names), (stat.S_IFCHR, os.makedev(1, 3), SimpleNamespace(devices=None, pooled=False)),
-		...     (stat.S_IFCHR, os.makedev(1, 3), None))]
-		[None, None, None, None, None, None]
+		>>> vault_cannot_keep(node(stat.S_IFREG, 0, 18 << 40), names)
+		"a file longer than the vault's filesystem takes"
+		>>> [vault_cannot_keep(node(kind, rdev, size), given) for kind, rdev, size, given in ((stat.S_IFCHR, 0, 0, names), (stat.S_IFBLK, 0, 0, names),
+		...     (stat.S_IFIFO, 0, 0, names), (stat.S_IFREG, 0, 0, names), (stat.S_IFREG, 0, 1 << 40, names),
+		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, pooled=False)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
+		[None, None, None, None, None, None, None, None]
 	'''
-	if names is None or names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
+	if names is None:
+		return None
+	if stat.S_ISREG(st.st_mode):
+		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.takes_no(st.st_size) else None
+	if names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
 		return None
 	point, fstype = names.devices
 	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
 	return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 
-def report_device_left_out(job_name:str, path:str, cause:str, reported:'set | None') -> None:
+def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
-	[Q126] The NOT BACKED UP line of path, a device node left out of the version (device_left_out()'s cause), once per batch through reported
-	(None: always), by the key ('refused device', path), never the plain path, in report_link_refused()'s form: a node left out is no file the
-	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, so
-	each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true whether or not the
-	version holds a copy at that path (an older one at 0:0, or a file or folder that was there, stays as it was: TreeWriter.record()).
+	The NOT BACKED UP line of path, an entry the vault cannot keep for what it is (vault_cannot_keep()'s cause), once per batch through reported
+	(None: always), by the key ('refused entry', path), never the plain path, in report_link_refused()'s form: an entry left out so is no file the
+	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, or the row of
+	the copy the version keeps, so each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true
+	whether or not the version holds a copy at that path (a file that has grown too long since, a device node's older copy at 0:0, or a file or folder
+	that was there, stays as it was: TreeWriter.record()).
 
 	Examples:
 		>>> from types import SimpleNamespace
 		>>> reported = set()
-		>>> cause = device_left_out(os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': os.makedev(1, 3)}),
+		>>> cause = vault_cannot_keep(os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': os.makedev(1, 3)}),
 		...     SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False))
-		>>> report_device_left_out('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
+		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again; the vault keeps what it holds of it, and this version adds nothing of it
-		>>> report_device_left_out('job', '/m/n', cause, reported)
+		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)
 		>>> reported, unreadable_reported(reported)
-		({('refused device', '/m/n')}, False)
+		({('refused entry', '/m/n')}, False)
 	'''
-	key = ('refused device', path)
+	key = ('refused entry', path)
 	if reported is not None:
 		if key in reported:
 			return
@@ -12992,7 +13003,7 @@ def monitored_stat(path:str) -> 'os.stat_result | bool':
 	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
 	is no folder, as os.path.lexists() answers): its result; False only when nothing is there (ENOENT, ENOTDIR); True when the look failed
 	otherwise (EACCES, EIO), so the copy is tried, and its own failure says what it was (monitored_there()). cp_af_copy_path() takes the kind of
-	its source from the result, and asks its device rule of it [Q126] (device_left_out()), so a copy costs the one lstat it always made.
+	its source from the result, and asks it what the vault cannot keep for what it is (vault_cannot_keep()), so a copy costs the one lstat it always made.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13378,9 +13389,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   rule's path judges; off a pool they pass its backslash step alone [Q98], every other rule judging them as any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
-	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for three: a file longer than the vault's filesystem takes, where
-	   newest_path holds nothing at its place (file_refused_by_vault(), one probe for a file of LONG_FILE_FROM or more, none on a pool), with its NOT BACKED UP line; a character or block device node the vault's
-	   filesystem cannot keep (device_left_out(), vault_names' devices [Q126]: round 0.56.2, spec section 7), which drops out with its NOT
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: an entry the vault cannot keep for what it
+	   is (vault_cannot_keep(): a file longer than its filesystem takes; a character or block device node, by vault_names' devices [Q126], round
+	   0.56.2, spec section 7), whether or not newest_path holds it, which drops out with its NOT
 	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless its parent folder is one newest_path does not hold as a real
 	   folder (below: the replay then copies that folder whole, a change); and the attrib of a regular file or of a
 	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
@@ -13615,13 +13626,13 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
-		# [Q126] a device node the vault's filesystem cannot keep: its copy is left out with its line ( cp_af_copy_path() ), so it drops out,
-		# with that line, but under a folder the version has no row of, which the replay copies whole
-		cause = device_left_out(st, vault_names)
+		# an entry the vault cannot keep for what it is ( a device node [Q126], a file too long ): its copy is left out with its line ( cp_af_copy_path() ), so
+		# it drops out, with that line, but under a folder the version has no row of, which the replay copies whole
+		cause = vault_cannot_keep(st, vault_names)
 		if cause is not None:
 			if under_untracked_folder(path):
 				return False
-			lines.append(('refused device', path, cause))
+			lines.append(('refused entry', path, cause))
 			continue
 		if not stat.S_ISREG(mode):
 			return False
@@ -13663,12 +13674,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			# compare hashes the tail read above (st is that handle's), opening nothing more: an OSError of it is a change, never the file's
 			# UNREADABLE line
 			continue
-		# a file the vault's filesystem refuses for its length, where the version holds nothing for it to take away: it drops out as such a link does below, and is probed as
-		# one, off a pool alone
-		if (st.st_size < LONG_FILE_FROM or pool_guard.covers(job_vault) or under_untracked_folder(path) or kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) is not None
-				or not file_refused_by_vault(st.st_size, job_vault)):
-			return False
-		lines.append(('refused', path, FILE_TOO_LONG))
+		return False
 	for path in links:
 		rel = os.path.relpath(path, monitor_path)
 		if kind_in_version(os.path.join(newest_path, rel)) is not None:
@@ -13710,12 +13716,12 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			# ('unreadable') is not: a chmod that makes it readable is its own attrib event
 			feed_unread(reported, path, error)
 		if kind == 'refused':
-			# a link or a file the vault refuses: a key of its own, never the plain path, so it holds no matched time (report_link_refused())
+			# a link the vault refuses: a key of its own, never the plain path, so it holds no matched time (report_link_refused())
 			report_link_refused(job_name, path, error, reported)
 			continue
-		if kind == 'refused device':
-			# [Q126] a device node the vault's filesystem cannot keep: a key of its own too (report_device_left_out())
-			report_device_left_out(job_name, path, error, reported)
+		if kind == 'refused entry':
+			# an entry the vault cannot keep for what it is: a key of its own too (report_vault_cannot_keep())
+			report_vault_cannot_keep(job_name, path, error, reported)
 			continue
 		if path in reported:
 			continue
@@ -13736,10 +13742,11 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 LINK_TOO_LONG = "a symlink whose text or path is longer than the vault's filesystem takes"
 LINK_UNSTORED = "a symlink whose text the vault's filesystem cannot store (its bytes are not UTF-8)"
 LINK_READ_BACK = "a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash)"
-# the same line's cause for a regular file, whose copy the vault's filesystem refuses for its length: ext4 takes 16 TiB, f2fs 3.94 TiB (4 KiB blocks, asked of
+# why a regular file is left out that the vault's filesystem refuses for its length (vault_cannot_keep(); finish_copies() for one that grew after that look, and
+# a restore's target, finish_restore_copies()): ext4 takes 16 TiB, f2fs 3.94 TiB (4 KiB blocks, asked of
 # each by an lseek, 2026-12-24), so a sparse file from XFS, btrfs or ZFS can be longer
 FILE_TOO_LONG = "a file longer than the vault's filesystem takes"
-# a file below this length is copied without asking the vault about it: FAT32 takes 4 GiB, the least of the filesystems in use
+# a file below this length is copied without asking the vault about it (vault_cannot_keep()): FAT32 takes 4 GiB, the least of the filesystems in use
 LONG_FILE_FROM = 1 << 32
 
 def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
@@ -13783,16 +13790,15 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 def file_refused_by_vault(length:int, job_vault:str) -> bool:
 	'''
 	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
-	vault's staging folder is given that length, which writes nothing, and unlinked at once. False below LONG_FILE_FROM, without asking, and for any other error, as a copy is
-	tried then, which says what it is. For a vault on one filesystem only, not a pool's.
+	vault's staging folder is given that length, which writes nothing, and unlinked at once. False for any other error, as a copy is
+	tried then, which says what it is. On a pool the probe lands where the create policy puts it, as a copy would, so one of mixed filesystems can leave out a file
+	that another disk would take, with its line. Asked through VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     file_refused_by_vault(LONG_FILE_FROM, job_vault), os.listdir(staging_path(job_vault))
 		(False, [])
 	'''
-	if length < LONG_FILE_FROM:
-		return False
 	probe = os.path.join(staging_path(job_vault), f'.length-probe-{uuid.uuid4().hex}')
 	try:
 		os.makedirs(staging_path(job_vault), exist_ok=True)
@@ -13844,7 +13850,7 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
 # [Q126] the filesystem types, as the mount table names them, that do not read a device node's number back once they load the node again, so
 # that a version's copy of a character or block device node would read as 0:0 after the vault's next mount, and restore so, with no line: such
-# a node is left out there ( VaultNames.devices, device_left_out() ), judged by the type with no write. ntfs3 writes the number into the node's
+# a node is left out there ( VaultNames.devices, vault_cannot_keep() ), judged by the type with no write. ntfs3 writes the number into the node's
 # $LXDEV attribute and, before Linux 7.1, cannot read it back: its lookup of $LXDEV asks with a length one byte too long (V-LX2 (a) and (c), the
 # test VM on 7.0.14, 2026-12-19: c 240 7 and b 240 8 read 0:0 after a remount, made by mknod or by cp -a; the length read in v7.0.14's
 # fs/ntfs3/xattr.c), which bb82fe0872de ("fs/ntfs3: fix $LXDEV xattr lookup", first in Linux 7.1) fixes. The rule holds on every kernel: a
@@ -14210,8 +14216,9 @@ class VaultNames:
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
-	written on a pool's disks to ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
-	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
+	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
+	staging: takes_no()). answers: the vault's answer for each name
+	asked this batch (probe()), and for each length (takes_no()); disk, unstoring()'s answer once disks_read.
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
 	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
 	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
@@ -14230,11 +14237,12 @@ class VaultNames:
 	devices (round 0.56.2, spec section 7) [Q126]: (mount point, type) of the first mount, of a type of DEVICE_NUMBERS_LOST (ntfs3), that does
 	not read a device node's number back once it loads the node again under a kernel before Linux 7.1, over the places slashes reads, by one
 	more unstoring_disk() call on the same table; None where no such mount is there, and where slashes has no table or state to read. Where it
-	is set, device_left_out() leaves out a character or block device node whose number is not 0:0, at the one door of every copy of the
+	is set, vault_cannot_keep() leaves out a character or block device node whose number is not 0:0, and, with devices set or not, a file longer
+	than the vault's filesystem takes (takes_no()), at the one door of every copy of the
 	monitored tree into a version (cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()), at the drop-out check
-	(entries_all_drop_out()) and in the size estimate, which charges such a node nothing (get_unskipped_size_inodes()). job_name and
+	(entries_all_drop_out()) and in the size estimate, which charges such an entry nothing (get_unskipped_size_inodes()). job_name and
 	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
-	(report_device_left_out()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
+	(report_vault_cannot_keep()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
 	constructions, none of which reaches a door that logs: the doctests below that give a table read slashes and devices alone, and a test's
 	gives no table, so devices is None, or asks the size estimate alone, which logs nothing).
 	'''
@@ -14474,6 +14482,12 @@ class VaultNames:
 						+ (f", on the pool's disk {self.slashes[0]}" if self.pooled else ''))
 		return None
 
+	def takes_no(self, length:int) -> bool:
+		'''Whether the vault's filesystem refuses a file of length bytes (file_refused_by_vault()), asked once a length a batch.'''
+		if length not in self.answers:
+			self.answers[length] = file_refused_by_vault(length, self.job_vault)
+		return self.answers[length]
+
 	def unstoring(self) -> 'tuple | None':
 		'''
 		[Q60] On a pool, its first disk, in the pool's order, of a filesystem type that cannot store a name whose bytes are not UTF-8
@@ -14585,11 +14599,12 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or [Q126], with names (the batch's VaultNames, which a
-	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is a device node the vault's
-	filesystem cannot keep (device_left_out(), from the same lstat), logged once a batch with its NOT BACKED UP line
-	(report_device_left_out(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
-	made, and a node the version holds stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
+	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or, with names (the batch's VaultNames, which a
+	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is an entry the vault
+	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
+	batch with its NOT BACKED UP line
+	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
+	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
 	through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
@@ -14605,10 +14620,10 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	if seen is not True:
-		# [Q126] a device node the vault's filesystem reads back as 0:0 once it loads it again: left out with its line, before any write
-		cause = device_left_out(seen, names)
+		# what the vault cannot keep for what it is: left out with its line, before any write
+		cause = vault_cannot_keep(seen, names)
 		if cause is not None:
-			report_device_left_out(names.job_name, source_path, cause, names.reported)
+			report_vault_cannot_keep(names.job_name, source_path, cause, names.reported)
 			return False
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
@@ -14824,7 +14839,8 @@ def link_too_long(source_path:str, temp_path:str, lines:list) -> bool:
 def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | None':
 	'''
 	Why a failed copy of source_path into temp_path is one the filesystem written into refuses for what it is. A file: FILE_TOO_LONG when cp's lines say so of the copy, by EFBIG,
-	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A symlink: LINK_TOO_LONG when link_too_long() says
+	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A backup meets either only for a file that grew after
+	vault_cannot_keep() looked at it, which looks before every copy into a version. A symlink: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
 	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED alone, to count a failure no run again fixes
@@ -17393,8 +17409,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	counted, as the replay copies each name of a hard-linked file on its own. version_bytes is the length of the version
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
-	out (vault_names.refused(), spec 5; None: no name rule), asked first, and a device node the copy leaves out (device_left_out() with
-	vault_names, round 0.56.2 [Q126]), so a batch's estimate does not prune a version for inodes the copy never makes.
+	out (vault_names.refused(), spec 5; None: no name rule), asked first, and an entry the copy leaves out (vault_cannot_keep() with
+	vault_names: a device node [Q126], a file too long), so a batch's estimate prunes no version for a copy that never comes.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -17420,8 +17436,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		return 0, 0
 	if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(entry_rel, st):
 		return 0, 0
-	# [Q126] a device node the copy leaves out (cp_af_copy_path() asks device_left_out() of the same lstat) takes nothing
-	if device_left_out(st, vault_names) is not None:
+	# an entry the copy leaves out (cp_af_copy_path() asks vault_cannot_keep() of the same lstat) takes nothing
+	if vault_cannot_keep(st, vault_names) is not None:
 		return 0, 0
 	size, inodes = vault_charge(st, block), 1
 	if not path.endswith('/'):
@@ -17443,7 +17459,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(base + rel, st):
 			continue
 		# [Q126] as for the entry itself
-		if device_left_out(st, vault_names) is not None:
+		if vault_cannot_keep(st, vault_names) is not None:
 			continue
 		size += vault_charge(st, block)
 		inodes += 1
@@ -17483,7 +17499,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 			attrib below a folder no row tracks ( an error state ) replays that folder's create ( copy_untracked_folder() ), whose
 			walk can link the file: it is then charged whole though linked, the estimate high by that file
 		vault_names (VaultNames): the batch's name rule ( spec 5 ), None for none: what it leaves out is charged nothing, a folder with
-			all under it, as what the length rule leaves out, and so is a device node the copy leaves out ( device_left_out() [Q126] )
+			all under it, as what the length rule leaves out, and so is an entry the copy leaves out ( vault_cannot_keep() )
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
