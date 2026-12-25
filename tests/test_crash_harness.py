@@ -512,13 +512,14 @@ def retried(vault, point=None, fault=None):
 
 def synced_and_not_listed(vault):
 	'''
-	Whether, as a start begins, batch 3's chmod of top.txt is on the file in the vault and no list of version 3 stands yet: under Only Sync
-	Attributes a batch cut there has synced the new mode onto the file both versions share. Over a lost database nothing then tells that change
-	(docs/limitations.md, "A vouched chmod keeps a checked copy checked").
+	Whether, as a start begins, batch 3's chmod of top.txt is on the file in the vault and no list of version 3 has its name yet, in the job vault
+	or in the private folder it is written in, from where the next start places it: under Only Sync Attributes a batch cut there has synced the
+	new mode onto the file both versions share. Over a lost database nothing then tells that change (docs/limitations.md, "A vouched chmod keeps
+	a checked copy checked").
 	'''
 	job_vault = vault.job.job_vault
 	# a version folder is a folder, its list a file of the same start
-	if any(name.startswith('V3--') and not os.path.isdir(os.path.join(job_vault, name)) for name in os.listdir(job_vault)):
+	if any(not os.path.isdir(path) for folder in ('', rv.WHOLE_LIST_FOLDER_PREFIX + '*') for path in glob.glob(os.path.join(glob.escape(job_vault), folder, 'V3--*'))):
 		return False
 	found = glob.glob(os.path.join(glob.escape(job_vault), '*', 'top.txt')) + glob.glob(os.path.join(glob.escape(job_vault), '.*', '*', 'top.txt'))
 	return any(stat.S_IMODE(os.lstat(path).st_mode) == 0o600 for path in found if not os.path.islink(path))
@@ -527,7 +528,7 @@ def synced_and_not_listed(vault):
 def without_the_untold_chmod(problems, synced):
 	'''
 	problems less the one line a chmod of top.txt that no list can name gives, where synced says a start began over a lost database with that
-	chmod on the shared file already and no list of version 3; and whether that line was there to leave out. Everywhere else the row must be there.
+	chmod on the shared file already and no list of version 3 at its name; and whether that line was there to leave out. Everywhere else the row must be there.
 	'''
 	left = [line for line in problems if not (synced and line.startswith("V3:'top.txt': no row of its change list names it: "))]
 	return left, len(left) != len(problems)
@@ -1350,7 +1351,7 @@ def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path,
 
 
 def killed_before_the_commit(module):
-	# the database's commit is no call the kill points count, so these two are cut by the call itself
+	# the sweep's stride can pass over the two states these cuts leave, so each is cut at the call itself
 	real = module.VaultManifest.commit
 	def commit(self, version_path=None):
 		if version_path is not None:

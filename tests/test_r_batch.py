@@ -1134,8 +1134,8 @@ def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_
 	pytest.fail(f'the command {command} of the killed child ran on')
 
 
-# the chmods and chowns of these three tests are synced under Only Sync Attributes onto the file that the version before shares, so nothing of the old
-# mode or owner is left in that version: the list of the newer version is all that tells the change (path_history())
+# under Only Sync Attributes a file's chmod or chown goes onto the file that the version before shares, so nothing of the old mode or owner is left in
+# that version: the list of the newer version is all that tells the change (path_history())
 OSA_KEPT = dict(KEPT, only_sync_attributes=True)
 
 

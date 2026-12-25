@@ -263,7 +263,7 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 	# a version no batch of this run made would be read only now, with the later changes on the files it shares
 	unread = [name for name in map(os.path.basename, committed_versions(job)) if version_number(name) not in views]
 	assert not unread, f'seed {seed}: {unread} were not read as they were made'
-	unlisted = unlisted_changes(job.job_vault, job.monitor, views)
+	unlisted = unlisted_changes(job.job_vault, job.monitor, views, raced=True)
 	if unlisted:
 		fail('changes that no row of their change list names: ' + '\n'.join(unlisted[:10]))
 	rows = rows_match_vault(job.job_vault)
