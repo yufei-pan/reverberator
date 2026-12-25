@@ -122,8 +122,10 @@ def test_a_folder_dated_past_2262_is_not_given_the_time_its_row_holds_cut_over_a
 	if at == 'the flush':
 		cut(monkeypatch, job)
 	else:
-		def fails(self, folder):
-			raise rv.JobFailure('a disk was full')
+		def fails(self, folder, give=rv.TreeWriter.give_back_times):
+			if folder == 'd':
+				raise rv.JobFailure('a disk was full')
+			give(self, folder)
 		with monkeypatch.context() as patch:
 			patch.setattr(rv.TreeWriter, 'give_back_times', fails)
 			with pytest.raises(rv.JobFailure):
@@ -410,8 +412,8 @@ def test_a_restore_onto_a_filesystem_that_takes_less_than_the_file_says_so_once(
 	resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 30, limits[1]))
 	write_rule(job)
 	out = destination(tmp_path)
-	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'd') + '/', out, '--version', '0')
-	assert code == 1 and 'File too large' in err and 'run the same restore again' not in err, err
+	code, said, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'd') + '/', out, '--version', '0')
+	assert code == 1 and 'File too large' in err and 'run the same restore again' not in said + err, said + err
 	assert os.listdir(os.path.join(out, 'd')) == ['keep']
 
 
