@@ -561,13 +561,13 @@ def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_onc
 	# FAILS on 8a1f7b1: os.path.realpath() goes all the way, a look at each name of each text
 	top = os.path.realpath(tmp_path)
 	os.mkdir(f'{top}/d')
-	path = f'{chain_of_links(top, 300, "d/../" * 500)}/x'
+	path = f'{chain_of_links(top, 300, "d/../" * 200)}/x'
 	began = time.monotonic()
 	assert rv.real_path(path) == path
 	assert time.monotonic() - began < 1
-	# past 4,096 names with fewer than 40 links, as well
+	# past 4,096 names with fewer than 40 links, as well (XFS takes a link text of 1,023 bytes)
 	os.mkdir(f'{top}/e')
-	path = f'{chain_of_links(f"{top}/e", 9, "../e/" * 300)}/x'
+	path = f'{chain_of_links(f"{top}/e", 12, "../e/" * 200)}/x'
 	assert rv.real_path(path) == path
 
 
