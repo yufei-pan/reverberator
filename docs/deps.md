@@ -329,8 +329,8 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   backup calls it at each wait of a batch, which comes at the latest once `MANIFEST_BATCH_SIZE` (10,000) copies and removals are
   queued (but for the removals of what a rule or a size leaves out, which wait for one another), and a restore at each of its own parts. It stops what still runs, so it comes after the wait. The counts of wakeups above are the watching thread's alone:
   1.80's `AsyncExecutor.wait()` wakes the thread that waits 10 times a second while copies run (1.51 woke it at a copy's end or each
-  3 s), so a copy past a minute costs about 20 wakeups a second, not 10; a wait that sleeps its full length off the main thread is
-  multiCMD's to give, a fix at source (read from its source, not run).
+  3 s), so a copy past a minute costs about 20 wakeups a second, not 10 (read from its source, not run); multiCMD measured that wait at under 0.04% of a core and keeps it. A short `cp` or `rm` ends after some 11 to 15 looks in all
+  (multiCMD's measurement), so the 600 looks of a first second come once for each command of a second or more, not for each copy.
 - `timeout` is an inactivity timeout (no output at all for that many seconds), not a bound on the run, and 0, the default,
   turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and `sysctl` get one.
   A command timed out or stopped is signalled with everything it started (its process group): SIGINT, then SIGTERM and
