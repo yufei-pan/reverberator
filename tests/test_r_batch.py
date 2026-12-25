@@ -23,7 +23,7 @@ from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, ap
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, retry
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
-from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, unlisted_changes, version_number
+from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
 
@@ -1154,6 +1154,18 @@ def next_start(job):
 	assert again.error is None and again.committed is True, again
 
 
+def rows_whole_and_the_next_start_quiet(job):
+	'''
+	No row keeps what the roll-forward set on it to have its entry compared (an owner of -1, which no entry has): each row describes its entry
+	in the vault, and one more start finds nothing to make a version of.
+	'''
+	assert rows_match_vault(job.job_vault) == []
+	listed = sorted(name for name in os.listdir(job.job_vault) if name.startswith('V'))
+	quiet = retry(job, options=OSA_KEPT)
+	assert quiet.error is None and not quiet.committed, quiet
+	assert sorted(name for name in os.listdir(job.job_vault) if name.startswith('V')) == listed
+
+
 def rows_of_version(job, number):
 	'''(event, rel) of each row of version number's change list, but the monitored root's own, whose time moves with a file removed from it.'''
 	name = next(name for name in os.listdir(job.job_vault) if name.startswith(f'V{number}--') and name.endswith(rv.CONTENT_FILE_EXTENSION_NAME))
@@ -1178,6 +1190,7 @@ def test_a_chmod_under_osa_is_in_the_change_list_whether_its_batch_was_killed_or
 	if ending == 'killed':
 		osa_batch_cut_at_its_list(r_job, events)
 		next_start(r_job)
+		rows_whole_and_the_next_start_quiet(r_job)
 	else:
 		backup_events(r_job, events, **OSA_KEPT)
 	# without root the records of the monitored root are the fixture's, in this process, which the child's do not reach
@@ -1192,6 +1205,7 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 	# versions share, which read the cut batch's mode meanwhile, so f is an attrib, as a batch of a chmod and its undoing is one. A file
 	# removed meanwhile is a delete
 	put_text(r_job.monitor, 'f', 'f0')
+	expected = {0: snapshot_tree(r_job.monitor)}
 	backup_events(r_job, [], **OSA_KEPT)
 	mode = os.stat(at(r_job.monitor, 'f')).st_mode
 	os.chmod(at(r_job.monitor, 'f'), 0o600)
@@ -1200,7 +1214,10 @@ def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job,
 		os.chmod(at(r_job.monitor, 'f'), mode)
 	else:
 		os.remove(at(r_job.monitor, 'f'))
+	expected[1] = snapshot_tree(r_job.monitor)
 	next_start(r_job)
+	rows_whole_and_the_next_start_quiet(r_job)
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert rows_of_version(r_job, 1) == [(listed, 'f')]
 	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith('V1--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
 	assert read_view(r_job.job_vault, newest).get('f') == snapshot_tree(r_job.monitor).get('f')
@@ -1222,6 +1239,8 @@ def test_an_owner_changed_under_osa_in_a_killed_batch_is_in_the_change_list(r_jo
 	expected[1] = snapshot_tree(r_job.monitor)
 	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None), (False, 'attrib', 'l', None)])
 	next_start(r_job)
+	rows_whole_and_the_next_start_quiet(r_job)
+	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
 	assert rows_of_version(r_job, 1) == [('attrib', 'f'), ('attrib', 'l')]
 
