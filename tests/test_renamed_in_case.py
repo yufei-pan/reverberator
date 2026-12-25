@@ -158,14 +158,26 @@ def test_which_of_two_names_is_held_stays_as_the_folder_above_is_renamed(job, mo
 
 
 def test_a_monitored_folder_ahead_of_its_batch_is_held_at_once(job, monkeypatch, mode):
-	# as on an ordinary vault: the rename is made, and its verification finds the third name in place of the second, one copy; the next batch has nothing to do
+	# the rename is made in the version, and its verification finds the third name in place of the second: the old names' delete, and the third ones copied once. FAILS without the rename by way of staging: the
+	# second name is then no rename, and the list tells a delete of the first
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Photos/s/b': 'b', 'readme': 'r', 'k': 'k'})
 	vault.move('Photos', 'PHOTOS')
 	vault.move('readme', 'ReadMe')
-	vault.backup(('move', 'photos/', 'Photos/'), ('move', 'README', 'readme'))
+	copied = {'copy ReadMe': 1, 'copy PHOTOS/a': 1, 'copy PHOTOS/s/b': 1}
+	def batch(*events) -> list:
+		# the rows, what was copied or read whole, and which files the version before has too, by their inodes
+		held = vault.inodes()
+		with Work(vault) as did:
+			vault.backup(*events)
+		return [sorted(vault.rows()), dict(did), sorted(vault.inodes()[inode] for inode in held.keys() & vault.inodes().keys())]
+	there = [('move', 'photos/', 'Photos/'), ('move', 'README', 'readme')]
+	third = [('create', rel, None) for rel in ('PHOTOS/', 'PHOTOS/a', 'PHOTOS/s/', 'PHOTOS/s/b', 'ReadMe')]
+	gone = [('delete', rel, None) for rel in ('README', 'photos/', 'photos/a', 'photos/s/', 'photos/s/b')]
+	assert batch(*there) == [sorted([*there, *third, *gone]), copied, ['k']]
 	held = vault.newest()
-	# the second batch moves from names that no version holds, so it copies what is there, as it would on an ordinary vault
-	vault.backup(('move', 'PHOTOS/', 'photos/'), ('move', 'ReadMe', 'README'))
+	# the second batch moves from names that no version holds, so it copies what is there again, as an ordinary vault does for such a move
+	on = [('move', 'PHOTOS/', 'photos/'), ('move', 'ReadMe', 'README')]
+	assert batch(*on) == [sorted(on), copied, ['k']]
 	assert vault.newest() == held
 
 
