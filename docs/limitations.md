@@ -1270,13 +1270,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - On a vault that takes two names that differ in case alone for one (a share, unless its server tells upper case from lower; an ext4 or f2fs folder with casefold, which takes two ways to write an
     accent for one too), of two such names in one folder of the monitored one, `Makefile` and `makefile`, or a folder `Sub` and a file or a link `sub`, one is left out, a folder with all under it.
     The vault's filesystem decides which names are one: of two that the server tells apart (`straße` and `STRASSE`) both are held. The one that the newest version holds already stays, a file saved
-    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held, a folder before a file or a link, and so it is in a folder
-    renamed in case alone, which is put there anew. A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
+    by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held, a folder before a file or a link. A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
     filesystem takes two names for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, it is
     backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
     it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
     holds Makefile there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`). Such a rename copies
-    nothing where the vault takes hard links and keeps modes and owners (a share mounted without posix does not); else, and where it was made while the daemon was down, it is backed up as a new copy.
+    nothing; where it was made while the daemon was down, it is backed up as a new copy.
     Of two new names both are copied once and counted by the Backup Size Limit, and one copy is let go: where both are large, older versions can go for the second. The first start on a vault that an
     older release wrote puts the newest version right; what its older versions lost then stays lost. What stays, and costs no older version anything:
     - Two names that differ in a character that shows nothing (a heart with and without U+FE0F, which asks for its picture), which ext4 and f2fs with casefold take for one: one is left out with its line, but

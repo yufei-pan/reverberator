@@ -906,13 +906,13 @@ def one_left_out_goes_from_a_folder_renamed_in_case(vault):
 
 @state(tree={'Sub/a': 'a file', 'Sub/Makefile': 'M', 'k': 'k'})
 def two_names_in_a_folder_renamed_in_case(vault):
-	# pins what stays (docs/limitations.md): such a folder is put there anew, so in it the one put there first is held, a folder before a file, whichever was held until then. The other has its line
+	# FAILS where such a folder is put there anew: of two names in it the one put there first was held then, a folder before a file, whichever was held until then
 	vault.write({'Sub/A/k': 'in a folder', 'Sub/makefile': 'mm'})
 	out = {'Sub/A': 'Sub/a', 'Sub/makefile': 'Sub/Makefile'}
 	vault.backup(('create', 'Sub/A/'), ('create', 'Sub/makefile'), out=out, told=out)
 	vault.move('Sub', 'SUB')
-	vault.backup(('move', 'SUB/', 'Sub/'), out=one_of(('SUB/a', 'SUB/A'), ('SUB/Makefile', 'SUB/makefile')))
-	assert vault.out['SUB/a'] == 'SUB/A'
+	out = {'SUB/A': 'SUB/a', 'SUB/makefile': 'SUB/Makefile'}
+	vault.backup(('move', 'SUB/', 'Sub/'), out=out, told=out)
 	vault.backup()
 
 
@@ -1484,14 +1484,15 @@ def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_on
 
 @pytest.mark.parametrize('comes', [None, 'ReadMe'], ids=['nothing', 'a_third_name'])
 @pytest.mark.parametrize('mode', ['casefold', 'share'])
-def test_the_change_list_tells_no_rename_of_an_entry_gone_before_its_copy(job, monkeypatch, mode, comes):
-	# FAILS where a rename that was not made counts as made whatever stands in its place: the monitored folder is ahead, the new name gone again, with nothing in its place or another file
+def test_the_change_list_tells_that_an_entry_renamed_in_case_is_gone(job, monkeypatch, mode, comes):
+	# pins the rows of a rename whose new name is gone by its batch, as on an ordinary vault, and that a third name in its place is told as itself: the monitored folder is ahead, the new name gone again, with nothing in its place or another file
 	vault = Vault(job, monkeypatch, mode, {'readme': 'r', 'other': 'o', 'k': 'k'})
 	vault.remove('readme')
 	if comes:
 		vault.move('other', comes)
 	vault.backup(('move', 'README', 'readme'), *([('move', comes, 'other')] if comes else []))
-	assert vault.rows() == [('delete', 'readme', None), *([('move', comes, 'other')] if comes else [])]
+	# (what stands in the third name's way at its own move goes at the verification alone)
+	assert set(vault.rows()) == {('move', 'README', 'readme'), ('delete', 'README', None), *([('delete', 'other', None), ('create', comes, None)] if comes else [])}
 
 
 # ---- what it costs

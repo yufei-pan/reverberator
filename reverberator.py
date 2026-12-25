@@ -7100,18 +7100,15 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 		if not paths:
 			del unread[parent]
 
-def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, renamed:dict = {}) -> int:
+def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
 	'''
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
 	which have nothing in the vault to delete; returns how many went. Every other entry and the order stay.
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
-	renamed ({the new rel: the old one}) names what the batch renames in case alone on a vault that takes the two names for one: the delete of what the manifest tracks by the old name stays. The
-	replay has nothing to delete there, as it copies the folder as it is by then, so no comparison finds the delete, and the change list has it from the entry.
 	'''
-	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(rel := os.path.relpath(path, monitor_path))
-		and not any(rel.startswith(new + '/') and manifest.tracks(old + rel[len(new):]) for new, old in renamed.items())]
+	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
 	return len(untracked)
@@ -8789,11 +8786,6 @@ def do_backup(backup_entries:dict,
 			# Now we have made sure the vault is within the size limit, we can proceed to do the backup
 			latest_version_info = vault_info_dict[next(reversed(vault_info_dict))]
 			vault_names.version = tree or latest_version_info.path
-			# {the new rel: the old one, as the version lists it} of what the batch renames in case alone, or in the way an accent is written, on a vault that takes the two names for one. The replay
-			# deletes the one and copies the other ( renamed_in_place() ), so the old copies are looked up by the new name too
-			listed_as_held = lambda path: manifest.held_as(vault_names.version,os.path.relpath(path,monitor_path))
-			renamed = {os.path.relpath(path,monitor_path): old for path, values in backup_entries.items()
-				if values.event == 'move' and (old := listed_as_held(path)) == listed_as_held(values.source_path)} if manifest.folds else {}
 			# why the prunes below postponed removing a version: each loop tries again, but only the first says so
 			postponed = []
 			# round 0.56.2 (spec section 4; Task 7's leftovers, ruling R-T7-1): the folder name of the version a prune cut after its rename left,
@@ -8826,7 +8818,7 @@ def do_backup(backup_entries:dict,
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
 				# a paused drop, as a move into a paused folder deletes its source, which may be untracked
-				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path,renamed)
+				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path)
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
@@ -8968,7 +8960,6 @@ def do_backup(backup_entries:dict,
 			# them, as the verification's copies and a move's copy fallback link too ( mv D x; mkdir D; mv x D/D reaches the backup as D's delete
 			# alone ), and a roll-forward has none ( its books start empty over the cut attempt's records )
 			names = released_names(backup_entries,monitor_path) if tree is None and any(values.event == 'delete' for values in backup_entries.values()) else {}
-			names.update((os.path.basename(new),old) for new, old in renamed.items())
 			leaving = None
 			if names:
 				def leaving(rel,st):
@@ -14255,7 +14246,7 @@ class VaultNames:
 		self.answers = {}
 		self.disks_read, self.disk = False, None
 
-	def refused(self, rel:str, held = None) -> 'str | None':
+	def refused(self, rel:str, held = None, itself:bool = False) -> 'str | None':
 		'''
 		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
@@ -14291,7 +14282,7 @@ class VaultNames:
 		docs/limitations.md, "On an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already
 		holds keeps its last copy, and the versions before read it slashed"). held is asked once a rel, only where this step would refuse. Cost:
 		one substring test a rel where slashes is set.
-		Where folds is set the rule of second_name() comes first, with a cause of its own (NAME_TAKEN).
+		Where folds is set the rule of second_name() comes first, with a cause of its own (NAME_TAKEN); not where itself says that what stands at rel is the entry that a move takes there.
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -14396,7 +14387,7 @@ class VaultNames:
 			>>> names.refused('d\\\\e/f'), names.refused('d\\\\e/f', yes)
 			("a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links, on the pool's disk /mnt/disk2", None)
 		'''
-		if self.folds and (second := self.second_name(rel, held)) is not None:
+		if self.folds and not itself and (second := self.second_name(rel, held)) is not None:
 			return second
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
 		# judged by its disks' filesystem types
@@ -19662,6 +19653,26 @@ class TreeWriter:
 			raise JobFailure(f'a disk of the pool left part of {source} behind when it was moved to {target}; the next attempt compares it again')
 		return True
 
+	def respell(self, src:str, dst:str) -> None:
+		'''
+		Move the entry at src to dst, the same name in the same folder written otherwise (in upper or lower case, or how an accent is written) to a vault that takes the two for one: what stands at dst is the
+		entry itself, so rename() would put it away first. src is recorded by hard links, as rename() records it. A rename onto the entry's own name does nothing on ext4 and f2fs, and says done, so it goes by
+		way of staging: a cut between the two renames, or a second one that is not made, leaves nothing of it in the version being written, and the next scan removes what is in staging. Raises the OSError of
+		either rename, and JobFailure, with nothing renamed over, where something stands at dst once the entry is aside, or it is still in staging after the second rename (a part of it that a disk of a pool
+		kept, as rename() has it).
+		'''
+		source, target, aside = self.path(src), self.path(dst), self.staged()
+		self.hl_record(src)
+		self.flush_if_needed()
+		os.rename(source, aside)
+		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name. and a share's client goes
+		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself: this look mends that
+		if not there_now(target):
+			os.rename(aside, target)
+		if kind_in_version(aside) is not None:
+			why = 'a disk of the pool kept part of it' if self.pooled else 'something stands there, or the rename was not made'
+			raise JobFailure(f'{source} was not moved to {target}: {why}; the next attempt compares it again')
+
 	def folder_times(self, rel:str, st:os.stat_result) -> None:
 		'''Give the folder at rel st's times. Raises OSError, or VersionLookError when a look at the previous version fails (spec 7).'''
 		self.ensure_real(rel)
@@ -19988,12 +19999,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if line and not (kept and not manifest.tracks(rel)):
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False if answer is not None else kept,name=answer)
 		return True
-	def renamed_in_place(source_rel,target_rel):
+	def renamed_in_place(source_rel,target_rel,itself):
 		# whether a move can be renamed in the version: a rename writes no temporary name, so its own two paths are all the rule
 		# measures, its source in this version, where the rename reaches it now ( kept_bytes ), its target in the next. one of them past
 		# the limit, or a name in either that the name rule refuses, is replayed as the delete of its source and the copy to its target,
 		# each under both rules
-		if vault_names is not None and (vault_names.refused(source_rel,manifest.tracks) is not None or vault_names.refused(target_rel) is not None):
+		if vault_names is not None and (vault_names.refused(source_rel,manifest.tracks) is not None or vault_names.refused(target_rel,itself=itself) is not None):
 			return False
 		return not (vault_path_too_long(kept_bytes,source_rel,False) or vault_path_too_long(version_bytes,target_rel,False))
 	# the folders a file now stands in place of, each logged once
@@ -20475,7 +20486,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				# batch's touched-scope verification compares them with the monitored tree
 				link_source_backup_real_path = os.path.join(backup_folder,link_source_relative_path)
 				link_target_backup_real_path = os.path.join(backup_folder,link_target_relative_path)
-				if not renamed_in_place(link_source_relative_path,link_target_relative_path):
+				# renamed in case alone, or in the way an accent is written, where the vault takes the two names for one: what stands at its new place is the entry itself. within one folder alone, as a move
+				# from the held folder into the one left out finds the entry at its new place too, by the other folder's name, and is a delete and a copy left out
+				itself = manifest.folds and os.path.dirname(link_target_relative_path) == os.path.dirname(link_source_relative_path) and manifest.held_as(backup_folder,link_target_relative_path) == link_source_relative_path
+				if not renamed_in_place(link_source_relative_path,link_target_relative_path,itself):
 					# a path or a name a rule refuses (renamed_in_place(): both rules apply): nothing is tried there, and the delete and the copy each take both rules
 					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
 						refused.add(event_source_real_path)
@@ -20504,10 +20518,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						raise NotARealFolder(f'{link_source_backup_real_path} is {"not " if isDir else ""}a folder in the version, as an earlier move of the batch left it')
 					# the live rename found nothing there, or an empty folder ( rm -rf e; mv d e ): what the version still holds
 					# there goes with the rename, and its rows after it
-					replaces_folder = kind_in_version(link_target_backup_real_path.rstrip('/')) == 'd'
+					replaces_folder = not itself and kind_in_version(link_target_backup_real_path.rstrip('/')) == 'd'
 					if replaces_folder:
 						backuperTeeLogToTl(path=monitor_path,message=f'Removing {link_target_backup_real_path}, which the move of {link_source_backup_real_path} replaces')
-					if not writer.rename(link_source_relative_path,link_target_relative_path):
+					if itself:
+						writer.respell(link_source_relative_path,link_target_relative_path)
+					elif not writer.rename(link_source_relative_path,link_target_relative_path):
 						raise NotRenamed()
 					if isDir:
 						# also moves all the files and subfolders in the folder, replacing the target's rows
@@ -20681,11 +20697,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
 			done = rel not in queued and path not in refused
 			removed = fallen_back.get(path) if values.event == 'move' and values.source_path is not None else None
-			if values.event == 'move' and path in refused and letters(path) == letters(values.source_path) and not os.path.lexists(path):
-				# renamed in case alone in a folder that the batch renames so too, as its path is gone by now: that folder's copy took the entry along under this name, and the version finds it by the
-				# folder's other name as well
-				there = manifest.held_as(backup_folder,rel.rstrip('/'))
-				done = manifest.tracks(there) and os.path.basename(there) == os.path.basename(rel.rstrip('/'))
 			if done:
 				yield (path, values) if removed is not False else (path, BackupEntryValues(values.iso_time, 'create', None))
 			elif removed:
