@@ -809,7 +809,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 170). They judge no refusal of their own, so two states read
+  record (README line 171). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -1006,7 +1006,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 135). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 136). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1560,7 +1560,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 170; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 171; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -3037,7 +3037,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 150), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 151), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -3177,7 +3177,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   code, which judges a bind the same way: a file made through the pool landed on the folder beneath, not on the disk). Where the monitored
   tree holds the pool's root (the monitored folder is the pool's root, or the pool is mounted inside it), the marker file is an entry of the
   tree and is backed up with it (run in the test VM, 2026-12-20: V-A2's batch half, and V-A8), and a pool root emptied for a whole-job
-  restore in place (README line 136) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
+  restore in place (README line 137) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
   attribute never reaches a version, and neither form makes a version or an error line at a batch with nothing changed (run, V-A2's batch
   half). On a kernel before 6.8 a disk mounted again under a running step is not seen by that step, as for a disk at a mount point
   ("Kernels before 6.8 and the pool check"; reasoned from the code, not run).
@@ -3231,7 +3231,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A restore does not ask the disks of a pool that is itself a disk of the pool
 
 - **Kind:** known limitation.
-- **What the operator sees:** nothing. Before it writes, a restore asks on each disk of a mergerfs pool whether another user can change a folder on the way to it, and refuses where one can (README line 141). Where one of
+- **What the operator sees:** nothing. Before it writes, a restore asks on each disk of a mergerfs pool whether another user can change a folder on the way to it, and refuses where one can (README line 142). Where one of
   those disks is a mergerfs pool of its own, or is mounted on a folder of another pool, it asks that pool's view alone: a folder that another user can change on one of that pool's disks is not told, and what a
   restore run as root writes there can go to another place. Restore into a folder off such a pool where other users have rights on its disks. 0.56.2 asks no disk at all.
 - **Why:** it takes a pool built on a pool, and another user with rights on an inner disk; asking at every depth adds a part to each step of the restore.
@@ -3243,11 +3243,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** nothing. A folder restore onto a mergerfs pool notes in its marker the disks it began on, by their names in the pool's list; run again, or accepted, it refuses any other disk that holds something at the
-  restore's place (README line 147). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
+  restore's place (README line 148). Two states get past that, and files that such a disk holds at the restore's place are then replaced by the version's, with no word:
   - a restore that 0.56.2 or an older release left unfinished names no disks, so each counts as one it began on, as on 0.56.2: a disk that was out then and came back before the restore is run again with 0.56.3
     is not refused, but where other users can write in its part and it holds something;
   - another disk mounted, between a stopped restore and its run again, under the name of one the restore began on; so too a disk that was out as the restore began where nothing told so (an unmarked folder of
-    another mounted disk: README line 149) and is mounted there again since.
+    another mounted disk: README line 150) and is mounted there again since.
 
   Before you run such a restore again, look that the pool's disks are the ones it began on; or restore into a new folder.
 - **Why:** nothing 0.56.2 wrote tells the disks, and refusing every restore it left would stop the sound ones. No number that a filesystem gives is known to stay the same over a reboot on every type a pool can hold
