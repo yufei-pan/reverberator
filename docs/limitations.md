@@ -178,12 +178,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   10 s after it has been backed up; later than that, `a` gets it when the file next changes otherwise. (Run in the container, with the daemon and by its steps.) A program that saves into a new file and renames that over `b` is not
   concerned: `b` is another file then, and `a` is as it was.
 
+  In the vault such a file takes its size once for each of its names in the monitored folder, and counts so against the size limit: a tree made with `cp -al`, which takes next to no space of its own, takes the whole size there
+  again. One copy for one file is a design of its own, for later.
+
   From 0.56.5 a start of a job that holds such files and has no interval says so in one WARNING, `Files with more than one name (hard links) in <path>: <N>, each name counted. ...`. It counts what the start's comparison looks at:
   a file that is new since the last version is counted from the next start on, and a start that makes the job's first version, or finishes a cut backup, says nothing.
 - **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
   would be walked at every change.
 - **Revisit when:** a job is seen to need the other names sooner than its interval gives them.
-- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes".
+- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes". What it takes in the vault: chief's decision, 2026-12-25.
 
 ### Swaps in one batch are repaired by copies
 
