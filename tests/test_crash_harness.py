@@ -9,6 +9,7 @@ of the roll-forward is there for. A first backup is cut at each kill point too. 
 REVERB_CRASH_FULL=1 runs every kill point; by default a stride of them, keeping the test under a minute. REVERB_CRASH_ROOT
 places the job on a given mount.
 '''
+import contextlib
 import datetime
 import fcntl
 import functools
@@ -29,7 +30,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
-from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_run, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_own_group, kill_run, retry, run_do_backup
 from tests.harness import create_job
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
@@ -1252,69 +1253,66 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 
 # ---- a copy half written at the cut, and a first backup cut at each kill point
 
-# 8 MiB takes cp some milliseconds, a few of a batch's steps, so cuts find its copy half written; the crash vault's own files are copied within one
-# step, or cloned
-LARGE = 8 << 20
+# large enough that cp takes tens of milliseconds over the half of it, so that the kill at a size it has written comes before its end on a busy host too
+LARGE = 128 << 20
 
 
-def copying_bytes(module):
-	'''A fault for a batch to cut: cp copies the bytes also where the filesystem could clone the file, as a clone is whole at once.'''
-	real = module.copy_command
-	module.copy_command = lambda source, dest: ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
+def killed_in_the_large_copy(written):
+	'''
+	A fault for a batch: killed once cp has written that many bytes of the copy of large.bin. No kill point falls there, as the daemon changes nothing
+	while it waits for its copies. cp copies the bytes also where the filesystem could clone the file, as a clone is whole at once.
+	'''
+	def fault(module):
+		real = module.copy_command
+		def watch(copy):
+			while True:
+				with contextlib.suppress(FileNotFoundError):
+					if written <= os.stat(copy).st_size < LARGE:
+						kill_own_group()
+				time.sleep(0.0002)
+		def command(source, dest):
+			if os.path.basename(source) != 'large.bin':
+				return real(source, dest)
+			threading.Thread(target=watch, args=(dest,), daemon=True).start()
+			return ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
+		module.copy_command = command
+	return fault
 
 
-def large_half_written(job_vault):
-	'''Whether a copy of a file of LARGE bytes, in the folder large, is there under its partial name and shorter.'''
-	return any(os.path.basename(folder) == 'large' and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < LARGE
-		for folder, _, names in os.walk(job_vault) for name in names)
-
-
-def put_large(monitor, seed):
-	os.makedirs(os.path.join(monitor, 'large'), exist_ok=True)
-	with open(os.path.join(monitor, 'large', 'f.bin'), 'wb') as f:
-		f.write(random.Random(seed).randbytes(LARGE))
-
-
-def test_a_batch_cut_in_a_large_copy_is_exact_after_the_next_start(tmp_path):
-	# a kill while cp writes leaves a copy of some of the bytes under its partial name, in a folder the version keeps: the next start removes it and
-	# copies the file again, whatever the step
+@pytest.mark.parametrize('backup', ['first', 'later'])
+def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path, backup):
+	# a kill while cp writes leaves some of the bytes under the copy's partial name: the next start removes it, a first backup's with its whole version,
+	# and copies the file again
 	job = create_job(str(tmp_path))
 	os.makedirs(job.job_vault)
-	put_large(job.monitor, 'before')
-	for i in range(4):
-		put_text(job.monitor, f'd{i}/f', f'f{i}')
-	expected = {0: snapshot_tree(job.monitor)}
-	assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+	def change(text):
+		with open(os.path.join(job.monitor, 'large.bin'), 'wb') as f:
+			f.write(random.Random(text).randbytes(LARGE))
+		put_text(job.monitor, 'd/f', text)
+	expected = {}
+	if backup == 'later':
+		change('before')
+		expected[0] = snapshot_tree(job.monitor)
+		assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
 	template = str(tmp_path / 'template')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
-	put_large(job.monitor, 'after')
-	for i in range(4):
-		put_text(job.monitor, f'd{i}/f', f'g{i}')
-	expected[1] = snapshot_tree(job.monitor)
-	raw = raw_events(job.monitor, [(False, 'modify', rel, None) for rel in ('large/f.bin', *(f'd{i}/f' for i in range(4)))])
+	change('after')
+	expected[len(expected)] = snapshot_tree(job.monitor)
+	raw = raw_events(job.monitor, [(False, 'modify', 'large.bin', None), (False, 'modify', 'd/f', None)] if backup == 'later' else [])
 	def work():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
-	wrong = []
-	half_written = 0
-	for point in range(1, 200):
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor) if raw else None, matched_since=time.time_ns())
+	for written in (1, LARGE // 4, LARGE // 2):
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
-		cut = in_child(job, point, work, copying_bytes, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
-		assert cut.error is None, (point, cut.error)
-		if not cut.killed:
-			break
-		half_written += large_half_written(job.job_vault)
+		cut = in_child(job, None, work, killed_in_the_large_copy(written), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		assert cut.killed, (written, cut)
+		[partial] = [os.path.join(folder, name) for folder, _, names in os.walk(job.job_vault) for name in names
+			if name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) > len('after')]
+		assert written <= os.path.getsize(partial) < LARGE
 		again = retry(job)
-		if again.error is not None or again.committed is not True:
-			wrong.append((point, 'the retry', again))
-			continue
-		problems = (check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
-			+ unlisted_changes(job.job_vault, job.monitor, expected))
-		if problems:
-			wrong.append((point, problems[:8]))
-	print(f'{point - 1} kill points run, {half_written} with the large copy half written; {len(wrong)} wrong')
-	assert not wrong, f'{len(wrong)} of {point - 1} kill points wrong: {wrong[:4]}'
-	assert half_written, 'no cut found a copy half written'
+		assert again.error is None and again.committed is True, (written, again)
+		assert (check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+			+ unlisted_changes(job.job_vault, job.monitor, expected)) == [], written
 
 
 def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path):
