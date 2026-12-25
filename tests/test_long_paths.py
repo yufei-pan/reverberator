@@ -2069,13 +2069,13 @@ def test_a_row_the_bound_leaves_out_whose_place_at_the_target_the_batch_deletes_
 
 def test_a_past_row_under_a_folder_the_verification_deletes_has_no_keeps_it_line(job, monkeypatch, capsys):
 	# fails on 541656a (R12, the verification's share): a folder gone from the tree whose delete event the batch lost, found by the
-	# comparison of its touched scope, is deleted by the verification, row by row, the deepest first: the file past the limit in it was
-	# refused with a "this version keeps it" line, which the removal of its folders then made false. The folder's rels the verification
-	# deletes count as the batch's: no line. What the delete of the folder holding the file does besides depends on the vault filesystem's
-	# link limit ( long_links_fit() ): where link text of 1,024 bytes is refused ( XFS ), its record unfolds the folders above it down to the
-	# file and walks it by its path, so the batch fails, the documented failure of a change in its folder; where it is not ( tmpfs, ext4,
-	# f2fs ), the record exchanges the folder whole into the version before, so the batch commits and the version lacks the folder. A first
-	# batch records the vault's count, so that the growth scan, which would name the file itself, is not due
+	# comparison of its touched scope, is deleted by the verification: the file past the limit in it was refused with a "this version keeps
+	# it" line, which the removal of its folders then made false. The folder's rels the verification deletes count as the batch's: no line.
+	# Fails on 0.56.4 too where the vault's filesystem refuses link text of 1,024 bytes ( XFS ): the deletes were replayed row by row, the
+	# deepest first, so the record of the folder holding the file unfolded the folders above it down to the file and walked it by its path,
+	# and the batch failed at every attempt. The folder at the top is deleted whole, exchanged into the version before with all under it, so
+	# the batch commits and the version lacks the folder, whatever links the filesystem takes. A first batch records the vault's count, so
+	# that the growth scan, which would name the file itself, is not due
 	folder, file = held_at_4096_in_v10(job, monkeypatch)
 	write(os.path.join(job.monitor, 'a'), 'a11')
 	backup(job, ('a', 'modify'))
@@ -2084,15 +2084,10 @@ def test_a_past_row_under_a_folder_the_verification_deletes_has_no_keeps_it_line
 	write(os.path.join(job.monitor, 'a'), 'a12')
 	capsys.readouterr()
 	events = [rv.ChangeEvent(0.0, False, 'modify', os.path.join(job.monitor, 'a'), None), rv.ChangeEvent(1.0, True, 'delete', os.path.join(job.monitor, top), None)]
-	if long_links_fit(job):
-		versions = backup(job, ('a', 'modify'), touched=rv.touched_scopes(events, job.monitor))
-		assert not_backed_up(capsys) == {}
-		assert len(versions) == 13 and not os.path.lexists(os.path.join(versions[-1], top))
-	else:
-		with pytest.raises(rv.JobFailure, match='recording'):
-			backup(job, ('a', 'modify'), touched=rv.touched_scopes(events, job.monitor))
-		assert not_backed_up(capsys) == {}
-		assert len(committed_versions(job)) == 12
+	versions = backup(job, ('a', 'modify'), touched=rv.touched_scopes(events, job.monitor))
+	assert not_backed_up(capsys) == {}
+	assert len(versions) == 13 and not os.path.lexists(os.path.join(versions[-1], top))
+	assert os.path.isdir(os.path.join(versions[-2], top)) and not os.path.islink(os.path.join(versions[-2], top))
 
 
 def test_a_move_to_a_shorter_place_of_a_folder_holding_an_entry_already_past_names_it_and_fails_the_batch(job, monkeypatch, capsys):

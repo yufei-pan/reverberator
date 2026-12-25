@@ -1128,7 +1128,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     already past), can fail every backup of the job, a change elsewhere among them once one attempt has failed, until the
     vault's path is short enough to hold the entry again: whether a given
     change does so depends on the change (a rename or a delete of a folder above it, a delete or a change inside one), on the
-    vault (two renames, or one) and on the longest link its filesystem takes. The way out is the inverse of the cause: move
+    vault (two renames, or one) and on the longest link its filesystem takes. A folder above it that is deleted whole takes it
+    along and fails nothing, off a mergerfs pool and where that folder's own path fits a link of the vault's filesystem (run in the
+    container on XFS, whose links take 1,023 bytes). The way out is the inverse of the cause: move
     the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
     to move there), give its Vault Path through a shorter link; a change of the Vault Path, a move or a link, takes a
     restart of reverberator. A path shorter by the bytes the longest such entry passes the limit by, and one more, is
