@@ -29,7 +29,7 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, UNREADABLE
+from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_run, retry, run_do_backup
 from tests.harness import create_job
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, version_number
@@ -1256,6 +1256,62 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 		rv.give_back_folder_times = give_back
 	found = first_wrong(vault, no_times)
 	assert found is not None and any('mtime_ns' in line for line in found[1]), found
+
+
+# ---- a first backup, cut at each kill point
+
+
+def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path):
+	# the longest backup a job makes, so the likeliest to be cut, and no version stands behind it: a V0 with no list goes at the next scan and is
+	# made again, one whose list has its name is placed, and from the commit on the rest is finished. Whatever the step, the next start commits
+	# and the vault holds V0 alone, the tree as it is: no state between two steps is one the scan refuses, and none makes a version for nothing.
+	# On the mount REVERB_CRASH_ROOT names, as prepared() does, when one is set
+	place = os.environ.get('REVERB_CRASH_ROOT')
+	root = tempfile.mkdtemp(prefix='reverb-crash-', dir=place) if place else str(tmp_path)
+	if place:
+		ROOTS.append(root)
+	job = create_job(root)
+	seed_base(job.monitor)
+	# a file that cannot be read makes a version at each start that finds it differing
+	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
+	# 8 MiB takes cp some milliseconds where it copies the bytes, a few of the batch's steps, so cuts find its copy half written
+	large = 8 << 20
+	os.mkdir(os.path.join(job.monitor, 'large'))
+	with open(os.path.join(job.monitor, 'large', 'f.bin'), 'wb') as f:
+		f.write(random.Random(0).randbytes(large))
+	expected = {0: snapshot_tree(job.monitor)}
+	def work():
+		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
+	def fresh():
+		shutil.rmtree(job.vault)
+		os.makedirs(job.job_vault)
+	def wrong_now():
+		return check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+	fresh()
+	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
+	assert uncut.error is None and uncut.committed is True, uncut
+	assert wrong_now() == []
+	total = uncut.steps
+	wrong = []
+	half_written = 0
+	points = kill_points(total)
+	for point in points:
+		fresh()
+		cut = in_child(job, point, work, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		if cut.error is not None or (point <= total and not cut.killed):
+			wrong.append((point, 'the cut run', cut))
+			continue
+		half_written += any(os.path.basename(folder) == 'large' and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < large
+			for folder, _, names in os.walk(job.job_vault) for name in names)
+		again = retry(job)
+		if again.error is not None or again.committed is not True:
+			wrong.append((point, 'the retry', again))
+			continue
+		problems = wrong_now()
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{len(points)} of {total} kill points run, {half_written} with the large copy half written; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
 
 
 # ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
