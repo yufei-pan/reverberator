@@ -1848,7 +1848,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	# pins the cost: one lstat for each open of the database, for the name that only a vault that takes the two for one finds; no look at an entry's name in no batch, no row asked for besides
 	def unasked(*args, **kwargs):
 		raise AssertionError('asked')
-	for owner, name in ((rv.VaultNames, 'second_name'), (rv.VaultManifest, 'held_as'), (rv, 'listed_name'), (rv, 'with_names_alike'), (rv, 'letters')):
+	for owner, name in ((rv.VaultNames, 'second_name'), (rv.VaultManifest, 'held_as'), (rv, 'listed_name'), (rv, 'with_names_alike'), (rv, 'as_listed')):
 		monkeypatch.setattr(owner, name, unasked)
 	asked, looked, opened, really_opened = [], os.lstat, [], rv.VaultManifest._open
 	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: (asked.append(path) if os.path.basename(os.fspath(path)) == rv.MANIFEST_FILE_NAME.upper() else None) or looked(path, *args, **kwargs))
