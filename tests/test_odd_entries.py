@@ -178,7 +178,9 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 	assert rv.list_versions(job.job_vault)[-1].size < 1 << 20
 	with open(os.path.join(job.monitor, 'keep'), 'wb') as f:
 		f.write(os.urandom(2 << 20))
-	assert len(run_backup(job, backup_size_limit='1Mi')) == 1
+	# a change past the limit by itself: every version goes but the newest before it, which is never removed
+	run_backup(job, backup_size_limit='1Mi')
+	assert [version.number for version in rv.list_versions(job.job_vault)] == [len(versions), len(versions) + 1]
 
 
 @pytest.mark.parametrize('length', [EIB, (1 << 62) + 100], ids=['1 EiB', 'a length no float holds'])
