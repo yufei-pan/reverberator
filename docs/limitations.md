@@ -368,10 +368,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** if the wall clock is set back by more than 10 s after the watcher stamped a read (a fast
-  hardware clock corrected after start), xattr-only changes made while nothing watched (the daemon down, an overflow, a
-  failed attempt) are not compared until the next batch moves the matched time on. The installed unit waits up to
-  ~5 min for chrony to sync before starting (ExecStartPre=-/usr/bin/chronyc waitsync 30 0.1), which closes the usual
-  boot case; the repo's unit template documents the same.
+  hardware clock corrected after start), an xattr-only change made while nothing watched (the daemon down, an overflow, a
+  failed attempt), before the next batch moves the matched time on, is missing from the versions until the file changes again (a touch does).
+  A start that waits for the clock closes the usual boot case. The shipped unit starts after time-sync.target, which waits only where the time daemon's wait unit is enabled; its own wait, up to
+  ~5 min for chrony to sync (ExecStartPre=-/usr/bin/chronyc waitsync 30 0.1), is commented out there, for the operator to turn on (README line 47).
 - **Why:** the matched time is a wall clock time, compared with ctimes; a boot-clock guard would add a part for a narrow
   case.
 - **Revisit when:** the clock is seen stepping back after start.
