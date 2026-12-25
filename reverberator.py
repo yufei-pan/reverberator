@@ -1209,7 +1209,8 @@ META_RETRY_MODE = -1
 # a copy queued on an executor, which finish_copies() puts in place. link: whether its source was a symlink when cp_af_copy_path() looked at
 # it, or the look failed (EIO: the copy was tried, and the read-back finds out what it was), so finish_copies() reads back the copy of one
 # whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard links, already made, and by default
-PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link'], defaults=(False,))
+# new: whether nothing stood at dest_path as the copy was queued, or nobody looked
+PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new'], defaults=(False, True))
 
 # by defualt, set the max backup threads to 2* the number of cores
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
@@ -7152,37 +7153,6 @@ def drop_entries_under(backup_entries:dict, folder_paths:list) -> int:
 			backup_entries.setdefault(values.source_path, BackupEntryValues(values.iso_time, 'delete', None))
 	return len(dropped)
 
-def drop_names_alike(backup_entries:dict, monitor_path:str, vault_names:'VaultNames', touched:'TouchedScopes | None') -> set:
-	'''
-	What the comparison of the touched places decides in place of the replay, on a vault that takes two names that differ in case alone for one (VaultManifest.folds), as rels with no trailing /:
-	- the names of the batch, a move's source among them, that are one name to the vault (mv readme README, or mv readme old and a new README), and beside one that goes a folder of its name above
-	  another (mv Photos album, and a change of photos/a). Replayed, one would land on the other's entry, so the entries at or under either are dropped (drop_entries_under()); the comparison finds
-	  what they changed, and its deletes come first. Every other entry stays as it is, a move a move;
-	- a place that an entry moved to and left again (mv k d/A; mv d e): nothing in the monitored folder tells any more whether that name was the second of two there, so what is at or under it is dropped too;
-	- the names of the monitored tree that are one name to the vault with one that went: left out beside it until now, one of them can be held (VaultNames.second_name()). What went is what a delete or a
-	  move of the batch takes away, and what the batch touched (touched) that is gone, as the collapse of its events can leave no entry for it (mv Sub one; mv one two; rm -r two).
-	One listing of each monitored folder that a name left.
-	'''
-	names = {name.rstrip('/') for path, values in backup_entries.items() for name in (path, values.source_path) if name}
-	went = {(values.source_path or path).rstrip('/') for path, values in backup_entries.items() if values.event in ('delete', 'move')}
-	went.update(name for rel in (() if touched is None else (*touched.subtrees, *touched.paths)) if not os.path.lexists(name := os.path.join(monitor_path, rel.rstrip('/'))))
-	spelled, listings, going = {}, {}, {name.casefold() for name in went}
-	for name in names:
-		above = name
-		while above:
-			if above == name or above.casefold() in going:
-				spelled.setdefault(above.casefold(), set()).add(above)
-			above = above.rpartition('/')[0]
-	compared = {name for alike in spelled.values() if len(alike) > 1 for name in alike}
-	compared.update(path.rstrip('/') for path, values in backup_entries.items() if values.event == 'move' and not os.path.lexists(path.rstrip('/')))
-	drop_entries_under(backup_entries, [name + '/' for name in compared])
-	for name in went:
-		folder, _, last = name.rpartition('/')
-		if folder not in listings:
-			listings[folder] = vault_names.alike(folder)
-		compared.update(f'{folder}/{other}'.rstrip('/') for other in listings[folder].get(last.casefold(), ()))
-	return {os.path.relpath(name, monitor_path) for name in compared}
-
 class fs_signature_monitor:
 	'''
 	One shared daemon thread keeping a flag per (path, signature) pair set while the path lives
@@ -8635,7 +8605,7 @@ def do_backup(backup_entries:dict,
 		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
 		# round 0.56.1, spec §3 [Q102] )
 		# [Q126] with the job name and the batch's reported set, so the device rule's door ( cp_af_copy_path() ) logs its line once a batch
-		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported, manifest=manifest, monitor_path=monitor_path, skip=skip)
+		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported, manifest=manifest, monitor_path=monitor_path)
 		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
 		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
 		# time against one the vault keeps at it, so a copy whose time the vault's filesystem cut (NTFS) compares as the file's own
@@ -8746,6 +8716,7 @@ def do_backup(backup_entries:dict,
 			if log_journal:
 				log_to_journal(journalPath,monitor_path,'initial_complete_backup',backup_folder)
 			manifest.reset(backup_folder)
+			first = TreeWriter(backup_folder,vault_names=vault_names)
 			mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
 			pending = []
 			try:
@@ -8774,7 +8745,7 @@ def do_backup(backup_entries:dict,
 						pool_guard.poll()
 						mcae.wait(timeout=POLL_WAIT_SECONDS)
 					if GREEN_LIGHT.is_set():
-						finish_copies(pending,manifest,backup_folder,job_name,reported,unsynced)
+						finish_copies(pending,manifest,backup_folder,job_name,reported,unsynced,first)
 						mcae.cleanup(timeout=0)
 				for monitorEntry, relativePath, isDir in iter_tree_entries(monitor_path,skip=first_skip,errors=walk_errors):
 					pool_guard.poll()
@@ -8814,6 +8785,7 @@ def do_backup(backup_entries:dict,
 		else:
 			# Now we have made sure the vault is within the size limit, we can proceed to do the backup
 			latest_version_info = vault_info_dict[next(reversed(vault_info_dict))]
+			vault_names.version = tree or latest_version_info.path
 			# why the prunes below postponed removing a version: each loop tries again, but only the first says so
 			postponed = []
 			# round 0.56.2 (spec section 4; Task 7's leftovers, ruling R-T7-1): the folder name of the version a prune cut after its rename left,
@@ -8850,12 +8822,6 @@ def do_backup(backup_entries:dict,
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
-			if tree is None and (backup_entries or touched is not None) and manifest.folds:
-				# before the entries are judged, and with none left too, as what the batch touched tells of more than its entries. a batch of scans alone, whose entries are a comparison's, has no scopes
-				compared = drop_names_alike(backup_entries,monitor_path,vault_names,touched)
-				if compared:
-					touched = touched or TouchedScopes([],[])
-					touched = touched._replace(subtrees=sorted({*touched.subtrees,*(rel + '/' for rel in compared)}),paths=sorted({*touched.paths,*compared}))
 			if tree is None and backup_entries:
 				if paused:
 					# what the watcher saw in a paused folder before its disk went is compared when the disk is back
@@ -8905,6 +8871,7 @@ def do_backup(backup_entries:dict,
 					log_events_to_journal(backup_entries,journalPath)
 			def no_differences() -> tuple:
 				# a batch with nothing to back up, here or once the look after the locks dropped what was left: no version
+				vault_names.say_second()
 				backuperTeeLogToTl(job_name, 'No differences after delta; skipping new version', ok=True)
 				# no differences after a complete walk, or none left outside paused folders: the tree matches the
 				# manifest under this skip list, if every disk of both pools was there all along
@@ -9106,6 +9073,7 @@ def do_backup(backup_entries:dict,
 				return VaultInfo({}, 0, 0), manifest, False
 			backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}; not writing content file', error=True)
 			return vaultInfo, manifest, False
+		vault_names.say_second()
 		# a folder, file or 'o' row whose own metadata copy was tried and failed, recorded from what the version holds, is marked
 		# ( META_RETRY_MODE ), so the next comparison that meets it copies its metadata again, its extended attributes among them, which no
 		# record holds; one the replay took for its mark keeps the record, so by its mark a copy that fails every time is tried once more,
@@ -12803,9 +12771,8 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	With name, the answer of VaultNames.refused() for an entry the name rule leaves out (spec 5), the line is that rule's, keyed
 	('name too long', path), whatever kept says: its text is true whether or not a version holds the entry, and its callers pass
 	kept False. It ends NAME_REFUSED_END, or NAME_UNSTORED_END after a name the vault cannot store [Q60], where a shorter name would not do, or
-	NAME_BACKSLASH_END after a name holding a backslash on a vault that reads one back as a slash in its links [Q102], which it can store, or NAME_CASE_END after one
-	of two names that the vault takes for one, whose key holds the names in place of path, so a folder left out so has one line for all that is met under it; the
-	end is chosen by the cause's start (NAME_UNSTORED, NAME_BACKSLASH, NAME_CASE).
+	NAME_BACKSLASH_END after a name holding a backslash on a vault that reads one back as a slash in its links [Q102], which it can store; the
+	end is chosen by the cause's start (NAME_UNSTORED, NAME_BACKSLASH). A name left out beside another (NAME_TAKEN) gets no line here: VaultNames.say_second() says it once the version is written.
 
 	Examples:
 		>>> reported = set()
@@ -12823,13 +12790,10 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		[ERROR] ... NOT BACKED UP: /m/h: the vault's filesystem cannot store a name in its path (Invalid argument); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or on a vault whose filesystem takes it, ...
 		>>> report_path_too_long('job', '/m/a\\\\b', reported, False, name="a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links")  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/a\\b: a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links; the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose filesystem keeps it, it is backed up at its next change or the next full comparison
-		>>> for path in ('/m/d/sub/k', '/m/d/sub/l'):
-		...     report_path_too_long('job', path, reported, False, name=NAME_CASE + 'd/sub beside d/Sub')  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /m/d/sub/k: the vault's filesystem takes two names that differ in case alone for one: d/sub beside d/Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells upper case from lower, it is backed up at its next change or the next full comparison
 	'''
 	if name is not None:
-		key = ('name too long', name if name.startswith(NAME_CASE) else path)
-		if key not in reported:
+		key = ('name too long', path)
+		if key not in reported and not name.startswith(NAME_TAKEN):
 			reported.add(key)
 			ending = NAME_REFUSED_END
 			if name.startswith(NAME_UNSTORED):
@@ -12837,8 +12801,6 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 			elif name.startswith(NAME_BACKSLASH):
 				# [Q102] the name can be stored; only the vault's links to it read back wrong
 				ending = NAME_BACKSLASH_END
-			elif name.startswith(NAME_CASE):
-				ending = NAME_CASE_END
 			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {ending}')
 		return
 	key = ('too long', path)
@@ -13170,22 +13132,42 @@ def listed_in_version(version_path:str, rel:str, listings:dict = None) -> bool:
 		here = os.path.join(here, part)
 	return True
 
+def letters(name:str) -> str:
+	'''name without what upper and lower case, or the way an accent is written, tell: what two names that a filesystem takes for one share, but for characters that show nothing.'''
+	return unicodedata.normalize('NFD', name.casefold())
+
+def listed_name(folder:str, name:str, found:'os.stat_result | None' = None) -> 'str | None':
+	'''
+	The name under which folder, of a version, lists the entry that a look at name finds there; None where the look finds nothing (one that fails tells nothing: a write there meets the same
+	error), or folder is no real folder. It is another than name only where the vault's filesystem takes the two for one: told by the inode number that the listing gives, or, where it gives that
+	number to none (a client of a share can number an entry anew under each name), by its letters; name itself where neither tells. A listing only where a look finds something; one that fails
+	is look_in_version()'s to raise. found: the lstat that a caller has made at name, in a folder it knows is a real one: no look is made again.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.mkdir(os.path.join(folder, 'Photos'))
+		...     listed_name(folder, 'Photos'), listed_name(folder, 'photos'), listed_name(folder, 'photos', os.lstat(os.path.join(folder, 'Photos')))
+		('Photos', None, 'Photos')
+	'''
+	path = os.path.join(folder, name)
+	if found is None:
+		if not os.path.lexists(path) or kind_in_version(folder) != 'd':
+			return None
+		found = lstat_in_version(path)
+	with look_in_version(os.scandir, folder) as entries:
+		listed = {entry.name: entry.inode() for entry in entries}
+	alike = [other for other in listed if listed[other] == found.st_ino] or [other for other in listed if letters(other) == letters(name)]
+	return name if name in listed or not alike else alike[0]
+
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
-	Whether what a look at rel finds in a version is the entry its folders list as named, another name, where the vault's filesystem takes two names for one: at each part that differs the folder
-	lists named's and not rel's, and the two are one entry, by the inode number the listing gives, or, where it gives that number to none (a client of a share can number an entry anew under each
-	name), by their letters. named comes out of a link's text, so nothing is looked at by it: the way goes along rel, whose folders are real.
+	Whether what a look at rel finds in a version is the entry its folders list as named, another name, where the vault's filesystem takes two names for one: at each part the folder
+	lists named's (listed_name()). named comes out of a link's text, so nothing is looked at by it: the way goes along rel, whose folders are real.
 	'''
 	parts, others = rel.split('/'), named.split('/')
 	for part, other in zip(parts, others):
-		if part != other:
-			names = look_in_version(os.listdir, version_path)
-			number = lstat_in_version(os.path.join(version_path, part)).st_ino
-			with look_in_version(os.scandir, version_path) as entries:
-				holder = {entry.inode(): entry.name for entry in entries}.get(number)
-			if part in names or other not in names or holder != other and (holder is not None
-					or unicodedata.normalize('NFD', other.casefold()) != unicodedata.normalize('NFD', part.casefold())):
-				return False
+		if listed_name(version_path, part) != other:
+			return False
 		version_path = os.path.join(version_path, part)
 	return len(parts) == len(others)
 
@@ -13327,12 +13309,12 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 			errors.append(e)
 		return False
 
-def replace_entry(temp_path:str, dest_path:str):
+def replace_entry(temp_path:str, dest_path:str, vacant:bool = False):
 	'''
 	Put temp_path in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first, as is anything a
-	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()).
+	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made.
 	'''
-	kind = kind_in_version(dest_path)
+	kind = None if vacant else kind_in_version(dest_path)
 	if kind == 'd':
 		shutil.rmtree(dest_path)
 	elif kind is not None and kind_in_version(temp_path) == 'd':
@@ -13797,10 +13779,10 @@ NAME_UNSTORED_END = ("the vault keeps what it holds of it, and this version adds
 NAME_BACKSLASH = 'a name in its path holds a backslash'
 NAME_BACKSLASH_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose "
 	"filesystem keeps it, it is backed up at its next change or the next full comparison")
-# the start of the cause of the line of a name left out beside another ( VaultNames.second_name() ), where the vault's filesystem takes the two for one; the names follow it. By it
-# report_path_too_long() gives one line for each name, not for each entry met below it, and this end
-NAME_CASE = "the vault's filesystem takes two names that differ in case alone for one: "
-NAME_CASE_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells upper case from lower, "
+# the start of the cause of the line of a name left out beside another ( VaultNames.second_name() ), where the vault's filesystem takes the two for one; the names follow it. Alone it is the
+# cause of a name left out with no line. And that line's end ( VaultNames.say_second() )
+NAME_TAKEN = "the vault's filesystem takes two names for one: "
+NAME_TAKEN_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, "
 	"it is backed up at its next change or the next full comparison")
 # [Q60] what a create answers for a name the vault's filesystem cannot store, which VaultNames.probe() takes as its answer for the name: NTFS
 # answers so for a name whose bytes are not UTF-8, ntfs3 EINVAL and ntfs-3g EILSEQ (the test VM, 2026-12-08: for a name of 8 bytes, the Q60 test's
@@ -14206,14 +14188,13 @@ class VaultNames:
 	constructions, none of which reaches a door that logs: the doctests below that give a table read slashes and devices alone, and a test's
 	gives no table, so devices is None, or asks the size estimate alone, which logs nothing).
 	folds: whether the vault takes two names that differ in case alone for one, as the manifest told at its open (VaultManifest.folds; False with no manifest, the doctests'
-	and the tests' constructions). There refused() first asks second_name(), which reads the manifest's rows and lists monitor_path's folders, skip being the skip list's
-	skips (None: none): pairs holds {a folder of it: {a name casefolded: the names there that are it so, where they are two or more}}, listed the folders listed for this part of the batch.
+	and the tests' constructions). There refused() first asks second_name(), which reads the manifest's rows and looks into version, the folder of the version they describe: the newest one's, and
+	from the hand-over on the one being written (TreeWriter sets it). second: the names refused so in the batch, for their lines at its end (say_second()).
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None, job_name:str = None,
-			reported:'set | None' = None, manifest:'VaultManifest | None' = None, monitor_path:str = None, skip = None):
-		self.manifest, self.monitor_path, self.skip = manifest, monitor_path, skip
+			reported:'set | None' = None, manifest:'VaultManifest | None' = None, monitor_path:str = None):
+		self.manifest, self.monitor_path, self.version, self.second = manifest, monitor_path, None, set()
 		self.folds = manifest is not None and manifest.folds
-		self.pairs, self.listed = {}, set()
 		self.job_vault = job_vault
 		self.pooled = pooled
 		self.guard = guard
@@ -14285,7 +14266,7 @@ class VaultNames:
 		docs/limitations.md, "On an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already
 		holds keeps its last copy, and the versions before read it slashed"). held is asked once a rel, only where this step would refuse. Cost:
 		one substring test a rel where slashes is set.
-		Where folds is set the rule of second_name() comes first, with a cause of its own (NAME_CASE).
+		Where folds is set the rule of second_name() comes first, with a cause of its own (NAME_TAKEN).
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -14453,39 +14434,33 @@ class VaultNames:
 
 	def second_name(self, rel:str, held = None) -> 'str | None':
 		'''
-		refused()'s first step on a vault that takes two names that differ in case alone for one (folds): None where the vault holds rel under its own name, or can, else the cause of its line. Of
-		such names in one monitored folder, those the skip list leaves in, the vault holds the one with a row, of new ones the first by name, and each other is left out, a folder with all under it. With
-		held, a name the batch removes is refused where the version does not hold it, as what a look finds by it is the other's entry; none of these has a line.
-		A name with a row costs one query. For a new one its monitored folder is listed once, and anew for the replay and for its verification (listed), as another can come during the batch; which of
-		the two has the row is asked each time, as a move brings rows along. A name that went between two of these listings still counts where it has its row: its delete is a later batch's, which
-		compares the other then (drop_names_alike()).
+		refused()'s first step on a vault that takes two names for one (folds): None where the version holds rel under its own name, or can, else the cause of its line, as what stands at its place
+		is another name's entry (VaultManifest.held_as()): the name that is in the version first stays, and each other is left out, a folder with all under it. The name left out, at or above rel, goes
+		into second, for its line. With held, a name the batch removes is refused where the version does not hold it, as what a look finds by it is the other's entry. NAME_TAKEN alone, a cause with
+		no line, for that one, and for a second spelling of one entry, as a monitored folder that takes the two for one too can name it: the monitored folder finds one entry by both, and lists one.
 		'''
-		parts = rel.rstrip('/').split('/')
+		rel = rel.rstrip('/')
 		if held is not None:
-			return None if held('/'.join(parts)) else NAME_CASE
-		at = len(parts)
-		while at and not self.manifest.tracks('/'.join(parts[:at])):
-			at -= 1
-		for at in range(at, len(parts)):
-			folder = ''.join(part + '/' for part in parts[:at])
-			tracked = lambda name: self.manifest.tracks(folder + name)
-			if folder not in self.listed:
-				self.listed.add(folder)
-				before = self.pairs.get(folder, {})
-				self.pairs[folder] = {last: both for last, names in self.alike(folder).items() if (len(names) > 1 or last in before) and len(both := {
-					name.rstrip('/') for name in names if self.skip is None or not self.skip(folder + name)}.union(filter(tracked, before.get(last, ())))) > 1}
-			first = min(self.pairs[folder].get(parts[at].casefold(), parts[at:at + 1]), key=lambda name: (not tracked(name), name))
-			if first != parts[at]:
-				return f'{NAME_CASE}{folder}{parts[at]} beside {folder}{first}'
-		return None
+			return None if held(rel) else NAME_TAKEN
+		parts, others = rel.split('/'), self.manifest.held_as(self.version, rel).split('/')
+		at = next((at for at, part in enumerate(parts) if part != others[at]), None)
+		if at is None:
+			return None
+		name, other = '/'.join(parts[:at + 1]), '/'.join(others[:at + 1])
+		self.second.add(name)
+		with contextlib.suppress(OSError):
+			if same_inode(*(os.lstat(os.path.join(self.monitor_path, one)) for one in (name, other))) and parts[at] not in os.listdir(os.path.join(self.monitor_path, *parts[:at])):
+				return NAME_TAKEN
+		return f'{NAME_TAKEN}{name} beside {other}'
 
-	def alike(self, folder:str) -> dict:
-		'''{a name casefolded: the names that are it so, a folder's ending with /} of the folder of the monitored tree given, by its path or its rel, by one listing: what it told before an error.'''
-		names = {}
-		with contextlib.suppress(OSError), os.scandir(os.path.join(self.monitor_path, folder)) as entries:
-			for entry in entries:
-				names.setdefault(entry.name.casefold(), []).append(entry.name + ('/' if entry.is_dir(follow_symlinks=False) else ''))
-		return names
+	def say_second(self) -> None:
+		'''The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses a name.'''
+		said = {None, NAME_TAKEN}
+		for name in sorted(self.second):
+			path = os.path.join(self.monitor_path, name)
+			if os.path.lexists(path) and (cause := self.second_name(name)) not in said:
+				said.add(cause)
+				job_log(self.job_name, f'NOT BACKED UP: {path}: {cause}; {NAME_TAKEN_END}')
 
 	def unstoring(self) -> 'tuple | None':
 		'''
@@ -14647,7 +14622,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	command = copy_command(source_path,temp_path)
 	if mcae is not ...:
 		task = mcae.run_command(command)
-		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link))
+		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, held is None))
 		return task
 	writer = TreeWriter(os.path.dirname(dest_path))
 	try:
@@ -14890,7 +14865,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
 	the next attempt copying the link again; a look at the version that fails otherwise than as an absence VersionLookError (spec 7), and the
-	copy's readlink is one that fails for any error but EINVAL, an absence too (cp has just made the partial link, so it is there). writer is
+	copy's readlink is one that fails for any error but EINVAL, an absence too (cp has just made the partial link, so it is there). On a vault that takes two
+	names for one a copy that nothing stood at the place of as it was queued goes, and its row, where another name's entry stands there by now (listed_name()). writer is
 	the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
@@ -14913,15 +14889,24 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				succeeded = True
 				if unsynced is not None:
 					unsynced.append(copy.source_path)
-			# a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
-			if succeeded and not real_folders_to(version_path, os.path.relpath(copy.dest_path, version_path), missing_ok=True, strict=True):
+			rel = os.path.relpath(copy.dest_path, version_path)
+			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
+			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
+			# where the vault takes two names for one ( VaultNames.second_name() ), the place of a copy that nothing stood at as it was queued is looked at again: the other of two new names can be there since.
+			# None: nothing stands there still, False: not asked
+			stands = manifest.folds and copy.new and real and kind_in_version(copy.dest_path)
+			if stands and listed_name(*os.path.split(copy.dest_path)) != os.path.basename(rel):
+				# it stays, whatever became of this copy
+				writer.discard_temp(copy.temp_path)
+				manifest.discard(rel)
+				writer.vault_names.second.add(rel)
+			elif succeeded and not real:
 				# a folder above it is now a link or a file in the version: the copy is not put in place through it, and its
 				# partial file is left alone, as removing it would reach through the link too. it went with the folder it was
 				# made in ( a missing one took it along, and fails the copy as before )
-				manifest.discard(os.path.relpath(copy.dest_path, version_path))
+				manifest.discard(rel)
 				backuperTeeLogToTl(path=copy.source_path,error=True,message=f'Not putting the copy of {copy.source_path} in place at {copy.dest_path}: a folder above it in the version is not a real folder; not tracking it')
 			elif succeeded:
-				rel = os.path.relpath(copy.dest_path, version_path)
 				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
 				# such a text. the text the copy took is the source's now, read after the copy
 				text = back = None
@@ -14959,11 +14944,9 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					report_link_refused(job_name, copy.source_path, LINK_READ_BACK, reported)
 					done += 1
 					continue
-				writer.place(copy.temp_path, rel)
+				writer.place(copy.temp_path, rel, stands is None)
 				copied.append(rel)
 			else:
-				# the folders of its partial file are its destination's
-				real = real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True, strict=True)
 				if real:
 					# a partial file that cannot be removed would be committed with the version
 					writer.discard_temp(copy.temp_path)
@@ -14972,7 +14955,6 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					backuperTeeLogToTl(path=copy.source_path,message=f'Leaving the partial copy {copy.temp_path}: a folder above it in the version is not a real folder')
 				cause = link_refused_by_copy(copy.source_path, copy.temp_path, lines)
 				if cause is not None:
-					rel = os.path.relpath(copy.dest_path, version_path)
 					try:
 						if real and kind_in_version(copy.dest_path) is not None:
 							# what the tree held there is the version before's: recorded there, and gone from this one
@@ -15004,11 +14986,10 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if reported is None or copy.source_path not in reported:
 							if reported is not None:
 								reported.add(copy.source_path)
-							rel = os.path.relpath(copy.dest_path, version_path)
 							job_log(job_name, f'UNREADABLE: {copy.source_path}: {error or "copy failed"}; {unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel))}')
 					# nothing there, or only through a link or a file in a folder's place: the version holds none of it
 					if not real or kind_in_version(copy.dest_path) is None:
-						manifest.discard(os.path.relpath(copy.dest_path, version_path))
+						manifest.discard(rel)
 			done += 1
 		if copied:
 			manifest.copies_unsynced = True
@@ -15908,9 +15889,9 @@ class VaultManifest:
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
 		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids, gets
 		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
-		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row: the row
-		of the name that is not listed goes, with all below it, and is no loss (that name is left out from then on, with its line: VaultNames.second_name()). The other row loses its record, as the
-		entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
+		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
+		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
+		on: VaultNames.second_name()). The other row loses its record, as the entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
 		Entries go in many ways: a cut backup's folder that held files of the version is gone, emptied or out of sight, a disk of the pool that held a part of it
 		is out of the pool's list or another one in its place, a cut between two renames took an entry with it, a person removed them.
 		The caller holds the transaction and commits it, and on a pool asks its guard before that, as a disk gone during the walk cuts the view short. A stop
@@ -15962,18 +15943,21 @@ class VaultManifest:
 		# what the filesystem finds by a row's name though it does not list it; the rows that go; the last folder that went, below which nothing is asked, as a
 		# link in its place would answer
 		there, gone, lost, second = set(), [], '/', False
-		# {a name of theirs, casefolded: the listed row whose name differs from it in case alone, None where there is none}
-		twins = {path.rstrip('/').casefold(): None for path, _, _ in missed} if self.folds else {}
+		# {a name of theirs, by its letters(): the listed row whose name is the same by them, None where there is none}
+		twins = {letters(path.rstrip('/')): None for path, _, _ in missed} if self.folds else {}
 		if twins:
 			lacking = {path for path, _, _ in missed}
-			twins.update((folded, path) for (path,) in self.conn.execute('SELECT path FROM entries') if (folded := path.rstrip('/').casefold()) in twins and path not in lacking)
+			rows = (path for (path,) in self.conn.execute('SELECT path FROM entries') if path not in lacking)
+			# the tree of a cut batch, which these rows do not describe, can list a folder under another name than its row's, as it was cut between two renames: the name listed tells whose it is.
+			# In a version they describe the row stays then, as a filesystem can list a name otherwise than it was written
+			twins.update((same, path) for path in itertools.chain(() if self.describes(folder) else new, rows) if (same := letters(path.rstrip('/'))) in twins)
 		for path, kind, _ in missed:
 			if not GREEN_LIGHT.is_set():
 				return []
 			below = path.startswith(lost)
 			found = not below and path not in new and at(path)
 			if not below:
-				second = found not in (True, False) and twins.get(path.rstrip('/').casefold()) is not None
+				second = found not in (True, False) and twins.get(letters(path.rstrip('/'))) is not None
 			if found is True or found and found[0] == path.endswith('/') and not second:
 				there.add(found)
 				continue
@@ -16082,6 +16066,21 @@ class VaultManifest:
 		'''Whether a row is at rel, at rel + '/' ( a folder ), or under rel + '/' ( rel has no trailing slash ).'''
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
+
+	def held_as(self, version:str, rel:str) -> str:
+		'''
+		rel (no trailing /) as the folder version, the one these rows describe, lists what stands at its place: rel itself where it has a row, or nothing stands there, else the path of another
+		name's entry, where the vault takes the two names for one (folds). One query for a rel with a row; for another one more for each level up to a folder with a row, and one lstat, with a
+		listing of the version's folder only where that finds something. An entry listed under rel's own name that has no row is rel's.
+		'''
+		parts = rel.split('/')
+		held = next(at for at in range(len(parts), -1, -1) if not at or self.tracks('/'.join(parts[:at])))
+		for at in range(held, len(parts)):
+			name = listed_name(os.path.join(version, *parts[:at]), parts[at])
+			if name is None:
+				break
+			parts[at] = name
+		return '/'.join(parts)
 
 	def paths_longer_than(self, min_bytes:int) -> list:
 		'''
@@ -16798,6 +16797,28 @@ def scope_path_entry(monitor_path:str, rel:str, skip = None, errors:list = None)
 		return None
 	return (path + '/' if is_dir else path), entry_rel, is_dir
 
+def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes) -> TouchedScopes:
+	'''
+	scopes on a vault that takes two names for one (VaultManifest.folds), with what they tell of besides, for each name of theirs that the monitored folder does not list:
+	- the entry of another name that the version holds at its place (VaultManifest.held_as()), compared alone, a folder without its contents: a monitored folder that takes the two for one too
+	  can have named that entry so;
+	- where there is none, the names alike beside it (letters()) with no row: they were left out while it was held, and one of them can be held now, a folder with what its create then copies.
+	One listing of each monitored folder that they name something in.
+	'''
+	listings, gone, others = {}, {}, set()
+	for rel in {rel.rstrip('/') for rel in (*scopes.subtrees, *scopes.paths)}:
+		with contextlib.suppress(OSError, VersionLookError):
+			if listed_in_version(monitor_path, rel, listings):
+				continue
+		held = manifest.held_as(version_path, rel)
+		if held == rel:
+			gone.setdefault(os.path.dirname(rel), set()).add(letters(os.path.basename(rel)))
+		else:
+			others.update((held, held + '/'))
+	free = [name for folder, those in gone.items() for last in listings.get(os.path.join(monitor_path, folder) if folder else monitor_path, ())
+		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
+	return scopes._replace(paths=[*scopes.paths, *others, *free])
+
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
 		folder_times:bool = False) -> int:
 	'''
@@ -16825,13 +16846,15 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE; when the monitored root itself
 	cannot be read, before the pass or at its end, JobFailure is raised before anything is found deleted. skip (a skip list's skips) and the paused
 	inner mounts leave entries out of the walks; the paused ones keep their tracked rows, and a scope that is skipped or
-	in a paused folder compares nothing. version_path is the tree, which holds no daemon link.
+	in a paused folder compares nothing. version_path is the tree, which holds no daemon link. On a vault that takes two names for one the scopes are widened first (with_names_alike()).
 	'''
 	start_time = time.monotonic()
 	# one time, and one record for each kind of change, for all this comparison finds: a batch of 600,000 entries holds four records, not 600,000
 	found_at = datetime.datetime.now().isoformat()
 	kinds = {event: BackupEntryValues(found_at,event,None) for event in ('create','modify','attrib','delete')}
 	xattrs_since = ctime_bound(scopes.changed_since, scopes.changed_since_wall)
+	if manifest.folds:
+		scopes = with_names_alike(manifest, version_path, monitor_path, scopes)
 	skip = skip_paused(skip, paused)
 	subtrees = []
 	covered = set()
@@ -18169,6 +18192,9 @@ class WrittenFolders:
 				poll()
 			if paused and any((rel + '/').startswith(folder) for folder in paused):
 				continue
+			if writer.manifest is not None and writer.manifest.folds and writer.manifest.lookup(rel + '/') is None:
+				# where the vault takes two names for one, a folder left out has no row, and its name would find the other's
+				continue
 			if not is_real(rel):
 				continue
 			source = os.path.join(monitor_path, rel)
@@ -18938,6 +18964,9 @@ class TreeWriter:
 		self.job_vault = job_vault
 		self.manifest = manifest
 		self.vault_names = vault_names
+		if vault_names is not None:
+			# whose entries it asks from here on
+			vault_names.version = tree
 		self.sizes = None
 		# the real folders of previous met so far, with the (atime, mtime) each keeps: a change in one bumps them, and they are given back at once
 		self.saved = {}
@@ -19529,9 +19558,9 @@ class TreeWriter:
 		pending.append(PendingCopy(None, source, temp, dest))
 		return True
 
-	def place(self, temp:str, dest_rel:str) -> None:
+	def place(self, temp:str, dest_rel:str, vacant:bool = False) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
-		replace_entry(temp, self.path(dest_rel))
+		replace_entry(temp, self.path(dest_rel), vacant)
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
@@ -19904,9 +19933,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		unsynced = []
 	# a clock compare between checks, so it runs per entry
 	poll_pools = (lambda: None) if pool_guard is None else pool_guard.poll
-	if vault_names is not None:
-		# the monitored folders are listed anew ( VaultNames.second_name() ): the estimate's listings are as old as its walks and the prunes after it
-		vault_names.listed.clear()
 	# the entries as the caller gave them, which the change list is judged over ( applied ): one a folder create covers is pruned below
 	given = backup_entries
 	backup_entries = prepare_backup_entries_for_replay(backup_entries)
@@ -20331,7 +20357,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					# nothing synced or copied: the version keeps what the tree holds there, and its row
 					refused.add(event_source_real_path)
 					continue
-				untracked = untracked_folder_above(event_relative_path)
+				# itself among them where the vault takes two names for one: a folder left out until now has no row, and nothing of it is in the version
+				untracked = untracked_folder_above(f'{event_relative_path}/.' if isDir and manifest.folds else event_relative_path)
 				if untracked is not None:
 					# the walk copies the file or makes the folder: its landing or its making says whether the entry is applied ( copy_path() )
 					queued.add(as_folder_entry(event_relative_path) if isDir else event_relative_path)
@@ -20559,8 +20586,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# ( compare_monitor_entry(), from the lstat it makes anyway ), or the extended attributes of an entry whose ctime
 		# says the batch changed it ( ctime_bound() ), are synced as an attrib's replay syncs them, onto the
 		# latest copy, wherever it lives: what the replay missed of an attribute change
-		if vault_names is not None:
-			vault_names.listed.clear()
 		fixes = OrderedDict()
 		compare_scopes(fixes, manifest, backup_folder, monitor_path, touched, None if skip_list is None else skip_list.skips, paused,
 			monitor_path if job_name is None else job_name, reported, trusted=manifest.dirty_rels())
@@ -20774,9 +20799,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# it again
 	if touched is not None:
 		for rel in touched.folders:
-			# where the vault takes two names for one, a folder left out has no row, and its name would find the other's
-			if not manifest.folds or manifest.lookup(as_folder_entry(rel)) is not None:
-				written.add(rel)
+			written.add(rel)
 	if writer.two_renames:
 		# mergerfs makes the folders above a new entry on a disk without them, and each one made in the next moves that one's mtime there
 		for rel in list(written.rels):
