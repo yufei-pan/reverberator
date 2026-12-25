@@ -7100,15 +7100,18 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 		if not paths:
 			del unread[parent]
 
-def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
+def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, renamed:dict = {}) -> int:
 	'''
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
 	which have nothing in the vault to delete; returns how many went. Every other entry and the order stay.
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
+	renamed ({the new rel: the old one}) names what the batch renames in case alone on a vault that takes the two names for one: the delete of what the manifest tracks by the old name stays. The
+	replay has nothing to delete there, as it copies the folder as it is by then, so no comparison finds the delete, and the change list has it from the entry.
 	'''
-	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
+	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(rel := os.path.relpath(path, monitor_path))
+		and not any(rel.startswith(new + '/') and manifest.tracks(old + rel[len(new):]) for new, old in renamed.items())]
 	for path in untracked:
 		del backup_entries[path]
 	return len(untracked)
@@ -8823,7 +8826,7 @@ def do_backup(backup_entries:dict,
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
 				# a paused drop, as a move into a paused folder deletes its source, which may be untracked
-				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path)
+				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path,renamed)
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
