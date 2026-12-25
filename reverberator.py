@@ -8731,9 +8731,10 @@ def do_backup(backup_entries:dict,
 				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault,after=1)
 				too_long = []
 				def first_skip(rel):
-					# the copies queued are in place before a rule is asked of a name, as a rule reads what the version holds. ( the walk asks between two entries, so never between a queued copy and its row, as
-					# the replay's settle_a_part() says ). a name that has its row is listed a second time, as a folder that changes while it is listed can list one: the first stays, and what is there now is the next
-					# backup's, so nothing is written where a copy of the first may still go
+					# a rule reads what the version holds, and the copies queued are put in place at each full part alone ( MANIFEST_BATCH_SIZE ): one asked before that reads a version that lacks some of them, so of two new
+					# names that the vault takes for one, a folder, made at once, stands where the other's copy is still queued, and that copy goes ( finish_copies() ). ( the walk asks between two entries, so never
+					# between a queued copy and its row, as the replay's settle_a_part() says ). a name that has its row is listed a second time, as a folder that changes while it is listed can list one: the first
+					# stays, and what is there now is the next backup's, so nothing is written where a copy of the first may still go
 					if len(pending) >= MANIFEST_BATCH_SIZE:
 						put_in_place()
 					if walk_skip is not None and walk_skip(rel) or manifest.tracks(rel.rstrip('/')):
