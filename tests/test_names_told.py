@@ -47,6 +47,9 @@ def test_a_name_that_is_found_and_not_told_leaves_the_held_one(job, monkeypatch,
 		vault.remove(second)
 		assert vault.attempt(('delete', second)) is True
 	vault.look()
+	# one comparison first: as root a version keeps the monitored folder's own times in its record, and the second name came and went since the last version, so this comparison may make one for them
+	assert vault.attempt() is True
+	vault.look()
 	made = vault.versions()
 	assert vault.attempt() is True
 	vault.look()
