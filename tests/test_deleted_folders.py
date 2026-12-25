@@ -6,6 +6,7 @@ version reads differently, and that each change list is named for what its versi
 '''
 import collections
 import contextlib
+import errno
 import os
 import shutil
 
@@ -13,12 +14,11 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import raw_events
-from tests.harness import change_list_of, committed_versions, run_backup, seed_monitor
+from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor
 from tests.test_long_paths import not_backed_up
 from tests.vault_oracle import read_view, snapshot_tree
 
 pytestmark = pytest.mark.unit
-needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 folder reads: Docker runs this as uid 65534')
 
 TREE = {'d/a': 'da', 'd/b': 'db', 'd/s/k': 'dsk', 'd/s/l': 'dsl', 'd/s/t/m': 'dstm', 'x': 'x', 'keep/k': 'k'}
 # the watcher's events of rm -r d, and what the change list then names, in its order
@@ -222,8 +222,8 @@ SEQUENCES = [move_out, delete_below_a_folder_moved_out, delete_below_a_folder_mo
 @pytest.mark.parametrize('place', ['off a pool', 'on a pool'])
 @pytest.mark.parametrize('change', SEQUENCES)
 def test_a_folder_deleted_beside_moves_and_new_entries_leaves_the_tree(job, fake_pool, change, place):
-	# pin: passes on 0.56.4. The replay alone leaves what the tree holds: the four with a move fail where every delete under a deleted folder is left to it,
-	# as a folder moved out then takes along what was deleted in it before (e/k)
+	# pin: passes on 0.56.4. The replay alone leaves what the tree holds: the two that delete a file in a folder and then move that folder out fail where every
+	# delete under a deleted folder is left to it, as the move then takes the file along (e/k, e/m)
 	if place == 'on a pool':
 		fake_pool.add(job.vault, ['one', 'two'])
 	seed_monitor(job, TREE)
@@ -292,18 +292,16 @@ def test_a_folder_a_new_skip_pattern_leaves_out_goes_by_one_exchange_and_the_fol
 	assert listed(job, versions[1]) == dict.fromkeys(GONE - {'d/', 'd/a', 'd/b'}, 'delete')
 
 
-@needs_unreadable
-def test_a_folder_that_cannot_be_read_is_not_gone_so_what_went_beside_it_goes_alone(job):
+def test_a_folder_that_cannot_be_read_is_not_gone_so_what_went_beside_it_goes_alone(job, monkeypatch):
 	# pin: passes on 0.56.4. d/a went, and d/s cannot be listed: the comparison deletes d/a, no folder, and the version keeps d/s with its rows
 	seed_monitor(job, TREE)
 	run_backup(job)
 	os.remove(os.path.join(job.monitor, 'd', 'a'))
 	shut = os.path.join(job.monitor, 'd', 's')
-	os.chmod(shut, 0)
-	try:
-		versions = run_backup(job)
-	finally:
-		os.chmod(shut, 0o755)
+	def fail():
+		raise OSError(errno.EIO, os.strerror(errno.EIO), shut)
+	on_folder_open(monkeypatch, shut, fail)
+	versions = run_backup(job)
 	assert deleted(job, versions[1]) == {'d/a'}
 	assert {'d/s/', 'd/s/k', 'd/s/t/m'} <= tracked(job)
 
