@@ -1670,7 +1670,7 @@ def test_a_link_found_under_another_name_is_that_names_by_its_letters_or_its_ino
 
 
 def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, monkeypatch):
-	# pins that a name is another's only in a real folder of the version: what stands behind a link of the monitored folder's is nobody's place there; and that a name stays its own where nothing tells
+	# pins that a name is another's only in a real folder of the version: what stands behind a link of the monitored folder's is nobody's place there; and that one found where nothing tells whose it is is never its own
 	# whose the entry is
 	version, elsewhere = tmp_path / 'vault' / 'V1--new', tmp_path / 'vault' / 'elsewhere'
 	for folder in (version / 'Sub', elsewhere):
@@ -1687,7 +1687,7 @@ def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, mon
 	assert [rv.listed_name(str(version / 'Sub'), name) for name in ('x', 'A.TXT', 'B.TXT', 'b.txt')] == ['X', 'a.txt', 'b.txt', 'b.txt']
 	# a share's client can number an entry anew under each name
 	monkeypatch.setattr(rv, 'lstat_in_version', lambda path: os.lstat('/'))
-	assert [rv.listed_name(str(version / 'Sub'), 'x'), rv.listed_name(str(version), '\u2764')] == ['X', '\u2764']
+	assert [rv.listed_name(str(version / 'Sub'), 'x'), rv.listed_name(str(version), '\u2764')] == ['X', rv.UNTOLD_NAME]
 
 
 def test_a_copy_whose_folder_became_a_link_has_nothing_looked_at_or_removed_behind_it(job):

@@ -13168,8 +13168,9 @@ def name_in(listed:dict, name:str, number:int) -> str:
 
 def listed_name(folder:str, name:str) -> 'str | None':
 	'''
-	The name under which folder, of a version, lists the entry that a look at name finds there; None where nothing is there, or folder is no real folder. It is another than name only where the
-	vault's filesystem takes the two for one (name_in()). A listing only where a look finds something.
+	The name under which folder, of a version, lists the entry that a look at name finds there; None where nothing is there, or folder is no real folder, which is looked at first, as a look through a link
+	would go where the link leads. It is another than name only where the vault's filesystem takes the two for one (name_in()), and UNTOLD_NAME where what is found is neither told by its number nor by its
+	letters (a server that finds an entry by a short name too). A listing only where a look finds something.
 	The look is one that the kernel takes to the filesystem (there_now()): under other letters than its entry has a share's client goes on for a second to find what has gone, and a folder to be
 	made there is then not made. Whoever asks this before a write there has that answer mended by it. A look or a listing that fails is a VersionLookError, as look_in_version() has it.
 
@@ -13180,11 +13181,13 @@ def listed_name(folder:str, name:str) -> 'str | None':
 		('Photos', None)
 	'''
 	path = os.path.join(folder, name)
-	if not there_now(path) or kind_in_version(folder) != 'd':
+	if kind_in_version(folder) != 'd' or not there_now(path):
 		return None
 	found = lstat_in_version(path)
 	with look_in_version(os.scandir, folder) as entries:
-		return name_in({entry.name: entry.inode() for entry in entries}, name, found.st_ino)
+		listed = {entry.name: entry.inode() for entry in entries}
+	other = name_in(listed, name, found.st_ino)
+	return other if other in listed else UNTOLD_NAME
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
@@ -13809,6 +13812,8 @@ NAME_BACKSLASH_END = ("the vault keeps what it holds of it, and this version add
 # the start of the cause of the line of a name left out beside another ( VaultNames.second_name() ), where the vault's filesystem takes the two for one; the names follow it. Alone it is the
 # cause of a name left out with no line. And that line's end ( VaultNames.say_second() )
 NAME_TAKEN = "the vault's filesystem takes two names for one: "
+# what listed_name() answers where something stands that neither its number nor its letters tell to be any of the folder's names: never the name asked, which whoever asks reads as that name's own entry
+UNTOLD_NAME = 'an entry listed under another name'
 NAME_TAKEN_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, "
 	"it is backed up at its next change or the next full comparison")
 # [Q60] what a create answers for a name the vault's filesystem cannot store, which VaultNames.probe() takes as its answer for the name: NTFS
@@ -15689,7 +15694,8 @@ class VaultManifest:
 			self.disk = os.stat(self.path).st_dev
 			# whether the vault takes two names that differ in case alone for one: this file is found under its name in upper case. Never asked of a folder, which a share's client can number anew
 			# under a second spelling
-			self.folds = os.path.lexists(os.path.join(os.path.dirname(self.path), MANIFEST_FILE_NAME.upper()))
+			# by a look that raises: one that failed, taken for "tells the two apart", would ask nothing until the database is opened anew
+			self.folds = kind_at(os.path.join(os.path.dirname(self.path), MANIFEST_FILE_NAME.upper())) is not None
 			# the journal's name on every disk of the vault before any transaction: sqlite's own sync of the folder after it makes
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
