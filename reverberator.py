@@ -8851,8 +8851,7 @@ def do_backup(backup_entries:dict,
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
 			if tree is None and (backup_entries or touched is not None) and manifest.folds:
-				# before anything judges the entries, a delete of a name left out, which the vault does not track, among them, and with no entry left too, as the scopes tell more. a batch of scans alone, whose
-				# entries are a comparison's, has no scopes
+				# before the entries are judged, and with none left too, as what the batch touched tells of more than its entries. a batch of scans alone, whose entries are a comparison's, has no scopes
 				compared = drop_names_alike(backup_entries,monitor_path,vault_names,touched)
 				if compared:
 					touched = touched or TouchedScopes([],[])
