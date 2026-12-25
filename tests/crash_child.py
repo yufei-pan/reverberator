@@ -370,6 +370,12 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 
 
 def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
-	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs. points, when given, counts in place of a KillPoints, as in_child() has it.'''
-	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points, kind='retry',
-		deadline=CHILD_ANSWER_SECONDS)
+	'''
+	What the daemon's restart runs (backuper()): the scan, over a connection of its own to the vault database that goes with it, then a full comparison
+	and a backup of what differs, given the scan's answer and a second connection: what the scan leaves uncommitted, the batch does not have.
+	points, when given, counts in place of a KillPoints, as in_child() has it.
+	'''
+	def work():
+		scanned = rv.get_vault_info(job.job_vault)
+		return run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns(), vaultInfo=scanned, manifest=rv.VaultManifest(job.job_vault))
+	return in_child(job, kill_at, work, fault, points=points, kind='retry', deadline=CHILD_ANSWER_SECONDS)

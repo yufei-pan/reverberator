@@ -162,7 +162,8 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 	outside = str(tmp_path / 'outside')
 	os.makedirs(outside)
 	patterns = PATTERNS if seed % 6 == 5 else []
-	one = session(TREE, only_sync_attributes=r.random() < 0.7, patterns=patterns)
+	# half of the seeds hand the vault's state and its open database from batch to batch, as the daemon does; in the others each batch reads the vault anew
+	one = session(TREE, only_sync_attributes=r.random() < 0.7, patterns=patterns, carried=seed % 8 >= 4)
 	if seed % 4 == 3:
 		jitter(monkeypatch, random.Random(seed + 1))
 	log = []
