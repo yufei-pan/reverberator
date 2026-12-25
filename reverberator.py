@@ -116,14 +116,21 @@ BackupEntryValues = namedtuple('BackupEntryValues', BACKUP_ENTRY_VALUES_HEADER)
 def real_path(path:str) -> str:
 	'''
 	Where path leads, every symlink on the way followed, as os.path.realpath() gives it on Python 3.13, what is not there or cannot be looked at taken as a name; but
-	with an end, past which it is path made absolute as it is written (os.path.abspath()): at the 41st link, one past the kernel's own limit, and so at a loop, as the
-	kernel refuses such a path; and past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, so that a path through very many links of long texts
-	cannot keep every look at it going for minutes. It does not call os.path.realpath(), which follows any number of links.
+	with two ends. At the 41st link, one past the kernel's own limit, and so at a loop, it is path made absolute as it is written (os.path.abspath()), as the
+	kernel refuses such a path. Past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, it is what the kernel answers, which counts links alone
+	(the text of /proc/self/fd), and path as written where the kernel does not open it.
 	'''
 	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
 	while names:
 		name, taken = names.pop(), taken + 1
 		if taken > 4096:
+			# the kernel counts links alone: where it follows such a path all the same, it says where to
+			with contextlib.suppress(OSError):
+				there = os.open(path, os.O_PATH)
+				try:
+					return os.readlink(f'/proc/self/fd/{there}')
+				finally:
+					os.close(there)
 			return os.path.abspath(path)
 		if name in ('', '.', '..'):
 			at = os.path.dirname(at) if name == '..' else at

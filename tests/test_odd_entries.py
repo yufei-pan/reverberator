@@ -643,6 +643,22 @@ def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_onc
 
 
 @pytest.mark.unit
+def test_a_path_of_very_many_names_that_the_kernel_follows_is_told_where_it_leads(job, tmp_path):
+	# FAILS where the end of the names is the path as written: the kernel counts links alone, and a job whose path leads into its own vault waits, however the way there is written. The look ends at once
+	os.makedirs(os.path.join(job.job_vault, 'V0--x'))
+	path = job.job_vault
+	for n in range(12):
+		# XFS takes a link text of 1,023 bytes
+		os.symlink('/' * (1000 - len(path)) + path, tmp_path / f'way{n}')
+		path = str(tmp_path / f'way{n}')
+	began = time.monotonic()
+	assert rv.real_path(f'{path}/V0--x') == os.path.realpath(os.path.join(job.job_vault, 'V0--x'))
+	assert rv.own_vault_problem(path, job.job_vault) is not None and rv.root_meta_now(path).mode == stat.S_IMODE(os.stat(job.job_vault).st_mode) != 0o777
+	assert rv.real_path(f'{path}/gone') == f'{path}/gone'
+	assert time.monotonic() - began < 1
+
+
+@pytest.mark.unit
 def test_a_path_is_resolved_as_the_kernel_reads_it(tmp_path, monkeypatch):
 	# pin: a loop, `..` after a link, an end that is missing, a relative path
 	top = os.path.realpath(tmp_path)
