@@ -1321,7 +1321,9 @@ def test_a_cut_waits_for_the_copies_the_batch_started(tmp_path, monkeypatch):
 	job = create_job(str(tmp_path))
 	put_text(job.monitor, 'a', 'a')
 	assert crash_child.run_do_backup(job, OrderedDict()) is True
-	put_text(job.monitor, 'b', 'b')
+	# several, as a batch goes on to queue the next while one is copied, and then waits
+	for name in ('b', 'c', 'd'):
+		put_text(job.monitor, name, name)
 	real, running, at_work_on = rv.copy_command, [], crash_child.at_work_on
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'sleep .3; exec "$@"', 'sh', *real(source, dest)])
 	monkeypatch.setattr(crash_child, 'at_work_on', lambda path: running.append(at_work_on(path)) or running[-1])

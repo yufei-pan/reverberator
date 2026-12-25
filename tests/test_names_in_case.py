@@ -1102,7 +1102,7 @@ def test_a_second_name_that_no_listing_shows_takes_nothing_from_the_one_held(job
 		events = ('create', second + '/' if kind == 'a_folder' else second), *([('create', 'd/report')] if new else [])
 	if 'folder' in kind:
 		vault.chmod(second, 0o777)
-	folder, away, hidden = os.path.join(job.monitor, 'd'), os.path.join(job.root, 'away'), []
+	folder, away, hidden = os.path.join(job.monitor, 'd'), os.path.join(os.path.dirname(job.monitor), 'away'), []
 	class Listing:
 		'''What os.scandir() gives, all of it read by then.'''
 		def __init__(self, entries):
@@ -1405,7 +1405,7 @@ def test_a_second_name_beside_the_folder_of_a_disk_that_is_not_mounted_waits(job
 	monkeypatch.setattr(rv, 'read_mount_table', lambda: list(table[0]))
 	vault = Vault(job, monkeypatch, mode, {'disk/f': 'on the disk', 'k': 'k'})
 	vault.two = True
-	os.rename(disk, f'{job.root}/away')
+	os.rename(disk, f'{job.monitor}.away')
 	os.mkdir(disk)
 	table[0] = without
 	vault.write({'Disk/g': 'new', 'k': '2'})
@@ -1415,7 +1415,7 @@ def test_a_second_name_beside_the_folder_of_a_disk_that_is_not_mounted_waits(job
 	os.rmdir(disk)
 	vault.backup(('delete', 'disk/'))
 	assert vault.newest() == {'Disk/g': 'new', 'k': '2'}
-	os.rename(f'{job.root}/away', disk)
+	os.rename(f'{job.monitor}.away', disk)
 	table[0] = [*without, (disk, _fake_disk('disk'))]
 	vault.backup()
 	assert vault.newest() == {'Disk/g': 'new', 'k': '2'} and vault.told() == {'disk': 'Disk'}
