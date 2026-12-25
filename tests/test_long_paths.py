@@ -5621,15 +5621,16 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison(job, fake_pool, roo
 		assert run_backup(job) == versions
 
 
-@pytest.mark.parametrize('typed', ['fuseblk', 'cifs', 'xfs'])
+@pytest.mark.parametrize('typed', ['fuseblk', 'cifs', 'smb3', 'xfs'])
 def test_the_type_alone_sets_the_unit(job, fake_pool, root_records, monkeypatch, typed):
 	# FAILS: [fuseblk] 0.56 makes a version at each full comparison, as on ntfs3 (ntfs-3g on a block device shows as fuseblk); here none.
 	# [cifs] 0.56.1 at fc3b9d6, the head Task 20's review read, does the same (by the code, not run: no CIFS full comparison ran, only the time
 	# read back), with b'cifs' not in TIME_UNITS: a CIFS share keeps 100 ns too (one
 	# Samba share in the test VM, 2026-12-17: a time ...789 read back as ...700, mountinfo type cifs), which the stand-in's cut is, as for NTFS; here none.
+	# [smb3] 0.56.4 makes one at each too: the same driver under its second name
 	# pin: [xfs] a version at each full comparison on both: an xfs vault keeps ns, so its times compare exactly, and the stand-in's cut copies
 	# differ (with no cut, none: no other test of this module's full comparisons makes one).
-	# The copies cut as on test 1, on a vault typed fuseblk, cifs or xfs: the type in the batch's mount table alone sets the unit
+	# The copies cut as on test 1, on a vault typed fuseblk, cifs, smb3 or xfs: the type in the batch's mount table alone sets the unit
 	fake_pool.add_mount(job.vault, typed)
 	cut = cut_to_100_ns(monkeypatch, job.job_vault)
 	versions = l1_first_version(job)
@@ -7552,11 +7553,11 @@ def test_each_readlink_failure_of_a_restored_links_read_back(job, tmp_path, caps
 
 def test_a_cifs_vault_has_a_unit_of_100_ns_and_a_time_inside_it_is_equal():
 	# FAILS: on fc3b9d6 vault_time_unit() answers 1 for cifs (b'cifs' is not in TIME_UNITS), and times_differ() then takes the cut time for a change.
-	# A mount table typing the vault's mount cifs (the type the test VM's mountinfo gave a share, 2026-12-17) gives 100; smb3, the type mount -t smb3
-	# shows, was not measured and stays exact; the VM's pair, the monitored ...917 and the copy's ...900, is one time at that unit
+	# A mount table typing the vault's mount cifs (the type the test VM's mountinfo gave a share, 2026-12-17) gives 100, and so does smb3, the type
+	# mount -t smb3 shows (FAILS on 0.56.4, which answers 1); the VM's pair, the monitored ...917 and the copy's ...900, is one time at that unit
 	table = rv.parse_mount_table(b'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 22 0:40 / /reverb_test_share rw - cifs //server/share rw\n'
 		b'31 22 0:41 / /reverb_test_smb3 rw - smb3 //server/other rw\n')
 	unit = rv.vault_time_unit(table, '/reverb_test_share/job', None)
-	assert unit == 100 and rv.vault_time_unit(table, '/reverb_test_smb3/job', None) == 1
+	assert unit == 100 and rv.vault_time_unit(table, '/reverb_test_smb3/job', None) == 100
 	assert not rv.times_differ(1797234351784360917, 1797234351784360900, unit)
 	assert rv.times_differ(1797234351784360917, 1797234351784361000, unit)

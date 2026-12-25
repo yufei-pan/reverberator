@@ -3010,8 +3010,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is recognised too: a share keeps 100 ns (measured on one share, a Samba share in the test VM with SMB 3.1.1 and no unix
   extensions, 2026-12-17: a time read back cut to 100 ns, the type cifs in the mount table; that SMB carries times in 100-ns
   units, so no CIFS mount keeps finer, is from the protocol, not run on other versions); a share whose server keeps coarser
-  times is copied again at each full comparison, as below (by the code, not run), and smb3, the type `mount -t smb3` shows
-  (from memory, not checked), was not measured and is not recognised. So too on a CIFS share: a change made with no event that
+  times is copied again at each full comparison, as below (by the code, not run). smb3, the same driver mounted with
+  `-t smb3`, is recognised too (its unit read in Linux 7.0's source, not measured). So too on a CIFS share: a change made with no event that
   keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found by a full comparison, where before
   0.56.1 every full comparison copied such a file again (by the code, not run on a share); a share's cut of a time before 1970
   is not measured. On ntfs-3g a file time before 1970 that is not a whole second reads back truncated toward zero, to the whole
@@ -3022,7 +3022,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   three full comparisons), and its versions give it a time up to 1 s later (that run's copy read back 0); a
   restore from them does the same (reasoned from the code, not run). A folder's time reads back the same way, by the source;
   what a full comparison then does with such a folder is not checked. ntfs3 reads such a time back floored to 100 ns and makes
-  no version (the same run). A filesystem typed other than ntfs3, fuseblk or cifs that
+  no version (the same run). A filesystem typed other than ntfs3, fuseblk, cifs or smb3 that
   keeps coarser times is not recognised: ext2 and ext4 made with 128-byte inodes keep whole seconds (measured in the test VM,
   2026-12-17; with 256-byte inodes ext2 and ext4 keep ns there, on the test VM's kernel). On such
   a vault a time differing below its unit is copied again at each full comparison, a version each that changes nothing, as on
@@ -3075,7 +3075,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A vault on a CIFS share keeps no owners
 
 - **Kind:** known limitation.
-- **What the operator sees:** on a vault the mount table types cifs, the share keeps no owners, and without SMB3's POSIX extensions
+- **What the operator sees:** on a vault the mount table types cifs (or smb3, the same driver), the share keeps no owners, and without SMB3's POSIX extensions
   no modes either. Run in the test VM, 2026-12-20, on one Samba 4.22.11 share over SMB 3.1.1 (loopback, guest, `force user = root`,
   kernel 7.0.14), with a job whose monitored tree held files of modes 0600, 0644 and 0755 owned by 0, 1000 and 65534 (round 0.56.2's
   code, Task 19's session A): without unix extensions (mounted `nounix`, with `uid=1000,gid=1000,file_mode=0644,dir_mode=0755`)

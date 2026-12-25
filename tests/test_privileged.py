@@ -2327,3 +2327,16 @@ def test_on_a_real_share_the_names_it_refuses_are_left_out_and_the_rest_is_backe
 		versions = shown_failure(watched, job, ('create', at(folder + '/g')), ('attrib', at(folder) + '/'), ('modify', at(ok)))
 		assert len(versions) == 2 and read(os.path.join(versions[-1], ok)) == 'ok2'
 		assert set(name_lines(capsys).values()) == {cannot_store_line(errno.EINVAL)}
+
+
+def test_on_a_real_share_mounted_as_smb3_a_full_comparison_that_finds_nothing_makes_no_version(tmp_path, monkeypatch, capsys):
+	# FAILS on 0.56.4: a version of every file at each (by the code; the test VM's to run). The modes are the ones such a mount shows, as it keeps none
+	with job_on_a_share(tmp_path, monkeypatch, 'smb3') as job:
+		seed_monitor(job, {'a': 'a', 'd/b': 'b'})
+		for rel in ('a', 'd/b', 'd'):
+			os.chmod(os.path.join(job.monitor, rel), 0o755)
+			os.utime(os.path.join(job.monitor, rel), ns=(L1_MTIME_NS, L1_MTIME_NS))
+		versions = shown_failure(run_backup, job)
+		assert os.lstat(os.path.join(versions[0], 'a')).st_mtime_ns == L1_MTIME_NS // 100 * 100
+		for _ in range(2):
+			assert shown_failure(run_backup, job) == versions

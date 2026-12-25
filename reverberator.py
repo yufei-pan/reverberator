@@ -13969,11 +13969,11 @@ DEVICE_NUMBERS_LOST = frozenset({b'ntfs3'})
 # which only ntfs-3g was measured (Q96 (a)). CIFS joins on one measurement (the test VM, 2026-12-17: a Samba share made inside it, SMB 3.1.1, no unix
 # extensions: a file's time ...123456789 read back as ...123456700, and its mountinfo type was cifs). That SMB carries a time as a count of 100-ns
 # units, so no CIFS mount keeps finer, is from the protocol, not run on other versions; a share whose server keeps coarser times is copied again at
-# each full comparison, by the code, not run. smb3, the type mount -t smb3 shows (from memory, not checked), was not measured, so it stays out (it
-# compares exactly). An
+# each full comparison, by the code, not run. smb3 is the same driver under its second name, with the same 100 ns (cifs_fs_type, smb3_fs_type and
+# s_time_gran, fs/smb/client/cifsfs.c, read in 7.0). An
 # ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type (the version
 # result of such a vault is not run; its type was)
-TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100}
+TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100, b'smb3': 100}
 # the unit, in ns, at which a resumed restore compares a file it restored with its vault file's time (already_restored(), round 0.56.2, R7-2): 100,
 # whatever the target, as the finest unit coarser than a ns that any filesystem is known to cut a copy's time to is NTFS's and CIFS's 100 ns
 # (TIME_UNITS), and a pool's target may land on such a disk or another. Named, not taken from TIME_UNITS: a coarser row joining it later does not
@@ -13998,7 +13998,7 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 		...     ('/tmp/reverb_doctest/usb', (b'3', b'8:33', b'/', b'/dev/sdc1', b'fuseblk')), ('/tmp/reverb_doctest/xfs', (b'4', b'8:49', b'/', b'/dev/sdd1', b'xfs')),
 		...     ('/tmp/reverb_doctest/share', (b'5', b'0:40', b'/', b'//server/share', b'cifs')), ('/tmp/reverb_doctest/smb', (b'6', b'0:41', b'/', b'//server/smb', b'smb3'))]
 		>>> [vault_time_unit(table, f'/tmp/reverb_doctest/{disk}/job', None) for disk in ('ntfs', 'usb', 'xfs', 'share', 'smb')]
-		[100, 100, 1, 100, 1]
+		[100, 100, 1, 100, 100]
 		>>> pool = PoolState('/tmp/reverb_doctest/pool', (('/tmp/reverb_doctest/xfs', '4'), ('/tmp/reverb_doctest/ntfs', '2')), None, '9')
 		>>> vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool), vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool._replace(ids=()))
 		(100, 1)
