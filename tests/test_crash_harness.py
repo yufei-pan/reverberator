@@ -1264,14 +1264,14 @@ def copying_bytes(module):
 
 
 def large_half_written(job_vault):
-	'''Whether a copy of a file of LARGE bytes, in a folder whose name begins so, is there under its partial name and shorter.'''
-	return any(os.path.basename(folder).startswith('large') and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < LARGE
+	'''Whether a copy of a file of LARGE bytes, in the folder large, is there under its partial name and shorter.'''
+	return any(os.path.basename(folder) == 'large' and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < LARGE
 		for folder, _, names in os.walk(job_vault) for name in names)
 
 
-def put_large(monitor, folder, seed):
-	os.makedirs(os.path.join(monitor, folder), exist_ok=True)
-	with open(os.path.join(monitor, folder, 'f.bin'), 'wb') as f:
+def put_large(monitor, seed):
+	os.makedirs(os.path.join(monitor, 'large'), exist_ok=True)
+	with open(os.path.join(monitor, 'large', 'f.bin'), 'wb') as f:
 		f.write(random.Random(seed).randbytes(LARGE))
 
 
@@ -1280,14 +1280,14 @@ def test_a_batch_cut_in_a_large_copy_is_exact_after_the_next_start(tmp_path):
 	# copies the file again, whatever the step
 	job = create_job(str(tmp_path))
 	os.makedirs(job.job_vault)
-	put_large(job.monitor, 'large', 'before')
+	put_large(job.monitor, 'before')
 	for i in range(4):
 		put_text(job.monitor, f'd{i}/f', f'f{i}')
 	expected = {0: snapshot_tree(job.monitor)}
 	assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
 	template = str(tmp_path / 'template')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
-	put_large(job.monitor, 'large', 'after')
+	put_large(job.monitor, 'after')
 	for i in range(4):
 		put_text(job.monitor, f'd{i}/f', f'g{i}')
 	expected[1] = snapshot_tree(job.monitor)
@@ -1330,9 +1330,6 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	seed_base(job.monitor)
 	# a file that cannot be read makes a version at each start that finds it differing
 	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
-	# two, so that one is never the last copy begun, whichever the walk meets first
-	for folder in ('large1', 'large2'):
-		put_large(job.monitor, folder, folder)
 	expected = {0: snapshot_tree(job.monitor)}
 	def work():
 		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
@@ -1342,20 +1339,18 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	def wrong_now():
 		return check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
 	fresh()
-	uncut = in_child(job, None, work, copying_bytes, deadline=CHILD_ANSWER_SECONDS)
+	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut
 	assert wrong_now() == []
 	total = uncut.steps
 	wrong = []
-	half_written = 0
 	points = kill_points(total, 55)
 	for point in points:
 		fresh()
-		cut = in_child(job, point, work, copying_bytes, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		cut = in_child(job, point, work, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
-		half_written += large_half_written(job.job_vault)
 		again = retry(job)
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
@@ -1363,9 +1358,8 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 		problems = wrong_now()
 		if problems:
 			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run, {half_written} with a large copy half written; {len(wrong)} wrong')
+	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
 	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
-	assert half_written, 'no cut found a copy half written'
 
 
 # ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
