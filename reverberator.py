@@ -1873,12 +1873,15 @@ def run_daemon():
 			only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
 		keep_n_versions = DEFAULT_KEEP_N_VERSIONS
 		try:
-			keep_n_versions = int(reverb_rule.keep_n_versions)
+			# below 0 is no limit, as 0 is
+			keep_n_versions = max(int(reverb_rule.keep_n_versions), 0)
 		except Exception as _:
 			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid keep_n_versions value: {reverb_rule.keep_n_versions}'))
 			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_KEEP_N_VERSIONS}"))
 		full_comparison_interval = read_full_comparison_interval(reverb_rule.full_comparison_interval, job_name)
 		backup_size_limit = reverb_rule.backup_size_limit
+		if read_size_limits(backup_size_limit) is None:
+			tl.teelog(log_text(f'Warning: Rule {job_name} has a Backup Size Limit that cannot be read, so its vault has no limit of size or inodes: {backup_size_limit}. Write each limit with a decimal point, no thousands separator and a unit or %, as in 1.5T, 2.5% or 500G,i5%'),level='warning')
 		vault_path_signature = reverb_rule.vault_fs_signature
 		# the queue every attempt's threads share: what a failed attempt left in it is absorbed by the next attempt's start, which
 		# compares the whole tree, so nothing is replayed from it
@@ -17552,11 +17555,32 @@ def get_path_fs_info(path:str):
 		backuperTeeLogToTl(path=path,error=True,message=f'Error getting filesystem info for {path}: {e}')
 	return 0,0
 
+# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point, and %, a unit format_bytes() knows, or nothing
+SIZE_LIMIT_PART = re.compile(r'(i?)\s*([0-9]*\.?[0-9]+)\s*(%|(?:[kmgtp]i?)?b?)')
+
+def read_size_limits(cell:str) -> 'list | None':
+	'''
+	The limits a Backup Size Limit cell names, each (i or nothing, its number, its unit), [] for an empty cell; None for a cell with a part that is no limit, whose other parts
+	then count for nothing either, as what is left of a number cut at a comma (1,500GB; 2,5%) would prune for a few bytes. So a size with neither % nor unit is one only where it
+	stands alone, or is 0, no limit.
+
+	Examples:
+		>>> read_size_limits('5%, i5%'), read_size_limits('1.5 GiB'), read_size_limits('500'), read_size_limits('0')
+		([('', '5', '%'), ('i', '5', '%')], [('', '1.5', 'gib')], [('', '500', '')], [('', '0', '')])
+		>>> [read_size_limits(cell) for cell in ('1,500GB', '2,5%', '100 000 MB', '5 apples')]
+		[None, None, None, None]
+	'''
+	parts = [part.strip() for part in cell.lower().split(',') if part.strip()]
+	limits = [match.groups() for match in map(SIZE_LIMIT_PART.fullmatch, parts) if match]
+	if len(limits) < len(parts) or (len(parts) > 1 and any(not inodes and not unit and number != '0' for inodes, number, unit in limits)):
+		return None
+	return limits
+
 def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_inode:int) -> tuple:
 	'''
 	This function gets the backup limits from a string.
 	Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes, use comma to seperate multiple rules
-	Stricter (smaller) limits take precedence
+	Stricter (smaller) limits take precedence. A cell read_size_limits() cannot read limits nothing
 
 	Parameters:
 		backup_size_limit (str): The backup size limit string
@@ -17580,48 +17604,21 @@ def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_
 		>>> get_backup_limits_from_str('i1000,i500', 1000, 200)
 		(0, 500)
 	'''
-	backup_size_limit = backup_size_limit.strip().lower()
-	if not backup_size_limit or backup_size_limit == '0':
-		return 0, 0
-	backup_size_limits = backup_size_limit.split(',')
 	rtn_size_limit = 0
 	rtn_inode_limit = 0
-	for limit in backup_size_limits:
-		size_limit = -1
-		inode_limit = -1
-		if limit.endswith('%'):
-			limit = strip_suffix(limit, '%')
-			if limit.startswith('i'):
-				try:
-					inode_limit = int(float(strip_prefix(limit, 'i')) * vault_fs_inode // 100)
-					if vault_fs_inode and inode_limit == 0:
-						# if vault has inodes but we cannot use any, set inode limit to 1
-						inode_limit = 1
-				except Exception as _:
-					pass
-			else:
-				try:
-					size_limit = int(float(limit) * vault_fs_size // 100)
-					if vault_fs_size and size_limit == 0:
-						size_limit = 1
-				except Exception as _:
-					pass
-		elif limit.startswith('i'):
-			try:
-				inode_limit = int(format_bytes(strip_prefix(limit, 'i'),to_int=True))
-			except Exception as _:
-				pass
+	for inodes, number, unit in read_size_limits(backup_size_limit) or ():
+		if unit == '%':
+			total = vault_fs_inode if inodes else vault_fs_size
+			limit = int(float(number) * total // 100)
+			if total and float(number):
+				# a share too small to hold one byte or inode is a limit all the same: 0 is none
+				limit = max(limit, 1)
 		else:
-			try:
-				size_limit = int(format_bytes(limit,to_int=True))
-			except Exception as _:
-				pass
-		if inode_limit > 0:
-			if rtn_inode_limit == 0 or inode_limit < rtn_inode_limit:
-				rtn_inode_limit = inode_limit
-		if size_limit > 0:
-			if rtn_size_limit == 0 or size_limit < rtn_size_limit:
-				rtn_size_limit = size_limit
+			limit = format_bytes('0' + number + unit,to_int=True)
+		if limit > 0 and inodes:
+			rtn_inode_limit = min(limit, rtn_inode_limit or limit)
+		elif limit > 0:
+			rtn_size_limit = min(limit, rtn_size_limit or limit)
 	return rtn_size_limit, rtn_inode_limit
 
 def change_list_path(version_path:str, size:int, inodes:int) -> str:
@@ -21310,12 +21307,12 @@ VaultNumbers = namedtuple('VaultNumbers', ['present', 'versions', 'size', 'inode
 
 def rule_keep_n(rule:ReverbRule) -> int:
 	'''
-	How many versions a rule keeps, 0 for no limit (and for a value that is not a number).
+	How many versions a rule keeps, 0 for no limit (and for a value below 0, or one that is not a number).
 	>>> rule_keep_n(ReverbRule('j', '/m', '/v', *[''] * 5, '5', *[''] * 3)), rule_keep_n(ReverbRule('j', '/m', '/v', *[''] * 9))
 	(5, 0)
 	'''
 	try:
-		return int(rule.keep_n_versions)
+		return max(int(rule.keep_n_versions), 0)
 	except (TypeError, ValueError):
 		return 0
 

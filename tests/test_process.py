@@ -593,3 +593,27 @@ def test_what_a_copy_in_the_vaults_place_lacks_is_told_by_the_running_job(job, p
 		rv.rename_exchange(job.vault, job.vault + '.new')
 		return newest
 	told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, 'N/A')
+
+
+@pytest.mark.parametrize('size_limit, keep_n', [('1,500GB', '0'), ('0', '-1')], ids=['a comma in the size limit', 'a keep n below 0'])
+def test_a_limit_written_otherwise_prunes_no_version(job, tmp_path, process_env, run_reverberator, size_limit, keep_n):
+	# FAILS on 0.56.4: each backup prunes every version but the newest, for a limit of 1 byte, or of -1 versions
+	seed_monitor(job, {'a.txt': '0'})
+	write_rule(job, backup_size_limit=size_limit, keep_n_versions=keep_n)
+	proc = run_reverberator(job.rule_path)
+	for count in (1, 2, 3):
+		wait_for_committed_count(job, count, timeout=30)
+		with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+			f.write(str(count))
+	assert [os.path.basename(version).partition('--')[0] for version in wait_for_committed_count(job, 4, timeout=30)] == ['V0', 'V1', 'V2', 'V3']
+	proc.terminate()
+	proc.wait(timeout=20)
+	said = [line for line in proc._out_buf + proc._err_buf if 'Backup Size Limit that cannot be read' in line]
+	assert len(said) == (size_limit != '0')
+	if said:
+		assert '[WARNING]' in said[0] and f'Rule {job.job_name} has' in said[0] and f' {size_limit}. ' in said[0]
+	# the cell stays as it was written, and status shows no limit
+	with open(job.rule_path, encoding='utf-8') as f:
+		assert size_limit in f.read().splitlines()[1].split('\t')
+	shown = subprocess.run([sys.executable, reverberator_script(), 'status', '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')], env=process_env, capture_output=True, text=True, timeout=60)
+	assert '4 versions (no limit)' in shown.stdout and ' / no limit, ' in shown.stdout, shown
