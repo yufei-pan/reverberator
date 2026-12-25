@@ -1,6 +1,7 @@
 '''
 Round 0.56.5: one odd entry of the monitored folder is backed up as far as the vault can hold it, and is no reason for a job's backups to fail:
-a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault, a file longer than the vault's filesystem takes.
+a time past what a row holds, lengths that sum past 1 EiB, a link that leads above the vault, a file longer than the vault's filesystem takes,
+a tree deeper than Python's own limit of calls.
 '''
 import os
 import resource
@@ -9,7 +10,7 @@ import sys
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
+from tests.harness import committed_versions, deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, needs_mount
 from tests.test_restore import destination, restore
 from tests.test_restore_in_place import root_meta_store
@@ -288,3 +289,33 @@ def test_a_file_of_18_tib_is_left_out_of_a_vault_on_ext4(job, capsys, data_at):
 		assert len(versions) == 2 and not_backed_up(capsys) == [line]
 		assert not os.path.lexists(os.path.join(versions[-1], 'x'))
 		assert run_backup(job) == versions and not_backed_up(capsys) == [line]
+
+
+# ---- a tree deeper than Python's own limit of 1,000 calls
+
+@pytest.mark.unit
+def test_the_program_may_call_itself_once_a_folder_of_the_longest_path(tmp_path, process_env):
+	# FAILS on 0.56.4: RecursionError. os.makedirs() calls itself once a folder on every Python, as shutil.rmtree() does on 3.11 and 3.12.3. In a process of its own, which starts with Python's limit
+	code = ('import os, shutil, sys; sys.path.insert(0, sys.argv[1]); import reverberator as rv\n'
+		'try:\n\trv.main(["status", "--state_dir", sys.argv[2]])\nexcept SystemExit:\n\tpass\n'
+		'os.chdir(sys.argv[2]); os.makedirs("d/" * 2000); shutil.rmtree("d"); print("done")')
+	(tmp_path / 'state').mkdir()
+	root = os.path.dirname(os.path.dirname(reverberator_script()))
+	ran = subprocess.run([sys.executable, '-c', code, root, str(tmp_path / 'state')], env=process_env, capture_output=True, text=True, timeout=120)
+	assert ran.stdout.endswith('done\n'), ran.stderr[-600:]
+
+
+@pytest.mark.process
+def test_a_deep_tree_a_cut_backup_left_in_the_vault_is_cleared_by_the_next_start(job, monkeypatch, run_reverberator):
+	# FAILS on 0.56.4 under Python 3.11 and 3.12.3 alone: the scan's shutil.rmtree() ends in a RecursionError at every attempt, and no version comes
+	seed_monitor(job, {'keep': '0'})
+	run_backup(job)
+	deep_tree(os.path.join(job.monitor, 'deep'), 1200)
+	cut(monkeypatch, job)
+	# such a shutil.rmtree() in this process has Python's own limit
+	subprocess.run(['rm', '-rf', os.path.join(job.monitor, 'deep')], check=True)
+	write(job, 'keep', '1')
+	write_rule(job)
+	run_reverberator(job.rule_path)
+	versions = wait_for_committed_count(job, 2, timeout=60)
+	assert sorted(os.listdir(versions[-1])) == ['keep']

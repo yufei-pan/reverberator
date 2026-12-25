@@ -1751,6 +1751,9 @@ COMMANDS = ('status', 'history', 'restore')
 
 def main(argv:list = None):
 	'''The console entry point: runs a command when argv starts with one, else the daemon, and exits 1 with a marker line when it fails.'''
+	# os.makedirs(), and the shutil.rmtree() of Python 3.11 and 3.12.3, call themselves once a folder, and Python stops at 1,000 calls: a path holds up to 2,047 folders ( PATH_LIMIT ), and 5,000 is
+	# over twice that. without it a deeper tree that a cut backup left in the vault fails every later scan of its job there
+	sys.setrecursionlimit(5000)
 	argv = sys.argv[1:] if argv is None else argv
 	if argv and argv[0] in COMMANDS:
 		sys.exit(run_command(argv))
