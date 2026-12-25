@@ -20528,8 +20528,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				link_source_backup_real_path = os.path.join(backup_folder,link_source_relative_path)
 				link_target_backup_real_path = os.path.join(backup_folder,link_target_relative_path)
 				# renamed in case alone, or in the way an accent is written, where the vault takes the two names for one: what stands at its new place is the entry itself. within one folder alone, as a move
-				# from the held folder into the one left out finds the entry at its new place too, by the other folder's name, and is a delete and a copy left out
-				itself = manifest.folds and os.path.dirname(link_target_relative_path) == os.path.dirname(link_source_relative_path) and manifest.held_as(backup_folder,link_target_relative_path) == link_source_relative_path
+				# from the held folder into the one left out finds the entry at its new place too, by the other folder's name, and is a delete and a copy left out. nor where a second move goes the other way,
+				# as two names that change places are two entries, each replayed as a delete and a copy
+				back = entries.get(event_values.source_path)
+				itself = (manifest.folds and (back is None or back.source_path != event_source_real_path) and os.path.dirname(link_target_relative_path) == os.path.dirname(link_source_relative_path)
+					and manifest.held_as(backup_folder,link_target_relative_path) == link_source_relative_path)
 				if not renamed_in_place(link_source_relative_path,link_target_relative_path,itself):
 					# a path or a name a rule refuses (renamed_in_place(): both rules apply): nothing is tried there, and the delete and the copy each take both rules
 					if not copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
