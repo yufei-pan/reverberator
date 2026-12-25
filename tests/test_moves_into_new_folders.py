@@ -216,9 +216,10 @@ def session(job, poll_fast, monkeypatch):
 		one = Session(job, monkeypatch, **kwargs)
 		one.options.setdefault('keep_n_versions', 0)
 		one.options.setdefault('backup_size_limit', '0')
-		run_backup(job, **one.options)
+		# watched before the first backup, as a start of the daemon has it: what start() leaves in the tree is in the first version
 		one.start()
 		sessions.append(one)
+		run_backup(job, **one.options)
 		return one
 	yield start
 	for one in sessions:

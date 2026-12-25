@@ -1202,13 +1202,13 @@ def wrong_at(vault, point, fault=None, change=None):
 	return wrong_after_retry(vault, None if change is None else expected_after_the_change(vault))
 
 
-def first_wrong(vault, fault=None, change=None):
-	'''The (kill point, problems) of the first kill point whose retry, fault in it, leaves something wrong, where the same retry without the fault leaves nothing wrong; None when none does.'''
+def first_wrong(vault, text, fault=None, change=None):
+	'''The (kill point, problems) of the first kill point whose retry, fault in it, leaves a problem that holds text, where the same retry without the fault leaves nothing wrong; None when none does.'''
 	total, points = sweep_points(vault)
 	try:
 		for point in points:
 			problems = wrong_at(vault, point, fault, change)
-			if problems:
+			if any(text in line for line in problems):
 				assert wrong_at(vault, point, None, change) == [], point
 				return point, problems
 	finally:
@@ -1231,8 +1231,8 @@ def test_no_copy_again_and_no_put_back_fails_the_oracle(plain_r_vault):
 		real = rv.prepare_roll_forward
 		rv.put_back_recorded = lambda previous, tree, recorded, remove_made, guard: False
 		rv.prepare_roll_forward = lambda info, manifest, guard: (real(info, manifest, guard), [])[1]
-	found = first_wrong(vault, neither, change=lambda: put_a_file_back(vault))
-	assert found is not None and any("'a/x.txt'" in line for line in found[1]), found
+	# (without the put-back V3's list lacks rows too, from an earlier kill point on)
+	assert first_wrong(vault, "'a/x.txt': the vault holds", neither, change=lambda: put_a_file_back(vault)) is not None
 
 
 def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
@@ -1247,8 +1247,7 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 				rv.os.utime = real_utime
 		real_give_back = rv.give_back_folder_times
 		rv.give_back_folder_times = give_back
-	found = first_wrong(vault, no_times)
-	assert found is not None and any('mtime_ns' in line for line in found[1]), found
+	assert first_wrong(vault, ": the vault holds EntryView(kind='d'", no_times) is not None
 
 
 # ---- a first backup, cut at each kill point
@@ -1267,11 +1266,17 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	seed_base(job.monitor)
 	# a file that cannot be read makes a version at each start that finds it differing
 	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
-	# 8 MiB takes cp some milliseconds where it copies the bytes, a few of the batch's steps, so cuts find its copy half written
+	# 8 MiB takes cp some milliseconds, a few of the batch's steps, so cuts find its copy half written: two of them, so that one is never the last
+	# copy begun, whichever the walk meets first
 	large = 8 << 20
-	os.mkdir(os.path.join(job.monitor, 'large'))
-	with open(os.path.join(job.monitor, 'large', 'f.bin'), 'wb') as f:
-		f.write(random.Random(0).randbytes(large))
+	for name in ('large1', 'large2'):
+		os.mkdir(os.path.join(job.monitor, name))
+		with open(os.path.join(job.monitor, name, 'f.bin'), 'wb') as f:
+			f.write(random.Random(name).randbytes(large))
+	def copying_bytes(module):
+		# a clone, where the filesystem makes one, is whole at once
+		real = module.copy_command
+		module.copy_command = lambda source, dest: ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
 	expected = {0: snapshot_tree(job.monitor)}
 	def work():
 		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
@@ -1281,7 +1286,7 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	def wrong_now():
 		return check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
 	fresh()
-	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
+	uncut = in_child(job, None, work, copying_bytes, deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut
 	assert wrong_now() == []
 	total = uncut.steps
@@ -1290,11 +1295,11 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	points = kill_points(total)
 	for point in points:
 		fresh()
-		cut = in_child(job, point, work, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		cut = in_child(job, point, work, copying_bytes, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
-		half_written += any(os.path.basename(folder) == 'large' and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < large
+		half_written += any(os.path.basename(folder).startswith('large') and name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) < large
 			for folder, _, names in os.walk(job.job_vault) for name in names)
 		again = retry(job)
 		if again.error is not None or again.committed is not True:
@@ -1303,8 +1308,9 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 		problems = wrong_now()
 		if problems:
 			wrong.append((point, problems[:8]))
-	print(f'{len(points)} of {total} kill points run, {half_written} with the large copy half written; {len(wrong)} wrong')
+	print(f'{len(points)} of {total} kill points run, {half_written} with a large copy half written; {len(wrong)} wrong')
 	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
+	assert half_written, 'no cut found a copy half written'
 
 
 # ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
