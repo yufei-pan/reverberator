@@ -636,7 +636,7 @@ def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_onc
 	began = time.monotonic()
 	assert rv.real_path(path) == path
 	assert time.monotonic() - began < 1
-	# past 4,096 names with fewer than 40 links, as well (XFS takes a link text of 1,023 bytes)
+	# past 4,096 names with fewer than 40 links, as well, where nothing is at its end (XFS takes a link text of 1,023 bytes)
 	os.mkdir(f'{top}/e')
 	path = f'{chain_of_links(f"{top}/e", 12, "../e/" * 200)}/x'
 	assert rv.real_path(path) == path
@@ -656,6 +656,12 @@ def test_a_path_of_very_many_names_that_the_kernel_follows_is_told_where_it_lead
 	assert rv.own_vault_problem(path, job.job_vault) is not None and rv.root_meta_now(path).mode == stat.S_IMODE(os.stat(job.job_vault).st_mode) != 0o777
 	assert rv.real_path(f'{path}/gone') == f'{path}/gone'
 	assert time.monotonic() - began < 1
+	# FAILS where what is no folder is asked too: the kernel's text of it is no path
+	path = '/proc/self/ns/net'
+	for n in range(12):
+		os.symlink('/' * (1000 - len(path)) + path, tmp_path / f'aside{n}')
+		path = str(tmp_path / f'aside{n}')
+	assert rv.real_path(path) == path and rv.own_vault_problem(path, job.job_vault) is None
 
 
 @pytest.mark.unit

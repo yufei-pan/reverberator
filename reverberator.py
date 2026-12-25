@@ -118,15 +118,15 @@ def real_path(path:str) -> str:
 	Where path leads, every symlink on the way followed, as os.path.realpath() gives it on Python 3.13, what is not there or cannot be looked at taken as a name; but
 	with two ends. At the 41st link, one past the kernel's own limit, and so at a loop, it is path made absolute as it is written (os.path.abspath()), as the
 	kernel refuses such a path. Past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, it is what the kernel answers, which counts links alone
-	(the text of /proc/self/fd), and path as written where the kernel does not open it.
+	(the text of /proc/self/fd), and path as written where that is no folder, or the kernel does not open it.
 	'''
 	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
 	while names:
 		name, taken = names.pop(), taken + 1
 		if taken > 4096:
-			# the kernel counts links alone: where it follows such a path all the same, it says where to
+			# the kernel counts links alone: where it follows such a path all the same, it says where to. of a folder alone, as its text of a pipe or a namespace is no path
 			with contextlib.suppress(OSError):
-				there = os.open(path, os.O_PATH)
+				there = os.open(path, os.O_PATH | os.O_DIRECTORY)
 				try:
 					return os.readlink(f'/proc/self/fd/{there}')
 				finally:
@@ -19891,9 +19891,9 @@ class TreeWriter:
 		os.rename(source, aside)
 		failed = None
 		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name. and a share's client goes
-		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself: this look mends that
-		# and a plain look by the name before that one: on a real SMB share with the server's inode numbers the second rename came back with nothing done (run, 11 times of 11), and with this look first it was made
-		# (run, 3 of 3). the cause is the client's cache; why this look gets past it was not looked into. a failure of it is no answer
+		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself.
+		# so a plain look by the name goes before that one: on a real SMB share with the server's inode numbers the second rename came back with nothing done (run, 11 times of 11) with the forced look alone,
+		# and with this one first it was made (run, 3 of 3). why this look gets past the client's cache was not looked into. a failure of it is no answer
 		with contextlib.suppress(OSError):
 			os.lstat(target)
 		if not there_now(target):
