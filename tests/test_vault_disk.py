@@ -375,10 +375,10 @@ def test_a_listed_fstab_mount_point_is_never_resolved(tmp_path, fake_pool, monke
 	write_fstab(vaults, other)
 	fake_pool.add_mount(vaults)
 	asked = []
-	real_realpath = os.path.realpath
-	monkeypatch.setattr(os.path, 'realpath', lambda p, *a, **k: asked.append(os.fspath(p)) or real_realpath(p, *a, **k))
+	real_path = rv.real_path
+	monkeypatch.setattr(rv, 'real_path', lambda p: asked.append(os.fspath(p)) or real_path(p))
 	# the disk check's statx of the mount (plain_disk_problem()) asks it, as a pool's check asks each disk; the fake's own
-	# realpath is not the fstab's
+	# own resolution is not the fstab's
 	fake_statx = rv.statx_mount
 	monkeypatch.setattr(rv, 'statx_mount', lambda path: (1000, True) if path == vaults else fake_statx(path))
 	assert rv.vault_disk_problem(os.path.join(vaults, 'v')) is None
