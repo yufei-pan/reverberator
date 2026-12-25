@@ -176,8 +176,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** `a` and `b` in the monitored folder are one file (hard links), and a program writes into it through `b`, or changes its mode or owner through `b`: the next version holds the change under `b`, and
   `a` as it was, with no line. A name outside the monitored folder counts too: a change made through it raises no event here, so no version follows it. The next start backs the file up as it is under each of its names here, and so
-  does the next full comparison: the way out is a Full Comparison Interval for such a job (column 13 of the rule, `1d` say; off by default). A change of extended attributes alone is found so only while no batch that began more than
-  10 s after it has been backed up; later than that, `a` gets it when the file next changes otherwise. (Run in the container, with the daemon and by its steps.) A program that saves into a new file and renames that over `b` is not
+  does the next full comparison: the way out is a Full Comparison Interval for such a job (column 13 of the rule, `1d` say; off by default). A change of extended attributes alone (an access list,
+  a capability) is not found so where the job's Minimum snapshot interval is over 10 s (60 s by default): `a` gets it when the file next changes otherwise; `touch` it for that. (Run in the container, with the daemon and by its steps.) A program that saves into a new file and renames that over `b` is not
   concerned: `b` is another file then, and `a` is as it was.
 
   In the vault such a file takes its size once for each of its names in the monitored folder, and counts so against the size limit: a tree made with `cp -al`, which takes next to no space of its own, takes the whole size there
@@ -185,10 +185,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
   From 0.56.5 a start of a job that holds such files and has no interval says so in one WARNING, `Files with more than one name (hard links) in <path>: <N>, each name counted. ...`. It counts what the start's comparison looks at:
   a file that is new since the last version is counted from the next start on, and a start that makes the job's first version, or finishes a cut backup, says nothing.
+  On an NTFS disk that Windows wrote, a file's short 8.3 name can count as a second one (read in the drivers' source: ntfs-3g, and ntfs3 of the kernels 6.1 and 6.6).
 - **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
   would be walked at every change.
 - **Revisit when:** a job is seen to need the other names sooner than its interval gives them.
-- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes". What it takes in the vault: chief's decision, 2026-12-25.
+- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes". What it takes in the vault: chief's decision, 2026-12-25. Extended attributes alone: chief's decision, 2026-12-25 (Q205 (a)); undo words: "each start reads the
+  attributes of every file with several names".
 
 ### Swaps in one batch are repaired by copies
 
@@ -549,7 +551,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   hold no extended attributes, and a lost database takes the rows' modes and owners with it, so nothing is left to tell either by.
 - **Revisit when:** a restore is seen giving an old mode or owner after a power loss or a write error.
 - **Approved:** 2026-10-28, the user's choice "Keep checked, known limitation (Recommended)". The sentences on a killed backup:
-  not yet approved.
+  chief's decision, 2026-12-25 (Q204 (a)); undo words: "keep a hash of the attributes in each row of the database".
 
 ### Vault disks mounted outside fstab
 
