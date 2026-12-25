@@ -1134,31 +1134,95 @@ def test_a_command_of_a_child_killed_at_a_kill_point_is_gone_with_it(r_job, tmp_
 	pytest.fail(f'the command {command} of the killed child ran on')
 
 
+# the chmods and chowns of these three tests are synced under Only Sync Attributes onto the file that the version before shares, so nothing of the old
+# mode or owner is left in that version: the list of the newer version is all that tells the change (path_history())
+OSA_KEPT = dict(KEPT, only_sync_attributes=True)
+
+
+def killed_at_the_list(module):
+	'''A batch killed once all of its work is done, as its change list is to be written.'''
+	module.prepare_change_list = lambda *args, **kwargs: crash_child.kill_own_group()
+
+
+def osa_batch_cut_at_its_list(job, events):
+	batch = in_child(job, None, lambda: attempt_events(job, events, **OSA_KEPT), killed_at_the_list, deadline=CHILD_ANSWER_SECONDS)
+	assert batch.killed and batch.error is None, batch
+
+
+def next_start(job):
+	again = retry(job, options=OSA_KEPT)
+	assert again.error is None and again.committed is True, again
+
+
+def rows_of_version(job, number):
+	'''(event, rel) of each row of version number's change list.'''
+	name = next(name for name in os.listdir(job.job_vault) if name.startswith(f'V{number}--') and name.endswith(rv.CONTENT_FILE_EXTENSION_NAME))
+	return sorted((row.event, os.path.relpath(row.path, job.monitor)) for row in rv.iter_change_list(os.path.join(job.job_vault, name)))
+
+
 @pytest.mark.parametrize('ending', ['finished', 'killed'])
 def test_a_chmod_under_osa_is_in_the_change_list_whether_its_batch_was_killed_or_not(r_job, root_records, ending):
-	# FAILS: [killed] on 0.56.4 and on this round's program, whose V1 lists [('modify', 'g')] alone. The chmod went on the file that both versions share, so
-	# nothing of it is in the version before; the roll-forward reads the row's mode from the tree, which has the new one already, finds nothing
-	# between it and the monitored file, and the list, where alone an attribute change is told, does not name f: history shows no change of it.
-	# Killed once all of the batch's work is done, as its list is to be written
-	def killed_at_the_list(module):
-		module.prepare_change_list = lambda *args, **kwargs: crash_child.kill_own_group()
-	options = dict(KEPT, only_sync_attributes=True)
+	# the roll-forward of a killed batch reads each row's mode from the tree, which holds the new one of f already. It finds f's by the row, which
+	# holds the mode of before the batch: an attrib, as the uncut batch lists. A folder's mode is in the version before, which the scan puts back
 	put_text(r_job.monitor, 'f', 'f0')
+	put_text(r_job.monitor, 'd/h', 'h0')
 	put_text(r_job.monitor, 'g', 'g0')
 	expected = {0: snapshot_tree(r_job.monitor)}
-	backup_events(r_job, [], **options)
+	backup_events(r_job, [], **OSA_KEPT)
 	os.chmod(at(r_job.monitor, 'f'), 0o600)
+	os.chmod(at(r_job.monitor, 'd'), 0o700)
 	put_text(r_job.monitor, 'g', 'g1')
 	expected[1] = snapshot_tree(r_job.monitor)
-	events = [(False, 'attrib', 'f', None), (False, 'modify', 'g', None)]
-	batch = in_child(r_job, None, lambda: attempt_events(r_job, events, **options), killed_at_the_list if ending == 'killed' else None, deadline=CHILD_ANSWER_SECONDS)
-	assert batch.killed == (ending == 'killed') and batch.error is None, batch
-	if batch.killed:
-		again = retry(r_job, options=options)
-		assert again.error is None and again.committed is True, again
+	events = [(False, 'attrib', 'f', None), (True, 'attrib', 'd', None), (False, 'modify', 'g', None)]
+	if ending == 'killed':
+		osa_batch_cut_at_its_list(r_job, events)
+		next_start(r_job)
+	else:
+		backup_events(r_job, events, **OSA_KEPT)
 	# without root the records of the monitored root are the fixture's, in this process, which the child's do not reach
 	assert [line for line in check_vault(r_job.job_vault, expected, set(), free_file_meta=True) if not line.startswith("V1:'': ")] == []
 	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	assert rows_of_version(r_job, 1) == [('attrib', 'd'), ('attrib', 'f'), ('modify', 'g')]
+
+
+@pytest.mark.parametrize('after, listed', [('changed_back', 'attrib'), ('removed', 'delete')])
+def test_a_chmod_under_osa_cut_and_then_changed_back_or_removed_is_listed(r_job, root_records, after, listed):
+	# pin: the roll-forward lists what it does to the version. A mode changed back while the daemon was down goes back onto the file both
+	# versions share, which read the cut batch's mode meanwhile, so f is an attrib, as a batch of a chmod and its undoing is one. A file
+	# removed meanwhile is a delete
+	put_text(r_job.monitor, 'f', 'f0')
+	backup_events(r_job, [], **OSA_KEPT)
+	mode = os.stat(at(r_job.monitor, 'f')).st_mode
+	os.chmod(at(r_job.monitor, 'f'), 0o600)
+	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None)])
+	if after == 'changed_back':
+		os.chmod(at(r_job.monitor, 'f'), mode)
+	else:
+		os.remove(at(r_job.monitor, 'f'))
+	next_start(r_job)
+	assert rows_of_version(r_job, 1) == [(listed, 'f')]
+	newest = next(name for name in os.listdir(r_job.job_vault) if name.startswith('V1--') and os.path.isdir(os.path.join(r_job.job_vault, name)))
+	assert read_view(r_job.job_vault, newest).get('f') == snapshot_tree(r_job.monitor).get('f')
+
+
+# a group to give a file that is not its own: as root any, else one of the process's others
+OTHER_GROUP = 1234 if os.geteuid() == 0 else next((group for group in os.getgroups() if group != os.getegid()), None)
+
+
+@pytest.mark.skipif(OTHER_GROUP is None, reason='a chown needs root, or a second group')
+def test_an_owner_changed_under_osa_in_a_killed_batch_is_in_the_change_list(r_job, root_records):
+	# a file's and a link's, whose row is compared by its owner and group alone
+	put_text(r_job.monitor, 'f', 'f0')
+	os.symlink('f', at(r_job.monitor, 'l'))
+	expected = {0: snapshot_tree(r_job.monitor)}
+	backup_events(r_job, [], **OSA_KEPT)
+	for rel in ('f', 'l'):
+		os.chown(at(r_job.monitor, rel), -1, OTHER_GROUP, follow_symlinks=False)
+	expected[1] = snapshot_tree(r_job.monitor)
+	osa_batch_cut_at_its_list(r_job, [(False, 'attrib', 'f', None), (False, 'attrib', 'l', None)])
+	next_start(r_job)
+	assert unlisted_changes(r_job.job_vault, r_job.monitor, expected) == []
+	assert rows_of_version(r_job, 1) == [('attrib', 'f'), ('attrib', 'l')]
 
 
 def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp_path, monkeypatch):
