@@ -9123,7 +9123,8 @@ def test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss(tm
 	# FAILS where a row is matched by the listing alone: a line and a copy at each start, and a row of the other spelling, whose file the next backup deletes. A filesystem that does not
 	# tell upper case from lower (a Samba share, an ext4 or f2fs folder with casefold; a stand-in: an os.lstat() that finds a name whatever its case, reached) lists one file for Makefile
 	# and makefile; readme for README, and dir/x for Dir/x, stand for one that lists another spelling than it was given (HFS+ composes accents). The rows stay as they are, and no
-	# other comes; what is gone beside them, or has no row, is found as ever
+	# other comes; what is gone beside them, or has no row, is found as ever. Of the pair that differs in case alone, which an older release gave a row each, the one that is not listed goes with
+	# no line, and the other one's record with it, as the file can hold either's contents
 	reached, real = [], os.lstat
 	def lstat(path, *args, **kwargs):
 		try:
@@ -9144,7 +9145,8 @@ def test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss(tm
 	rows = ['README', 'Dir/', 'Dir/x', 'Makefile', 'makefile', 'a file'] + (['gone'] if loss else [])
 	said, after, found = held_by_hand(tmp_path, entries, rows)
 	assert {'README', 'Dir', 'x', 'makefile'} <= set(reached)
-	assert after == {rel: found[rel] for rel in rows if rel != 'gone'} | ({'came': rv.ManifestRecord(*[None] * 9)} if loss else {})
+	unread = rv.ManifestRecord(*[None] * 9)
+	assert after == {rel: found[rel] for rel in rows if rel not in ('gone', 'makefile')} | {'Makefile': unread} | ({'came': unread} if loss else {})
 	assert said == ([gone_from(str(tmp_path), f'V1--{STAMP}', 1, 'gone')] if loss else [])
 
 

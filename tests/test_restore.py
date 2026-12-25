@@ -2617,10 +2617,10 @@ def test_a_look_at_a_folder_that_cannot_be_read_is_a_problem_of_its_own(job, tmp
 	where = os.path.join(v1.path, 'd')
 	detail = f"[Errno 5] Input/output error: '{where}'"
 	real_walk = rv.walk_version
-	def walk(job_vault, number, rel):
+	def walk(job_vault, number, rel, *args):
 		if rel == 'd':
 			return rv.Walked('unreadable', where, None, [], detail)
-		return real_walk(job_vault, number, rel)
+		return real_walk(job_vault, number, rel, *args)
 	monkeypatch.setattr(rv, 'walk_version', walk)
 	warning = cut_warning(job, f'{where} cannot be read: {detail}, so a backup cut while it recorded d cannot be told')
 	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/a.txt')
