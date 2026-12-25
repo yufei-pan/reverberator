@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import time
+import unicodedata
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -24,10 +25,10 @@ def mode(request):
 
 
 class Listing:
-	'''A listing of a handle of top in the order of first; after the names that it holds, each of again in turn: its change is made and it is listed once more, as a folder or not.'''
+	'''A listing of a handle in the order of first; after the names that it holds, each of again in turn, once in the test: its change is made and its name is listed once more, as a folder or not.'''
 
 	def __init__(self, listing, first: list, again: list):
-		self.listing, self.again = listing, list(again)
+		self.listing, self.again = listing, again
 		self.entries = iter(sorted(listing, key=lambda entry: (first.index(entry.name) if entry.name in first else len(first), entry.name)))
 
 	def __iter__(self):
@@ -89,7 +90,7 @@ def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int 
 	'''The first backup of job, the monitored folder listed in the order given and then again: the lines of the names left out. With wait, each copy has read its source before the walk goes on.'''
 	if mode is not None:
 		Folding(monkeypatch, os.path.realpath(job.vault), mode)
-	scandir = os.scandir
+	scandir, again = os.scandir, list(again)
 	def listing(path='.'):
 		if isinstance(path, int) and os.readlink(f'/proc/self/fd/{path}') == os.path.realpath(job.monitor):
 			return Listing(scandir(path), order, again)
@@ -98,8 +99,8 @@ def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int 
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	if wait:
 		copy = rv.cp_af_copy_path
-		def copied(source, dest, mcae=..., pending=None, *args, **kwargs):
-			task = copy(source, dest, mcae, pending, *args, **kwargs)
+		def copied(source_path, dest_path, mcae=..., pending=None, *args, **kwargs):
+			task = copy(source_path, dest_path, mcae, pending, *args, **kwargs)
 			while mcae.runningThreads:
 				mcae.wait(timeout=1)
 			return task
@@ -255,3 +256,22 @@ def test_a_folder_that_cannot_be_made_fails_the_first_version(job, monkeypatch):
 	with pytest.raises(rv.JobFailure, match='making the folder .*/a in the version failed') as failed:
 		run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns())
 	assert failed.value.__cause__.errno == 28
+
+
+def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, monkeypatch):
+	# FAILS where the folder is made by a call that follows a link: on a vault that takes two ways to write an accent for one and tells the cases apart, nothing asks of the second name, and the link put there
+	# first led outside
+	outside = elsewhere(job)
+	mon = job.monitor
+	link, folder = 'caf\u00e9', 'cafe\u0301'
+	os.symlink(outside, f'{mon}/{link}')
+	for rel in ('there/more', 'f'):
+		put(f'{mon}/{folder}/{rel}', 'mine')
+	os.chmod(f'{mon}/{folder}/there', 0o777)
+	before = seen(outside)
+	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold', lambda name: unicodedata.normalize('NFD', name))
+	scandir = os.scandir
+	monkeypatch.setattr(os, 'scandir', lambda path='.': Listing(scandir(path), [link, folder], ()) if isinstance(path, int) else scandir(path))
+	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', 1)
+	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert seen(outside) == before

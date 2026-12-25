@@ -58,4 +58,6 @@ exec "$@"
 	assert int(estimated[0].split()[3]) >= 800 * KB, estimated
 	vault.look()
 	assert vault.versions()[0] != before[0], 'no version was pruned'
-	assert vault.newest()[second] == 'c' * 800 * KB
+	# the copy whole, of which the tests' reader reads the first 64 KiB
+	assert vault.newest()[second] == 'c' * (1 << 16)
+	assert os.path.getsize(os.path.join(job.job_vault, vault.versions()[-1], second)) == 800 * KB

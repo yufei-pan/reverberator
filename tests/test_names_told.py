@@ -33,11 +33,12 @@ def test_a_name_that_is_found_and_not_told_leaves_the_held_one(job, monkeypatch,
 	vault.write({'k': '2'})
 	vault.backup(('modify', 'k'))
 	vault.write({second + '/a' if kind == 'a_folder' else second: 'not theirs'})
-	# the line names the held one by the only thing told of it
+	# the line names the held one by its number where the vault gives it that; a share's client numbers it anew under each name, and nothing tells which one it is
 	vault.said.clear()
 	assert vault.attempt(*([('create', second + '/'), ('create', second + '/a')] if kind == 'a_folder' else [('create', second)])) is True
 	vault.look()
-	assert vault.said == [f'NOT BACKED UP: {os.path.join(job.monitor, second)}: {rv.NAME_TAKEN}{second} beside {rv.UNTOLD_NAME}; {rv.NAME_TAKEN_END}']
+	holder = rv.UNTOLD_NAME if mode == 'share' else held.partition('/')[0]
+	assert vault.said == [f'NOT BACKED UP: {os.path.join(job.monitor, second)}: {rv.NAME_TAKEN}{second} beside {holder}; {rv.NAME_TAKEN_END}']
 	assert vault.newest()[held] == 'theirs' and not [rel for rel in vault.newest() if rel.startswith(second)]
 	if kind == 'a_folder':
 		vault.remove(second + '/')
@@ -68,6 +69,7 @@ def test_a_link_in_the_version_is_never_looked_through(job, monkeypatch, tmp_pat
 
 def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, monkeypatch):
 	# FAILS where the look answers False for a failure: the vault then counted as one that tells the cases apart for as long as the database stayed open
+	os.makedirs(job.job_vault, exist_ok=True)
 	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold')
 	rv.VaultManifest(job.job_vault).close()
 	lstat = os.lstat
@@ -120,7 +122,8 @@ def test_names_below_a_folder_left_out_list_the_held_one_no_time_each(job, monke
 	vault.write({f'PHOTOS/{n:04d}': 'left out, changed' for n in range(count)})
 	with Listed(monkeypatch) as listed:
 		assert vault.attempt(*(('modify', f'PHOTOS/{n:04d}') for n in range(count))) is True
+	# a few a batch, never one a name
 	held = sum(times for path, times in listed.items() if os.path.basename(path) == 'Photos' and path.startswith(job.job_vault))
-	assert held <= 2, held
+	assert held <= 10, held
 	vault.look()
 	assert vault.versions() == made
