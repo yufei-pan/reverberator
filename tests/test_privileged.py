@@ -139,6 +139,17 @@ def write_minix3(path, size_mib=64, ninodes=16384):
 		f.write(image)
 
 
+def take_off(*command):
+	"""
+	Run command, an unmount, again for up to 5 s where it fails: a mount can be busy for a moment after its last user is gone (each once in the test VM: an NFS server's disk after exportfs -f, and a
+	pool under a job's last look).
+	"""
+	for left in range(50, -1, -1):
+		if subprocess.run(command, check=not left).returncode == 0:
+			return
+		time.sleep(0.1)
+
+
 @contextlib.contextmanager
 def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=''):
 	"""
@@ -159,11 +170,7 @@ def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=''):
 		try:
 			yield mount_point
 		finally:
-			# up to 5 s: an NFS server that served it (nfs_mount()) holds it for a moment after it was told to let go (busy once in the test VM)
-			for left in range(50, -1, -1):
-				if subprocess.run(['umount', mount_point], check=not left).returncode == 0:
-					break
-				time.sleep(0.1)
+			take_off('umount', mount_point)
 	finally:
 		with contextlib.suppress(FileNotFoundError):
 			os.remove(image)
@@ -1814,9 +1821,9 @@ class MonitoredMount:
 		fingerprint = self.fingerprint()
 		q41(self.kind, 'before the', 'lazy unmount' if lazy else 'unmount', ': mount id and device', fingerprint)
 		if self.kind == 'ext4':
-			subprocess.run(['umount', *(['-l'] if lazy else []), self.point], check=True)
+			take_off('umount', *(['-l'] if lazy else []), self.point)
 		else:
-			subprocess.run(['fusermount3', '-u', *(['-z'] if lazy else []), self.point], check=True)
+			take_off('fusermount3', '-u', *(['-z'] if lazy else []), self.point)
 		return fingerprint
 
 	def close(self):
