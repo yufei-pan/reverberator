@@ -1305,7 +1305,7 @@ def test_a_monitored_folder_holding_a_record_gets_it_back_as_its_own_on_restore(
 
 @root_only
 @pytest.mark.parametrize('record', [b'{"v":1,"uid":0', b'\xff\xfe', b'{"v":1,"uid":99999999999,"gid":0,"mode":493,"atime_ns":1,"mtime_ns":1,"xattrs":{}}',
-	b'{"v":1,"uid":0,"gid":0,"mode":493,"atime_ns":1,"mtime_ns":99999999999999999999,"xattrs":{}}', b'{"v":1,"uid":0,"gid":0,"mode":99999,"atime_ns":1,"mtime_ns":1,"xattrs":{}}'])
+	b'{"v":1,"uid":0,"gid":0,"mode":493,"atime_ns":1,"mtime_ns":99999999999999999999999999999,"xattrs":{}}', b'{"v":1,"uid":0,"gid":0,"mode":99999,"atime_ns":1,"mtime_ns":1,"xattrs":{}}'])
 def test_a_record_that_cannot_be_decoded_warns_once_and_the_top_folder_gets_the_version_folders_own(job, tmp_path, capsys, record):
 	seed_monitor(job, {'a': 'a'})
 	os.chmod(job.monitor, 0o750)

@@ -1338,8 +1338,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       log (`Autodisabling the use of server inode numbers`). The versions stay right (run on a real share).
     - On a share, once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start (seen in one run of the tests on a real share, not run down;
       to be mended in the round after 0.56.5).
-    - On a share, for a while after a rename in case (over a minute in one run, until the share was mounted anew), `history` and `restore` of one name can say that an older version does not hold it, where it
-      holds the other spelling; a restore of the whole job gives it. To be mended in the round after 0.56.5.
+    - On a share, for a while after a rename in case (over a minute in one run, until the share was mounted anew), `history` and `restore` of one name can say that a version does not hold it, where it holds the
+      other spelling; a restore of the whole job gives it. To be mended in the round after 0.56.5.
 
     (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. In the test VM, 2026-12-25, as root, on real folders with
     casefold, ext4's and f2fs's, and on a real share of Samba's: renames in case, second names and starts, each version read by hand and restored whole: right in each.)

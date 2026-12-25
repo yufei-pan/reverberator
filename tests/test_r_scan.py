@@ -7426,8 +7426,11 @@ def cannot_be_told(path, error, name):
 
 
 def told(out):
-	"""The texts (after the job's or job vault's path) of every line of out, capsys's, at the WARNING or ERROR level."""
-	return [line.partition(' | ')[2] for line in out.splitlines() if line.startswith(('[WARNING] ', '[ERROR] '))]
+	"""
+	The texts (after the job's or job vault's path) of every line of out, capsys's, at the WARNING or ERROR level, but the one a start by root gives of a link on the way to the vault: the stand-in
+	pool's disk a has one (on_two_disks()), where a real pool's disk has the job's folder.
+	"""
+	return [line.partition(' | ')[2] for line in out.splitlines() if line.startswith(('[WARNING] ', '[ERROR] ')) and ' is a symlink, not a folder, on the way to ' not in line]
 
 
 def meta_rows(job):

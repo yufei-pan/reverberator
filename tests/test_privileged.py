@@ -159,7 +159,11 @@ def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=''):
 		try:
 			yield mount_point
 		finally:
-			subprocess.run(['umount', mount_point], check=True)
+			# up to 5 s: an NFS server that served it (nfs_mount()) holds it for a moment after it was told to let go (busy once in the test VM)
+			for left in range(50, -1, -1):
+				if subprocess.run(['umount', mount_point], check=not left).returncode == 0:
+					break
+				time.sleep(0.1)
 	finally:
 		with contextlib.suppress(FileNotFoundError):
 			os.remove(image)

@@ -138,7 +138,7 @@ PAIRS = {
 @pytest.mark.parametrize('at', ['just_there', 'one_later'])
 @pytest.mark.parametrize('kind', PAIRS)
 def test_two_names_on_either_side_of_the_copies_put_in_place(job, monkeypatch, mode, kind, at):
-	# FAILS where the name is judged before the copies queued ahead of it are in place (the bound is met right after the first of the two, or after the second). Under a folding vault one of the two is left out with its line
+	# FAILS where the name is judged before the copies queued ahead of it are in place (the bound is met right after the first of the two, or one entry later, before the second). Under a folding vault one of the two is left out with its line
 	outside = elsewhere(job)
 	mon = job.monitor
 	put(f'{mon}/a1', '1')
