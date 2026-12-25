@@ -107,7 +107,6 @@ def both(job, monkeypatch, mode, tree, change) -> list:
 		for top in (job.monitor, job.vault):
 			for name in os.listdir(top):
 				subprocess.run(['rm', '-rf', os.path.join(top, name)], check=True)
-		view_truth.WRONG.clear()
 		rv.VAULTS_WITH_VERSIONS.clear()
 	return done
 
@@ -273,7 +272,8 @@ def test_a_cut_at_any_step(job, tmp_path, monkeypatch, mode, change, database):
 			assert not os.listdir(staging), 'staging holds something'
 		except (AssertionError, OSError, rv.JobFailure) as e:
 			wrong.append((point, f'{type(e).__name__}: {e}'))
-	view_truth.WRONG.clear()
+	# as in tests/test_names_in_case.py: tests/version_view_ground_truth.py holds the versions against what they were at the cut, and look() against what they were before the batch
+	view_truth.WRONG[:] = [line for line in view_truth.WRONG if ': its list should be ' in line]
 	assert wrong == [], f'{len(wrong)} of {uncut.steps} cuts wrong, the first: {wrong[0]}'
 	assert between, 'no cut met the entry in staging'
 
