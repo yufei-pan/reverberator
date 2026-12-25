@@ -3005,10 +3005,12 @@ def name_limited_vault(job, monkeypatch):
 	holding backslashes, one of the forward form ../V1--x/a then a backslash then b, each read back with slashes in their place), so the
 	vault's own link to a name holding a backslash (the hand-over's forward link, an unfold's) no longer reads as its forward text. It wraps
 	the os.readlink() current once the stand-ins above are set (this fixture's own among them), and changes no other call.
+	no_backslash, False at the start and settable: with it every call not_utf8 would refuse, a look too, raises EINVAL for a path holding a
+	name with a backslash, as the kernel's SMB client answers on a mount without posix (check_name(), fs/smb/client/dir.c, read in 7.0).
 	'''
 	top = os.path.abspath(job.job_vault)
 	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top,
-		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False, readlink_slashes=False)
+		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False, readlink_slashes=False, no_backslash=False)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -3030,6 +3032,8 @@ def name_limited_vault(job, monkeypatch):
 		# vault with a name too long; first, with not_utf8, as NTFS refuses a name it cannot store; then, for a call that makes the path's last
 		# name (makes), with windows, as NTFS with windows_names refuses a name of a class it reserves
 		names = os.fsencode(at).split(b'/')
+		if vault.no_backslash and '\\' in at:
+			return errno.EINVAL
 		if vault.not_utf8 is not None and not all(is_utf8(name) for name in names):
 			return vault.not_utf8
 		if any(len(name) > vault.refuse_over for name in names):
@@ -4433,12 +4437,12 @@ def in_monitor(job, *rels) -> list:
 	return [os.path.join(job.monitor, rel) for rel in rels]
 
 
-@pytest.mark.parametrize('fstype', ['ntfs3', 'fuseblk'])
+@pytest.mark.parametrize('fstype', ['ntfs3', 'fuseblk', 'fuse'])
 def test_reserved_names_on_an_ntfs_vault_are_left_out_after_one_probe_a_class(job, fake_pool, name_limited_vault, capsys, fstype):
 	# FAILS on 4f13afe (Task 9's base, as on 0.55.9): it asks nothing of a name of valid UTF-8 within the threshold, so the first version fails,
 	# on both types, with a raw OSError: [Errno 22] Invalid argument: '<V0>/a:b' out of finish_copies() (TreeWriter.place()'s replace_entry(),
 	# the rename of the copy into place; which refused copy fails first follows the listing order, so the path quoted may be another's).
-	# On a vault typed ntfs3, or fuseblk (ntfs-3g's), that refuses every class: a first version of a:b, x., CON.txt, c and 0x01, and ok holds ok
+	# On a vault typed ntfs3, or fuseblk (ntfs-3g's), or fuse (ntfs-3g's straight on an image file), that refuses every class: a first version of a:b, x., CON.txt, c and 0x01, and ok holds ok
 	# alone, four lines, four probes, one a class; a later batch making a folder d:e holding f and changing ok commits ok's change and leaves the
 	# folder out whole, with one line, its class asked once
 	ntfs_typed(job, fake_pool, name_limited_vault, True, fstype)
@@ -4477,17 +4481,12 @@ def test_a_vault_taking_reserved_names_backs_them_up(job, fake_pool, name_limite
 	assert name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == sorted(CLASS_PROBES.values())
 
 
-@pytest.mark.parametrize('fstype', [b'xfs', b'fuse'], ids=['xfs', 'fuse'])
-def test_an_xfs_typed_vault_probes_no_reserved_name(job, name_limited_vault, monkeypatch, capsys, fstype):
+def test_an_xfs_typed_vault_probes_no_reserved_name(job, name_limited_vault, monkeypatch, capsys):
 	# pin: passes on 4f13afe, which reads the table 3 times in the first version and 4 in a later batch, as here: the rule takes the batch's
 	# table and reads none of its own.
 	# A vault whose mount the table types xfs, which takes every name: the four names and ok backed up in the first version and in a batch
-	# changing each, with no line, no probe and no search of the classes' pattern; each batch reads the mount table as many times as 0.55.9 does.
-	# Typed fuse too, which is how an ntfs-3g mounted straight on an image file shows (Step 0, not fuseblk): no class is asked of it, as README
-	# line 23 says, so on a real one a name NTFS refuses fails its write as on 0.55.9 (the stand-in's windows are off here, so it takes every
-	# name, and the [fuse] case asserts what [xfs] does: every name backed up, nothing asked of the classes). The [fuse] case pins that
-	# documented limit, not a wanted behaviour: a later change that asks the classes of such a vault would change it, rightly
-	table = rv.read_mount_table() + [(os.path.realpath(job.vault), (b'9001', b'0:91', b'/', b'/dev/fake', fstype))]
+	# changing each, with no line, no probe and no search of the classes' pattern; each batch reads the mount table as many times as 0.55.9 does
+	table = rv.read_mount_table() + [(os.path.realpath(job.vault), (b'9001', b'0:91', b'/', b'/dev/fake', b'xfs'))]
 	reads, searches = [], []
 	def current_mount_table():
 		reads.append(None)
@@ -4651,6 +4650,68 @@ def test_mac_icon_files_are_left_out_after_one_probe(job, fake_pool, name_limite
 	assert name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == lines_of(*icons, cause=cannot_store_line(errno.EINVAL))
 	assert all(rv.shown(icon).endswith('Icon\\x0d') for icon in icons)
 	assert probes(name_limited_vault) == ['a\x01']
+
+
+# ---- a vault on a Windows share: a mount without posix refuses every name holding a backslash, at a look as at a create, and takes the other
+# reserved characters, which its client sends as others (read in the kernel's source, 7.0). systemd ships unit files with such names
+
+@pytest.fixture
+def share(job, fake_pool, name_limited_vault):
+	'''name_limited_vault() as such a share, typed by share(fstype).'''
+	name_limited_vault.no_backslash, name_limited_vault.reported, name_limited_vault.refuse_over = True, 255, 255
+	def typed(fstype='cifs'):
+		ntfs_typed(job, fake_pool, name_limited_vault, False, fstype)
+		return name_limited_vault
+	return typed
+
+
+@pytest.mark.parametrize('fstype', ['cifs', 'smb3'])
+def test_on_a_share_a_backslash_name_is_left_out_and_the_rest_is_backed_up(job, share, capsys, fstype):
+	# FAILS: no version is ever made
+	vault, cause = share(fstype), cannot_store_line(errno.EINVAL)
+	unit, folder, ok = in_monitor(job, 'units/dev-disk-by\\x2duuid.swap', 'd\\e', 'ok')
+	seed_monitor(job, {'units/dev-disk-by\\x2duuid.swap': 'u', 'd\\e/f': 'f', 'a:b': 'colon', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a:b', 'ok', 'units']
+	assert name_lines(capsys, vault) == lines_of(unit, folder, cause=cause) and probes(vault) == ['a:b', 'a\\b']
+	# a batch of events in the folder left out, and of a new name beside it, stops nothing either
+	new = os.path.join(folder, 'new')
+	os.mkdir(new)
+	write(os.path.join(new, 'g'), 'g')
+	write(ok, 'ok2')
+	versions = shown_failure(watched, job, ('create', new + '/'), ('create', os.path.join(new, 'g')), ('attrib', folder + '/'), ('modify', ok))
+	assert len(versions) == 2 and version_names(job, 1) == ['a:b', 'ok', 'units'] and read(os.path.join(versions[-1], 'ok')) == 'ok2'
+	assert set(name_lines(capsys, vault).values()) == {cause} and probes(vault) == ['a\\b']
+
+
+def test_on_a_share_a_backslash_name_renamed_to_a_plain_one_is_backed_up_and_its_delete_stops_nothing(job, share, capsys):
+	# FAILS: no version is ever made
+	vault = share()
+	seed_monitor(job, {'p/a\\b': 'a', 'p/c\\d': 'c', 'ok': 'ok'})
+	shown_failure(run_backup, job)
+	old, plain, gone, ok = in_monitor(job, 'p/a\\b', 'p/ab', 'p/c\\d', 'ok')
+	os.rename(old, plain)
+	os.remove(gone)
+	write(ok, 'ok2')
+	capsys.readouterr()
+	versions = shown_failure(watched, job, ('move', plain, old), ('delete', gone), ('modify', ok))
+	assert len(versions) == 2 and version_names(job, 1) == ['ok', 'p', 'p/ab'] and read(os.path.join(versions[-1], 'p/ab')) == 'a'
+	assert set(name_lines(capsys, vault)) <= set(lines_of(old, gone))
+	# and nothing is left for the comparison of the whole tree
+	assert shown_failure(run_backup, job) == versions
+
+
+def test_a_name_the_vault_answers_not_found_for_is_left_out(job, share, capsys):
+	# FAILS: JobFailure: cannot ask the filesystem of <job vault> whether it takes a name of 8 bytes: No such file or directory
+	# A server that finds a name invalid answers so, and the client gives it as ENOENT (fs/smb/common/smb2status.h, read)
+	vault = share()
+	vault.not_utf8 = errno.ENOENT
+	seed_monitor(job, {SHORT_NOT_UTF8: 'c', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok'] and probes(vault) == [SHORT_NOT_UTF8]
+	assert name_lines(capsys, vault) == lines_of(*in_monitor(job, SHORT_NOT_UTF8), cause=cannot_store_line(errno.ENOENT))
 
 
 # ---- round 0.56, spec section 4 [Q66 (d), the user's answer of 2026-12-09, "A plain line and the stop"]: a name a version holds that the vault's
@@ -6874,7 +6935,7 @@ def read_slashed_folder(versions) -> None:
 def test_a_backslash_name_on_an_ntfs3_vault_is_left_out_with_its_line(job, fake_pool, name_limited_vault, capsys):
 	# FAILS: 0.56 backs a\b and d\e/f up, with no line (round 0.56's VM red R1, here by the type alone). Typed ntfs3, windows off (ntfs3's
 	# default): V0 of a\b, d\e/f and ok holds ok alone; two lines, a\b's and the folder d\e's, each BACKSLASH_LINE, each line's end BACKSLASH_END;
-	# probes == ['a:b'] (the character class asked once and taken: the backslash step comes after it). A batch changing a\b and ok: ok's change
+	# probes == ['a\\b'] (the backslash's class asked once and taken: the backslash step comes after it). A batch changing a\b and ok: ok's change
 	# committed, a\b's line again, no version holds a\b. The ends are read here, by backslash_lines(), which makes name_lines()'s other checks on
 	# the same text and the vault by hand (name_lines() keeps only the cause, and consumes capsys)
 	ntfs_typed(job, fake_pool, name_limited_vault, False)
@@ -6885,25 +6946,25 @@ def test_a_backslash_name_on_an_ntfs3_vault_is_left_out_with_its_line(job, fake_
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['ok']
 	assert backslash_lines(capsys, name_limited_vault) == {rv.shown(a_b): [whole], rv.shown(d_e): [whole]}
-	assert probes(name_limited_vault) == ['a:b']
+	assert probes(name_limited_vault) == ['a\\b']
 	write(a_b, 'a2')
 	write(ok, 'ok2')
 	versions = shown_failure(watched, job, ('modify', a_b), ('modify', ok))
 	assert len(versions) == 2 and version_names(job, 1) == ['ok'] and version_names(job, 0) == ['ok'] and read(os.path.join(versions[-1], 'ok')) == 'ok2'
 	assert backslash_lines(capsys, name_limited_vault) == {rv.shown(a_b): [whole]}
-	assert probes(name_limited_vault) == ['a:b']
+	assert probes(name_limited_vault) == ['a\\b']
 
 
 @pytest.mark.parametrize('typed', ['fuseblk', 'xfs'])
 def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, name_limited_vault, capsys, typed):
 	# pin: passes on 0.56. ntfs-3g (fuseblk) keeps a link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three,
-	# with no line; [fuseblk] the character class asked once and taken (probes == ['a:b']), as on 0.56; [xfs] nothing asked
+	# with no line; [fuseblk] the backslash's class asked once and taken; [xfs] nothing asked
 	fake_pool.add_mount(job.vault, typed)
 	seed_monitor(job, {'a\\b': 'a', 'd\\e/f': 'f', 'ok': 'ok'})
 	capsys.readouterr()
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == sorted(['a\\b', 'd\\e', 'd\\e/f', 'ok']) and name_lines(capsys, name_limited_vault) == {}
-	assert probes(name_limited_vault) == (['a:b'] if typed == 'fuseblk' else [])
+	assert probes(name_limited_vault) == (['a\\b'] if typed == 'fuseblk' else [])
 
 
 def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job, fake_pool, name_limited_vault, capsys):
@@ -6915,7 +6976,7 @@ def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['ok']
 	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, 'a\\b'), cause=cannot_store_line(errno.EINVAL))
-	assert probes(name_limited_vault) == ['a:b']
+	assert probes(name_limited_vault) == ['a\\b']
 
 
 @pytest.mark.parametrize('removal', ['deleted', 'renamed_out', 'renamed_to_a_backslash'])
@@ -7095,7 +7156,7 @@ def test_a_held_name_renamed_inside_a_held_backslash_folder_is_in_the_newest_ver
 	lines = backslash_lines(capsys, name_limited_vault)
 	assert version_names(job, 1) == ['d\\e', 'ok'], (version_names(job, 1), lines)
 	assert lines == {rv.shown(y): [f'{BACKSLASH_LINE}; {BACKSLASH_END}']}
-	assert probes(name_limited_vault) == ['a:b']
+	assert probes(name_limited_vault) == ['a\\b']
 	read_slashed_folder(versions)
 
 

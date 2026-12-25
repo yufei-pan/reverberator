@@ -1013,7 +1013,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     as for a link too long (the same errors for a text that is valid UTF-8, an ntfs3 target mounted with an 8-bit `iocharset`
     included, are a failure a run again may fix). The same holds for a file, a link or a folder whose NAME holds such bytes,
     restored onto a target that cannot store it (NTFS: EINVAL or EILSEQ at the step of its copy into place, or at its
-    folder's mkdir): named, counted as one no run again fixes (`RestoreReport.fail()`, as for ENAMETOOLONG), the rest
+    folder's mkdir), or whose name Windows reserves (a backslash onto a share): named, counted as one no run again fixes (`RestoreReport.fail()`, as for ENAMETOOLONG), the rest
     restored, the folders handed over, the marker gone, no run again offered; an ntfs3 target mounted with an 8-bit `iocharset`
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
@@ -1258,13 +1258,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
     (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed at
     once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not asked, but
-    on a vault the mount table types ntfs3 or fuseblk (NTFS; ntfs-3g on a block device shows as fuseblk, run in the test VM; any FUSE block mount that sets no subtype does too, and is asked too: reasoned, not run), a name of a class NTFS refuses when mounted with
-    `windows_names` (a reserved character, `" * : < > ? \ |`; a control character, 0x01 to 0x1F; a last space or dot; a
+    on a vault the mount table types ntfs3 or fuseblk (NTFS; ntfs-3g on a block device shows as fuseblk, run in the test VM; any FUSE block mount that sets no subtype does too, and is asked too: reasoned, not run), cifs or smb3 (a Windows share), or `fuse` (an ntfs-3g mounted straight on an image file, run in the test VM, 2026-12-13), a name of a class NTFS refuses when mounted with
+    `windows_names` (a reserved character, `" * : < > ? |`; a backslash; a control character, 0x01 to 0x1F; a last space or dot; a
     device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by one
-    probe a backup for its class, of a fixed name of the class (`a:b`, `a` and 0x01, `a.`, `CON`), each name asked of each
+    probe a backup for its class, of a fixed name of the class (`a:b`, `a\b`, `a` and 0x01, `a.`, `CON`), each name asked of each
     class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from ntfs3 with
-    the option and ntfs-3g with `-o windows_names` for every name of the four classes in the test VM, 2026-12-09 and
-    2026-12-13), backed up where it takes it (both drivers without the option, 2026-12-09); the vault's type decides where
+    the option and ntfs-3g with `-o windows_names` for every name of these classes in the test VM, 2026-12-09 and
+    2026-12-13), backed up where it takes it (both drivers without the option, 2026-12-09). A share mounted without `posix`
+    refuses a backslash, at every look and create (EINVAL), and sends the other reserved characters, a control character and
+    a last space or dot as other characters (the client's source, read in Linux 7.0); a server that finds a name invalid is
+    answered for with ENOENT, which counts as a refusal too (run in the container against a stand-in, not on a share). The vault's type decides where
     a class is asked, as the option is in the mount table for ntfs3 alone. This class rule is round 0.56's, under the
     user's Q60 (a) answer below (a name the vault's filesystem cannot store is left out, with its line), with Q65's three
     cases below where it does not reach. A name past that threshold, or whose bytes are not UTF-8, is asked by its own
@@ -1287,9 +1290,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the option (`windows_names` with ntfs3, `-o windows_names` with ntfs-3g) fails the attempt, as does every attempt that
     puts it there again, until the name is renamed or removed in the monitored tree (reasoned, not run). (ii) Off a pool, a
     vault of a type the rule does not count is not asked, and where it refuses such a name its write fails the attempt the
-    same way: an ntfs-3g vault mounted straight on an image file is one, as the mount table types it `fuse`, not `fuseblk`
-    (run in the test VM, 2026-12-13, where it refused each class with `-o windows_names`; mounted through a loop device it
-    shows as `fuseblk`, 2026-12-09, and is asked); no other type that refuses such names is measured. (iii) Off a pool, a
+    same way; none that does is known. (iii) Off a pool, a
     name of such a class that a version holds from before the option was set (backed up while the vault took it) stops the
     job's attempts that write it anew, a file, a link and a folder alike, with the line `cannot write <entry> anew: ...` and
     its way out, the vault mounted without the option for one backup that records the name's delete or its rename to a name
@@ -1308,7 +1309,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - On a vault the mount table types ntfs3, whatever its options, and on a mergerfs pool with an ntfs3 disk at the job vault's
     place (by the disks' types, with nothing written), a name holding a backslash, which Linux allows, is left out too, a folder
     with all under it, once every other rule above let it through (off a pool after the class rule, so with `windows_names` a
-    backslash, of the reserved-character class, gets the cannot-store line above, `(Invalid argument)`; no class is asked on a
+    backslash gets the cannot-store line above, `(Invalid argument)`; no class is asked on a
     pool, whose ntfs3 disk gives this line whatever its options), with `reverberator job <name> NOT BACKED UP: <path>: a name in
     its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links[, on the pool's
     disk <disk>]; the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a
@@ -1367,8 +1368,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   way, whatever its length (the length a name is asked at is the rule's; the run measured the two sizes); the try costs two
   folder opens, a mkdir, a create, an unlink (for a name taken) and an rmdir in staging per distinct such name a backup
   meets, and no try for any other name (one of valid UTF-8 within the threshold costs one look at its characters, none for
-  an ASCII one), but on a vault typed ntfs3 or fuseblk one per class of name NTFS reserves that a backup meets, four at
-  most, and one search of each path for the four (about 1 µs for a path of 56 bytes, measured in a container in round
+  an ASCII one), but on a vault of a type named above one per class of name NTFS reserves that a backup meets, five at
+  most, and one search of each path for the five (about 1 µs for a path of 56 bytes, measured in a container in round
   0.56's build).
 - **Revisit when:** a NOT BACKED UP alert names a name that a monitored tree holds and its vault cannot, two such names on a vault that takes them for one among them, or a job's attempt
   fails at such a name (Q65's cases above), or ntfs3 keeps a link's backslash.
@@ -1759,9 +1760,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   report 1,530 bytes (255 × 6) and take 255 UTF-16 units, but hold no symlinks, so a vault on them fails at its first
   forward link whatever the names (read in the code, not run). Off a pool the vault is asked by doing, so a name it refuses
   is left out with its line and the job goes on, but for a name of valid UTF-8 within the threshold, which is not asked:
-  on a vault the mount table types ntfs3 or fuseblk a name of a class NTFS refuses with `windows_names` is asked after all
-  (one probe a class), and on a vault of another type that refuses such a name its write fails the attempt (Q65's case (ii)),
-  both in "A name the vault's filesystem can't hold is left out". Reasoned from the code, not run on such a pool.
+  on an NTFS vault or a share a name of a class NTFS refuses with `windows_names` is asked after all (one probe a class), as
+  "A name the vault's filesystem can't hold is left out" says. Reasoned from the code, not run on such a pool.
 - **Why:** what a disk takes is its own answer, which off a pool the vault gives when asked by doing (a lookup would not
   do: vfat answers ENOENT to an lstat of an absent name past its limit, and File name too long only to its create, run in
   the test VM, 2026-12-07); on a pool the try's create lands on the disk the create policy picks, not always the one a

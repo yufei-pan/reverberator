@@ -1879,6 +1879,9 @@ def test_a_failure_of_a_name_that_is_utf8_with_einval_is_one_a_run_again_may_fix
 	report.fail(f'proj/{UNSTORED_NAME}', 'x', error=OSError(errno.EILSEQ, os.strerror(errno.EILSEQ)))
 	report.fail('proj/plain.txt', 'x', error=OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG)))
 	assert (report.failed, report.final) == (4, 2)
+	# a name Windows reserves, as a share answers for a backslash
+	report.fail('proj/d\\e/f', 'x', error=OSError(errno.EINVAL, os.strerror(errno.EINVAL)))
+	assert (report.failed, report.final) == (5, 3)
 
 
 # the problem a stand-in vault_pool_warning() warned of, which the restore's lines name

@@ -13869,7 +13869,7 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	except OSError as e:
 		if e.errno == errno.ENAMETOOLONG:
 			return LINK_TOO_LONG
-		return LINK_UNSTORED if name_unstored(e, text) else None
+		return LINK_UNSTORED if e.errno in NAME_UNSTORED_ERRORS and UNDECODED_BYTE.search(text) else None
 	try:
 		# the read-back before the unlink, which follows on every path: a probe left would wait for the scan
 		if '\\' in text and os.readlink(probe) != text:
@@ -14075,7 +14075,8 @@ def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 	'''
 	return a == b or (a[:3] == b[:3] and a[4:] == b[4:] and not times_differ(a[3], b[3], unit))
 # [Q60] the classes of name NTFS refuses on a mount with windows_names (ntfs3's option, ntfs-3g's -o windows_names), as (the class's pattern, the
-# name VaultNames.probe() asks the vault about for every name of the class): a reserved character, " * : < > ? \ |; a control character, 0x01 to
+# name VaultNames.probe() asks the vault about for every name of the class): a reserved character, " * : < > ? |; a backslash, reserved too but
+# asked on its own, as a Windows share mounted without posix refuses it and takes the others; a control character, 0x01 to
 # 0x1F, anywhere in the name; a last space or dot; a device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or before the first
 # dot of its name, in any case. Each pattern finds, in a path or in one name, a name of its class: a reserved or control character anywhere; a
 # space or dot that ends a name, followed by / or the end (\Z, as $ also matches before a last newline, which would end a name holding one);
@@ -14091,15 +14092,21 @@ def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 # with EINVAL on both; COM0, LPT0, COM¹ to COM³ and LPT¹ to LPT³ (with an extension too), CONIN$, CONOUT$, CLOCK$, a first dot
 # or space, a.con, x-CON, CON1, COM10, LPT10 and CONx taken by both; and ntfs3 without the option took every name. No mount took one name of
 # a class and refused another, so one probe answers for its class. ntfs-3g's option is not in the mount table, so the vault's type decides
-# where the classes are asked (VaultNames)
+# where the classes are asked (RESERVED_ASKED)
 WINDOWS_RESERVED = (
-	(re.compile(r'["*:<>?\\|]'), 'a:b'),
+	(re.compile(r'["*:<>?|]'), 'a:b'),
+	(re.compile(r'\\'), 'a\\b'),
 	(re.compile(r'[\x01-\x1f]'), 'a\x01'),
 	(re.compile(r'[ .](?=/|\Z)'), 'a.'),
 	(re.compile(r'(?<![^/])(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=[./]|\Z)', re.IGNORECASE), 'CON'),
 )
-# [Q60] the four of WINDOWS_RESERVED in one pattern: whether a path holds a name of any class, one search a path
+# [Q60] those of WINDOWS_RESERVED in one pattern: whether a path holds a name of any class, one search a path
 WINDOWS_RESERVED_ANY = re.compile('|'.join(pattern.pattern for pattern, _ in WINDOWS_RESERVED), re.IGNORECASE)
+# the filesystem types, as the mount table names them, of a vault that is asked about those classes ( VaultNames.reserved ): NTFS's; a Windows
+# share's, cifs and smb3, one driver under two names, which without posix answers EINVAL to every look at a name holding a backslash and every
+# create of one, and sends the other reserved characters as others (check_name() and convert_to_sfm_char(), fs/smb/client, read in 7.0); and
+# fuse, as an ntfs-3g mounted straight on an image file shows (the test VM, 2026-12-13)
+RESERVED_ASKED = NAMES_AS_UTF16 | {b'cifs', b'smb3', b'fuse'}
 # [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
 # one is looked at whatever its length ( VaultNames.refused() ): asked of the vault off a pool, judged by its disks' filesystem types on one
 UNDECODED_BYTE = re.compile('[\udc80-\udcff]')
@@ -14114,16 +14121,19 @@ NAME_PROBE_PREFIX = '.name-probe-'
 def name_unstored(error:OSError, rel:str) -> bool:
 	'''
 	[Q60] Whether a look at rel, a path below a version, that answered error is the vault's filesystem not storing a name in it, as the name
-	rule leaves such a name out ( VaultNames ): EINVAL or EILSEQ (NAME_UNSTORED_ERRORS) for a rel holding a byte that is not UTF-8. The same
-	errno for any other rel is another failure's, and keeps its handling.
+	rule leaves such a name out ( VaultNames ): EINVAL or EILSEQ (NAME_UNSTORED_ERRORS) for a rel holding a byte that is not UTF-8, or a name of
+	a class of WINDOWS_RESERVED (a share answers a look at a backslash so). The same errno for any other rel is another failure's, and keeps its
+	handling.
 
 	Examples:
 		>>> name_unstored(OSError(errno.EINVAL, 'x'), os.fsdecode(b'caf\\xe9')), name_unstored(OSError(errno.EINVAL, 'x'), 'cafe')
 		(True, False)
 		>>> name_unstored(OSError(errno.EILSEQ, 'x'), 'd/' + os.fsdecode(b'\\xff')), name_unstored(OSError(errno.EIO, 'x'), os.fsdecode(b'\\xff'))
 		(True, False)
+		>>> name_unstored(OSError(errno.EINVAL, 'x'), 'd\\\\e/f'), name_unstored(OSError(errno.EIO, 'x'), 'd\\\\e/f')
+		(True, False)
 	'''
-	return error.errno in NAME_UNSTORED_ERRORS and UNDECODED_BYTE.search(rel) is not None
+	return error.errno in NAME_UNSTORED_ERRORS and (UNDECODED_BYTE.search(rel) or WINDOWS_RESERVED_ANY.search(rel)) is not None
 
 # [Q66] the title of the part of docs/limitations.md that gives the way out of a name a version holds that the vault's filesystem now refuses
 # (spec 4, and 7's part (5)): held_name_line()'s line names it
@@ -14334,7 +14344,7 @@ class VaultNames:
 	asked this batch (probe()), and for each length (takes_no()); disk, unstoring()'s answer once disks_read.
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
 	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
-	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
+	of RESERVED_ASKED (NTFS's, a Windows share's, fuse), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
 	Never on a pool, where the probe would land where the create policy puts it. Decided once, here: no table (None: the doctests' and the tests'
 	constructions), or one that could not be read (current_mount_table()'s []), which holds no mount, turns it off for the batch, as before.
 	slashes (round 0.56.1, spec §3) [Q102]: (mount point, type) of the first mount, of a type of BACKSLASH_AS_SLASH (ntfs3), that reads a backslash
@@ -14376,7 +14386,7 @@ class VaultNames:
 		root = real_path(job_vault) if mount_table else None
 		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
 		fingerprint = None if pooled or root is None else mount_fingerprint(mount_table, root)
-		self.reserved = fingerprint is not None and not NAMES_AS_UTF16.isdisjoint(fingerprint[4:5])
+		self.reserved = fingerprint is not None and not RESERVED_ASKED.isdisjoint(fingerprint[4:5])
 		# [Q102] the mount whose type reads a link's backslash back as a slash: off a pool the vault's own, on a pool the first such disk at
 		# the job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
 		self.slashes = self.devices = None
@@ -14421,7 +14431,7 @@ class VaultNames:
 		of its entry works [C-ag, C-ah]. One the version does not hold stays refused: nothing of it is there to remove, and its source has
 		nothing to rename. Asked only for a name a rule would refuse, once a rel. Off a pool the vault is asked as for any name, whatever
 		held is, and held passes there the backslash step alone (below) [Q98].
-		Where reserved (round 0.56, spec 3: off a pool, on an NTFS-typed vault), a name of a class NTFS refuses with windows_names
+		Where reserved (round 0.56, spec 3: off a pool, on a vault of a type of RESERVED_ASKED), a name of a class NTFS refuses with windows_names
 		(WINDOWS_RESERVED) is looked at too, whatever its length (WINDOWS_RESERVED_ANY, one search of rel): a name past threshold or not UTF-8
 		keeps its own probe's answer, which is of its own bytes: taken, it is taken whatever its class, and refused, for its class or for its
 		length (ENAMETOOLONG), it is refused with that answer's words; any other is asked of its
@@ -14495,10 +14505,11 @@ class VaultNames:
 			True
 			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).devices for pooled, given in ((True, table), (False, []), (False, None))]
 			[None, None, None]
-			>>> # the classes of a name (WINDOWS_RESERVED's order: a reserved character, a control character, a last space or dot, a device name)
-			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'Icon\\r', 'a. ', 'lpt9.x', 'CON.a:b',
-			...     'COM0', 'CONx', 'x-CON', 'a.con', ' a', '.a', 'COM¹', 'CONIN$')]
-			['x---', '-x--', '--x-', '---x', 'x--x', '----', '----', '----', '----', '----', '----', '----', '----']
+			>>> # the classes of a name (WINDOWS_RESERVED's order: a reserved character, a backslash, a control character, a last space or dot, a
+			>>> # device name)
+			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'a\\\\b', 'Icon\\r', 'a. ', 'lpt9.x',
+			...     'CON.a:b', 'COM0', 'CONx', 'x-CON', 'a.con', ' a', '.a', 'COM¹', 'CONIN$')]
+			['x----', '-x---', '--x--', '---x-', '----x', 'x---x', '-----', '-----', '-----', '-----', '-----', '-----', '-----', '-----']
 			>>> # there, each name of a path of a class is asked of each class it is of, by the class's probe name (the answers are given here to show
 			>>> # that a class's answer decides, so hypothetical: a reserved character, a last dot and a control character refused, a device name
 			>>> # taken, a mix no driver gives, as with windows_names every device name is refused on both)
@@ -14534,8 +14545,8 @@ class VaultNames:
 			>>> yes, no = (lambda rel: True), (lambda rel: False)
 			>>> names.refused('a\\\\b', yes), names.refused('d\\\\e/f', no) == names.refused('a\\\\b')
 			(None, True)
-			>>> # where reserved, the class probe of the reserved character comes first: refused there (windows_names), its answer is the line's, held or not
-			>>> names.reserved, names.answers = True, {b'a:b': errno.EINVAL}
+			>>> # where reserved, the class probe of the backslash comes first: refused there (windows_names), its answer is the line's, held or not
+			>>> names.reserved, names.answers = True, {b'a\\\\b': errno.EINVAL}
 			>>> names.refused('a\\\\b'), names.refused('a\\\\b', yes) == names.refused('a\\\\b')
 			("the vault's filesystem cannot store a name in its path (Invalid argument)", True)
 			>>> # on a pool the cause names the disk; a held name passes every rule there, as before
@@ -14677,14 +14688,15 @@ class VaultNames:
 		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
 		staging folder (opened first, made only when it is not there), then removed with its folder. None when it is created; else the errno
 		of the create's refusal, ENAMETOOLONG (too long) or one of NAME_UNSTORED_ERRORS (EINVAL or EILSEQ: a name the vault cannot store, as
-		NTFS answers for bytes that are not UTF-8, or one holding a character it refuses). The folder is made, and the name created and
+		NTFS answers for bytes that are not UTF-8, or one holding a character it refuses) or ENOENT, as a share whose server finds a name invalid
+		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
 		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
 		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
 		a batch: answers keeps the answer. Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
 		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
-		on an NTFS-typed vault (refused()); one more open and staging's make when it is not there. Never on a pool (refused()): there the
+		on a vault of a type of RESERVED_ASKED (refused()); one more open and staging's make when it is not there. Never on a pool (refused()): there the
 		create would land where the pool's create policy puts it.
 		'''
 		if name in self.answers:
@@ -14705,7 +14717,7 @@ class VaultNames:
 					try:
 						os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder_fd))
 					except OSError as e:
-						if e.errno != errno.ENAMETOOLONG and e.errno not in NAME_UNSTORED_ERRORS:
+						if e.errno not in (errno.ENAMETOOLONG, errno.ENOENT, *NAME_UNSTORED_ERRORS):
 							raise
 						refused = e.errno
 					else:
@@ -17274,8 +17286,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				except OSError as e:
 					if e.errno != errno.ENAMETOOLONG and not name_unstored(e, '/'.join(parts[:depth])):
 						# a path past Linux's limit is one the length rule leaves out whole ( vault_path_too_long() ), and a name the vault's
-						# filesystem cannot store one the name rule leaves out whole ( VaultNames, [Q60]: EINVAL or EILSEQ at a rel holding a byte that is
-						# not UTF-8 ): nothing is there to look at. The same errors at any other rel keep their line
+						# filesystem cannot store one the name rule leaves out whole ( VaultNames, [Q60]: EINVAL or EILSEQ at a rel that
+						# name_unstored() knows ): nothing is there to look at. The same errors at any other rel keep their line
 						backuperTeeLogToTl(path=version_path,error=True,message=f'Cannot look at {os.path.join(version_path, *parts[:depth])}: {e}')
 					parent_real = False
 					unlisted.append(scope)
@@ -18412,7 +18424,7 @@ class WrittenFolders:
 				if known:
 					# nothing there (gone since), a path past the limit (one the length rule left out, or one a version already holds past it,
 					# spec 1), a name the vault's filesystem cannot store (one the name rule left out, [Q60]: a touched folder of such a name, as
-					# an event in it names it; EINVAL or EILSEQ at a rel holding a byte that is not UTF-8, at no other), or a folder on the way the
+					# an event in it names it; EINVAL or EILSEQ, at a rel name_unstored() knows alone), or a folder on the way the
 					# daemon cannot search (EACCES: the version's copy of a monitored folder whose mode shuts out a daemon not run as root, which
 					# could not write the times there either) is no real folder to give
 					# times, as before; a look that fails otherwise (EIO) is a VersionLookError (spec 7), which fails the attempt, never "not real"
@@ -23130,8 +23142,8 @@ class RestoreReport:
 		Record that rel was not restored, and say so now. rerun False: a run again cannot fix it. error, the OSError that
 		failed a step of restoring rel when one did, says so too when it is ENAMETOOLONG, the target's filesystem refusing a
 		path as too long (its folder, the step of its copy into place, a look at it): the same path is refused again; and when
-		it is EINVAL or EILSEQ for a rel holding a byte that is not UTF-8 (name_unstored()), the target's filesystem not storing
-		the name (NTFS keeps names in UTF-16): the same name is refused again, as a link text the target cannot store is
+		it is EINVAL or EILSEQ for a rel holding a byte that is not UTF-8 or a name Windows reserves (name_unstored()), the target's filesystem not storing
+		the name (NTFS keeps names in UTF-16; a share takes no backslash): the same name is refused again, as a link text the target cannot store is
 		(LINK_UNSTORED), but for an ntfs3 target mounted with an 8-bit iocharset, which stores such names (read from the drivers, not run).
 		(cp's own refusal comes as a line, copy_path_too_long().)
 		'''

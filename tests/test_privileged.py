@@ -619,8 +619,8 @@ N1_REFUSED = ([f'a{c}b' for c in '"*:<>?\\|'] + [f'a{chr(c)}' for c in range(1, 
 # one (the wave's re-review, t14 F1: a theory that they would had taken conin$ out)
 N1_TAKEN = ['COM0', 'LPT0', 'COM0.txt', 'CONx', 'CON1', 'COM10', 'LPT10', 'CON .txt', 'a.con', 'x-CON', ' a', '.a', 'a.b', 'a\x7f',
 	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'conin$', 'CLOCK$']
-# what each class's probe asks (spec section 3), as a batch meeting all four asks them, sorted
-N1_CLASS_PROBES = sorted(['a:b', 'a\x01', 'a.', 'CON'])
+# what each class's probe asks (spec section 3), as a batch meeting all five asks them, sorted
+N1_CLASS_PROBES = sorted(['a:b', 'a\\b', 'a\x01', 'a.', 'CON'])
 
 
 def n1(*parts):
@@ -2282,3 +2282,48 @@ def test_on_a_real_share_what_a_cut_backup_took_is_told_and_copied_again(tmp_pat
 			assert not [line for line in told(capsys.readouterr().out) if ' gone from ' in line]
 		finally:
 			subprocess.run(['umount', '-l', at], check=True)
+
+
+@contextlib.contextmanager
+def job_on_a_share(tmp_path, monkeypatch, fstype='cifs'):
+	'''A job whose vault is a Samba share mounted without posix as fstype, the type the mount table then gives it, asserted; its monitored folder is the machine's own.'''
+	from tests import version_view_ground_truth as view_truth
+	lacking = missing('smbd', 'mount', 'umount', 'mount.' + fstype)
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	if view_truth.ENABLED:
+		# its reading of modes, owners and sizes was not made for a share
+		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped)
+	shared, at = str(tmp_path / 'shared'), str(tmp_path / 'at')
+	os.makedirs(shared)
+	os.makedirs(at)
+	with SambaShare(shared, str(tmp_path / 'first')) as share:
+		subprocess.run(['mount', '-t', fstype, '-o', f'guest,vers=3.1.1,mfsymlinks,nobrl,nounix,port={share.port}', '//127.0.0.1/share', at], check=True)
+		try:
+			assert rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(at))[4] == fstype.encode()
+			job = JobPaths(str(tmp_path), str(tmp_path / 'monitored'), at, 'job', os.path.join(at, 'job'), str(tmp_path / 'rule.tsv'))
+			os.makedirs(job.monitor)
+			yield job
+		finally:
+			subprocess.run(['umount', '-l', at], check=True)
+
+
+def test_on_a_real_share_the_names_it_refuses_are_left_out_and_the_rest_is_backed_up(tmp_path, monkeypatch, capsys):
+	# FAILS on 0.56.4: no version is ever made (the test VM's to run). What a server answers for a name that is not UTF-8, and whether it takes CON, are
+	# printed, not known: whatever they are, the job goes on
+	with job_on_a_share(tmp_path, monkeypatch) as job:
+		at = lambda name: os.path.join(job.monitor, name)
+		unit, folder, latin, ok = 'dev-disk-by\\x2duuid.swap', 'd\\e', os.fsdecode(b'caf\xe9'), 'ok'
+		seed_monitor(job, {unit: 'u', folder + '/f': 'f', latin: 'c', 'CON': 'n', 'a:b': 'colon', ok: 'ok'})
+		capsys.readouterr()
+		version = shown_failure(run_backup, job)[-1]
+		lines, held = name_lines(capsys), set(os.listdir(version))
+		n1('share', sorted(held), lines)
+		assert {'a:b', ok} <= held and read(os.path.join(version, 'a:b')) == 'colon' and not {unit, folder} & held
+		assert {name: lines.get(rv.shown(at(name))) for name in (unit, folder)} == dict.fromkeys((unit, folder), cannot_store_line(errno.EINVAL))
+		assert all((name in held) != (rv.shown(at(name)) in lines) for name in (latin, 'CON'))
+		write(at(folder + '/g'), 'g')
+		write(at(ok), 'ok2')
+		versions = shown_failure(watched, job, ('create', at(folder + '/g')), ('attrib', at(folder) + '/'), ('modify', at(ok)))
+		assert len(versions) == 2 and read(os.path.join(versions[-1], ok)) == 'ok2'
+		assert set(name_lines(capsys).values()) == {cannot_store_line(errno.EINVAL)}
