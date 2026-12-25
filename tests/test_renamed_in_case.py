@@ -26,7 +26,7 @@ BIG = lambda text: text + 'x' * 60000
 
 
 class Work:
-	'''What a batch copies, compares whole and renames while the block runs.'''
+	'''What a batch copies and reads whole while the block runs.'''
 
 	def __init__(self, vault):
 		self.vault, self.did = vault, Counter()
@@ -95,7 +95,7 @@ def test_an_ordinary_vault_is_told_no_rename_it_did_not_make(job, monkeypatch):
 
 
 def both(job, monkeypatch, mode, tree, change) -> list:
-	'''[(the rows of the change list, what was copied or read whole, how many inodes the version before has too)] of the batch that change(vault) makes: on a vault that folds, and on one that tells the cases apart.'''
+	'''[(the rows of the change list, what was copied or read whole, the files whose inodes the version before has too)] of the batch that change(vault) makes: on a vault that folds, and on one that tells the cases apart.'''
 	done = []
 	for one_name in (by_case, lambda name: name):
 		with monkeypatch.context() as patched:
@@ -103,7 +103,7 @@ def both(job, monkeypatch, mode, tree, change) -> list:
 			held, events = set(vault.inodes()), change(vault)
 			with Work(vault) as did:
 				vault.backup(*events)
-			done.append((vault.rows(), dict(did), len(held & set(vault.inodes()))))
+			done.append((vault.rows(), dict(did), sorted(rel for number, rel in vault.inodes().items() if number in held)))
 		for top in (job.monitor, job.vault):
 			for name in os.listdir(top):
 				subprocess.run(['rm', '-rf', os.path.join(top, name)], check=True)
@@ -405,11 +405,12 @@ def test_a_move_into_the_folder_left_out_is_no_rename_in_case(job, monkeypatch, 
 	assert vault.versions() == made
 
 
-@pytest.mark.parametrize('what', ['something_else', 'nothing_done'])
+@pytest.mark.parametrize('what', ['an_empty_folder', 'a_file', 'nothing_done'])
 def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, what):
-	# FAILS where the second rename goes over what stands at the new name by then, or where one that is answered done and not made leaves the folder in staging with its rows moved: the attempt fails, and
-	# the next one puts the version right
-	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'k': 'k'})
+	# FAILS where the second rename goes over what stands at the new name by then, which the kernel itself does with an empty folder for a folder and a file for a file, or where one that is answered done and
+	# not made leaves the entry in staging with its rows moved: the attempt fails, and the next one puts the version right
+	name, end = ('Photos', '') if what == 'a_file' else ('Photos/a', '/')
+	vault = Vault(job, monkeypatch, mode, {name: 'a', 'k': 'k'})
 	vault.move('Photos', 'photos')
 	rename, done = os.rename, []
 	def between(source, target, *args, **kwargs):
@@ -418,19 +419,30 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 			done.append(target)
 			return None
 		rename(source, target, *args, **kwargs)
-		if rv.STAGING_NAME in target and not done and what == 'something_else' and source == os.path.join(newest, 'Photos'):
-			with open(os.path.join(newest, 'photos'), 'w') as f:
-				f.write('not the entry')
+		if rv.STAGING_NAME in target and not done and what != 'nothing_done' and source == os.path.join(newest, 'Photos'):
+			if what == 'a_file':
+				with open(os.path.join(newest, 'photos'), 'w') as f:
+					f.write('not the entry')
+			else:
+				# past the stand-in: a share's client still answers that the name exists
+				vault.folding.real['mkdir'](os.path.join(newest, 'photos'))
 			done.append(source)
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'rename', between)
 		with pytest.raises(rv.JobFailure, match='Photos was not moved to .*/photos: something stands there, or the rename was not made'):
-			vault.attempt(('move', 'photos/', 'Photos/'))
+			vault.attempt(('move', 'photos' + end, 'Photos' + end))
 	assert done
-	if what == 'something_else':
-		assert open(os.path.join(job.job_vault, vault.versions()[-1], 'photos')).read() == 'not the entry'
-	vault.backup(out={})
-	assert vault.newest() == {'photos/a': 'a', 'k': 'k'}
+	stands = os.path.join(job.job_vault, vault.versions()[-1], 'photos')
+	if what == 'an_empty_folder':
+		assert os.listdir(stands) == []
+		# the next attempt takes the folder there for the monitored one's and puts into it what it lacks, with no row for the rename: the version is right, its list is not asked
+		assert vault.attempt() is True
+		vault.look()
+		vault.right()
+	else:
+		assert what == 'nothing_done' or open(stands).read() == 'not the entry'
+		vault.backup(out={})
+	assert vault.newest() == {name.lower(): 'a', 'k': 'k'}
 
 
 def test_a_source_named_as_held_as_tells_of_no_name_is_not_renamed_in_case(job, monkeypatch):

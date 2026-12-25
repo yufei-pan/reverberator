@@ -168,7 +168,7 @@ class Vault:
 		view_truth.WRONG[:] = [line for line in view_truth.WRONG if ': its list should be ' not in line or not (self.two or line.partition(':')[0] in self.older)]
 
 	def entry(self, path: str) -> tuple:
-		'''What stands at path: its kind, contents, mode and mtime; under Only Sync Attributes a file's mode and mtime, which every version sharing it takes, are left out.'''
+		'''What stands at path: its kind, contents, mode and mtime; under Only Sync Attributes a file's mode, which every version sharing it takes, is left out, but not its mtime: a file whose mtime moved is copied.'''
 		st = os.lstat(path)
 		if stat.S_ISDIR(st.st_mode):
 			return 'folder', None, st.st_mode, st.st_mtime_ns if self.folder_times else None
@@ -177,7 +177,7 @@ class Vault:
 		file = os.open(path, os.O_RDONLY)
 		text = os.read(file, 1 << 16).decode()
 		os.close(file)
-		return ('file', text) if self.options['only_sync_attributes'] else ('file', text, st.st_mode, st.st_mtime_ns)
+		return ('file', text, st.st_mtime_ns) if self.options['only_sync_attributes'] else ('file', text, st.st_mode, st.st_mtime_ns)
 
 	def place(self, name: str, rel: str) -> 'str | None':
 		'''Where the version in the folder name holds rel: each link of the vault's own on the way followed, and one of the monitored folder's at its end not.'''
@@ -947,7 +947,8 @@ def one_moved_over_another_while_the_daemon_is_down(vault):
 
 @state(tree={'B/cc': 'x' * 5000, 'Cc/x': 'x', 'k': 'k'})
 def a_file_renamed_in_case_whose_folder_moves_while_the_daemon_is_down(vault):
-	# FAILS where an old copy is linked in by another name than the version before lists: that version's list was then named for too little (tests/version_view_ground_truth.py)
+	# one comparison finds both the file's new letters and its folder's move: the newest version holds it under them, and each list is named for what its version holds (tests/version_view_ground_truth.py).
+	# The state does not tell old_copy()'s look at the listed name (listings) apart: it passes without that look as well
 	vault.move('B/cc', 'B/Cc')
 	vault.move('B', 'Cc/B')
 	vault.backup()
@@ -1040,6 +1041,11 @@ def planted(name: str, what) -> tuple:
 	return ({f'{name}/{rel}': text for rel, text in what.items()}, name + '/') if isinstance(what, dict) else ({name: what}, name)
 
 
+def kinds_of(pair: str, names: tuple) -> list:
+	'''PAIRS[pair] for a pair of names: a link there to Name or to name leads to the entry of that place among names, so it leads to the folder whatever the names are.'''
+	return [(names[('Name', 'name').index(what[0])],) if isinstance(what, tuple) and what[0] in ('Name', 'name') else what for what in PAIRS[pair]]
+
+
 @pytest.mark.parametrize('renamed', ['the_one_held', 'the_one_left_out'])
 @pytest.mark.parametrize('pair', PAIRS)
 def test_once_one_of_two_names_is_renamed_the_next_backup_holds_both(job, monkeypatch, mode, pair, renamed):
@@ -1059,7 +1065,8 @@ def test_once_one_of_two_names_is_renamed_the_next_backup_holds_both(job, monkey
 @pytest.mark.parametrize('pair', PAIRS)
 def test_of_two_new_names_one_is_held_and_the_other_told_until_it_goes(job, monkeypatch, mode, pair, at, names):
 	# FAILS: a folder beside a file or a link of its name, or its own link in lower case (ln -s Photos photos), made a version at each start, and Keep N Versions dropped a real one for each
-	(first, one), (second, other) = planted(names[0], PAIRS[pair][0]), planted(names[1], PAIRS[pair][1])
+	kinds = kinds_of(pair, names)
+	(first, one), (second, other) = planted(names[0], kinds[0]), planted(names[1], kinds[1])
 	seed, both, out = {'k': '1', 'in/deep/x': 'x'}, {**first, **second}, one_of(names)
 	vault = Vault(job, monkeypatch, mode, {**seed, **(both if at == 'the_first_version' else {})}, one_name=by_case_and_accents, out=out if at == 'the_first_version' else {}, keep_n_versions=3)
 	if at != 'the_first_version':
@@ -1448,7 +1455,8 @@ def test_nested_pairs_of_an_older_release_are_each_told_once(job, monkeypatch, m
 @pytest.mark.parametrize('pair', PAIRS)
 @pytest.mark.parametrize('names', [('Name', 'name'), ('caf\u00e9', 'cafe\u0301')], ids=['case', 'an_accent'])
 def test_after_a_return_to_an_older_release_one_start_puts_the_newest_version_right(job, monkeypatch, mode, pair, names, release_0564):
-	(first, _), (second, two) = planted(names[0], PAIRS[pair][0]), planted(names[1], PAIRS[pair][1])
+	kinds = kinds_of(pair, names)
+	(first, _), (second, two) = planted(names[0], kinds[0]), planted(names[1], kinds[1])
 	vault = Vault(job, monkeypatch, mode, {**first, 'k': 'k'}, one_name=by_case_and_accents)
 	vault.write(second)
 	vault.backup(('create', two), out={names[1]: names[0]}, told=[names[1]])
@@ -1716,8 +1724,12 @@ def test_two_names_an_older_release_told_apart_stay_on_a_vault_that_tells_them_a
 	with vault.older_release():
 		vault.backup(('create', 'strasse/'))
 	vault.backup()
+	asked, listed_name = [], rv.listed_name
+	monkeypatch.setattr(rv, 'listed_name', lambda folder, name: asked.append(name) or listed_name(folder, name))
 	vault.write({'stra\u00dfe/k': 'k2', 'strasse/l': 'l'})
 	vault.backup(('modify', 'stra\u00dfe/k'), ('create', 'strasse/l'))
+	# only the new file, which has no row, is asked about
+	assert set(asked) == {'l'}
 
 
 # ---- the looks this rests on
@@ -1748,7 +1760,6 @@ def test_a_link_found_under_another_name_is_that_names_by_its_letters_or_its_ino
 
 def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, monkeypatch):
 	# pins that a name is another's only in a real folder of the version: what stands behind a link of the monitored folder's is nobody's place there; and that one found where nothing tells whose it is is never its own
-	# whose the entry is
 	version, elsewhere = tmp_path / 'vault' / 'V1--new', tmp_path / 'vault' / 'elsewhere'
 	for folder in (version / 'Sub', elsewhere):
 		folder.mkdir(parents=True)

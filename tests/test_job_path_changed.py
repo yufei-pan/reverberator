@@ -425,13 +425,15 @@ def test_a_job_that_went_or_goes_by_the_root_folder(now, job, tmp_path, capsys):
 	assert (code, err, tree(mine)) == (0, whose_files(0, old, new, command_for(job, old, new)), {'sub/': None, 'sub/a': 'of data' if now == 'root' else 'of /'}), out
 
 
-def the_one_version_left_after_a_prune(job):
-	'''Keep 1: nothing is below the version to compare it with, and a file of that name is in both folders. (old, new, the version, whether it holds new's sub too)'''
+def the_oldest_version_left_after_a_prune(job):
+	'''Keep 1, which keeps two: the version asked is the oldest kept, the first one pruned, so nothing is below it to compare it with, and a file of that name is in both folders. (old, new, the version, whether it holds new's sub too)'''
 	seed_monitor(job, {'sub/a': 'old', 'data/sub/a': 'new'})
 	run_backup(job)
-	write(job, 'data/sub/a', 'new, longer')
-	write(job, 'sub/a', 'old, longer')
-	run_backup(job, keep_n_versions=1)
+	for text in ('longer', 'longer still'):
+		write(job, 'data/sub/a', f'new, {text}')
+		write(job, 'sub/a', f'old, {text}')
+		run_backup(job, keep_n_versions=1)
+	assert [version.number for version in versions(job)] == [1, 2]
 	return job, on(job, 'data'), 1, True
 
 
@@ -454,7 +456,7 @@ def one_row_of_many_that_would_fit_the_later_path(job):
 	return old, job, 1, False
 
 
-@pytest.mark.parametrize('shape', [the_one_version_left_after_a_prune, a_first_version_that_holds_an_entry_named_like_its_folder, one_row_of_many_that_would_fit_the_later_path])
+@pytest.mark.parametrize('shape', [the_oldest_version_left_after_a_prune, a_first_version_that_holds_an_entry_named_like_its_folder, one_row_of_many_that_would_fit_the_later_path])
 def test_a_version_whose_rows_would_fit_two_paths_is_told_by_its_header(shape, job, tmp_path, capsys):
 	# FAILS on 0.56.4: another folder's files with no word. Told from the rows and the version, each of these got no line, or one that named a wrong path
 	old, new, number, held = shape(job)
@@ -682,7 +684,8 @@ def random_batch(draw, job, folders, number):
 @pytest.mark.parametrize('by', ['events', 'comparison'])
 @pytest.mark.parametrize('seed', range(3))
 def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, release_0564, job, tmp_path, capsys, monkeypatch):
-	# pin: random jobs whose folder has a name that is there again below it. Every history, and restores by version and by the picker, with this release's lists, an older one's, and both in one vault
+	# pin: random jobs whose folder has a name that is there again below it. Every history, and restores by version and by the picker, with this release's lists, an older one's, and both in one vault.
+	# They swap no two folders in one batch, after which a history has a `moved from` row that 0.56.4's has not, as it should
 	job, draw, folders = on(job, 'a'), random.Random(f'{seed}{by}'), list(FOLDERS)
 	seed_monitor(job, {f'{folder}/f{number}'.lstrip('/'): 'v0' for folder in folders for number in range(3)})
 	run_backup(job)

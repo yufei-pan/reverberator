@@ -43,8 +43,7 @@ READ_POOL_BRANCHES = rv.read_pool_branches
 
 @pytest.mark.unit
 def test_an_answer_with_a_nul_is_a_pool_that_cannot_be_read(tmp_path, monkeypatch, fake_pool, pool):
-	# FAILS on 0.56.4: ValueError, embedded null byte, from os.path.realpath(), which no caller catches: it ended the job's attempts, and the look that all jobs share. A plain
-	# control file with the attributes answers here, as one below a pool's mount point does while the pool is unmounted
+	# FAILS on 0.56.4: the answer is taken as a list, where it is now that of a pool that cannot be read. A plain file answers here, in place of a pool's control file
 	vault, a, b = pool
 	for folder in (str(tmp_path), vault):
 		control = os.path.join(folder, rv.MERGERFS_CONTROL_FILE)

@@ -1,7 +1,7 @@
 '''
 A stand-in for a vault whose filesystem takes names that differ in case alone for one: a Samba share, an ext4 or f2fs folder with casefold. Every call of os.* on a path
-below the vault, rename_exchange() and the cp and rm a backup runs find an entry whatever the case its name is given in, and what is made keeps the name it was first made
-under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); three things differ among them, the modes:
+below the vault, rename_exchange() and the cp and rm a backup queues find an entry whatever the case its name is given in (queued on multiCMD.AsyncExecutor: a command run by
+multiCMD.run_command() gets its paths as given), and what is made keeps the name it was first made under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); three things differ among them, the modes:
 - what a rename of an entry onto its own name in other letters does: renames it (Samba), or answers done and does nothing (the kernel's vfs_rename(), where both names are
   one inode: ext4, f2fs);
 - whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames; a share's client takes

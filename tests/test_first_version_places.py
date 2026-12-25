@@ -73,7 +73,7 @@ def holds(top: str) -> dict:
 
 
 def elsewhere(job) -> str:
-	'''A folder outside the monitored one and the vault, which no backup writes into: a folder of mode 0755 and a file.'''
+	'''A folder outside the monitored one and the vault: a folder of mode 0755 and a file.'''
 	outside = os.path.join(job.root, 'outside')
 	put(os.path.join(outside, 'there', 'file'), 'theirs')
 	os.chmod(os.path.join(outside, 'there'), 0o755)
@@ -138,8 +138,7 @@ PAIRS = {
 @pytest.mark.parametrize('at', ['just_there', 'one_later'])
 @pytest.mark.parametrize('kind', PAIRS)
 def test_two_names_on_either_side_of_the_copies_put_in_place(job, monkeypatch, mode, kind, at):
-	# FAILS where the name is judged before the copies queued ahead of it are in place (the bound is met right after the first of the two here): a folder or a file was written through the link, the second file over
-	# the first, or the folder could not be made and no first version at all. Under a folding vault one of the two is left out with its line
+	# FAILS where the name is judged before the copies queued ahead of it are in place (the bound is met right after the first of the two here). Under a folding vault one of the two is left out with its line
 	outside = elsewhere(job)
 	mon = job.monitor
 	put(f'{mon}/a1', '1')
@@ -197,7 +196,7 @@ def to_file(path: str):
 @pytest.mark.parametrize('size', [1, 3, 1000], ids=['placed_at_once', 'a_bound_inside_the_folder', 'queued_to_the_end'])
 @pytest.mark.parametrize('kind', ['link_then_folder', 'folder_link_folder', 'file_then_folder', 'folder_then_link', 'folder_then_file'])
 def test_a_name_listed_twice_is_taken_once(job, monkeypatch, mode, kind, size):
-	# FAILS where the second listing is written as well: a folder's mode and files written through a link to a folder outside, or no first version (File exists). On a vault that tells the cases apart too
+	# FAILS where the second listing is written as well. On a vault that tells the cases apart too
 	outside = elsewhere(job)
 	mon = job.monitor
 	name = f'{mon}/a'

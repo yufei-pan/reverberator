@@ -209,7 +209,7 @@ EIB = 1 << 60
 @pytest.mark.parametrize('size, inodes', [(1023 << 50, 12), (EIB, 999 * 10 ** 15), (EIB + (EIB >> 1), 10 ** 18), (16 * EIB, 25 * 10 ** 20), (3 << 90, 10 ** 30)])
 @pytest.mark.unit
 def test_the_name_of_a_version_reads_back_whatever_it_counts(tmp_path, size, inodes):
-	# FAILS on 0.56.4 but for the first: KeyError: 6. The name's last unit is Pi (P for inodes), as every release reads it
+	# FAILS on 0.56.4 but for the first: KeyError: 6, and 9 for the last. The name's last unit is Pi (P for inodes), as every release reads it
 	folder = 'V1--2021-01-01_00-00-00_-0800'
 	name = os.path.basename(rv.change_list_path(f'/v/job/{folder}', size, inodes))
 	assert name.startswith(f'{folder}--{size / 2 ** 50:.2f}_PiB-')
@@ -558,7 +558,7 @@ def test_a_deep_tree_a_cut_backup_left_in_the_vault_is_cleared_by_the_next_start
 @pytest.mark.unit
 @pytest.mark.parametrize('made', ['by the first version', 'by a later one', 'in the version before', 'again after a cut'])
 def test_a_folder_of_a_version_is_the_daemons_alone_until_it_gets_its_mode(job, monkeypatch, made):
-	# FAILS on 0.56.4: 0755, as the umask leaves it. Each folder is looked at as its metadata comes, with what it holds in place
+	# FAILS on 0.56.4: each folder has the umask's mode here.
 	old, seen = os.umask(0o022), {}
 	def looked(real):
 		def gives(source, dest, *args, **kwargs):
@@ -620,7 +620,7 @@ def chain_of_links(top, links, text=''):
 
 @pytest.mark.unit
 def test_a_path_is_resolved_through_40_links_and_no_more(tmp_path):
-	# FAILS on 8a1f7b1 at 41, which os.path.realpath() follows, as it follows any number
+	# FAILS on 8a1f7b1, which takes it further
 	top = os.path.realpath(tmp_path)
 	last = chain_of_links(top, 41)
 	assert rv.real_path(f'{top}/link40/x') == f'{top}/x'
@@ -629,7 +629,7 @@ def test_a_path_is_resolved_through_40_links_and_no_more(tmp_path):
 
 @pytest.mark.unit
 def test_a_path_through_very_many_links_of_long_texts_is_taken_as_written_at_once(tmp_path):
-	# FAILS on 8a1f7b1: os.path.realpath() goes all the way, a look at each name of each text
+	# FAILS on 8a1f7b1
 	top = os.path.realpath(tmp_path)
 	os.mkdir(f'{top}/d')
 	path = f'{chain_of_links(top, 300, "d/../" * 200)}/x'

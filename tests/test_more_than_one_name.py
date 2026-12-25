@@ -167,7 +167,8 @@ def said_by_a_start(job, monkeypatch, capsys, interval=0, skip=None, then=()):
 	pytest.param(['d/b'], 0, ['a', 'd/'], None, id='one_skipped_and_one_in_a_skipped_folder'),
 ])
 def test_a_start_says_how_many_files_have_more_than_one_name(job, monkeypatch, capsys, poll_fast, others, interval, skip, told):
-	# FAILS: no such line. Folders, whose link count is that of their subfolders on many filesystems, and a link and a FIFO with two names are not counted: no regular file
+	# FAILS: no such line, but for the cases told None, which are pins (no line comes). Folders, whose link count is that of their subfolders on many filesystems, and a link and a FIFO with two names are
+	# not counted: no regular file
 	seed_monitor(job, {'a': 'a', 'one': '1', 'd/e/f/': None, 'd/g/': None})
 	os.symlink('one', os.path.join(job.monitor, 'link'))
 	os.link(os.path.join(job.monitor, 'link'), os.path.join(job.monitor, 'link 2'), follow_symlinks=False)
