@@ -42,13 +42,14 @@ class Mirrored(Disks):
 	The vault on a pool of v1 and v2, on both of which each folder lies: v1 holds everything, v2 all but the names in alone. What the daemon alone sees (asking()), never the test or its oracle:
 	- fail(): v1 cannot read a folder of the view, by its inode, so wherever it is renamed to: its listing there is an error, the pool lists it without the names in alone, and no look finds one;
 	- short_once(): the next listing of a folder that a function of the daemon makes, or a call below it, lacks the names in alone, and every look finds them;
-	- never_lists(): no listing of the pool gives these names, and every look finds them.
+	- never_lists(): no listing of the pool gives these names, and every look finds them;
+	- ghosts: {a folder's path below the pool: names} that v1 holds there beside what the view has, which no listing of the pool gives and no look finds.
 	An rm of the tree is run as rm runs through a pool: by the pool's listing, so that a folder with a name it does not see stays, with rm's error.
 	'''
 	def __init__(self, fake_pool, job, monkeypatch, *alone):
 		self.real = {name: getattr(os, name) for name in ('scandir', 'listdir', 'lstat', 'stat', 'readlink', 'fstat')}
 		super().__init__(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
-		self.alone, self.bad, self.once, self.unlisted, self.asked = set(alone), set(), None, set(), []
+		self.alone, self.bad, self.once, self.unlisted, self.asked, self.ghosts = set(alone), set(), None, set(), [], {}
 		on_the_disks = os.scandir
 		def scandir(path='.'):
 			if not isinstance(path, int) and self.asking():
@@ -140,7 +141,13 @@ class Mirrored(Disks):
 		return True
 
 	def mirror(self, disk, rel):
-		'''The folder at rel of the disk made as the view has it now, by the names that this disk holds.'''
+		'''The folder at rel of the disk made as the view has it now, by the names that this disk holds, and its ghosts.'''
+		self.as_viewed(disk, rel)
+		for name in self.ghosts.get(rel, ()) if disk == 'v1' else ():
+			os.makedirs(os.path.join(self.disks[disk], rel), exist_ok=True)
+			open(os.path.join(self.disks[disk], rel, name), 'a').close()
+
+	def as_viewed(self, disk, rel):
 		shown, place = os.path.normpath(os.path.join(self.top, rel)), os.path.normpath(os.path.join(self.disks[disk], rel))
 		if place != self.disks[disk]:
 			if os.path.isdir(place) and not os.path.islink(place):
@@ -772,3 +779,15 @@ def test_a_skeleton_that_staging_does_not_list_is_still_finished(job, root_recor
 	monkeypatch.setattr(rv, 'finish_skeleton_rename', lambda job_vault, name, guard: seen.append(name) or False)
 	rv.repair_pool_vault(job.job_vault, rv.PoolGuard([job.job_vault], vault=job.job_vault))
 	assert seen == [newest]
+
+
+def test_a_name_that_a_disk_holds_and_no_look_finds_stops_the_attempt(job, root_records, fake_pool, monkeypatch):
+	# pin: the name's own look is its way in, and one that finds nothing is no name left out
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	vault.pool.ghosts = {os.path.relpath(vault.newest(), vault.pool.top): ['ghost']}
+	with pytest.raises(rv.JobFailure, match=r'the pool did not show .*/v1/job/V1--[^/]*/ghost'):
+		run_backup(job, changes(job, 'made_real'))
+	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [0, 1]
+	vault.pool.ghosts = {}
+	vault.back_up()
+	vault.is_right()
