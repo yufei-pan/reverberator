@@ -32,6 +32,23 @@ def test_drop_sample_writes_file_and_exits(job, run_reverberator):
 	assert 'Incomplete V*' in text
 
 
+@pytest.mark.parametrize('what', ['rules', 'a_link_to_rules', 'a_link_to_nothing'])
+def test_drop_sample_writes_over_nothing(what, job, run_reverberator):
+	# FAILS on 0.56.5 (exit 0): the sample was written over the rules that were there, through a link too
+	elsewhere = os.path.join(job.root, 'elsewhere.tsv')
+	if what == 'rules':
+		write_rule(job)
+	else:
+		if what == 'a_link_to_rules':
+			os.replace(write_rule(job), elsewhere)
+		os.symlink(elsewhere, job.rule_path)
+	before = open(job.rule_path).read() if os.path.exists(job.rule_path) else None
+	proc = run_reverberator(job.rule_path, extra_args=('--drop-sample-rule',))
+	assert proc.wait(timeout=10) == rv.EXIT_COMMAND_FAILED
+	assert (open(job.rule_path).read() if os.path.exists(job.rule_path) else None) == before and os.path.exists(elsewhere) == (what == 'a_link_to_rules')
+	wait_until(lambda: f'{job.rule_path} is there already and stays as it is' in ''.join(proc._out_buf + proc._err_buf))
+
+
 def test_start_creates_v0(job, run_reverberator):
 	seed_monitor(job, {'a.txt': 'hello'})
 	write_rule(job)

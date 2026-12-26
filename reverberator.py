@@ -1842,8 +1842,12 @@ def run_daemon():
 		DEBUG = True
 	if args.drop_sample_reverb_rule_file:
 		rule_path = os.path.abspath(args.rule_path)
-		with open(rule_path, 'w', encoding='utf-8') as f:
-			f.write(SAMPLE_REVERB_RULE_FILE.strip() + '\n')
+		try:
+			with open(rule_path, 'x', encoding='utf-8') as f:
+				f.write(SAMPLE_REVERB_RULE_FILE.strip() + '\n')
+		except FileExistsError:
+			tl.teeerror(log_text(f'{rule_path} is there already and stays as it is: give the path of a new file'))
+			sys.exit(EXIT_COMMAND_FAILED)
 		tl.teeok(log_text(f'Dropped sample rule file at {rule_path}'))
 		return
 	try:
@@ -2040,7 +2044,7 @@ def get_args(args = None):
 	parser.add_argument('-t','--threads', type=int, help='Worker thread count policy for backup processing (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
-	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write SAMPLE_REVERB_RULE_FILE to RULE_PATH and exit.')
+	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
 	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default='reverb_rule.tsv', help='Path to the TSV rule-definition file.')
 	try:
 		args = parser.parse_intermixed_args(args)
