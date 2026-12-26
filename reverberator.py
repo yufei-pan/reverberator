@@ -4629,7 +4629,7 @@ def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:
 	return remove_watches(inotify_obj,wdDic,irm,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
 		and wd_path.rstrip('/') != folder_norm and skips_folder_or_parent(skip_list.skips,skip_list.folder_rel(wd_path))],forget)
 
-def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset()):
+def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None):
 	'''
 	Walk path depth first, yielding (entry_path, rel_path, is_dir) with each folder right before its contents.
 	Folder paths end with /. Symlinks to folders are not followed and come out as files.
@@ -4665,6 +4665,7 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	folder; an error the caller throws in at a yield is not a read's either.
 	A walk the caller stops early (a break, close(), an exception) closes every listing it holds, and judges no folder it set
 	aside.
+	tell: PoolGuard.vault_tell, for a walk of a version, whose folders are then listed as whole_listing() does.
 
 	Examples:
 		>>> import tempfile
@@ -4737,7 +4738,7 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 				try:
 					fd = frame[4] = os.open(folder_path, no_link) if frame is not root else os.open(root_name, root_flags)
 					listing = frame[2] = os.scandir(fd)
-					entries = frame[3] = iter(list(listing) if list_folders_first else listing)
+					entries = frame[3] = iter(list(listing) if list_folders_first else listing if tell is None else whole_listing(listing, folder_path, tell))
 				except OSError as e:
 					error = e
 				else:
@@ -6473,23 +6474,27 @@ class PoolGuard:
 	read, each path counts as on one. A check reads the mount table once, and judges every pool on it (problem()).
 	A path is held and asked in its normal spelling (os.path.normpath), as a rule's vault path is not normalised: a guard built on
 	vault// and asked about vault/job must agree. mount_table, when given, is the table the step began with: none is read
-	for the pools' states then. fstab, when given, is the points the step's look read (Look.fstab): every check of the
+	then. fstab, when given, is the points the step's look read (Look.fstab): every check of the
 	guard takes them, so it reads no fstab, and a change to fstab during the step reaches the next step's look; with none,
 	each check reads fstab.
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool that pools_to_ask() gives. It tells nothing where the disks were not known
-	then, as require() fails such a step.
+	then, as require() fails such a step. vault_tell is the same of a folder in vault.
 	'''
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
+		if mount_table is None:
+			# one read for the pools' states and for the question to their disks; where it fails, each state's own says so
+			with contextlib.suppress(OSError):
+				mount_table = read_mount_table()
 		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
-		pools = [state for path, state in self.states if path != self.vault]
-		table = current_mount_table() if pools and mount_table is None else mount_table
-		pools = pools_to_ask(pools, table)
-		self.tell = functools.partial(disks_tell, mount_table=table, pools=pools) if pools else None
+		def tell_of(vault):
+			pools = pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
+			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
+		self.tell, self.vault_tell = tell_of(False), tell_of(True)
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
@@ -9282,7 +9287,7 @@ def do_backup(backup_entries:dict,
 				# it is handed over already, and what it recorded stands, so a record only acts where a forward link still does
 				backup_folder = tree
 				this_timestamp = os.path.basename(tree).partition('--')[2]
-				writer = TreeWriter(tree,previous=latest_version_info.path,job_vault=job_vault,manifest=manifest,pooled=on_pool,vault_names=vault_names)
+				writer = TreeWriter(tree,previous=latest_version_info.path,job_vault=job_vault,manifest=manifest,pooled=on_pool,vault_names=vault_names,tell=pool_guard.vault_tell)
 			else:
 				# the manifest describes the newest version: a batch with entries comes after its attempt's first batch (the whole tree's comparison,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
@@ -9301,7 +9306,7 @@ def do_backup(backup_entries:dict,
 							'the next backup at the limit looks at them again')
 				manifest.begin()
 				try:
-					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names)
+					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names,pool_guard.vault_tell)
 				except FileExistsError:
 					log_version_folder_taken(job_name,backup_folder)
 					manifest.rollback()
@@ -13243,12 +13248,21 @@ def unreadable_reported(reported:set) -> bool:
 	'''
 	return any(isinstance(key, str) for key in reported)
 
-def remove_entry(path:str):
-	'''Remove what is at path, a folder with everything in it; nothing there is fine.'''
+def remove_entry(path:str, tell = None):
+	'''
+	Remove what is at path, a folder with everything in it; nothing there is fine. With tell (PoolGuard.vault_tell) a folder that a name keeps from being emptied, as one that no listing of a mergerfs pool gives, goes by the
+	names its disks tell (whole_listing()).
+	'''
 	try:
 		# one lstat: os.path.isdir() would follow a link first, and a stat of where it leads can hang on a dead mount
 		if stat.S_ISDIR(os.lstat(path).st_mode):
-			shutil.rmtree(path)
+			try:
+				shutil.rmtree(path)
+			except OSError as e:
+				if tell is None or e.errno != errno.ENOTEMPTY:
+					raise
+				for left, _, is_dir in reversed([(path, '', True), *iter_tree_entries(path, follow_root=False, tell=tell)]):
+					(os.rmdir if is_dir else os.remove)(left)
 		else:
 			os.remove(path)
 	except FileNotFoundError:
@@ -13443,6 +13457,53 @@ def look_in_version(call, path:str):
 		if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
 			raise
 		raise VersionLookError(path, e) from e
+
+class ShownEntry:
+	'''The entry at path in a version, which a look finds and the listing of its folder left out (whole_listing()), with what an os.DirEntry tells of it. Raises OSError where nothing is found.'''
+	def __init__(self, path:str):
+		self.path, self.name, self.found = path, os.path.basename(path), os.lstat(path)
+
+	def is_dir(self, follow_symlinks:bool = False) -> bool:
+		return stat.S_ISDIR(self.found.st_mode)
+
+	def is_symlink(self) -> bool:
+		return stat.S_ISLNK(self.found.st_mode)
+
+def whole_listing(listing, folder:str, tell):
+	'''
+	The entries of listing, an os.scandir() of folder in a version, and with tell (PoolGuard.vault_tell, None off a pool) what it left out. mergerfs lists a folder that one of its disks cannot read by the others alone, with
+	no error, so once the listing ended each disk is asked (disks_tell()). A name that one of them holds there and the listing lacked is looked up through the pool: found, it comes too, as a pool can leave a name out of every
+	listing with every disk well. Where nothing is found, or a disk cannot list the folder, VersionLookError names the folder and the disk. So who links, moves or removes what a folder holds does it only once the listing ended.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     for name in 'ab': os.mkdir(os.path.join(folder, name))
+		...     def names(listed, *told):
+		...         return [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in whole_listing([ShownEntry(os.path.join(folder, name)) for name in listed], folder, lambda _: told)]
+		...     names('a', ('a/', None), ('b/', None))
+		...     try: names('a', ('c', OSError('the pool did not show /disk/c')))
+		...     except VersionLookError as e: print(e.reason.replace(folder, '/v'))
+		[('a', True), ('b', True)]
+		cannot look at /v in the version: the pool did not show /disk/c, and the next attempt goes on, or names what is next
+	'''
+	if tell is None:
+		yield from listing
+		return
+	given = set()
+	for entry in listing:
+		given.add(entry.name)
+		yield entry
+	for name, error in tell(folder):
+		if name is not None and name.rstrip('/') in given:
+			continue
+		try:
+			if name is None:
+				raise error
+			entry = ShownEntry(os.path.join(folder, name.rstrip('/')))
+		except OSError:
+			raise VersionLookError(folder, error) from error
+		given.add(entry.name)
+		yield entry
 
 def listed_in_version(version_path:str, rel:str, listings:dict = None) -> bool:
 	'''
@@ -13660,14 +13721,14 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 			errors.append(e)
 		return False
 
-def replace_entry(temp_path:str, dest_path:str, vacant:bool = False):
+def replace_entry(temp_path:str, dest_path:str, vacant:bool = False, tell = None):
 	'''
 	Put temp_path in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first, as is anything a
-	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made.
+	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made. tell: remove_entry()'s.
 	'''
 	kind = None if vacant else kind_in_version(dest_path)
 	if kind == 'd':
-		shutil.rmtree(dest_path)
+		shutil.rmtree(dest_path) if tell is None else remove_entry(dest_path, tell)
 	elif kind is not None and kind_in_version(temp_path) == 'd':
 		os.remove(dest_path)
 	os.replace(temp_path, dest_path)
@@ -19491,8 +19552,9 @@ class TreeWriter:
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
 	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for what the vault cannot keep for what it is
 	(vault_cannot_keep(): a device node [Q126], a file too long); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	tell, the batch's PoolGuard.vault_tell, is what each folder of the tree is listed with (whole_listing()) that is made real in the previous version, kept there by hard links or removed.
 	'''
-	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None):
+	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None, tell = None):
 		self.tree = tree
 		self.previous = previous
 		self.job_vault = job_vault
@@ -19510,9 +19572,12 @@ class TreeWriter:
 		self.needs_flush = False
 		# the folders whose rm was queued, each recorded whole
 		self.removing = set()
+		# the folders of the previous version that hold version n's entry for each of theirs: recorded again, as a phase's records are by its verbs, nothing of them can be missed, so no disk is asked again
+		self.recorded = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
 		self.pooled = bool(pooled)
+		self.tell = tell
 		if previous is not None:
 			self.tree_name = os.path.basename(os.path.normpath(tree))
 			self.job_vault = job_vault or os.path.dirname(os.path.normpath(tree))
@@ -19858,7 +19923,7 @@ class TreeWriter:
 				folders.append((self.path(here), dest))
 				links = 0
 				with look_in_version(os.scandir, self.path(here)) as entries:
-					for entry in entries:
+					for entry in whole_listing(entries, self.path(here), self.tell):
 						entry_rel, entry_dest = f'{here}/{entry.name}', os.path.join(dest, entry.name)
 						try:
 							os.symlink(forward_text(entry_rel, self.tree_name), entry_dest)
@@ -19898,12 +19963,13 @@ class TreeWriter:
 			folders.append((from_folder, to_folder))
 			self.sizes.folder_made(0)
 			with os.scandir(from_folder) as entries:
-				for entry in entries:
+				for entry in whole_listing(entries, from_folder, self.tell):
 					entry_rel = f'{to_rel}/{entry.name}'
 					if entry.is_dir(follow_symlinks=False):
 						pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))
 					else:
 						self.keep_entry(entry.path, os.path.join(to_folder, entry.name), entry_rel)
+			self.recorded.add(to_rel)
 		for from_folder, to_folder in reversed(folders):
 			self.copy_folder_meta_onto(from_folder, to_folder)
 
@@ -19976,7 +20042,9 @@ class TreeWriter:
 					# on a pool a walk of a folder recorded whole before is not waste: reading each folder after its rename gives the kernel the folders' new
 					# numbers, without which an rm through the pool stops (tests/test_pool_writer.py, test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool)
 					try:
-						pending.extend(f'{here}/{name}' for name in os.listdir(self.path(here)))
+						with os.scandir(self.path(here)) as entries:
+							pending.extend(f'{here}/{entry.name}' for entry in whole_listing(entries, self.path(here), None if here in self.recorded else self.tell))
+						self.recorded.add(here)
 					except (FileNotFoundError, NotADirectoryError):
 						# the rm of a removal queued before this one is at it (remove_queued()): its record ran, so nothing below needs one
 						pass
@@ -20096,7 +20164,7 @@ class TreeWriter:
 
 	def place(self, temp:str, dest_rel:str, vacant:bool = False) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
-		replace_entry(temp, self.path(dest_rel), vacant)
+		replace_entry(temp, self.path(dest_rel), vacant, self.tell)
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
@@ -20110,7 +20178,7 @@ class TreeWriter:
 		'''Remove what is at rel, a folder with everything in it, now. A link is unlinked, never followed.'''
 		self.record(rel, False)
 		self.flush_if_needed()
-		remove_entry(self.path(rel))
+		remove_entry(self.path(rel), self.tell)
 
 	def remove_queued(self, rel:str, is_dir:bool, mcae:multiCMD.AsyncExecutor, removals:list) -> None:
 		'''
@@ -20124,6 +20192,13 @@ class TreeWriter:
 			removals.append((mcae.run_command(['rm','-rf' if is_dir else '-f',path]),path))
 			if is_dir:
 				self.removing.add(rel.rstrip('/'))
+
+	def take_the_rest(self, removals:list) -> None:
+		'''On a pool, what each failed rm of removals (remove_queued()'s, finished) left goes by the names its disks tell (remove_entry()), as an rm goes by the pool's listing. What stays is failed_removal()'s to say.'''
+		for task, path in removals if self.tell is not None else ():
+			if task.returncode != 0:
+				with contextlib.suppress(OSError):
+					remove_entry(path, self.tell)
 
 	def rename(self, src:str, dst:str) -> bool:
 		'''
@@ -20156,7 +20231,7 @@ class TreeWriter:
 			self.flush_if_needed()
 		held = kind_in_version(target)
 		if held == 'd':
-			remove_entry(target)
+			remove_entry(target, self.tell)
 		elif held is not None:
 			os.remove(target)
 		self.hl_record(src)
@@ -20249,7 +20324,7 @@ def part_left(path:str) -> bool:
 	except (FileNotFoundError, NotADirectoryError):
 		return False
 
-def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManifest' = None, pooled:bool = None, vault_names:'VaultNames' = None) -> TreeWriter:
+def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManifest' = None, pooled:bool = None, vault_names:'VaultNames' = None, tell = None) -> TreeWriter:
 	'''
 	The tree in newest_path, the newest version, becomes new_path's, and newest_path becomes a folder of forward links,
 	which reads the same, in one RENAME_EXCHANGE: at no moment does a link lead nowhere. Until then new_path holds only links
@@ -20274,7 +20349,8 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	or a look. Staging is made first,
 	the second witness: off a pool a vault whose database is lost reads as design R by it with a change list showing (layout_refusal()).
 	manifest, the tree's rows, is what the writer sums a removed folder's size from. pooled, when given, is whether the vault is on a pool, which the batch has asked already.
-	vault_names, the batch's name rule, goes to the writer (TreeWriter), whose exchange_in() asks it off a pool; do_backup() passes it sixth, by position.
+	vault_names, the batch's name rule, goes to the writer (TreeWriter), whose exchange_in() asks it off a pool; do_backup() passes it sixth, by position. tell, the batch's PoolGuard.vault_tell, goes there too, and newest_path is
+	listed with it (whole_listing()), before anything is renamed.
 	'''
 	os.makedirs(staging_path(job_vault), exist_ok=True)
 	if pooled is None:
@@ -20289,7 +20365,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	st = os.lstat(newest_path)
 	links = 0
 	with os.scandir(newest_path) as entries:
-		for entry in entries:
+		for entry in whole_listing(entries, newest_path, tell):
 			os.symlink(forward_text(entry.name, new_name), os.path.join(built, entry.name))
 			links += 1
 	try:
@@ -20300,7 +20376,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 			raise
 	times = (st.st_atime_ns, st.st_mtime_ns)
 	os.utime(built, ns=times, follow_symlinks=False)
-	writer = TreeWriter(new_path, previous=newest_path, job_vault=job_vault, manifest=manifest, links=links, pooled=pooled, vault_names=vault_names)
+	writer = TreeWriter(new_path, previous=newest_path, job_vault=job_vault, manifest=manifest, links=links, pooled=pooled, vault_names=vault_names, tell=tell)
 	if pooled or not exchanged(new_path, newest_path):
 		writer.two_renames = True
 		if not pooled:
@@ -20850,6 +20926,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			mcae.wait(timeout=POLL_WAIT_SECONDS)
 		if not GREEN_LIGHT.is_set():
 			return
+		writer.take_the_rest(removals)
 		reason = failed_removal(removals)
 		# what was copied takes its place before anything renames, removes or records it
 		queued.difference_update(finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer))

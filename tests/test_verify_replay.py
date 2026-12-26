@@ -1617,10 +1617,10 @@ def test_a_sweep_removal_that_fails_fails_the_batch_and_the_retry_commits(job, m
 		events = raw_events(job, spec)
 		return rv.change_events_to_backup_entries(deque(events), job.monitor), rv.TouchedScopes([''], [])
 	real_remove = rv.remove_entry
-	def remove_entry(path):
+	def remove_entry(path, *args):
 		if path.endswith('/stray.txt'):
 			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
-		return real_remove(path)
+		return real_remove(path, *args)
 	with monkeypatch.context() as m:
 		m.setattr(rv, 'remove_entry', remove_entry)
 		batch, touched = entries()

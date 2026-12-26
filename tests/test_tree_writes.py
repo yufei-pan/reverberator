@@ -36,6 +36,7 @@ USERS = {
 	# the helpers themselves, on what their callers name
 	'cp_af_copy_path': {'mcae.run_command'},
 	'copy_new_folder_meta': {'copy_file_meta'},
+	'replace_entry': {'remove_entry'},
 	# a roll-forward's put-back of version n's entries, directly in the tree before any writer runs
 	'put_back_recorded': {'remove_entry', 'copy_file_meta'},
 	# never the vault: a restore writes its destination

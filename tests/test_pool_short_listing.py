@@ -549,7 +549,7 @@ def test_what_is_deleted_through_the_pool_is_deleted(job, disks):
 
 def test_off_a_pool_nothing_is_asked(job, fake_pool, monkeypatch):
 	# pin: the vault is on a pool, the monitored folder on none
-	vault = Disks(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
+	Disks(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
 	seed_monitor(job, {'f': 'f', 'g': 'g'})
 	run_backup(job)
 	os.unlink(os.path.join(job.monitor, 'f'))
@@ -559,10 +559,10 @@ def test_off_a_pool_nothing_is_asked(job, fake_pool, monkeypatch):
 		asked.append(folder)
 		return disks_tell(folder, **kwargs)
 	monkeypatch.setattr(rv, 'disks_tell', noted)
-	vault.listed.clear()
 	run_backup(job)
 	assert rows(committed_versions(job)[-1], 'delete') == [('delete', 'f')]
-	assert not [folder for folder in asked if folder.startswith(job.monitor)] and vault.listed == []
+	# the vault's own disks are asked, for what the batch took from the newest version (tests/test_vault_on_a_pool.py)
+	assert not [folder for folder in asked if not folder.startswith(job.job_vault)]
 
 
 @pytest.mark.parametrize('where', ['in_a_plain_folder', 'below_a_disk_of_the_pool'])

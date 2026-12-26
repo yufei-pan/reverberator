@@ -1,0 +1,332 @@
+'''
+A vault on a mergerfs pool never acts on its own short listing. mergerfs lists a folder that one of its disks cannot read by the other disks alone, with no error, and answers a look
+at what that disk holds as at nothing; and it can leave a name out of every listing while a look by the name finds it, with every disk well. A batch that makes a folder of the version
+before real, keeps one that is deleted by hard links, or hands the newest version over goes by such a listing, and so does the scan that takes up a cut one.
+
+The stand-in: Mirrored, over the Disks of test_pool_short_listing.py. There the disks hold what a test put on them; here they follow the vault, as each folder of one is made from what the
+pool's view holds at the moment it is listed, so a rename through the pool is one on the disks too.
+'''
+import contextlib
+import errno
+import os
+import re
+import shutil
+import stat
+import sys
+from collections import OrderedDict
+
+import pytest
+
+import reverberator as rv
+from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
+from tests.test_pool_short_listing import A, B, FOLDER, Disks
+from tests.test_r_scan import root_records
+from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, unlisted_changes, version_number
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fast(poll_fast):
+	return poll_fast
+
+
+class Cut(BaseException):
+	'''A kill at this point of a batch: nothing after it runs.'''
+
+
+class Mirrored(Disks):
+	'''
+	The vault on a pool of v1 and v2, on both of which each folder lies: v1 holds everything, v2 all but the names in alone. What the daemon alone sees (asking()), never the test or its oracle:
+	- fail(): v1 cannot read a folder of the view, by its inode, so wherever it is renamed to: its listing there is an error, the pool lists it without the names in alone, and no look finds one;
+	- short_once(): the next listing of a folder that a function of the daemon makes, or a call below it, lacks the names in alone, and every look finds them;
+	- never_lists(): no listing of the pool gives these names, and every look finds them.
+	An rm of the tree is run as rm runs through a pool: by the pool's listing, so that a folder with a name it does not see stays, with rm's error.
+	'''
+	def __init__(self, fake_pool, job, monkeypatch, *alone):
+		self.real = {name: getattr(os, name) for name in ('scandir', 'listdir', 'lstat', 'stat', 'readlink', 'fstat')}
+		super().__init__(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
+		self.alone, self.bad, self.once, self.unlisted, self.asked = set(alone), set(), None, set(), []
+		on_the_disks = os.scandir
+		def scandir(path='.'):
+			if not isinstance(path, int) and self.asking():
+				disk = self.disk_of(path)
+				if disk is not None:
+					folder = os.path.abspath(os.fsdecode(path))
+					self.asked.append((disk, os.path.relpath(folder, self.disks[disk])))
+					self.mirror(disk, os.path.relpath(folder, self.disks[disk]))
+					if disk == 'v1' and self.number(self.viewed(disk, folder)) in self.bad:
+						raise OSError(errno.EIO, os.strerror(errno.EIO), folder)
+					return on_the_disks(path)
+			hidden = self.left_out(path)
+			if not hidden:
+				return on_the_disks(path)
+			with on_the_disks(path) as entries:
+				return _Listing([entry for entry in entries if entry.name not in hidden])
+		def listdir(path='.'):
+			hidden = self.left_out(path)
+			return [name for name in self.real['listdir'](path) if name not in hidden]
+		monkeypatch.setattr(os, 'scandir', scandir)
+		monkeypatch.setattr(os, 'listdir', listdir)
+		for name in ('lstat', 'stat', 'readlink'):
+			monkeypatch.setattr(os, name, self.look(getattr(os, name)))
+		monkeypatch.setattr(os.path, 'lexists', self.lexists)
+		self.queue = rv.multiCMD.AsyncExecutor.run_command
+		monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_command', lambda executor, command, *args, **kwargs: self.queue(executor, self.rm(command), *args, **kwargs))
+		run_command = rv.multiCMD.run_command
+		monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, *args, **kwargs: run_command(self.rm(command), *args, **kwargs))
+
+	def asking(self, name=None):
+		'''Whether the call now made is the daemon's, below its function name where one is given.'''
+		frame, daemons = sys._getframe(1), False
+		while frame is not None:
+			file = frame.f_code.co_filename
+			if file == rv.__file__:
+				daemons = True
+				if name is None or frame.f_code.co_name == name:
+					return True
+			elif os.path.dirname(file) == os.path.dirname(__file__) and file != __file__ and not daemons:
+				return False
+			frame = frame.f_back
+		return False
+
+	def number(self, path):
+		try:
+			return (self.real['fstat'](path) if isinstance(path, int) else self.real['lstat'](path)).st_ino
+		except OSError:
+			return None
+
+	def place(self, path):
+		return self.real['readlink'](f'/proc/self/fd/{path}') if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+
+	def disk_of(self, path):
+		place = self.place(path)
+		return next((name for name, disk in self.disks.items() if place == disk or place.startswith(disk + '/')), None)
+
+	def viewed(self, disk, place):
+		return os.path.normpath(os.path.join(self.top, os.path.relpath(place, self.disks[disk])))
+
+	def left_out(self, path):
+		'''The names that a listing of path, a folder of the pool's view, lacks now.'''
+		if not self.asking() or not self.place(path).startswith(self.top + '/'):
+			return set()
+		hidden = set(self.unlisted)
+		if self.number(path) in self.bad:
+			hidden |= self.alone
+		if self.once is not None and self.once[0](path) and self.asking(self.once[1]):
+			self.once = None
+			hidden |= self.alone
+		return hidden
+
+	def look(self, real):
+		def looking(path, *args, **kwargs):
+			if not isinstance(path, int) and self.bad and kwargs.get('dir_fd') is None and self.asking():
+				folder, name = os.path.split(os.path.abspath(os.fsdecode(path)))
+				# what is below a name that is not seen is not either
+				while len(folder) >= len(self.top):
+					if name in self.alone and self.number(folder) in self.bad:
+						raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+					folder, name = os.path.split(folder)
+			return real(path, *args, **kwargs)
+		return looking
+
+	def lexists(self, path):
+		try:
+			os.lstat(path)
+		except (OSError, ValueError):
+			return False
+		return True
+
+	def mirror(self, disk, rel):
+		'''The folder at rel of the disk made as the view has it now, by the names that this disk holds.'''
+		shown, place = os.path.normpath(os.path.join(self.top, rel)), os.path.normpath(os.path.join(self.disks[disk], rel))
+		if place != self.disks[disk]:
+			if os.path.isdir(place) and not os.path.islink(place):
+				shutil.rmtree(place)
+			parts = os.path.relpath(place, self.disks[disk]).split('/')
+			if not (os.path.isdir(shown) and not os.path.islink(shown)) or disk == 'v2' and self.alone.intersection(parts):
+				return
+			os.makedirs(place)
+		for name in self.real['listdir'](shown):
+			if disk == 'v2' and name in self.alone:
+				continue
+			entry, copy = os.path.join(shown, name), os.path.join(place, name)
+			mode = self.real['lstat'](entry).st_mode
+			if stat.S_ISDIR(mode):
+				os.makedirs(copy, exist_ok=True)
+			elif os.path.lexists(copy):
+				continue
+			elif stat.S_ISLNK(mode):
+				os.symlink(self.real['readlink'](entry), copy)
+			else:
+				open(copy, 'x').close()
+
+	def rm(self, command):
+		if list(command[:2]) != ['rm', '-rf'] or not (self.bad or self.unlisted or self.once) or not command[2].startswith(self.top + '/'):
+			return command
+		errors = []
+		def remove(path):
+			if os.path.islink(path) or not os.path.isdir(path):
+				os.unlink(path)
+				return
+			for name in [name for name in self.real['listdir'](path) if name not in self.left_out(path)]:
+				remove(os.path.join(path, name))
+			try:
+				os.rmdir(path)
+			except OSError as e:
+				errors.append(f'rm: cannot remove {path!r}: {e.strerror}')
+		remove(command[2])
+		return ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', '\n'.join(errors)] if errors else ['true']
+
+	def fails(self, folder):
+		self.bad = {self.number(folder)}
+
+	def is_well(self):
+		self.bad, self.once, self.unlisted = set(), None, set()
+
+	def short_once(self, folder, by):
+		'''folder: its path below the version's folder. The next listing of it that the daemon's function by makes comes short.'''
+		self.once = (lambda path: os.path.normpath(f'x/{folder}').split('/')[1:] == self.below_a_version(path)), by
+
+	def below_a_version(self, path):
+		parts = self.place(path)[len(self.top) + 1:].split('/')[1:]
+		return parts[1:] if parts and version_number(parts[0]) is not None else None
+
+	def never_lists(self, *names):
+		self.unlisted = set(names)
+
+
+class _Listing(contextlib.nullcontext):
+	'''An os.scandir() of these entries.'''
+	def __iter__(self):
+		return iter(self.enter_result)
+
+	def close(self):
+		pass
+
+
+# what a batch does with a folder that it lists: (the folder's path in the version, the names v1 alone holds there, the one of them that no listing gives, the function that lists it)
+STATES = {
+	'made_real': (FOLDER, A, 'a2', 'unfold'),
+	'deleted': (FOLDER, A, 'a2', 'hard_link_tree'),
+	'deleted_once_made_real': (FOLDER, A, 'a2', 'record'),
+	'handed_over': ('', ['photos'], 'photos', 'hand_over'),
+}
+
+
+def changes(job, state):
+	'''What the user does, and the batch of it.'''
+	def path(rel):
+		return os.path.join(job.monitor, rel)
+	if state == 'made_real':
+		seed_monitor(job, {f'{FOLDER}/b1': 'b1, changed'})
+		events = [(f'{FOLDER}/b1', 'modify')]
+	elif state == 'deleted':
+		shutil.rmtree(path(FOLDER))
+		events = [(f'{FOLDER}/', 'delete')]
+	elif state == 'deleted_once_made_real':
+		os.rename(path(f'{FOLDER}/b1'), path('other/b1'))
+		shutil.rmtree(path(FOLDER))
+		events = [('other/b1', 'move', f'{FOLDER}/b1'), (f'{FOLDER}/', 'delete')]
+	else:
+		seed_monitor(job, {'other/x': 'x, changed'})
+		events = [('other/x', 'modify')]
+	return OrderedDict(event_entry(job, *event) for event in events)
+
+
+class Vault:
+	'''V0 and V1 of the job, on Mirrored; made_of: what each version was made of.'''
+	def __init__(self, job, fake_pool, monkeypatch, state):
+		self.job, self.state, self.monkeypatch = job, state, monkeypatch
+		self.folder, alone, self.unlisted, self.by = STATES[state]
+		self.pool = Mirrored(fake_pool, job, monkeypatch, *alone)
+		write_rule(job)
+		seed_monitor(job, {**{f'{FOLDER}/{name}': f'the only copy of {name}' for name in A}, **{f'{FOLDER}/{name}': name for name in B}, 'other/x': 'x'})
+		run_backup(job)
+		self.made_of = {0: snapshot_tree(job.monitor)}
+		seed_monitor(job, {'other/y': 'y'})
+		run_backup(job)
+		self.made_of[1] = snapshot_tree(job.monitor)
+
+	def newest(self, rel=''):
+		return os.path.join(committed_versions(self.job)[-1], rel).rstrip('/')
+
+	def back_up(self, entries=None, **kwargs):
+		run_backup(self.job, entries, **kwargs)
+		self.made_of[version_number(os.path.basename(self.newest()))] = snapshot_tree(self.job.monitor)
+
+	def is_right(self, numbers=(0, 1, 2)):
+		'''The versions kept are these, each as it was made, with its rows and its change list.'''
+		self.pool.is_well()
+		made_of = {number: self.made_of[number] for number in numbers}
+		assert '\n'.join(check_vault(self.job.job_vault, made_of, set(), folder_times=False)) == ''
+		assert rows_match_vault(self.job.job_vault) == [] and unlisted_changes(self.job.job_vault, self.job.monitor) == []
+
+
+@pytest.fixture(params=STATES)
+def vault(job, root_records, fake_pool, monkeypatch, request):
+	return Vault(job, fake_pool, monkeypatch, request.param)
+
+
+@pytest.mark.parametrize('batch', ['of_the_events', 'of_a_whole_comparison'])
+def test_a_listing_of_the_vault_that_came_short_once_loses_nothing(vault, batch):
+	# FAILS: V1 lacks a1 to a3, or photos, for good and with no word; of the deleted folder no copy of them is left. One read of v1 failed as the daemon listed the folder, and v1 answers again
+	entries = changes(vault.job, vault.state)
+	vault.pool.short_once(vault.folder, vault.by)
+	vault.back_up(entries if batch == 'of_the_events' else None)
+	assert vault.pool.once is None
+	vault.is_right()
+
+
+@pytest.mark.parametrize('batch', ['of_the_events', 'of_a_whole_comparison'])
+def test_a_name_the_pool_never_lists_stays_in_every_version(vault, batch):
+	# FAILS: V1 lacks a2, or photos; of the deleted folder no copy of it is left, and the batch then fails at each attempt, as rm cannot empty the folder. Every disk is well, so nothing waits
+	vault.pool.never_lists(vault.unlisted)
+	entries = changes(vault.job, vault.state)
+	vault.back_up(entries if batch == 'of_the_events' else None)
+	vault.is_right()
+
+
+def test_a_disk_of_the_vault_that_stays_bad_fails_each_attempt_and_loses_nothing(vault):
+	# FAILS: V2 is committed, with V1 short of a1 to a3, or of photos; of the deleted folder each attempt fails too, but by rm alone. v1 cannot read the folder at the batch of the
+	# events, nor at the attempts after it, which compare the whole tree: each names the folder and the disk
+	entries = changes(vault.job, vault.state)
+	vault.pool.fails(vault.newest(vault.folder))
+	for attempt in (entries, None, None):
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(vault.job, attempt)
+		on_the_disk = vault.pool.at('v1', vault.job.job_name)
+		assert re.search(rf"^cannot look at {vault.job.job_vault}/(V\d--[^/]*/?{vault.folder}) in the version: \[Errno 5\] Input/output error: '{on_the_disk}/\1',", failed.value.reason), failed.value.reason
+		assert [version_number(os.path.basename(path)) for path in committed_versions(vault.job)] == [0, 1]
+	vault.pool.is_well()
+	vault.back_up()
+	vault.is_right()
+
+
+def test_a_folder_that_a_disk_cannot_list_holds_no_batch_that_leaves_it_alone(job, root_records, fake_pool, monkeypatch):
+	# pin: v1 cannot read other, and the batch changes a file of photos/2019: V2 is made, V1 leads into other as before, and V0 goes to make room for it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	vault.pool.fails(vault.newest('other'))
+	vault.back_up(changes(job, 'made_real'), keep_n_versions=2)
+	vault.is_right((1, 2))
+
+
+@pytest.mark.parametrize('by', ['a_file', 'a_folder_moved_there', 'a_copy_put_in_place'])
+def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records, fake_pool, monkeypatch, by):
+	# FAILS: V1 lacks a2, and the batch fails at each attempt, as a folder cannot be emptied by its listing
+	vault = Vault(job, fake_pool, monkeypatch, 'deleted')
+	vault.pool.never_lists(vault.unlisted)
+	if by == 'a_copy_put_in_place':
+		tree, new = vault.newest(), os.path.join(job.job_vault, 'new')
+		open(new, 'x').close()
+		rv.TreeWriter(tree, tell=rv.PoolGuard([job.job_vault], vault=job.job_vault).vault_tell).place(new, FOLDER)
+		assert os.path.isfile(os.path.join(tree, FOLDER))
+		return
+	shutil.rmtree(os.path.join(job.monitor, FOLDER))
+	if by == 'a_file':
+		seed_monitor(job, {FOLDER: 'a file now'})
+		vault.back_up()
+	else:
+		os.rename(os.path.join(job.monitor, 'other'), os.path.join(job.monitor, FOLDER))
+		vault.back_up(OrderedDict([event_entry(job, f'{FOLDER}/', 'move', 'other/')]))
+	vault.is_right()
