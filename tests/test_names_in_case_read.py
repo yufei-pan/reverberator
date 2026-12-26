@@ -546,6 +546,48 @@ def test_a_restore_in_place_goes_to_the_name_typed(job, monkeypatch, tmp_path, c
 	assert os.lstat(place).st_mtime_ns == os.lstat(os.path.join(job.job_vault, vault.versions()[5], 'photos')).st_mtime_ns
 
 
+# ---- a client of a share that goes on saying that nothing is at a name (tests/folding.py)
+
+
+@pytest.mark.parametrize('rel', ['Photos', 'photos', 'PHOTOS', 'photos/a', 'PHOTOS/a', 'photos/s/b', 'PHOTOS/s/b', 'readme', 'README', 'ReadMe'])
+def test_the_commands_ask_the_listing_where_a_client_says_that_nothing_is_there(job, monkeypatch, asked, restored, rel):
+	# FAILS: `deleted`, too few versions or `V2 does not hold that path`, for as long as the client holds the folders' listings. Here it says so at each spelling that a version does not list
+	vault = renamed(job, monkeypatch, 'share')
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
+	def all_of_it():
+		answers = [asked(rel, '--files')]
+		for number in range(6):
+			files, err = restored(rel, '--version', str(number))
+			answers.append((files, notes(err)))
+		return answers
+	before, denied = all_of_it(), []
+	def unseen(path):
+		if re.search(r'/V\d+--[^/]*/', path) and path != vault.folding.spelled(path):
+			denied.append(path)
+			return True
+		return False
+	monkeypatch.setattr(vault.folding, 'unseen', unseen)
+	assert all_of_it() == before and denied
+
+
+def test_right_after_a_rename_in_case_either_name_is_found(job, monkeypatch, asked, restored):
+	# FAILS: `deleted` for the old name, and `V1 does not hold that path`, as a real share answered in half the runs, for longer than a minute: its client knew of nothing by the old name, held the listing
+	# of the folder, and asked the server no more
+	vault = Vault(job, monkeypatch, 'share', {'d/readme': 'r', 'k': 'k'})
+	vault.move('d/readme', 'd/README')
+	vault.backup(('move', 'd/README', 'd/readme'))
+	write_rule(job)
+	folder = os.path.join(job.job_vault, vault.versions()[-1], 'd')
+	if vault.folding.answers is not None:
+		vault.folding.gone.add(os.path.join(folder, 'readme'))
+	assert os.listdir(folder) == ['README'] and (vault.folding.answers is None or not os.path.lexists(os.path.join(folder, 'readme')))
+	out, err = asked('d/README')
+	assert (list(told(out)), err) == ([1, 0], whose(0, 'd/readme', 'd/README'))
+	assert asked('d/readme') == (out, whose(1, 'd/README', 'd/readme'))
+	assert restored('d/readme', '--version', '1') == ({'readme': 'r'}, whose(1, 'd/README', 'd/readme'))
+
+
 # ---- what is no other name's
 
 
@@ -731,6 +773,24 @@ def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_
 	assert max(kept, default=0) == (0 if not held else held.count('/') + 1)
 
 
+def test_a_history_of_a_path_that_most_versions_lack_keeps_the_listings_of_one(job, monkeypatch, asked, listings):
+	# pins the cost: that a version lacks a path is told by the listing of the folder that would hold it, once in each version that has that folder of its own, and one version's are kept at a time
+	vault = Vault(job, monkeypatch, 'share', {**{f'd/f{number}': 'x' for number in range(20)}, 'k': 'k'})
+	for number in range(6):
+		vault.write({'d/f0': str(number)})
+		vault.backup(('modify', 'd/f0'))
+	vault.write({'d/new': 'n'})
+	vault.backup(('create', 'd/new'))
+	write_rule(job)
+	kept, as_listed = [], rv.as_listed
+	monkeypatch.setattr(rv, 'as_listed', lambda version_path, rel, listed: [as_listed(version_path, rel, listed), kept.append(sorted(listed))][0])
+	names, found = vault.versions(), listings()
+	out, err = asked('d/new')
+	assert (list(told(out)), err) == ([7], '')
+	assert found == {None: 1, **{path: 1 for name in names for path in (name, f'{name}/d')}}
+	assert all(len(folders) == 2 for folders in kept)
+
+
 @pytest.mark.parametrize('mode, folder, other, looked_for', [('share', 'Photos', 'photos', []), ('casefold', 'caf\u00e9', 'cafe\u0301', ['cafe\u0301'])], ids=['in_case', 'in_an_accent'])
 def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monkeypatch, restored, listings, mode, folder, other, looked_for):
 	# FAILS: the folder above was listed again for each entry that leads on to a later version: 303 listings for the 300 files here
@@ -851,8 +911,8 @@ def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypa
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '3')
 		assert failed and code == 0 and notes(err) == [] and (tmp_path / 'out' / 'makefile').read_text() == 'M'
 		out, err = asked('makefile')
-		# V2 made it, and V3 did not change it
-		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed'} and err == ''
+		# V2 made it, V3 did not change it, and V1 and V0 lack it, which a listing that fails cannot tell: what a client says of a name is no answer by itself
+		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed', 1: 'changed', 0: 'oldest'} and err == ''
 		# but where the entry found is a link of the vault's for another name, no more than that is known: it is told, and no link is restored for it
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'README'), destination(tmp_path, 'link'), '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and os.strerror(errno.EIO) in err and os.listdir(tmp_path / 'link') == []

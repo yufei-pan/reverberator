@@ -21601,7 +21601,9 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
 	whose versions link back is refused before any walk (vault_reading()); where the database records 'r' such a link is a user's, and
 	the walk meets it as one.
-	listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()).
+	listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()), and where a look finds nothing the walk goes on
+	under the name that is listed, if any: the kernel's client of a share, which has seen that nothing is at one spelling, goes on saying so for as long as it holds the folder's listing, half a minute or more,
+	though an entry stands there by another since (read in the source of 7.0).
 	tell: PoolGuard.tell of the job vault, or None: what is not there is 'unreadable', not 'missing', where a disk of the vault's pool cannot tell that, or holds it.
 	'''
 	vault = os.path.abspath(job_vault)
@@ -21625,7 +21627,13 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				last = index == len(parts) - 1
 				path = f'{path}/{part}'
 				prefix = f'{prefix}/{part}' if prefix else part
-				st = os.lstat(path)
+				try:
+					st = os.lstat(path)
+				except FileNotFoundError:
+					if listed is None or (named := as_listed(os.path.join(vault, name), prefix, listed)) == prefix:
+						raise
+					parts[:index + 1], hop = named.split('/'), True
+					break
 				if stat.S_ISLNK(st.st_mode):
 					try:
 						text = os.readlink(path)
@@ -21665,7 +21673,7 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				return nowhere(f'{"/".join(parts)} is not in {name}{past if len(os.fsencode(path)) > PATH_LIMIT else ""}')
 			# a name the vault's filesystem cannot store is at no path of it: a share answers a look at one EINVAL, where no copy of it was ever made. but
 			# one that its folder lists is there: ntfs3 answers EINVAL too for a damaged record
-			if name_unstored(e, prefix) and folder_gone(path):
+			if e.errno in NAME_UNSTORED_ERRORS and folder_gone(path):
 				return nowhere()
 			return Walked('unreadable', path, None, followed, str(e))
 		except ValueError as e:
@@ -21684,6 +21692,7 @@ def walk_version(job_vault:str, number:int, rel:str, listed:dict = None, tell = 
 	- a link whose text is exactly the forward link of the path so far (forward_name()): the whole path again from the root of
 	  the next version, as that may forward a folder above it. So on any layout, as a vault whose manifest was lost has them;
 	- the forward link of another name, found there by a vault that takes the two for one (listed, as walk_folder() has it): the same, under that name;
+	- nothing there, where such a vault lists the part in other letters: the same version again, under the name listed;
 	- any other link: the entry if it is the last part, else the path is missing, as nothing of a version lies behind a user's link.
 	A forward link leading nowhere reads as missing, as a version removed by hand leaves it. tell: walk_folder()'s: a version folder that the job vault's
 	listing lacks and a disk of its pool holds, or may hold as it cannot list, is 'unreadable'.

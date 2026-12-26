@@ -4732,6 +4732,30 @@ def test_history_and_restore_of_a_name_a_share_left_out_say_it_was_never_backed_
 	assert os.listdir(out) == []
 
 
+@pytest.mark.parametrize('code', [errno.EINVAL, errno.EILSEQ], ids=['EINVAL', 'EILSEQ'])
+@pytest.mark.parametrize('rel', ['odd', 'odd/f'])
+def test_a_name_of_no_known_kind_that_the_vault_cannot_store_was_never_backed_up(job, tmp_path, monkeypatch, capsys, rel, code):
+	# FAILS: history lists each version as `changed`, and restore fails the path as unreadable in the vault: only a name that is not UTF-8, or of a class that Windows reserves, counted as one that the
+	# vault's filesystem cannot store. The folder's listing tells, whatever the name is
+	seed_monitor(job, {'ok': 'ok'})
+	run_backup(job)
+	write(os.path.join(job.monitor, 'ok'), 'ok2')
+	run_backup(job)
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if isinstance(path, (str, os.PathLike)) and 'odd' in os.path.relpath(os.fspath(path), job.job_vault).split('/'):
+			raise OSError(code, os.strerror(code), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	path, = in_monitor(job, rel)
+	exit_code, lines, err = history_command(job, capsys, path)
+	assert (exit_code, lines[1:], err) == (0, [f'{path} was never backed up'], '')
+	assert restore_command(job, capsys, path, out, '--at', '2100-01-01') == (rv.EXIT_USAGE, '', f'{path} was never backed up\n')
+	assert os.listdir(out) == []
+
+
 @pytest.mark.parametrize('rel', ['Trip: Rome/a.jpg', '10:30.jpg', 'plain/a.jpg'], ids=['below_a_reserved_name', 'a_reserved_name', 'a_plain_name'])
 def test_an_entry_its_folder_lists_is_unreadable_though_its_look_answers_einval(job, tmp_path, monkeypatch, capsys, rel):
 	# FAILS on the two reserved names: ntfs3 answers EINVAL for a damaged record, of any name, and the walk took it for a name the vault cannot
