@@ -359,6 +359,97 @@ def test_what_the_pool_never_lists_is_compared_by_its_name(job, disks, monkeypat
 	assert compared == [] and said(capsys) == []
 
 
+def differences(job, scopes=None, **asked):
+	'''{path below the monitored folder: event} that compare_scopes() alone finds in it against the newest version, the disks asked; nothing is recorded.'''
+	manifest, entries = rv.VaultManifest(job.job_vault), OrderedDict()
+	manifest.begin()
+	try:
+		rv.compare_scopes(entries, manifest, committed_versions(job)[-1], job.monitor, scopes or rv.TouchedScopes([''], []), pool_guard=rv.PoolGuard([job.monitor]), **asked)
+	finally:
+		manifest.rollback()
+		manifest.close()
+	return {os.path.relpath(path, job.monitor): values.event for path, values in entries.items()}
+
+
+def test_the_comparison_by_name_asks_the_disks_too(job, disks, monkeypatch, capsys):
+	# pin: inside a folder that the pool never lists, a file and a folder that it never lists either: the comparison of the outer one by name does not meet them, and asks the disks about them
+	disks.put('d1', {'only_here/z': 'z', 'only_here/gone': 'gone', 'only_here/deep/w': 'w'})
+	run_backup(job)
+	for rel in ('only_here', 'only_here/z', 'only_here/deep'):
+		never_listed(monkeypatch, os.path.join(job.monitor, rel))
+	disks.put('d1', {'only_here/z': 'z, changed', 'only_here/deep/w': 'w, changed'})
+	disks.take('d1', 'only_here/gone')
+	capsys.readouterr()
+	run_backup(job)
+	assert said(capsys) == [] and sorted(rows(committed_versions(job)[-1])) == [('delete', 'only_here/gone'), ('modify', 'only_here/deep/w'), ('modify', 'only_here/z')]
+
+
+def test_a_folder_a_disk_cannot_list_inside_one_compared_by_name_is_compared_once_it_can(job, disks, monkeypatch, capsys):
+	# pin: the walk passes only_here by once, and d1 cannot list only_here/deep: the comparison by name keeps what deep holds, says so, and the batch after deep can be listed again compares it
+	disks.put('d1', {'only_here/deep/f': 'f', 'only_here/deep/g': 'g'})
+	backup = _Batches(job)
+	try:
+		disks.fail('d1', 'only_here/deep')
+		short_once(monkeypatch, {'only_here/'})
+		capsys.readouterr()
+		backup.batch((False, 'full_scan', None))
+		assert said(capsys) == [cannot_list(os.path.join(job.monitor, 'only_here/deep'), disks.at('d1', 'only_here/deep'))]
+		assert _read(committed_versions(job)[-1], 'only_here/deep/f') == 'f'
+		disks.back('d1', 'only_here/deep')
+		disks.put('d1', {'only_here/deep/f': 'f, changed'})
+		disks.put('d2', {'other/more': 'more'})
+		backup.batch((False, 'create', 'other/more'))
+		newest = committed_versions(job)[-1]
+		assert _read(newest, 'only_here/deep/f') == 'f, changed' and _read(newest, 'only_here/deep/g') == 'g'
+	finally:
+		backup.stop()
+
+
+def test_the_comparison_by_name_leaves_out_what_the_skip_list_does(job, disks, monkeypatch):
+	# pin
+	skips = rv.SkipList(job.monitor, ['cache/'])
+	run_backup(job, skip_list=skips)
+	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
+	disks.put('d1', {'only_here/z': 'z, changed', 'only_here/cache/c': 'c'})
+	run_backup(job, skip_list=skips)
+	assert rows(committed_versions(job)[-1]) == [('modify', 'only_here/z')]
+
+
+def test_the_comparison_by_name_keeps_what_an_unmounted_disk_inside_it_held(job, disks, monkeypatch):
+	# pin: usb is a mount that is out, its bare folder all there is
+	disks.put('d1', {'only_here/usb/u': 'u'})
+	run_backup(job)
+	disks.take('d1', 'only_here/usb/u')
+	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
+	assert differences(job, paused={'only_here/usb/'}) == {}
+
+
+def test_the_comparison_by_name_reads_no_trusted_row_back(job, disks, monkeypatch):
+	# pin: a row that the backup under way has just copied from the tree
+	run_backup(job)
+	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
+	disks.put('d1', {'only_here/z': 'z, changed'})
+	assert differences(job) == {'only_here/z': 'modify'}
+	assert differences(job, trusted={'only_here/z'}) == {}
+
+
+def test_the_comparison_by_name_compares_folder_times_when_asked(job, disks, monkeypatch):
+	# pin
+	run_backup(job)
+	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
+	os.utime(os.path.join(job.monitor, 'only_here'), (2_000_000_000, 2_000_000_000))
+	assert differences(job, folder_times=True) == {'only_here': 'attrib'}
+
+
+def test_the_comparison_by_name_reads_the_attributes_changed_since(job, disks, monkeypatch):
+	# pin: the extended attributes of what changed since the batch's first event
+	run_backup(job)
+	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
+	since = time.time_ns()
+	os.setxattr(os.path.join(job.monitor, 'only_here/z'), 'user.note', b'new')
+	assert differences(job, rv.TouchedScopes([''], [], changed_since_wall=since)) == {'only_here/z': 'attrib'}
+
+
 @pytest.mark.parametrize('failing, hidden', [('d2', 'd1'), ('d1', 'd2')], ids=['a_name_met_first', 'the_error_met_first'])
 def test_a_disks_own_error_is_said_before_a_name_the_pool_did_not_show(job, disks, capsys, failing, hidden):
 	# FAILS: a1 to a3 and b1 to b3 are deleted. One line a folder: what the failing disk answers says more than what the other holds, whichever
