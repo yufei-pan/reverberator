@@ -9,6 +9,7 @@ import pytest
 
 import reverberator as rv
 from tests.folding import MODES, Folding
+from tests.test_inner_mounts import _real_table
 from tests.test_names_in_case import Vault
 
 pytestmark = pytest.mark.unit
@@ -22,6 +23,48 @@ def mode(request):
 def by_short_names(name: str) -> str:
 	'''A server that keeps a short name for each long one, by which it finds the entry too.'''
 	return {'privat~1': 'private documents', 'report~1.txt': 'reports of the year.txt'}.get(name.casefold(), name.casefold())
+
+
+# what a Samba server lists a name under that Windows keeps for a device, and finds it by (run on one)
+SHORT = {'aux.c': 'AHY9U3~9.C', 'con': 'CSHOFG~F'}
+
+
+def test_a_name_that_the_server_lists_under_a_short_one_stays_at_each_start(job, monkeypatch):
+	# FAILS on a share mounted noserverino (stood in for: a client that gives an entry another number by each name): each start took the short name for an entry that nobody tracks and deleted it, so every other
+	# start's version lacked aux.c, and all below CON
+	spelled = Folding.spelled
+	def listed(folding, path):
+		found = spelled(folding, path)
+		return '/'.join(SHORT.get(part.lower(), part) for part in found.split('/')) if isinstance(found, str) and found.startswith(job.job_vault) else found
+	monkeypatch.setattr(Folding, 'spelled', listed)
+	# (Vault.right() asks for the names of the monitored folder)
+	monkeypatch.setattr(Vault, 'right', lambda vault: None)
+	vault = Vault(job, monkeypatch, 'share', {'src/aux.c': 'aux', 'src/CON/x': 'x', 'src/CON/d/y': 'y', 'src/plain.c': 'p'},
+		one_name=lambda name: {short.lower(): long for long, short in SHORT.items()}.get(name.lower(), name.lower()))
+	held = {'src/AHY9U3~9.C': 'aux', 'src/CSHOFG~F/x': 'x', 'src/CSHOFG~F/d/y': 'y', 'src/plain.c': 'p'}
+	for _ in range(3):
+		vault.backup()
+		assert vault.newest() == held and len(vault.versions()) == 1
+
+
+@pytest.mark.parametrize('fstype,listed_as,said', [('cifs', SHORT['con'], 1), ('smb3', SHORT['con'], 1), ('cifs', 'CON', 0)], ids=['cifs', 'smb3', 'mangled_names_off'])
+def test_a_share_that_lists_a_device_name_under_a_short_one_says_once_a_backup_what_older_versions_lose(job, monkeypatch, fstype, listed_as, said):
+	# FAILS: no line said that older versions do not keep what such a file held. The vault is typed as the share; the folder that holds the probe's file lists it as such a server does (run on one)
+	table = _real_table() + [(os.path.realpath(job.vault), (b'99', b'0:99', b'/', b'//server/share', fstype.encode()))]
+	monkeypatch.setattr(rv, 'read_mount_table', lambda: list(table))
+	listdir = os.listdir
+	monkeypatch.setattr(os, 'listdir', lambda path='.': [listed_as if name == 'CON' else name for name in listdir(path)] if isinstance(path, int) else listdir(path))
+	vault = Vault(job, monkeypatch, 'serverino', {'src/aux.c': 'aux', 'src/CON/x': 'x', 'k': 'k'})
+	named = lambda: [line for line in vault.lines[vault.since:] if 'do not keep what such a file held' in line]
+	vault.since = 0
+	assert len(named()) == said and all(os.path.join(job.monitor, 'src') in line for line in named())
+	# a batch of such a name says it again, once; one with none says nothing; each backs the files up as they are
+	for rels, lines in ((('src/aux.c', 'src/CON/x'), said), (('k',), 0)):
+		vault.since = len(vault.lines)
+		vault.write({rel: 'newer' for rel in rels})
+		vault.backup(*(('modify', rel) for rel in rels))
+		assert len(named()) == lines
+	assert vault.newest() == {'src/aux.c': 'newer', 'src/CON/x': 'newer', 'k': 'newer'}
 
 
 @pytest.mark.parametrize('kind', ['a_folder', 'a_file'])
@@ -106,6 +149,30 @@ def test_a_listing_that_fails_part_way_is_a_look_that_failed(tmp_path, monkeypat
 		with pytest.raises(rv.VersionLookError) as failed:
 			rv.listed_name(str(folder), 'x')
 	assert failed.value.error.errno == errno.EIO
+
+
+def test_a_name_in_other_letters_is_told_by_the_listing_where_a_client_says_that_nothing_is_there(tmp_path, monkeypatch):
+	# FAILS where a look at the name comes before its lower case is asked for: FileNotFoundError. The share's client saw that nothing was at either name before the entries came, and holds the listings
+	version, older = tmp_path / 'vault' / 'V1--new', tmp_path / 'vault' / 'V0--old'
+	for folder in (version, older, version / 'Photos'):
+		folder.mkdir(parents=True)
+	(version / 'link').symlink_to('Photos')
+	Folding(monkeypatch, str(tmp_path / 'vault'), 'share')
+	other = [str(version / 'readme'), str(version / 'Photos' / 'A')]
+	assert not any(map(os.path.lexists, other))
+	for path in (version / 'README', version / 'Photos' / 'a'):
+		os.close(os.open(path, os.O_CREAT | os.O_WRONLY))
+	assert (os.listdir(version / 'Photos'), sorted(os.listdir(version))) == (['a'], ['Photos', 'README', 'link'])
+	assert not any(map(os.path.lexists, other)) and not any(map(rv.there_now, other))
+	kept, looked, there_now = {}, [], rv.there_now
+	monkeypatch.setattr(rv, 'there_now', lambda path, *args: looked.append(os.path.relpath(path, version)) or there_now(path, *args))
+	asked = {'readme': 'README', 'photos/A': 'Photos/a', 'README': 'README', 'gone': 'gone', 'PHOTOS/gone/a': 'Photos/gone/a', 'README/a': 'README/a', 'LINK/a': 'link/a'}
+	assert {rel: rv.as_listed(str(version), rel, kept) for rel in asked} == asked
+	# a look only for a name that no lower case tells, and never through a link, which can lead to a share whose server is away
+	assert looked == ['gone', 'Photos/gone']
+	# what is kept is one version's
+	assert str(version / 'Photos') in kept
+	assert rv.as_listed(str(older), 'x', kept) == 'x' and list(kept) == [str(older)]
 
 
 class Listed:

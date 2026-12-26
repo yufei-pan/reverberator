@@ -13603,22 +13603,37 @@ def letters(name:str) -> str:
 	'''name without what upper and lower case, or the way an accent is written, tell: what two names that a filesystem takes for one share, but for characters that show nothing.'''
 	return unicodedata.normalize('NFD', name.casefold())
 
-def name_in(listed:dict, name:str, number:int) -> str:
+def names_in(folder:str) -> tuple:
+	'''
+	What folder lists: {name: inode number}, and {a name in lower case: the name}, by which a vault that takes names that differ in case alone for one is asked for another spelling with no look. Raises OSError.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.mkdir(os.path.join(folder, 'Photos'))
+		...     listed, lowered = names_in(folder)
+		...     listed == {'Photos': os.lstat(os.path.join(folder, 'Photos')).st_ino}, lowered
+		(True, {'photos': 'Photos'})
+	'''
+	with os.scandir(folder) as entries:
+		listed = {entry.name: entry.inode() for entry in entries}
+	return listed, {name.lower(): name for name in listed}
+
+def name_in(listed:dict, name:str, number:int) -> 'str | None':
 	'''
 	The name under which listed, a folder's {name: inode number} as its listing gives them, has the entry that a look at name found there, of that inode number, where the vault's filesystem takes
 	two names for one: name itself where it is listed. Else one of those with the number; of several, hard links of one file, or of all where the listing gives it to none (a client of a share can
 	number an entry anew under each name), the first the same in lower case (a server that lowers letters one to one holds Straße beside Strasse), else the first the same by letters(). Where no
-	letters tell, the one of that number, else name.
+	letters tell, the one of that number, else None.
 
 	Examples:
 		>>> listed = {'Strasse': 1, 'Straße': 2, 'a.txt': 3, 'b.txt': 3}
 		>>> [name_in(listed, name, number) for name, number in (('STRAßE', 2), ('STRASSE', 9), ('STRAßE', 9), ('B.TXT', 3), ('c.txt', 3), ('c.txt', 9))]
-		['Straße', 'Strasse', 'Straße', 'b.txt', 'a.txt', 'c.txt']
+		['Straße', 'Strasse', 'Straße', 'b.txt', 'a.txt', None]
 		>>> name_in({'a.txt': 1, 'Straße': 2}, 'STRASSE', 9)
 		'Straße'
 	'''
 	numbered = [other for other in listed if listed[other] == number]
-	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [name])[0])
+	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [None])[0])
 
 def listed_name(folder:str, name:str) -> 'str | None':
 	'''
@@ -13638,10 +13653,8 @@ def listed_name(folder:str, name:str) -> 'str | None':
 	if kind_in_version(folder) != 'd' or not there_now(path):
 		return None
 	found = lstat_in_version(path)
-	with look_in_version(os.scandir, folder) as entries:
-		listed = look_in_version(lambda _: {entry.name: entry.inode() for entry in entries}, folder)
-	other = name_in(listed, name, found.st_ino)
-	return other if other in listed else UNTOLD_NAME
+	listed, _ = look_in_version(names_in, folder)
+	return name_in(listed, name, found.st_ino) or UNTOLD_NAME
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
@@ -14756,8 +14769,8 @@ class VaultNames:
 		self.pooled = pooled
 		self.job_name = job_name
 		self.reported = reported
-		self.disk = self.slashes = self.devices = None
-		self.reserved = False
+		self.disk = self.slashes = self.devices = self.short_path = None
+		self.reserved = self.short_listed = False
 		if mount_table:
 			root = real_path(job_vault)
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
@@ -14958,6 +14971,9 @@ class VaultNames:
 							if answer is not None:
 								# [Q60] a name it cannot store
 								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
+							if probe_name == 'CON' and self.short_listed:
+								# backed up all the same: the batch says it once, with one such path (say_second())
+								self.short_path = self.short_path or rel
 			else:
 				answer = errno.ENAMETOOLONG
 				if self.asks:
@@ -15016,6 +15032,7 @@ class VaultNames:
 		'''
 		The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses
 		a name. None for a name that the monitored folder does not list: it is gone, or a second spelling of one entry, as a monitored folder that takes the two for one too can name it.
+		And one WARNING, with one path, where the batch met a name of a device on a share whose server lists such a name under a short one (short_path): it is backed up, but older versions do not keep what it held.
 		'''
 		said, listings = {None}, {}
 		for name in sorted(self.second):
@@ -15025,6 +15042,8 @@ class VaultNames:
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
 				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
+		if self.short_path is not None:
+			backuperTeeLogToTl(self.job_name, f"{os.path.join(self.monitor_path, self.short_path)}: the vault's share lists a name that Windows reserves for a device under a short one, so older versions do not keep what such a file held once it changes or goes; mangled names = no for the share in the server's smb.conf ends it", warning=True)
 
 	def probe(self, name:bytes) -> 'int | None':
 		'''
@@ -15037,7 +15056,8 @@ class VaultNames:
 		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
 		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
 		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
-		a batch: answers keeps the answer. Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
+		a batch: answers keeps the answer. The folder holding the file of the device class's name (CON) is listed too, and short_listed tells whether the name is listed otherwise.
+		Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
 		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
@@ -15067,6 +15087,10 @@ class VaultNames:
 						refused = e.errno
 					else:
 						refused = None
+						if name == b'CON':
+							# a Samba server finds a device name as it was made and lists it under a short one: the folder holds this one file
+							with contextlib.suppress(OSError):
+								self.short_listed = os.listdir(folder_fd) != ['CON']
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:
@@ -16455,7 +16479,7 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids or its letters(), gets
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), gets
 		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
@@ -16471,7 +16495,8 @@ class VaultManifest:
 			return (f'{e.filename or folder} cannot be read ({e.strerror or e}), so whether {name} still holds its files cannot be told; if it does not, backups leave files out '
 				'until it can: the next comparison of the whole tree, as each start of reverberator makes one, looks again')
 		def at(path:str):
-			# what a stored path's name finds: (whether a folder, its ids), False for nothing, True where the look tells nothing. Asked past what the kernel
+			# what a stored path's name finds: (whether a folder, its ids, or on a vault that takes two names for one its size and time, as a client of a share that does not
+			# take the server's numbers gives an entry another one by each name), False for nothing, True where the look tells nothing. Asked past what the kernel
 			# keeps of a FUSE pool's names, which can show one for a while after its disk went (there_now()). The lstat comes first: a path too long to be
 			# looked at tells nothing by it, where there_now() answers that nothing is there. A name the filesystem cannot hold, as one in a vault copied
 			# to NTFS that is not UTF-8, is not there
@@ -16486,7 +16511,7 @@ class VaultManifest:
 					# a disk of a pool hides it: the row stays, and a folder that no change reaches stops no job
 					return True
 				return e.errno not in (errno.ENOENT, errno.ENOTDIR, *NAME_UNSTORED_ERRORS)
-			return there_now(where) and (stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino)
+			return there_now(where) and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
 		# (the rel of a folder that cannot be read, error)
 		missed, new, into, errors = [], {}, set(), []
@@ -21719,18 +21744,23 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 
 def as_listed(version_path:str, rel:str, listed:dict) -> str:
 	'''
-	rel, at which a look found an entry of the version at version_path, as the folders on its way list it: a vault that takes names that differ in case alone for one finds an entry under any of
-	them. A name listed as it was given is that one, else the one of the entry that a look at it finds (name_in()). listed, filled here: {a folder: its {name: inode number}} and {(a folder, a name
-	asked for that it does not list): the listed one}, so a folder kept there is not listed again. Raises OSError.
+	rel as the folders of the version at version_path list it, where the vault takes names that differ in case alone for one: each part as it is listed under that very name, else in other letters, which
+	needs no look, as a client of a share can go on saying that nothing is there by the one where the folder lists the other (walk_folder()), else the one of the entry that a look at it finds (name_in()).
+	From the first part that is not there on, or that lies in no real folder, through which nothing is looked at, as it was given. listed, filled here: {a folder: what it lists (names_in())}, so a folder kept there is not listed again, and a
+	name that a look told is not looked at again. It keeps the folders of one version at a time, or a history held every version's to its end. Only for a time in which nothing is written there. Raises OSError.
 	'''
-	held = version_path
-	for part in rel.split('/'):
-		names = listed[held] = listed.get(held) or {entry.name: entry.inode() for entry in os.scandir(held)}
-		if part not in names:
-			# the key first: it is the name asked for, which the last target of the line replaces
-			listed[held, part] = part = listed.get((held, part)) or name_in(names, part, os.lstat(os.path.join(held, part)).st_ino)
-		held = os.path.join(held, part)
-	return held[len(version_path) + 1:]
+	held, parts = version_path, rel.split('/')
+	if version_path not in listed:
+		listed.clear()
+	for at, part in enumerate(parts):
+		path = os.path.join(held, part)
+		names, lowered = listed[held] = listed.get(held) or (names_in(held) if kind_at(held) == 'd' else ({}, {}))
+		name = part if part in names else lowered.get(part.lower()) or names and there_now(path) and name_in(names, part, os.lstat(path).st_ino)
+		if not name:
+			break
+		parts[at] = lowered[part.lower()] = name
+		held = os.path.join(held, name)
+	return '/'.join(parts)
 
 def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tell = None) -> Walked:
 	'''
@@ -21738,7 +21768,9 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
 	whose versions link back is refused before any walk (vault_reading()); where the database records 'r' such a link is a user's, and
 	the walk meets it as one.
-	listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()).
+	listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()), and where a look finds nothing the walk goes on
+	under the name that is listed, if any: the kernel's client of a share, which has seen that nothing is at one spelling, goes on saying so for as long as it holds the folder's listing, half a minute or more,
+	though an entry stands there by another since (read in the source of 7.0).
 	tell: PoolGuard.tell of the job vault, or None: what is not there is 'unreadable', not 'missing', where a disk of the vault's pool cannot tell that, or holds it.
 	'''
 	vault = os.path.abspath(job_vault)
@@ -21762,7 +21794,13 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				last = index == len(parts) - 1
 				path = f'{path}/{part}'
 				prefix = f'{prefix}/{part}' if prefix else part
-				st = os.lstat(path)
+				try:
+					st = os.lstat(path)
+				except FileNotFoundError:
+					if listed is None or (named := as_listed(os.path.join(vault, name), prefix, listed)) == prefix:
+						raise
+					parts[:index + 1], hop = named.split('/'), True
+					break
 				if stat.S_ISLNK(st.st_mode):
 					try:
 						text = os.readlink(path)
@@ -21802,7 +21840,7 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				return nowhere(f'{"/".join(parts)} is not in {name}{past if len(os.fsencode(path)) > PATH_LIMIT else ""}')
 			# a name the vault's filesystem cannot store is at no path of it: a share answers a look at one EINVAL, where no copy of it was ever made. but
 			# one that its folder lists is there: ntfs3 answers EINVAL too for a damaged record
-			if name_unstored(e, prefix) and folder_gone(path):
+			if e.errno in NAME_UNSTORED_ERRORS and folder_gone(path):
 				return nowhere()
 			return Walked('unreadable', path, None, followed, str(e))
 		except ValueError as e:
@@ -21821,6 +21859,7 @@ def walk_version(job_vault:str, number:int, rel:str, listed:dict = None, tell = 
 	- a link whose text is exactly the forward link of the path so far (forward_name()): the whole path again from the root of
 	  the next version, as that may forward a folder above it. So on any layout, as a vault whose manifest was lost has them;
 	- the forward link of another name, found there by a vault that takes the two for one (listed, as walk_folder() has it): the same, under that name;
+	- nothing there, where such a vault lists the part in other letters: the same version again, under the name listed;
 	- any other link: the entry if it is the last part, else the path is missing, as nothing of a version lies behind a user's link.
 	A forward link leading nowhere reads as missing, as a version removed by hand leaves it. tell: walk_folder()'s: a version folder that the job vault's
 	listing lacks and a disk of its pool holds, or may hold as it cannot list, is 'unreadable'.
@@ -21890,11 +21929,11 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 	'''
 	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_command_layout() reads
 	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
-	Whether the vault takes names that differ in case alone for one is asked here too, by one lstat, as VaultManifest.folds is, and where that finds none by one of the staging folder's name too, as a
-	vault can have lost its database: two on a vault that tells them apart.
+	Whether the vault takes names that differ in case alone for one is asked here too, as VaultManifest.folds is: by one lstat of the first name of the vault's own that it lists, in upper case. That is the
+	database's, else, as a vault can have lost it or be a copy without its dot files, a version's change list's.
 	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
 	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk
-	reads as missing.
+	reads as missing. OSError where the listing or that lstat fails: it is no answer that the vault tells the two apart.
 	'''
 	try:
 		refusal, _ = layout_refusal(job_vault, *read_command_layout(job_vault), command=True)
@@ -21902,7 +21941,8 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	return VaultReading(job, state_dir, {} if any(os.path.lexists(os.path.join(job_vault, name.upper())) for name in (MANIFEST_FILE_NAME, STAGING_NAME)) else None, PoolGuard([job_vault]).tell)
+	asked = next((name for name in sorted(os.listdir(job_vault)) if name == MANIFEST_FILE_NAME or parse_change_list_name(name)), None)
+	return VaultReading(job, state_dir, {} if asked is not None and kind_at(os.path.join(job_vault, asked.upper())) is not None else None, PoolGuard([job_vault]).tell)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
 	'''
@@ -23394,16 +23434,13 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
 	rel, at which walked found an entry, by the name that the version walked lists: each part as the first link followed that names it has it, and for the rest what the version where the walk ended lists
-	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed. What reading keeps of another version's listings is let go here.
+	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed.
 	'''
 	if rel and reading.listed is not None:
 		with contextlib.suppress(OSError):
 			# a link's text: ../ for each part of a name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters. Read from the last link to the first, which so has the say
 			names = {at: part for _, text in reversed(walked.followed) for at, part in enumerate(text.split('/')[text.count('/') // 2 + 1:])}
 			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
-			if landed not in reading.listed:
-				# or a history of a file that each version changed held every version's listings to its end
-				reading.listed.clear()
 			return '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/')))
 	return rel
 

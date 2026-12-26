@@ -11,7 +11,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
-from tests.folding import MODES, Folding, by_case, by_case_and_accents
+from tests.folding import MODES, SHARES, Folding, by_case, by_case_and_accents
 from tests.test_names_in_case import Vault, WITHIN, one_of
 
 pytestmark = pytest.mark.unit
@@ -223,7 +223,7 @@ def test_what_a_rename_in_case_lists(job, monkeypatch, mode):
 		assert vault.attempt(*events) is True
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
 	print(mode, {path[len(job.root):]: count for path, count in listed.items() if count > 1})
-	assert listed[newest + '/d'] <= 40 * (5 if mode == 'share' else 3) + 8, listed
+	assert listed[newest + '/d'] <= 40 * (5 if mode in SHARES else 3) + 8, listed
 	vault.judged(None, ())
 
 
@@ -265,6 +265,8 @@ def test_a_cut_at_any_step(job, tmp_path, monkeypatch, mode, change, database):
 	for point in range(1, uncut.steps + 1):
 		subprocess.run(['rm', '-rf', job.vault], check=True)
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
+		# put back by another hand than the client's: its folders are new ones, of which a share's client knows nothing
+		vault.folding.gone = set()
 		assert cut(point).killed
 		staging = rv.staging_path(job.job_vault)
 		tree = os.path.join(job.job_vault, vault.versions()[-1])
@@ -355,9 +357,8 @@ def test_an_accent_written_longer_past_a_limit_is_not_renamed(job, monkeypatch):
 
 def test_a_share_that_gives_an_entry_one_number_renames_it(job, monkeypatch):
 	# FAILS without the forced look between the two renames: the client still finds the entry under the spelling it was just asked for, by the entry's own number, and vfs_rename() does nothing where both
-	# are one inode, and says done. (The share measured gives each spelling a number of its own; this one is stood in for)
-	monkeypatch.setattr(Folding, 'numbered', lambda folding, path, st: st)
-	vault = Vault(job, monkeypatch, 'share', {'Photos/a': 'a', 'readme': 'r', 'k': 'k'})
+	# are one inode, and says done
+	vault = Vault(job, monkeypatch, 'serverino', {'Photos/a': 'a', 'readme': 'r', 'k': 'k'})
 	rename, nothing = os.rename, []
 	def of_one_inode(source, target, *args, **kwargs):
 		kept = vault.folding.outlived(os.fspath(target))

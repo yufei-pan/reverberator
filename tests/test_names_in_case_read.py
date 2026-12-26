@@ -6,6 +6,7 @@ import errno
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from collections import Counter, OrderedDict
@@ -16,7 +17,7 @@ import reverberator as rv
 from tests import crash_batches, crash_child
 from tests.crash_batches import attempt_events
 from tests.crash_child import run_do_backup
-from tests.folding import by_case_and_accents, by_lower_case, Folding
+from tests.folding import SHARES, by_case_and_accents, by_lower_case, Folding
 from tests.harness import write_rule
 from tests.test_history import history
 from tests.test_job_path_changed import release_0564, told
@@ -324,9 +325,10 @@ def test_the_rows_that_name_a_folder_by_a_third_spelling_are_told(job, monkeypat
 		assert {'delete left', 'moved_away left'} & set(told(out)[1][1])
 
 
-def test_of_two_folders_that_a_server_tells_apart_neither_has_the_others_rows(job, monkeypatch, asked):
+@pytest.mark.parametrize('share', SHARES)
+def test_of_two_folders_that_a_server_tells_apart_neither_has_the_others_rows(job, monkeypatch, asked, share):
 	# pins the rows' match: in lower case, as a server lowers letters one to one, and not by casefold(), by which Stra\u00dfe and Strasse are one name
-	vault = Vault(job, monkeypatch, 'share', {'D/Stra\u00dfe/a': 'a', 'D/Strasse/b': 'b', 'k': 'k'}, one_name=by_lower_case)
+	vault = Vault(job, monkeypatch, share, {'D/Stra\u00dfe/a': 'a', 'D/Strasse/b': 'b', 'k': 'k'}, one_name=by_lower_case)
 	vault.write({'D/Stra\u00dfe/a': 'aa', 'D/Strasse/b': 'bb'})
 	vault.backup(('modify', 'D/Stra\u00dfe/a'), ('modify', 'D/Strasse/b'))
 	write_rule(job)
@@ -334,8 +336,8 @@ def test_of_two_folders_that_a_server_tells_apart_neither_has_the_others_rows(jo
 		assert told(asked(typed, '--files')[0])[1][1] == [f'modify {below}']
 
 
-@pytest.mark.parametrize('mode, folder, renamed', [('share', 'Photos', 'photos'), ('casefold', 'Photos', 'photos'), ('casefold', 'caf\u00e9', 'cafe\u0301'), ('casefold', 'stra\u00dfe', 'STRASSE')],
-	ids=['share', 'casefold', 'accent', 'sharp_s'])
+@pytest.mark.parametrize('mode, folder, renamed', [('share', 'Photos', 'photos'), ('serverino', 'Photos', 'photos'), ('casefold', 'Photos', 'photos'), ('casefold', 'caf\u00e9', 'cafe\u0301'), ('casefold', 'stra\u00dfe', 'STRASSE')],
+	ids=['share', 'serverino', 'casefold', 'accent', 'sharp_s'])
 def test_a_file_deleted_in_the_batch_that_renamed_its_folder_reads_as_deleted(job, monkeypatch, asked, mode, folder, renamed):
 	# FAILS: "moved to" the very path written another way, where the folder's move took it before it went
 	vault = Vault(job, monkeypatch, mode, {f'{folder}/x': 'x', f'{folder}/z': 'z', 'k': 'k'}, one_name=by_case_and_accents)
@@ -347,9 +349,10 @@ def test_a_file_deleted_in_the_batch_that_renamed_its_folder_reads_as_deleted(jo
 		assert told(asked(typed)[0])[1][0] == 'deleted'
 
 
-def test_a_move_to_a_name_that_the_server_tells_apart_stays_a_move(job, monkeypatch, asked):
+@pytest.mark.parametrize('share', SHARES)
+def test_a_move_to_a_name_that_the_server_tells_apart_stays_a_move(job, monkeypatch, asked, share):
 	# pins that the version is asked for the new name: by letters() alone Stra\u00dfe and Strasse are one name, and a server that lowers letters one to one holds them apart
-	vault = Vault(job, monkeypatch, 'share', {'Stra\u00dfe/x': 'x', 'k': 'k'}, one_name=by_lower_case)
+	vault = Vault(job, monkeypatch, share, {'Stra\u00dfe/x': 'x', 'k': 'k'}, one_name=by_lower_case)
 	vault.move('Stra\u00dfe', 'Strasse')
 	vault.backup(('move', 'Strasse/', 'Stra\u00dfe/'))
 	write_rule(job)
@@ -546,6 +549,50 @@ def test_a_restore_in_place_goes_to_the_name_typed(job, monkeypatch, tmp_path, c
 	assert os.lstat(place).st_mtime_ns == os.lstat(os.path.join(job.job_vault, vault.versions()[5], 'photos')).st_mtime_ns
 
 
+# ---- a client of a share that goes on saying that nothing is at a name (tests/folding.py)
+
+
+@pytest.mark.parametrize('share', SHARES)
+@pytest.mark.parametrize('rel', ['Photos', 'photos', 'PHOTOS', 'photos/a', 'PHOTOS/a', 'photos/s/b', 'PHOTOS/s/b', 'readme', 'README', 'ReadMe'])
+def test_the_commands_ask_the_listing_where_a_client_says_that_nothing_is_there(job, monkeypatch, asked, restored, rel, share):
+	# FAILS: `deleted`, too few versions or `V2 does not hold that path`, for as long as the client holds the folders' listings. Here it says so at each spelling that a version does not list
+	vault = renamed(job, monkeypatch, share)
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
+	def all_of_it():
+		answers = [asked(rel, '--files')]
+		for number in range(6):
+			files, err = restored(rel, '--version', str(number))
+			answers.append((files, notes(err)))
+		return answers
+	before, denied = all_of_it(), []
+	def unseen(path):
+		if re.search(r'/V\d+--[^/]*/', path) and path != vault.folding.spelled(path):
+			denied.append(path)
+			return True
+		return False
+	monkeypatch.setattr(vault.folding, 'unseen', unseen)
+	assert all_of_it() == before and denied
+
+
+@pytest.mark.parametrize('share', SHARES)
+def test_right_after_a_rename_in_case_either_name_is_found(job, monkeypatch, asked, restored, share):
+	# FAILS: `deleted` for the old name, and `V1 does not hold that path`, as a real share answered in half the runs, for longer than a minute: its client knew of nothing by the old name, held the listing
+	# of the folder, and asked the server no more
+	vault = Vault(job, monkeypatch, share, {'d/readme': 'r', 'k': 'k'})
+	vault.move('d/readme', 'd/README')
+	vault.backup(('move', 'd/README', 'd/readme'))
+	write_rule(job)
+	folder = os.path.join(job.job_vault, vault.versions()[-1], 'd')
+	if vault.folding.answers is not None:
+		vault.folding.gone.add(os.path.join(folder, 'readme'))
+	assert os.listdir(folder) == ['README'] and (vault.folding.answers is None or not os.path.lexists(os.path.join(folder, 'readme')))
+	out, err = asked('d/README')
+	assert (list(told(out)), err) == ([1, 0], whose(0, 'd/readme', 'd/README'))
+	assert asked('d/readme') == (out, whose(1, 'd/README', 'd/readme'))
+	assert restored('d/readme', '--version', '1') == ({'readme': 'r'}, whose(1, 'd/README', 'd/readme'))
+
+
 # ---- what is no other name's
 
 
@@ -565,9 +612,10 @@ def test_a_link_of_ones_own_that_says_what_the_vaults_link_of_another_name_says_
 	assert read('MINE', 'OTHER', 'Two', listed={}) == [('symlink', other), ('file', ''), ('symlink', forward_text('two', version_name(1)))]
 
 
-def test_of_two_names_that_a_server_tells_apart_each_is_read_by_its_own_letters(job, monkeypatch, asked, restored):
+@pytest.mark.parametrize('share', SHARES)
+def test_of_two_names_that_a_server_tells_apart_each_is_read_by_its_own_letters(job, monkeypatch, asked, restored, share):
 	# FAILS: by casefold() alone Strasse and Straße are one name, and a third spelling was given to whichever the folder listed last. The vault of a server that lowers letters one to one holds both
-	vault = Vault(job, monkeypatch, 'share', {'k': 'k'}, one_name=by_lower_case)
+	vault = Vault(job, monkeypatch, share, {'k': 'k'}, one_name=by_lower_case)
 	for name in ('Strasse', 'Stra\u00dfe', 'STRASSE2', 'Stra\u00dfe2'):
 		with open(os.path.join(job.job_vault, vault.versions()[0], name), 'w', encoding='utf-8') as f:
 			f.write(name)
@@ -705,12 +753,13 @@ def listings(job, monkeypatch):
 	return count
 
 
+@pytest.mark.parametrize('share', SHARES)
 @pytest.mark.parametrize('typed, held', [('d/steady', 'd/steady'), ('D/Steady', 'd/steady'), ('k', 'k'), ('K', 'k'), ('', '')])
-def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_the_case_typed(job, monkeypatch, asked, listings, typed, held):
+def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_the_case_typed(job, monkeypatch, asked, listings, typed, held, share):
 	# FAILS: every folder on the way was listed again for every version. All versions lead on to the newest for a file that never changed, so its folders are listed there alone, whatever was typed. Of a file
 	# that each version changed each holds one, so each top folder is listed; for the whole job none is.
 	# And the listings of one version are let go as the walk lands in another, or a history held every version's to its end
-	vault = Vault(job, monkeypatch, 'share', {'k': '0', 'd/steady': 's', **{f'd/f{number}': 'x' for number in range(20)}})
+	vault = Vault(job, monkeypatch, share, {'k': '0', 'd/steady': 's', **{f'd/f{number}': 'x' for number in range(20)}})
 	for number in range(1, 9):
 		vault.write({'k': str(number)})
 		vault.backup(('modify', 'k'))
@@ -731,34 +780,56 @@ def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_
 	assert max(kept, default=0) == (0 if not held else held.count('/') + 1)
 
 
-def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monkeypatch, restored, listings):
+@pytest.mark.parametrize('share', SHARES)
+def test_a_history_of_a_path_that_most_versions_lack_keeps_the_listings_of_one(job, monkeypatch, asked, listings, share):
+	# pins the cost: that a version lacks a path is told by the listing of the folder that would hold it, once in each version that has that folder of its own, and one version's are kept at a time
+	vault = Vault(job, monkeypatch, share, {**{f'd/f{number}': 'x' for number in range(20)}, 'k': 'k'})
+	for number in range(6):
+		vault.write({'d/f0': str(number)})
+		vault.backup(('modify', 'd/f0'))
+	vault.write({'d/new': 'n'})
+	vault.backup(('create', 'd/new'))
+	write_rule(job)
+	kept, as_listed = [], rv.as_listed
+	monkeypatch.setattr(rv, 'as_listed', lambda version_path, rel, listed: [as_listed(version_path, rel, listed), kept.append(sorted(listed))][0])
+	names, found = vault.versions(), listings()
+	out, err = asked('d/new')
+	assert (list(told(out)), err) == ([7], '')
+	assert found == {None: 1, **{path: 1 for name in names for path in (name, f'{name}/d')}}
+	assert all(len(folders) == 2 for folders in kept)
+
+
+@pytest.mark.parametrize('mode, folder, other, looked_for', [('share', 'Photos', 'photos', []), ('serverino', 'Photos', 'photos', []), ('casefold', 'caf\u00e9', 'cafe\u0301', ['cafe\u0301'])], ids=['in_case', 'in_case_serverino', 'in_an_accent'])
+def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monkeypatch, restored, listings, mode, folder, other, looked_for):
 	# FAILS: the folder above was listed again for each entry that leads on to a later version: 303 listings for the 300 files here
-	files = {f'Top/Photos/f{number}': 'x' for number in range(300)}
-	vault = Vault(job, monkeypatch, 'share', {**files, 'Top/Photos/x': 'x', 'k': 'k'})
-	vault.write({'Top/Photos/x': 'xx'})
-	vault.backup(('modify', 'Top/Photos/x'))
+	held = f'Top/{folder}'
+	files = {f'{held}/f{number}': 'x' for number in range(300)}
+	vault = Vault(job, monkeypatch, mode, {**files, f'{held}/x': 'x', 'k': 'k'}, one_name=by_case_and_accents)
+	vault.write({f'{held}/x': 'xx'})
+	vault.backup(('modify', f'{held}/x'))
 	write_rule(job)
 	asks, name_in = [], rv.name_in
 	monkeypatch.setattr(rv, 'name_in', lambda names, name, number: asks.append(name) or name_in(names, name, number))
 	found = listings()
 	counts, sought = [], []
-	for typed in ('Top/Photos', 'top/photos'):
+	for typed in (held, f'top/{other}'):
 		found.clear()
 		asks.clear()
 		got, err = restored(typed, '--version', '0')
-		assert len(got) == 301 and set(got.values()) == {'x'} and notes(err) == ([] if typed == 'Top/Photos' else [whose(0, 'Top/Photos', typed)])
+		assert len(got) == 301 and set(got.values()) == {'x'} and notes(err) == ([] if typed == held else [whose(0, held, typed)])
 		assert found.pop(None) == 1
 		counts.append(sum(found.values()))
 		sought.append(list(asks))
 	# the two folders above it for the name that the version lists, and the folder by the walk; under another spelling the folder once more, for the names of its entries
 	assert counts == [3, 4]
-	# and each name above it that the version lists otherwise is sought among the folder's names once, not for each of the 301 entries that lead on
-	assert sought == [[], ['top', 'photos']]
+	# and a name above it that the version lists otherwise is told by its lower case, or, where that does not tell it, sought among the folder's names once, not for each of the 301 entries that lead on
+	assert sought == [[], looked_for]
 
 
-def test_the_walks_of_a_command_share_what_was_listed(job, monkeypatch, restored, listings):
+@pytest.mark.parametrize('share', SHARES)
+def test_the_walks_of_a_command_share_what_was_listed(job, monkeypatch, restored, listings, share):
 	# pins the cost: V0 leads on for Top to V1, and under another spelling each walk of the command through there asks what V0 lists
-	vault = Vault(job, monkeypatch, 'share', {'Top/Photos/a': 'a', 'k': 'k'})
+	vault = Vault(job, monkeypatch, share, {'Top/Photos/a': 'a', 'k': 'k'})
 	vault.write({'k': 'k2'})
 	vault.backup(('modify', 'k'))
 	write_rule(job)
@@ -778,6 +849,42 @@ def test_a_vault_whose_database_is_gone_is_still_known_to_take_two_names_for_one
 	assert restored('photos', '--version', '3') == ({'photos/a': '333', 'photos/s/B': 'b'}, whose(3, 'Photos', 'photos'))
 
 
+@pytest.mark.parametrize('rel', ['photos', 'PHOTOS/a', 'readme', 'README'])
+def test_a_copy_of_the_vault_without_its_dot_files_reads_as_the_vault(job, monkeypatch, asked, restored, mode, rel):
+	# FAILS: neither the database nor the staging folder is there to be asked for in upper case, so the copy was read by the letters typed: versions missing from the history, a broken link restored, exit 0,
+	# and no line. Each version's change list is there
+	vault = renamed(job, monkeypatch, mode)
+	def all_of_it():
+		return asked(rel, '--files'), [restored(rel, '--version', str(number)) for number in range(6)]
+	before = all_of_it()
+	for name in os.listdir(job.job_vault):
+		if name.startswith('.'):
+			subprocess.run(['rm', '-rf', os.path.join(job.job_vault, name)], check=True)
+	assert not [name for name in os.listdir(job.job_vault) if name.startswith('.')]
+	# (a client of a share still answers for what went a moment ago)
+	vault.folding.later()
+	assert all_of_it() == before
+
+
+@pytest.mark.parametrize('share', SHARES)
+@pytest.mark.parametrize('command', ['history', 'restore'])
+def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, monkeypatch, tmp_path, capsys, command, share):
+	# FAILS: a share away for that very moment was read as a vault that tells the cases apart: V0 alone in the history, a link into the vault restored, broken where it was put, exit 0
+	changed(job, monkeypatch, share)
+	lstat, failed = os.lstat, []
+	def failing(path, *args, **kwargs):
+		if os.path.basename(os.fspath(path)) == rv.MANIFEST_FILE_NAME.upper():
+			failed.append(path)
+			raise OSError(errno.EHOSTDOWN, os.strerror(errno.EHOSTDOWN), path)
+		return lstat(path, *args, **kwargs)
+	path = os.path.join(job.monitor, 'photos')
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', failing)
+		code, out, err = history(tmp_path, capsys, path) if command == 'history' else restore(tmp_path, capsys, path, destination(tmp_path), '--version', '3')
+	assert failed and (code, out) == (rv.EXIT_COMMAND_FAILED, '') and f'The vault {job.job_vault} cannot be read: ' in err and os.strerror(errno.EHOSTDOWN) in err
+	assert command == 'history' or os.listdir(tmp_path / 'out') == []
+
+
 def planted_links(job) -> None:
 	'''Three versions of links of the monitored folder, on the vault's filesystem as it is: d holds 30 that say what a forward link of V2, where they are read, for the name in other letters would, e some of anyone's.'''
 	for name in ('d', 'e'):
@@ -792,7 +899,7 @@ def planted_links(job) -> None:
 	write_rule(job)
 
 
-def test_a_vault_that_tells_the_cases_apart_is_asked_by_two_lstats_a_command_and_lists_nothing(job, monkeypatch, asked, restored, listings):
+def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_no_version_is_listed(job, monkeypatch, asked, restored, listings):
 	# FAILS: a link of the monitored folder that says what the vault's own for another name would had the folders above it listed, each time it was met
 	planted_links(job)
 	# and a restore walks no version once more for the name that it lists
@@ -801,18 +908,18 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_two_lstats_a_command_and
 	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walks.append(number) or real(job_vault, number, *args))
 	found = listings()
 	for rel, extra in (('d', ()), ('d/Link1', ()), ('k', ()), ('k', ('--files',))):
-		assert asked(rel, *extra)[1] == '' and found == {None: 2}, rel
+		assert asked(rel, *extra)[1] == '' and found == {None: 1}, rel
 		found.clear()
 	walks.clear()
 	got, _ = restored('d/Link1', '--version', '0')
-	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 2}
+	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 1}
 	# what the path is, asked of the newest version, and whether V0 holds it, asked twice
 	assert walks == [2, 0, 0]
 	found.clear()
 	got, _ = restored('d', '--version', '0')
 	# the folder is listed by the walk alone
 	assert len(got) == 30 and all(text[0] == '->' for text in got.values())
-	assert found == {None: 2, os.path.join(rv.list_versions(job.job_vault)[-1].name, 'd'): 1}
+	assert found == {None: 1, os.path.join(rv.list_versions(job.job_vault)[-1].name, 'd'): 1}
 
 
 
@@ -835,9 +942,10 @@ def test_the_links_of_the_monitored_folder_cost_a_vault_that_folds_one_listing_a
 # ---- a listing that fails
 
 
-def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, asked):
+@pytest.mark.parametrize('share', SHARES)
+def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, asked, share):
 	# what is found by the name typed is shown and restored by it, with no line; a history can then call a version changed that did not change the path, as for an entry that cannot be read
-	renamed_and_left_out(job, monkeypatch, 'share')
+	renamed_and_left_out(job, monkeypatch, share)
 	failed, real = [], os.scandir
 	def scandir(path='.'):
 		if not rv.is_version_folder_name(os.path.basename(path)):
@@ -849,8 +957,8 @@ def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypa
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '3')
 		assert failed and code == 0 and notes(err) == [] and (tmp_path / 'out' / 'makefile').read_text() == 'M'
 		out, err = asked('makefile')
-		# V2 made it, and V3 did not change it
-		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed'} and err == ''
+		# V2 made it, V3 did not change it, and V1 and V0 lack it, which a listing that fails cannot tell: what a client says of a name is no answer by itself
+		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed', 1: 'changed', 0: 'oldest'} and err == ''
 		# but where the entry found is a link of the vault's for another name, no more than that is known: it is told, and no link is restored for it
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'README'), destination(tmp_path, 'link'), '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and os.strerror(errno.EIO) in err and os.listdir(tmp_path / 'link') == []
