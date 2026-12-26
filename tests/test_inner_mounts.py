@@ -3190,7 +3190,7 @@ def test_a_placement_whose_database_write_fails_leaves_no_transaction_open(job, 
 @pytest.mark.unit
 def test_only_the_disks_of_a_pool_that_root_or_the_daemon_serves_are_asked(tmp_path, monkeypatch):
 	# FAILS: the disks of another user's pool are asked, by the watcher's walk (disks_to_ask()) and by a batch's comparison (PoolGuard.tell). Judged by the table
-	# they were given: one more read of it, which fails here, would have no pool asked, and what one disk of it cannot list recorded as deleted
+	# they were given: a second read of it, which fails here, would tell of no pool who serves it
 	point, table_file = '/srv/m/alice/p', tmp_path / 'mountinfo'
 	monkeypatch.setattr(rv, 'read_pool_branches', lambda pool: ['/closed'])
 	def asked(options):

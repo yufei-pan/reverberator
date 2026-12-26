@@ -1098,6 +1098,19 @@ def test_a_disk_closed_to_the_user_of_a_command_says_nothing_of_the_pool(job, va
 			os.chmod(place, 0o755)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason='no folder is closed to root')
+def test_a_disk_that_fails_beside_one_closed_to_the_user_of_a_command_is_said(job, vault, fake_pool):
+	# FAILS where the closed disk ends the question: no warning, though the other may hold a version that the pool did not show
+	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=0,group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
+	fake_pool.write()
+	vault.fail('v2', job.job_name)
+	os.chmod(vault.at('v1', job.job_name), 0)
+	try:
+		assert vault.at('v2', job.job_name) in rv.vault_pool_warning(job.job_vault)
+	finally:
+		os.chmod(vault.at('v1', job.job_name), 0o755)
+
+
 def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_it_was_given(job, vault, tmp_path, capsys):
 	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over
 	assert restore(job, tmp_path, capsys, 'photos')[0] == 0
