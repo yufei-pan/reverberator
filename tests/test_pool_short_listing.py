@@ -7,6 +7,7 @@ pool does not show counts as deleted, and a restore before what the pool shows o
 On the stand-in pool (fake_pool), whose view this file keeps: FakePool has no union, so Disks puts each file on a disk and shows it through
 the pool by a hard link, and takes from the view what a disk that cannot list a folder leaves out.
 '''
+import contextlib
 import errno
 import os
 import re
@@ -644,6 +645,35 @@ def test_a_disk_that_cannot_list_the_vaults_folder_is_said(job, vault, tmp_path,
 	assert (code, stderr) == (1, warning + '\n')
 	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
 	assert code == 1 and warning in lines and '2019/a1' in back
+
+
+def unlisted(monkeypatch, folder, name):
+	'''folder's listings without name, as where one read of a disk failed while the pool listed it: every look finds it.'''
+	real = os.scandir
+	def scandir(path='.'):
+		if isinstance(path, int) or os.fsdecode(path) != folder:
+			return real(path)
+		with real(path) as entries:
+			return contextlib.nullcontext([entry for entry in entries if entry.name != name])
+	monkeypatch.setattr(os, 'scandir', scandir)
+
+
+@pytest.mark.parametrize('hidden', ['its_change_list', 'its_folder'])
+def test_a_version_the_vaults_folder_was_listed_without_is_said(job, vault, tmp_path, capsys, monkeypatch, hidden):
+	# FAILS: history leaves V2 out, or says it deleted b1, and --at restores V1's b1 in its place, each with exit 0 and no word
+	seed_monitor(job, {f'{FOLDER}/b1': 'b1, changed'})
+	run_backup(job, OrderedDict([event_entry(job, f'{FOLDER}/b1', 'modify')]))
+	newest = committed_versions(job)[-1]
+	folder, change_list = os.path.basename(newest), os.path.basename(change_list_of(newest))
+	os.makedirs(vault.at('v1', os.path.join(job.job_name, folder)))
+	vault.spread('v1', job.job_name, [change_list])
+	name = change_list if hidden == 'its_change_list' else folder
+	unlisted(monkeypatch, job.job_vault, name)
+	why = f'the pool did not show {vault.at("v1", os.path.join(job.job_name, name))}'
+	code, stdout, stderr = command(tmp_path, capsys, 'history', os.path.join(job.monitor, FOLDER, 'b1'))
+	assert code == 1 and why in stderr and 'deleted' not in stdout, (stdout, stderr)
+	code, _, lines = restore(job, tmp_path, capsys, f'{FOLDER}/b1', '--at', '2100-01-01')
+	assert code == 1 and any(why in line for line in lines), lines
 
 
 def test_history_waits_for_a_batch_that_writes_before_it_believes_a_disk(job, vault, monkeypatch):
