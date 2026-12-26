@@ -79,6 +79,36 @@ def test_a_read_time_past_a_change_means_its_event_is_queued(job, poll_fast):
 		rv.GREEN_LIGHT.set()
 
 
+def test_a_log_removed_under_its_writer_holds_no_backup_back(job, poll_fast):
+	# a program holds a file open, somebody removes it, and the program goes on writing into it every 0.1 s: no file of the tree changes by that, and a document
+	# saved meanwhile is backed up once the tree is quiet for 1 s, not at the maximum of a minute
+	if not os.major(os.stat(job.monitor).st_dev):
+		pytest.skip('the temp folder is on a filesystem with no disk\'s device number, where every event stays')
+	to_process, flag, stop = rv.ChangeEventQueue(job.monitor), threading.Event(), threading.Event()
+	log = os.path.join(job.monitor, 'log')
+	thread, lock = _start_watch(job, to_process, flag, min_snapshot_delay_seconds=1)
+	def write(f):
+		while not stop.wait(0.1):
+			f.write(b'x')
+	with open(log, 'wb', buffering=0) as f:
+		writer = threading.Thread(target=write, args=(f,), daemon=True)
+		try:
+			_wait_watch_ready(job, to_process, lock)
+			os.remove(log)
+			_consume_batch(to_process, lock, flag)
+			writer.start()
+			open(os.path.join(job.monitor, 'doc'), 'w').write('d')
+			assert flag.wait(8), 'no backup signalled within 8 s'
+			assert {e.path for e in _events(to_process, lock)} == {os.path.join(job.monitor, 'doc')}
+		finally:
+			stop.set()
+			if writer.is_alive():
+				writer.join(2)
+			rv.GREEN_LIGHT.clear()
+			thread.join(timeout=2)
+			rv.GREEN_LIGHT.set()
+
+
 def test_file_create_modify_delete_attrib(job, poll_fast):
 	to_process = rv.ChangeEventQueue()
 	flag = threading.Event()

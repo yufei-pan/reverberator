@@ -283,7 +283,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 A ctypes wrapper of the kernel's inotify calls, about 200 lines (`inotify_simple.py`). `>=1.3.5`; run on 2.0.1.
 
 **What we use.** `INotify()`, one instance for each job's watcher, closed with it; `add_watch()` (with
-`flags.ONLYDIR | flags.DONT_FOLLOW` for a folder watched without following a link) and `rm_watch()`; `read(timeout=)`,
+`flags.ONLYDIR | flags.DONT_FOLLOW` for a folder watched without following a link; with `flags.EXCL_UNLINK` where the monitored folder is on a disk with
+nothing mounted inside it, as elsewhere the kernel can take a file that is still there for an unlinked one, `watchFolder()`) and `rm_watch()`; `read(timeout=)`,
 called by the watcher's own thread only; `fileno()`, for the daemon's own FIONREAD look at the bytes the queue holds
 (`queued_events()`); and `flags`, for the masks.
 

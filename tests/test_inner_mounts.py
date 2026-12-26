@@ -221,6 +221,60 @@ def test_watcher_follows_inner_mounts_in_the_mount_table(job, poll_fast, fake_mo
 	assert not fake_mount_table.monitor.subscribers
 
 
+def _told_of_an_unlinked_file(monkeypatch):
+	'''{path: whether its watch is told of a write into an open file whose name is gone}, by the mask of its last add_watch().'''
+	told, real = {}, rv.inotify_simple.INotify.add_watch
+	def add_watch(inotify, path, mask):
+		told[path.rstrip('/')] = not mask & rv.inotify_simple.flags.EXCL_UNLINK
+		return real(inotify, path, mask)
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
+	return told
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('when', ['at the start', 'later'])
+def test_a_folder_that_may_be_on_no_disk_keeps_every_event_of_an_open_file(job, poll_fast, monkeypatch, fake_mount_table, when):
+	# a mount inside the tree can be a pool's, or a share: a name can leave the kernel's cache there while its file stays, and a write into that file, held
+	# open, would raise no event under IN_EXCL_UNLINK. So what is watched there has none, a folder made in it later neither, whenever it was mounted
+	seed_monitor(job, {'disk/sub/': None, 'a/': None})
+	monkeypatch.setattr(os, 'major', lambda device: 8)
+	told = _told_of_an_unlinked_file(monkeypatch)
+	inner = os.path.join(job.monitor, 'disk')
+	if when == 'at the start':
+		fake_mount_table.write(_mount_line(40, inner))
+	thread, queue, lock = _start(job)
+	try:
+		if when == 'later':
+			assert set(told.values()) == {False}
+			fake_mount_table.write(_mount_line(40, inner))
+			wait_until(lambda: any(e.event == 'scan' for e in _events(queue, lock)), message='no scan on mount')
+		assert told[inner] and told[os.path.join(inner, 'sub')]
+		new = os.path.join(inner, 'new')
+		os.mkdir(new)
+		wait_until(lambda: new in told, message='the new folder is not watched')
+		assert told[new] and told[os.path.join(job.monitor, 'a')] == (when == 'at the start')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('major', [0, 8])
+def test_a_monitored_folder_on_no_disk_keeps_every_event_of_an_open_file(job, poll_fast, monkeypatch, fake_mount_table, major):
+	# a pool, NFS, a share: a filesystem that has no disk's device number. A disk has one, and is told of no write into a file that has no name
+	seed_monitor(job, {'a/': None})
+	monkeypatch.setattr(os, 'major', lambda device: major)
+	told = _told_of_an_unlinked_file(monkeypatch)
+	thread, _, _ = _start(job)
+	try:
+		assert {job.monitor.rstrip('/'), os.path.join(job.monitor, 'a')} == set(told) and set(told.values()) == {major == 0}
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
 def _inotify_fds():
 	fds = set()
 	for fd in os.listdir('/proc/self/fd'):

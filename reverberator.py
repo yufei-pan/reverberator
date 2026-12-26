@@ -3617,7 +3617,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		# symlink); blind: the probe could not look, which is never taken for an absence. reals: through_link()'s
 		# real paths of the parents, shared by one settle's probes (a MOVE_SELF probe passes its own)
 		try:
-			wd = inotify_obj.add_watch(path.rstrip('/') or '/', probe_flags)
+			# never through a link at the last name, and with the watch's own mask, which the kernel takes anew
+			wd = inotify_obj.add_watch(path.rstrip('/') or '/', watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW)
 		except OSError as error:
 			return None if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) else blind
 		if wd not in wdDic:
@@ -3908,8 +3909,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	refused_top = None
 	# what the walks saw against what the events said, settled once the kernel holds no event ( settle() )
 	notes = WatchNotes()
-	# the probes of settle() look a folder up, never follow a symlink at its last name, and take the watch's own mask
-	probe_flags = watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW
 	root_norm = monitor_path.rstrip('/') or '/'
 	root_real = real_path(root_norm)
 	# the takes this watcher knows of: one made before it started says nothing of the folders it creates
@@ -3957,6 +3956,12 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
 			return WATCH_RESULT_INIT_FAILED
 		root_id = (st.st_dev, st.st_ino)
+		if os.major(st.st_dev) and not inner_mounts:
+			# no event for a write into an open file that has no name any more, a log removed under its writer: it changes nothing in the tree, and held every backup
+			# back. The kernel goes by whether the name it looked up is still in its cache. On a disk (a device number of its own) that is so until the name goes; where
+			# it asks again whether a name is there (mergerfs and other FUSE mounts, NFS, a share), a name can leave the cache with the file still there, whose
+			# later writes would then be missed: so not there, nor where one is mounted inside
+			watch_flags |= flags.EXCL_UNLINK
 		if root_seen is not None:
 			# before the root watch is set and this watch queues its full comparison (below), so that comparison's batch stores the void
 			# ( backuper() ), even where a batch took the overflow's own request before this note
@@ -4010,6 +4015,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					# like an event, so the backuper waits for the tree to settle before comparing the folders
 					lastReadTime = time.monotonic()
 				disks = disks_to_ask(mount_table, pool_seen[0], inner_mounts, inner_pools)
+				if inner_mounts:
+					# for what is watched from here on: what is mounted now was watched so already ( follow_inner_mounts() )
+					watch_flags &= ~flags.EXCL_UNLINK
 			if taken and not unwatched:
 				# retry_unwatched() meets no refused top at a take with none to try, and does not run: the top it kept goes too, or the next
 				# take that has some would start after the place of one that is gone
@@ -4565,7 +4573,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		# what was unwatched already ( retry_unwatched()'s walk of a top; a snapshot, as the walk forgets what it holds at and under folder );
 		# not into newDirWDs: the comparison copies what is there
 		quiet = frozenset(unwatched or ())
-		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet,disks=disks) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
+		# without IN_EXCL_UNLINK, as watchFolder() says: what is mounted here may be no disk
+		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags & ~inotify_simple.flags.EXCL_UNLINK,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet,disks=disks) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
 			# no walk: the folder answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
 			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it, unless the watch failed as a
 			# folder gone's does, ENOENT or ENOTDIR). The folders the disk brought have no watch, and the batch's matched time must not pass them: the

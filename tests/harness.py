@@ -1237,7 +1237,7 @@ def watch_map_errors(inotify_obj, wd_dic: dict, monitor: str, skip_list=None, ad
 	'''
 	flags = rv.inotify_simple.flags
 	# the watcher's own mask, so a held watch keeps its mask; ONLYDIR and DONT_FOLLOW only steer the lookup
-	mask = flags.MODIFY | flags.ATTRIB | flags.MOVED_FROM | flags.MOVED_TO | flags.CREATE | flags.DELETE | flags.DELETE_SELF | flags.MOVE_SELF | flags.UNMOUNT | flags.Q_OVERFLOW
+	mask = flags.MODIFY | flags.ATTRIB | flags.MOVED_FROM | flags.MOVED_TO | flags.CREATE | flags.DELETE | flags.DELETE_SELF | flags.MOVE_SELF | flags.UNMOUNT | flags.Q_OVERFLOW | flags.EXCL_UNLINK
 	add = add_watch or rv.inotify_simple.INotify.add_watch
 	root = monitor.rstrip('/') or '/'
 	root_real = os.path.realpath(root)
