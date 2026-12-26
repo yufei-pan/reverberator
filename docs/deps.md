@@ -387,7 +387,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 
 **What we use.**
 - `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
-  reads (`rule_file_header()` hands it that file's own header), and `openFileAsCompressed()` to read the rule file's first
+  reads (that file's own first line is handed to it as the header), and `openFileAsCompressed()` to read the rule file's first
   line and its whole text again: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
   `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
   and reads its compressed bytes as they are.
@@ -409,7 +409,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 - Each row is padded or cut to the header's column count.
 - Reading, a line starting `#` is a comment but `#_defaults_#`, whose cells fill the blank cells of later lines; a later
   line with the same first cell replaces an earlier one, and a line with a name and no other cell drops that name (the
-  daemon warns of a job name on more than one line, naming the line it uses, `repeated_job_names()`).
+  daemon warns of a job name on more than one line, naming the line it uses, by `rule_lines()`).
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising, and so is a header whose write fails after the open (a full disk), which leaves a 0-byte file that a flush
   (`fsync_path()`) passes: the flush that follows raises where the file is missing; an fsync can fail for its own reasons too.
