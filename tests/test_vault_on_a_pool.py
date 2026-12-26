@@ -545,3 +545,17 @@ def test_one_failed_read_of_the_mount_table_stops_the_attempt_and_says_so(job, r
 	assert failed
 	vault.back_up()
 	vault.is_right()
+
+
+def test_what_a_cut_backup_made_and_no_listing_gives_goes(job, root_records, fake_pool, monkeypatch):
+	# FAILS: what the cut backup made stays in the tree with no row, and in every version after it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	seed_monitor(job, {f'{FOLDER}/new': 'made and gone'})
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, OrderedDict([event_entry(job, f'{FOLDER}/new', 'create')]))
+	os.unlink(os.path.join(job.monitor, FOLDER, 'new'))
+	vault.pool.never_lists('new')
+	vault.back_up()
+	vault.is_right()

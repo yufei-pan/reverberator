@@ -11107,9 +11107,8 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		changed = True
 	if remove_made:
 		for folder in [''] + [rel.rstrip('/') for rel in recorded if rel.endswith('/')]:
-			with os.scandir(os.path.join(previous, folder)) as entries:
-				listed = {entry.name for entry in whole_listing(entries, os.path.join(previous, folder), guard.vault_tell)}
-			made = [name for name in os.listdir(os.path.join(tree, folder)) if name not in listed and not os.path.lexists(os.path.join(previous, folder, name))]
+			listed = set(listed_names(os.path.join(previous, folder), guard.vault_tell))
+			made = [name for name in listed_names(os.path.join(tree, folder), guard.vault_tell) if name not in listed and not os.path.lexists(os.path.join(previous, folder, name))]
 			if made:
 				guard.require()
 			for name in made:
@@ -13485,6 +13484,11 @@ class ShownEntry:
 def names_only(tell):
 	'''tell (PoolGuard.vault_tell) for what only counts: the names, with no error, so a disk that cannot list and a name no look finds stop nothing (whole_listing()).'''
 	return tell and (lambda folder: ((name, None) for name, _ in tell(folder) if name is not None))
+
+def listed_names(folder:str, tell) -> list:
+	'''The names in folder, of a vault, as whole_listing() gives them with tell. Raises OSError or VersionLookError.'''
+	with os.scandir(folder) as entries:
+		return [entry.name for entry in whole_listing(entries, folder, tell)]
 
 def whole_listing(listing, folder:str, tell):
 	'''
