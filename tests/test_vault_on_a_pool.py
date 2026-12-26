@@ -330,3 +330,130 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 		os.rename(os.path.join(job.monitor, 'other'), os.path.join(job.monitor, FOLDER))
 		vault.back_up(OrderedDict([event_entry(job, f'{FOLDER}/', 'move', 'other/')]))
 	vault.is_right()
+
+
+def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
+	# pin: the cost. The job vault's own folder at a scan, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it
+	vault.pool.asked.clear()
+	vault.back_up(changes(vault.job, vault.state))
+	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', 'photos', FOLDER], 'deleted': ['', '', 'photos', FOLDER], 'deleted_once_made_real': ['', '', 'other', 'photos', FOLDER, FOLDER],
+		'handed_over': ['', '', 'other']}[vault.state]
+
+
+@pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])
+def test_a_cut_in_a_batch_whose_listing_came_short_loses_nothing(vault, monkeypatch, at):
+	# FAILS: V1, or V0 through it, lacks the name. The batch is cut as the disks are asked for the folder, or at one of its flushes (before the hand-over's renames, after them, the records', the end's), and the pool leaves
+	# the name out of each listing before the cut and after it; the next attempt finishes the backup. The flush between the two renames is left out: the scan then renames on each disk, which here holds no more than names
+	entries = changes(vault.job, vault.state)
+	vault.pool.never_lists(vault.unlisted)
+	flushes, flush, disks_tell = [], rv.flush_or_fail, rv.disks_tell
+	def flushed(*args, **kwargs):
+		flushes.append(args)
+		if len(flushes) == at:
+			raise Cut()
+		return flush(*args, **kwargs)
+	def asked(folder, *args, **kwargs):
+		if at == 'as_the_disks_are_asked' and vault.pool.asking(vault.by) and vault.pool.below_a_version(folder) == [part for part in vault.folder.split('/') if part]:
+			raise Cut()
+		return disks_tell(folder, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'flush_or_fail', flushed)
+		patched.setattr(rv, 'disks_tell', asked)
+		with pytest.raises(Cut):
+			run_backup(vault.job, entries)
+	vault.back_up()
+	vault.is_right()
+
+
+# ---- the scan that takes up a cut backup goes by such listings too
+
+class CutVault(Vault):
+	'''V0 and V1, and V2's tree of a batch that was cut as its change list was to be written: b1 and a1 changed in it.'''
+	def __init__(self, job, fake_pool, monkeypatch):
+		super().__init__(job, fake_pool, monkeypatch, 'made_real')
+		self.was = os.lstat(os.path.join(job.monitor, FOLDER, 'a1'))
+		seed_monitor(job, {f'{FOLDER}/a1': 'another copy of a1', f'{FOLDER}/b1': 'b1, changed'})
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'prepare_change_list', cut_here)
+			with pytest.raises(Cut):
+				run_backup(job, OrderedDict(event_entry(job, f'{FOLDER}/{name}', 'modify') for name in ('a1', 'b1')))
+
+
+def cut_here(*args, **kwargs):
+	raise Cut()
+
+
+@pytest.fixture
+def cut(job, root_records, fake_pool, monkeypatch):
+	return CutVault(job, fake_pool, monkeypatch)
+
+
+@pytest.mark.parametrize('how', ['short_once', 'never_listed', 'stays_bad'])
+def test_a_tree_whose_top_folder_does_not_list_is_no_leftover(cut, how):
+	# FAILS: the scan takes the tree of the cut backup, all of whose top folder is on v1, for one that holds nothing and removes it, with the last copy of all that V0 and V1 hold. Where the
+	# disk stays bad, rm fails on the folder it was not shown empty, and the attempt with it, by that alone
+	tree = next(path for name in os.listdir(cut.job.job_vault) if version_number(name) == 2 and os.path.isdir(path := os.path.join(cut.job.job_vault, name)))
+	cut.pool.alone = {'photos', 'other'}
+	if how == 'short_once':
+		cut.pool.short_once('', 'is_skeleton')
+	elif how == 'never_listed':
+		cut.pool.never_lists('photos', 'other')
+	else:
+		cut.pool.fails(tree)
+		with pytest.raises(rv.JobFailure, match=r"\[Errno 5\] Input/output error: '.*/v1/job/V2"):
+			run_backup(cut.job)
+		cut.pool.is_well()
+	cut.back_up()
+	cut.is_right()
+
+
+@pytest.mark.parametrize('how', ['short_once', 'never_listed'])
+def test_what_a_cut_backup_recorded_is_put_back_whole(cut, how):
+	# FAILS: V2 holds the cut backup's copy of a1, which the user has put back since as it was: the listing of V1's folder lacked a1, so it was not put back in the tree, and the rows say nothing differs
+	path = os.path.join(cut.job.monitor, FOLDER, 'a1')
+	seed_monitor(cut.job, {f'{FOLDER}/a1': 'the only copy of a1'})
+	os.utime(path, ns=(cut.was.st_atime_ns, cut.was.st_mtime_ns))
+	if how == 'short_once':
+		cut.pool.short_once(FOLDER, 'give_back_folder_times')
+	else:
+		cut.pool.never_lists('a1')
+	cut.back_up()
+	cut.is_right()
+
+
+def test_a_disk_that_fails_as_a_cut_backup_is_put_back_takes_nothing_from_the_tree(cut, monkeypatch):
+	# FAILS: a2, which the user deleted since, goes from the tree, the last copy of it that V0 and V1 lead to: v1 fails to read V1's folder from the moment its folders have their times back, so the pool neither
+	# lists its link there nor finds it, and what the tree holds beside is taken for the cut backup's own
+	os.unlink(os.path.join(cut.job.monitor, FOLDER, 'a2'))
+	real = rv.give_back_folder_times
+	def then(*args, **kwargs):
+		recorded = real(*args, **kwargs)
+		cut.pool.fails(cut.newest(FOLDER))
+		return recorded
+	monkeypatch.setattr(rv, 'give_back_folder_times', then)
+	with pytest.raises(rv.JobFailure, match=r"\[Errno 5\] Input/output error: '.*/v1/job/V1"):
+		run_backup(cut.job)
+	monkeypatch.setattr(rv, 'give_back_folder_times', real)
+	cut.pool.is_well()
+	cut.back_up()
+	cut.is_right()
+
+
+@pytest.mark.parametrize('how', ['short_once', 'stays_bad'])
+def test_a_cut_backup_whose_tree_the_vaults_folder_does_not_list_is_no_absence(cut, monkeypatch, how):
+	# FAILS: a second folder of V2 is made beside the first, and every later start fails on the two
+	names = [name for name in os.listdir(cut.job.job_vault) if version_number(name) == 2]
+	cut.pool.alone = set(names)
+	if how == 'short_once':
+		cut.pool.once = (lambda path: cut.pool.place(path) == cut.job.job_vault), 'read_job_vault'
+		why = f'the pool did not show .*/v1/job/{re.escape(names[0])}$'
+	else:
+		cut.pool.fails(cut.job.job_vault)
+		why = r"\[Errno 5\] Input/output error: '.*/v1/job'$"
+	with pytest.raises(rv.JobFailure, match=f'^cannot list the vault {cut.job.job_vault}: {why}'):
+		run_backup(cut.job)
+	assert [name for name in os.listdir(cut.job.job_vault) if version_number(name) == 2] == names
+	cut.pool.is_well()
+	cut.back_up()
+	cut.is_right()

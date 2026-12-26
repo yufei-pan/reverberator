@@ -9354,7 +9354,7 @@ def do_backup(backup_entries:dict,
 			# what was the newest version holds only what the tree let go in this batch, and its list is named for that from
 			# this commit on, as the size limit counts it. the numbers are the batch's, not its old whole tree's
 			# a roll-forward's counters know nothing of what the cut batch did
-			previous_size, previous_inodes = writer.sizes.result(writer.two_renames) if tree is None else measure_previous(latest_version_info.path,tree)
+			previous_size, previous_inodes = writer.sizes.result(writer.two_renames) if tree is None else measure_previous(latest_version_info.path,tree,pool_guard.vault_tell)
 			previous_entry = latest_version_info._replace(size=previous_size,inode=previous_inodes)
 			vault_size += previous_size - latest_version_info.size
 			vault_inodes += previous_inodes - latest_version_info.inode
@@ -10445,11 +10445,12 @@ def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool =
 				found.append(os.path.join(path, name))
 	return sorted(found)
 
-def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
+def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	'''
 	What job_vault_path holds, read whole before anything in it is deleted; None when there is no job vault (it is not
 	there: FileNotFoundError alone says so). pool: the job vault is on a mergerfs pool (the caller's guard covers it; no look
-	is made here).
+	is made here). tell: PoolGuard.vault_tell there: a disk that cannot list the job vault, or holds a version's folder or list there that the pool did not list, makes it one that cannot be listed, as that can be
+	the tree of a cut backup, beside which the next one would make a second folder of its number.
 
 	A version folder is a folder (not a link to one) named V<n>--<timestamp>, n in ASCII digits and the timestamp
 	VAULT_TIMESTAMP_FORMAT's (is_version_folder_name()); any other folder is no version, and is left alone. An entry of
@@ -10519,6 +10520,10 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 				folders[name] = entry.path
 			if not (is_dir and version_form):
 				entries.append((name, entry.path, entry.is_file(follow_symlinks=False), is_dir))
+		given = {*folders, *(entry[0] for entry in entries)}
+		for name, error in tell(job_vault_path) if tell is not None else ():
+			if name is None or name.startswith('V') and '--' in name and name.rstrip('/') not in given:
+				raise error
 	except VaultScanError:
 		raise
 	except Exception as e:
@@ -11012,7 +11017,7 @@ def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True,
 			left = '' if removed == path else f', what is left of {path},'
 			backuperTeeLogToTl(job_vault, f'Cannot remove {removed}{left} for now: {cause}', error=True)
 
-def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:bool = False) -> list:
+def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:bool = False, tell = None) -> list:
 	'''
 	Each real folder of previous, the version a cut batch was recording into, gets the mtime its manifest row records, written
 	only where it differs, as version n's rows stand until the batch commits and a cut can fall between a change in a
@@ -11021,14 +11026,14 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 	with /. Raises OSError when a folder cannot be read or given its time. Idempotent.
 	With past_left an entry whose path passes PATH_LIMIT, which no call reaches, is passed over, a folder with all under it: for the removal
 	of a skeleton, after which nothing is linked again from the list, and no call of the cut batch reached such an entry, so neither it nor
-	its time can have changed. Without, it raises, as a roll-forward links again what the list names.
+	its time can have changed. Without, it raises, as a roll-forward links again what the list names. tell: whole_listing()'s, on a pool, for that roll-forward: VersionLookError where a disk cannot tell what a folder of previous holds.
 	'''
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	recorded = []
 	errors = []
 	version_bytes = len(os.fsencode(previous))
 	skip = (lambda rel: vault_path_too_long(version_bytes, rel, False)) if past_left else None
-	for path, rel, is_dir in iter_tree_entries(previous, errors=errors, skip=skip):
+	for path, rel, is_dir in iter_tree_entries(previous, errors=errors, skip=skip, tell=tell):
 		if is_dir:
 			# without its /, which puts the path of a folder at PATH_LIMIT past it
 			path = path.rstrip('/')
@@ -11082,7 +11087,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		kept, held = os.path.join(previous, name), os.path.join(tree, name)
 		if rel.endswith('/'):
 			if kind_at(held) != 'd':
-				remove_entry(held)
+				remove_entry(held, guard.vault_tell)
 				os.mkdir(held, 0o700)
 				changed = True
 			continue
@@ -11093,17 +11098,18 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 					continue
 			except (FileNotFoundError, NotADirectoryError):
 				pass
-		remove_entry(held)
+		remove_entry(held, guard.vault_tell)
 		copied = not link_or_copy(kept, held) or copied
 		changed = True
 	if remove_made:
 		for folder in [''] + [rel.rstrip('/') for rel in recorded if rel.endswith('/')]:
-			listed = set(os.listdir(os.path.join(previous, folder)))
+			with os.scandir(os.path.join(previous, folder)) as entries:
+				listed = {entry.name for entry in whole_listing(entries, os.path.join(previous, folder), guard.vault_tell)}
 			made = [name for name in os.listdir(os.path.join(tree, folder)) if name not in listed and not os.path.lexists(os.path.join(previous, folder, name))]
 			if made:
 				guard.require()
 			for name in made:
-				remove_entry(os.path.join(tree, folder, name))
+				remove_entry(os.path.join(tree, folder, name), guard.vault_tell)
 				changed = True
 	failed = []
 	for rel in reversed(recorded):
@@ -11386,7 +11392,7 @@ def prepare_roll_forward(info:VaultInfo, manifest:'VaultManifest', guard:PoolGua
 	if put_back_staged_links(previous, info.tree, job_vault, guard) or written:
 		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next{KEEP_CUT_FOLDER}')
 	remove_mixed_names(previous, info.tree, guard)
-	recorded = give_back_folder_times(previous, manifest)
+	recorded = give_back_folder_times(previous, manifest, tell=guard.vault_tell)
 	# off a pool previous lists every entry the tree keeps whatever the manifest, a staged link given back by the scan: pass 2 runs
 	if put_back_recorded(previous, info.tree, recorded, described or not vault_disks(info.tree)[0], guard):
 		flush_or_fail(job_vault, os.path.basename(job_vault), f'{info.tree} is not made ready for its roll-forward, and the next attempt goes on, or names what is next{KEEP_CUT_FOLDER}')
@@ -11595,12 +11601,12 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 		raise OSError(errno.EIO, f'cannot read {", ".join(rel for rel, _ in errors)} in {tree}{KEEP_CUT_FOLDER}')
 	return made
 
-def measure_previous(previous:str, tree:str) -> tuple:
+def measure_previous(previous:str, tree:str, tell = None) -> tuple:
 	'''
 	(bytes, inodes) of what the previous version alone holds (spec section 6), from the two folders, for a roll-forward whose
 	counters (BatchSizes) know nothing of the cut batch: each file not shared with the tree counts what vault_room() gives and an inode,
 	each real folder 4 KiB and an inode, each link an inode. The version's root is no row of it, and an entry past PATH_LIMIT counts nothing
-	(measure_version()). Raises OSError.
+	(measure_version()). tell: whole_listing()'s, for each folder of both. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -11616,8 +11622,8 @@ def measure_previous(previous:str, tree:str) -> tuple:
 	shared = set()
 	pending = [tree]
 	while pending:
-		with os.scandir(pending.pop()) as entries:
-			for entry in entries:
+		with os.scandir(folder := pending.pop()) as entries:
+			for entry in whole_listing(entries, folder, tell):
 				# past PATH_LIMIT no call reaches it
 				if len(os.fsencode(entry.path)) > PATH_LIMIT:
 					continue
@@ -11625,7 +11631,7 @@ def measure_previous(previous:str, tree:str) -> tuple:
 					pending.append(entry.path)
 				elif not entry.is_symlink() and links_now(entry.path) > 1:
 					shared.add(entry.stat(follow_symlinks=False).st_ino)
-	return measure_version(previous, shared)
+	return measure_version(previous, shared, tell)
 
 # [Q105] (a), Q113 (a): a whole change list of the one version folder with no list, in a private folder of the write's mark, placed by its
 # folder's name whatever the vault database names, at the name one walk of that folder gives
@@ -11719,17 +11725,17 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 		raise VaultScanError(f'cannot place the change list of {name}: {e}{KEEP_CUT_FOLDER}')
 	return True
 
-def measure_version(version:str, seen:set) -> tuple:
+def measure_version(version:str, seen:set, tell = None) -> tuple:
 	'''
 	(bytes, inodes) of what the version folder at version holds beyond the inodes of seen, which it adds its own to (spec section 6):
 	each file not seen what vault_room() gives and an inode, each real folder 4 KiB and an inode, each link an inode. Its root is no row
-	of it. An entry past PATH_LIMIT counts nothing, a folder with all under it, as no call reaches it. Raises OSError.
+	of it. An entry past PATH_LIMIT counts nothing, a folder with all under it, as no call reaches it. tell: whole_listing()'s. Raises OSError.
 	'''
 	size = inodes = 0
 	pending = [version]
 	while pending:
-		with os.scandir(pending.pop()) as entries:
-			for entry in entries:
+		with os.scandir(folder := pending.pop()) as entries:
+			for entry in whole_listing(entries, folder, tell):
 				# past PATH_LIMIT no call reaches it
 				if len(os.fsencode(entry.path)) > PATH_LIMIT:
 					continue
@@ -12131,8 +12137,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		cut = orphan_is_cut(orphan_name, None if newest is None else os.path.basename(listing.versions[newest].path), manifest.recorded_version(), link)
 		try:
 			# a lone V0 that is a first backup's cut goes, whatever it holds, as 0.56 had it
-			bare = (cut and newest is None) or is_skeleton(orphan)
-		except OSError as e:
+			bare = (cut and newest is None) or is_skeleton(orphan, guard.vault_tell)
+		except (OSError, VersionLookError) as e:
 			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}{KEEP_CUT_FOLDER}')
 		if not cut:
 			try:
@@ -12276,7 +12282,7 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | Non
 	daemon. Raises VaultScanError or PoolNotReady, with an error line, having deleted nothing.
 	'''
 	try:
-		listing = read_job_vault(job_vault_path, guard.covers(job_vault_path))
+		listing = read_job_vault(job_vault_path, guard.covers(job_vault_path), guard.vault_tell)
 	except VaultScanError as e:
 		# what the read found wrong, as a change list missing, can be a disk's that dropped meanwhile
 		problem = guard.problem()
@@ -13462,6 +13468,9 @@ class ShownEntry:
 	'''The entry at path in a version, which a look finds and the listing of its folder left out (whole_listing()), with what an os.DirEntry tells of it. Raises OSError where nothing is found.'''
 	def __init__(self, path:str):
 		self.path, self.name, self.found = path, os.path.basename(path), os.lstat(path)
+
+	def stat(self, follow_symlinks:bool = False) -> os.stat_result:
+		return self.found
 
 	def is_dir(self, follow_symlinks:bool = False) -> bool:
 		return stat.S_ISDIR(self.found.st_mode)
@@ -19277,7 +19286,7 @@ def staged_forward_rel(text:str, tree_name:str) -> 'str | None':
 		return None
 	return rel
 
-def is_skeleton(path:str) -> bool:
+def is_skeleton(path:str, tell = None) -> bool:
 	'''
 	Whether the version folder at path holds nothing a kept version can need: it is empty, or holds only links naming their
 	own place in it or with no text (an f2fs link whose text missed the checkpoint). A hand-over cut before its exchange leaves that off a pool (on a pool the skeleton is built in staging and
@@ -19286,7 +19295,7 @@ def is_skeleton(path:str) -> bool:
 	folder, cut before its list was whole, may (reasoned, not traced). T-C (iii)'s text names none of these ways, only what the folder
 	holds (folder_not_vouched(), round 0.56.2): each round of reviews found one more. By the invariant no forward link leads to
 	an entry the tree does not hold, so what went is whole in the previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
-	Raises OSError when it cannot be read.
+	Raises OSError when it cannot be read, and with tell (whole_listing()'s, on a pool) VersionLookError when a disk of the pool cannot tell what it holds there.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -19301,7 +19310,7 @@ def is_skeleton(path:str) -> bool:
 	'''
 	name = os.path.basename(os.path.normpath(path))
 	with os.scandir(path) as entries:
-		for entry in entries:
+		for entry in whole_listing(entries, path, tell):
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:

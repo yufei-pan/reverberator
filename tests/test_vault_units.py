@@ -1871,16 +1871,16 @@ def test_a_pool_branch_gone_while_the_put_back_lists_a_folder_fails_the_scan_and
 	held = os.path.join(tree, 'd', 'other.txt')
 	assert read_bytes(held) == b'o0'
 	hidden = os.path.join(previous, 'd')
-	real_listdir, dropped = os.listdir, []
-	def listdir(path='.'):
-		names = real_listdir(path)
+	real_scandir, dropped = os.scandir, []
+	def scandir(path='.'):
 		if isinstance(path, str) and path.rstrip(os.sep) == hidden and not dropped:
 			# the branch holding the link goes while it is listed
 			dropped.append(path)
 			fake_pool.drop(branches[1])
-			return [name for name in names if name != 'other.txt']
-		return names
-	monkeypatch.setattr(rv.os, 'listdir', listdir)
+			with real_scandir(path) as entries:
+				return contextlib.nullcontext([entry for entry in entries if entry.name != 'other.txt'])
+		return real_scandir(path)
+	monkeypatch.setattr(rv.os, 'scandir', scandir)
 	with pytest.raises(rv.PoolNotReady):
 		rv.get_vault_info(r_job.job_vault)
 	assert dropped
@@ -1949,7 +1949,7 @@ def test_a_pool_branch_gone_as_the_orphan_is_judged_fails_the_scan_and_removes_n
 	before = sorted(os.path.relpath(os.path.join(folder, name), tree) for folder, folders, files in os.walk(tree) for name in folders + files)
 	assert 'd/inner.txt' in before
 	real_is_skeleton, dropped = rv.is_skeleton, []
-	def is_skeleton(path):
+	def is_skeleton(path, *args):
 		if os.fspath(path) == tree and not dropped:
 			dropped.append(path)
 			fake_pool.drop(branches[2])
@@ -1957,7 +1957,7 @@ def test_a_pool_branch_gone_as_the_orphan_is_judged_fails_the_scan_and_removes_n
 			os.makedirs(os.path.dirname(on_c), exist_ok=True)
 			os.rename(tree, on_c)
 			os.mkdir(tree)
-		return real_is_skeleton(path)
+		return real_is_skeleton(path, *args)
 	with monkeypatch.context() as hooked:
 		hooked.setattr(rv, 'is_skeleton', is_skeleton)
 		with pytest.raises(rv.PoolNotReady):
@@ -2785,8 +2785,8 @@ def test_a_pool_branch_gone_before_the_put_back_acts_fails_the_scan_with_the_tre
 	held = os.path.join(tree, 'd', 'inner.txt')
 	assert read_bytes(held) == b'i1'
 	real, dropped = rv.give_back_folder_times, []
-	def walked(*args):
-		recorded = real(*args)
+	def walked(*args, **kwargs):
+		recorded = real(*args, **kwargs)
 		dropped.append(args)
 		fake_pool.drop(branches[2])
 		return recorded

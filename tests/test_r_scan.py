@@ -5846,8 +5846,8 @@ def test_a_disk_out_of_the_pools_list_during_the_placed_folders_walk_fails_the_a
 	old = list_of(r_job, 2) if number else None
 	rv.VAULTS_WITH_VERSIONS.clear()
 	real, reached = rv.measure_version, []
-	def measure_version(walked, seen):
-		result = real(walked, seen)
+	def measure_version(walked, seen, *args):
+		result = real(walked, seen, *args)
 		if os.path.abspath(walked) == os.path.abspath(folder):
 			reached.append(result)
 			fake_pool.leave(r_job.vault, branches[1])
