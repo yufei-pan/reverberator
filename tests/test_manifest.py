@@ -1084,11 +1084,13 @@ def emptied_to_be_listed_anew(job):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('error', [errno.EIO, errno.ENOTDIR], ids=['unreadable', 'gone'])
 @pytest.mark.parametrize('how', ['a_comparison', 'a_roll_forward'])
-def test_a_folder_that_cannot_be_listed_fails_a_listing_anew(job, root_records, monkeypatch, how):
+def test_a_folder_that_cannot_be_listed_fails_a_listing_anew(job, root_records, monkeypatch, how, error):
 	# FAILS: a folder of the newest version (or [a_roll_forward] of the tree of a V1 cut before its commit) whose open answers EIO once, as a disk with a bad sector does, counts as
 	# empty, so the comparison finds all under it new: the version made then stores d/a.txt a second time. The attempt ends with a line that names the folder and what to do, no row
-	# stays, and the next one lists the folder: no version for d, or V1 with t.txt alone in its list
+	# stays, and the next one lists the folder: no version for d, or V1 with t.txt alone in its list. [gone] the open answers ENOTDIR, which the walk reads as a folder gone, as where a hand has
+	# just put a file in its place: that fails it too, as nothing but a hand takes a folder of the newest version away while the attempt holds the vault
 	seed_monitor(job, {'d/a.txt': 'a0', 't.txt': 't0'})
 	run_backup(job)
 	expected = {0: snapshot_tree(job.monitor)}
@@ -1107,11 +1109,11 @@ def test_a_folder_that_cannot_be_listed_fails_a_listing_anew(job, root_records, 
 	def fail():
 		if broken:
 			broken.clear()
-			raise OSError(errno.EIO, os.strerror(errno.EIO), folder)
+			raise OSError(error, os.strerror(error), folder)
 	with monkeypatch.context() as patched, pytest.raises(rv.JobFailure) as failed:
 		on_folder_open(patched, folder, fail)
 		run_backup(job)
-	assert not failed.value.permanent and failed.value.reason.startswith(f'cannot list {folder}: Input/output error, ') and '; do not remove that folder by hand: ' in failed.value.reason, failed.value.reason
+	assert not failed.value.permanent and failed.value.reason.startswith(f'cannot list {folder}: {os.strerror(error)}, ') and '; do not remove that folder by hand: ' in failed.value.reason, failed.value.reason
 	assert contents(job)[0] == []
 	assert len(run_backup(job)) == len(expected)
 	assert check_vault(job.job_vault, expected, set()) == []

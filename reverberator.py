@@ -16287,8 +16287,8 @@ class VaultManifest:
 		A cut between the commits, or a rollback of the listing, leaves no row and the version the database named, marked (MANIFEST_LISTING_MARK):
 		no folder is described (describes()), so the next batch lists anew, while the name and number stay for the scan's refusals of versions a
 		disk of a pool hides (recorded_version()). Nothing is lost with rows that describe another version, or none.
-		A folder that cannot be listed raises JobFailure, for the caller to roll back: taken for an empty one, all under it would be found new and stored a second time. One that is
-		gone holds nothing, and one past PATH_LIMIT, which no attempt can list, is passed over.
+		A folder that cannot be listed raises JobFailure, for the caller to roll back: taken for an empty one, all under it would be found new and stored a second time. One past
+		PATH_LIMIT, which no attempt can list, is passed over.
 		'''
 		named = self.recorded_version()
 		self.conn.execute('DELETE FROM entries')
@@ -16305,7 +16305,7 @@ class VaultManifest:
 				batch.clear()
 		self.conn.executemany('INSERT OR REPLACE INTO entries(path) VALUES (?)', batch)
 		for rel, e in errors:
-			if not isinstance(e, FolderGone) and e.errno != errno.ENAMETOOLONG:
+			if e.errno != errno.ENAMETOOLONG:
 				raise JobFailure(f'cannot list {os.path.join(tree_path or version_path, rel).rstrip("/")}: {e.strerror or e}, so what the newest version holds is not known, and nothing is backed up; '
 					f'the next attempt lists it again; where it fails each time, repair the filesystem it is on{KEEP_CUT_FOLDER}')
 
