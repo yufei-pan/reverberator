@@ -15899,7 +15899,7 @@ class VaultManifest:
 		# the state of the mergerfs pool the vault is on in the step's guard (PoolGuard.state_of()), None off one, whose WARNING of a loss names a disk out of the
 		# pool's list too (hold_to_folder()). Set beside time_unit
 		self.pool = None
-		# how many regular files with more than one name the last comparison of the whole tree with these rows met, each name counted ( compare_scopes() ); not those it found new, which it
+		# how many regular files with more than one name the last comparison with these rows met, each name counted ( delta_generate_backup_entries() ); not those it found new, which it
 		# does not look at
 		self.many_names = 0
 		# the number (st_dev) of the database's own filesystem (disk, _open()) once these rows were held against the newest version's folder on it (hold_to_folder()), None until then, and
@@ -17134,7 +17134,7 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
-		folder_times:bool = False) -> int:
+		folder_times:bool = False, many_names = None) -> int:
 	'''
 	Add to backup_entries what differs between scopes of monitor_path and the manifest rows describing version_path,
 	in the caller's transaction: nothing is begun, committed or rolled back here, so the rows can be the ones a backup
@@ -17152,7 +17152,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	extended attributes of the entries changed since then, by their ctime (ctime_bound()), are compared too
 	(compare_entry()), never those of a trusted row. With folder_times, folders' mtimes are compared too
 	(compare_monitor_entry()). Every monitored time compared with a row's, a trusted row's not among them, is compared at the manifest's
-	time unit (VaultManifest.time_unit). A comparison of the whole tree leaves the number of regular files with more than one name it looked at in the manifest (many_names).
+	time unit (VaultManifest.time_unit). many_names, when given, counts the regular files with more than one name among them (compare_entry()).
 	Each subtree is walked, and the rows at or under it the walk did not find are deleted (every such row for the whole
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
@@ -17204,7 +17204,6 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	seen = []
 	compared = 0
 	recorded = 0
-	many_names = itertools.count()
 	walk_errors = []
 	path_errors = []
 	def settle(limit):
@@ -17295,9 +17294,6 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
-	if '' in covered:
-		# a count's next step is how many were taken
-		manifest.many_names = next(many_names)
 	# this comparison's paths go with it: left for the next one to delete, they would count for the batch after this one (release_idle_memory())
 	manifest.clear_seen()
 	if paths or len(subtrees) != 1:
@@ -17527,6 +17523,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	manifest.prefetch()
 	manifest.begin()
 	said = []
+	many_names = itertools.count()
 	try:
 		if not manifest.describes(version_path):
 			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe {version_path}, listing it to read from the vault')
@@ -17534,12 +17531,14 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 		elif not scope_rel:
 			said = manifest.hold_to_folder(version_path)
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
-			folder_times=not isinstance(scope_rel, TouchedScopes))
+			folder_times=not isinstance(scope_rel, TouchedScopes), many_names=many_names)
 		if pool_guard is not None:
 			pool_guard.require()
 	except JobFailure:
 		manifest.rollback()
 		raise
+	# a count's next step is how many were taken
+	manifest.many_names = next(many_names)
 	for line in said:
 		backuperTeeLogToTl(path=os.path.dirname(version_path),message=line,warning=True)
 	# what was read from the vault holds whether or not a new version follows

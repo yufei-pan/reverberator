@@ -184,7 +184,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   again. One copy for one file is a design of its own, for later.
 
   From 0.56.5 a start of a job that holds such files and has no interval says so in one WARNING, `Files with more than one name (hard links) in <path>: <N>, each name counted. ...`. It counts what the start's comparison looks at:
-  a file that is new since the last version is counted from the next start on, and a start that makes the job's first version says nothing.
+  a file that is new since the last version is counted from the next start on, and a start that makes the job's first version, or finishes a cut backup, says nothing.
   On an NTFS disk that Windows wrote, a file's short 8.3 name can count as a second one (read in the drivers' source: ntfs-3g, and ntfs3 of the kernels 6.1 and 6.6).
 - **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
   would be walked at every change.
