@@ -21,8 +21,10 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
 from tests.test_crash_harness import lose_the_manifest
+from tests.test_pool_cut import V1, V2, flushes, on_disk, skeleton_part, split_vault  # noqa: F401
 from tests.test_pool_short_listing import A, B, FOLDER, Disks
 from tests.test_r_scan import root_records
+from tests.test_vault_units import textless_at
 from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
@@ -1078,3 +1080,216 @@ def test_a_pruned_versions_list_that_no_listing_gives_is_left_and_stops_nothing(
 	again = run_backup(job, keep_n_versions=2)
 	view_truth.WRONG.clear()
 	assert [version_number(os.path.basename(path)) for path in again] == [2, 3]
+
+
+# ---- a link with no text that the pool shows, and the looks of a start that goes on a name of the job's folder
+
+@pytest.mark.parametrize('step', ['forwards', 'remove_mixed_names'])
+def test_a_link_with_no_text_that_the_pool_shows_fails_no_attempt(job, root_records, fake_pool, monkeypatch, step):
+	# FAILS: a link that a power cut left with no text (readlink says "nothing there", lstat says link; textless_at() stands for it) is asked of the disks, which hold it, and every attempt fails over a link that the pool shows
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	previous, tree = committed_versions(job)
+	link = os.path.join(previous, 'photos')
+	assert os.path.islink(link)
+	guard = rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	answered = textless_at(monkeypatch, link)
+	if step == 'forwards':
+		assert rv.TreeWriter(tree, previous, job.job_vault, tell=guard.vault_tell).forwards('photos') is None
+	else:
+		rv.remove_mixed_names(previous, tree, guard)
+	assert answered
+
+
+def test_a_cut_hand_over_whose_name_no_look_finds_is_finished_whole(root_records, split_vault, flushes, monkeypatch):  # noqa: F811
+	# FAILS: the version's name is taken for free while the tree under it is renamed on one disk alone: the skeleton goes in beside it, and the version reads without what the other disk held in a folder that both have
+	job_vault, newest, a, b = split_vault
+	# the tree renamed on a and not on b; the pool lists V1 (b's folder of it), and V2 (a's) with no list; the skeleton's one link is a's
+	os.mkdir(os.path.join(job_vault, V2))
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	on_disk(a, f'{V2}/there/y')
+	# one folder of the tree spread over both disks, as mergerfs keeps them
+	on_disk(b, f'{V1}/there/x')
+	skeleton_part(a, 'there')
+	real = os.lstat
+	def not_found(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fspath(path) == os.path.join(job_vault, V1):
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real(path, *args, **kwargs)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		with monkeypatch.context() as patched:
+			patched.setattr(os, 'lstat', not_found)
+			with pytest.raises(rv.VersionLookError, match=r'the pool did not show .*/b/V1'):
+				rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault], vault=job_vault))
+		assert os.path.isfile(os.path.join(b, V1, 'there/x')) and not os.path.lexists(os.path.join(a, V1))
+		# the next attempt, every disk well; the skeleton in the view goes as the pool shows it once a disk has its own part no longer
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault], vault=job_vault))
+	finally:
+		manifest.close()
+	assert os.path.isfile(os.path.join(a, V2, 'there/y')) and os.path.isfile(os.path.join(b, V2, 'there/x'))
+	assert os.readlink(os.path.join(a, V1, 'there')) == rv.forward_text('there', V2)
+
+
+@pytest.mark.parametrize('disk', ['answers_again', 'has_left'])
+def test_a_missed_look_at_the_name_of_a_cut_hand_over_is_the_vaults_refusal_or_the_pools_wait(job, root_records, fake_pool, monkeypatch, disk):
+	# FAILS: the look for the version's name by the pool alone: the start takes the name for free and goes on, where it cannot tell
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + os.path.basename(vault.newest())))
+	vault.pool.misses(vault.newest(), 'repair_pool_vault')
+	if disk == 'has_left':
+		real = rv.VersionLookError.__init__
+		def then_left(error, *args):
+			real(error, *args)
+			monkeypatch.setattr(rv.PoolGuard, 'problem', lambda guard: 'disk v1 of the pool cannot be read: Input/output error')
+		monkeypatch.setattr(rv.VersionLookError, '__init__', then_left)
+	with pytest.raises(rv.PoolNotReady if disk == 'has_left' else rv.VaultScanError) as failed:
+		rv.get_vault_info(job.job_vault)
+	view_truth.WRONG.clear()
+	assert vault.pool.missed is None
+	if disk == 'answers_again':
+		assert re.search(r'^cannot look at .*/V1--[^/]* in the version: the pool did not show .*/v1/job/V1--', failed.value.reason), failed.value.reason
+
+
+def a_link_left_in_staging(vault, job, monkeypatch):
+	'''A batch cut between the two renames that bring photos of V1 real, with the database lost: (V1's folder, staging, the link there, which alone says where photos stood).'''
+	previous = vault.newest()
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(previous, 'photos'))
+	lose_the_rows(job)
+	staging = rv.staging_path(job.job_vault)
+	link, = (os.path.join(staging, name) for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name)))
+	return previous, staging, link
+
+
+@pytest.mark.parametrize('hidden', ['the_link_in_staging', 'the_staging_folder'])
+def test_a_link_in_staging_that_no_look_finds_fails_the_attempt(job, root_records, fake_pool, monkeypatch, hidden):
+	# FAILS: V0 and V1 lack photos for good and with no word: the listed link is taken for one with no text, or staging for none
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	_, staging, link = a_link_left_in_staging(vault, job, monkeypatch)
+	gone = link if hidden == 'the_link_in_staging' else staging
+	def not_found(real):
+		def call(path='.', *args, **kwargs):
+			if not isinstance(path, int) and os.fspath(path) == gone and vault.pool.asking('put_back_staged_links'):
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			return real(path, *args, **kwargs)
+		return call
+	with monkeypatch.context() as patched:
+		for name in ('lstat', 'readlink', 'scandir'):
+			patched.setattr(os, name, not_found(getattr(os, name)))
+		with pytest.raises(rv.JobFailure, match=r'the pool did not show .*/v1/job/\.reverberator_staging'):
+			run_backup(job)
+	view_truth.WRONG.clear()
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
+def test_a_link_in_staging_with_no_text_is_passed_over(job, root_records, fake_pool, monkeypatch):
+	# pin: a power cut left the link with no text: it names nothing, its lstat finds it, so no disk is asked and no attempt fails over it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	previous, _, link = a_link_left_in_staging(vault, job, monkeypatch)
+	guard = rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	answered = textless_at(monkeypatch, link)
+	assert rv.put_back_staged_links(previous, tree_of(job), job.job_vault, guard) is False
+	assert answered
+	view_truth.WRONG.clear()
+
+
+# ---- the job's own folder, where one disk of the pool holds it alone
+
+def test_a_job_folder_that_the_pool_does_not_find_and_a_disk_holds_is_no_new_vault(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the vault's folder does not read on the one disk that holds the job's: the start finds no version, and the next backup begins a second V0 on another disk
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	rv.VAULTS_WITH_VERSIONS.clear()
+	vault.pool.alone = {job.job_name}
+	vault.pool.fails(job.vault)
+	with pytest.raises(rv.JobFailure, match='cannot look at .* in the vault: '):
+		rv.get_vault_info(job.job_vault)
+	view_truth.WRONG.clear()
+
+
+@pytest.mark.parametrize('place', ['in_the_vaults_folder', 'in_a_vault_folder_not_there_yet'])
+def test_a_job_folder_that_no_disk_of_a_pool_holds_is_a_new_vault(job, root_records, fake_pool, monkeypatch, place):
+	# pin: every disk says it holds no such folder, so the pool's word stands
+	Mirrored(fake_pool, job, monkeypatch)
+	job_vault = job.job_vault if place == 'in_the_vaults_folder' else os.path.join(job.vault, 'not-yet', job.job_name)
+	real, asked = rv.disks_tell, []
+	monkeypatch.setattr(rv, 'disks_tell', lambda folder, *args, **kwargs: asked.append((folder, kwargs.get('name'))) or real(folder, *args, **kwargs))
+	info = rv.get_vault_info(job_vault)
+	assert dict(info.vault_info_dict) == {} and info.tree is None and not os.path.lexists(job_vault)
+	assert (os.path.dirname(job_vault), job.job_name) in asked, asked
+
+
+def test_off_a_pool_a_job_folder_that_cannot_be_looked_at_is_refused_by_the_listings_own_line(job, root_records, monkeypatch):
+	# pin: off a pool there are no disks to ask, and the refusal is the vault's, with the words it had
+	write_rule(job)
+	seed_monitor(job, {'f': 'f'})
+	run_backup(job)
+	real = os.lstat
+	def fails(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fspath(path) == job.job_vault:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', fails)
+		with pytest.raises(rv.VaultScanError, match=r'^cannot look at the vault .*: \[Errno 5\]'):
+			rv.get_vault_info(job.job_vault)
+
+
+# ---- the doors' points that another test holds no more than by chance
+
+def test_a_vault_that_is_on_no_pool_any_more_asks_no_disk(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the question of the pool that was mounted there stays, and a name that one of its disks still holds fails every attempt
+	Vault(job, fake_pool, monkeypatch, 'made_real')
+	rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	assert os.path.normpath(job.job_vault) in rv.VAULT_TELLS
+	monkeypatch.setattr(rv, 'pool_state', lambda *args, **kwargs: None)
+	rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	assert os.path.normpath(job.job_vault) not in rv.VAULT_TELLS
+
+
+def test_one_missed_look_at_a_folder_to_be_given_its_times_fails_the_attempt(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the folder is taken for none, and keeps the time of the backup's own writes in the version
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	entries = changes(job, 'made_real')
+	real, seen = rv.WrittenFolders.settle, []
+	def settle(folders, version_path, *args, **kwargs):
+		if not seen:
+			seen.append(version_path)
+			vault.pool.misses(os.path.join(version_path, 'photos'), 'is_real')
+		return real(folders, version_path, *args, **kwargs)
+	monkeypatch.setattr(rv.WrittenFolders, 'settle', settle)
+	with pytest.raises(rv.JobFailure, match='the pool did not show'):
+		run_backup(job, entries)
+	view_truth.WRONG.clear()
+	assert vault.pool.missed is None
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
+def test_one_missed_look_as_a_link_in_staging_is_given_back(job, root_records, fake_pool, monkeypatch):
+	# FAILS: with the rows lost, the folder above the link's place reads as none, the link is passed over, and V0 and V1 lack photos/2019 for good
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(vault.newest(), FOLDER))
+	lose_the_rows(job)
+	vault.pool.misses(os.path.join(committed_versions(job)[-1], 'photos'), 'real_folders_to')
+	refused_then_whole(vault)
+
+
+def test_staging_that_a_disk_begins_to_fail_as_it_is_emptied_is_said_and_stops_nothing(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the start is refused for a folder that is only to be cleared
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	staging, real, lines = rv.staging_path(job.job_vault), rv.empty_staging, []
+	open(os.path.join(staging, 'left'), 'x').close()
+	def empty(*args, **kwargs):
+		vault.pool.fails(staging)
+		try:
+			return real(*args, **kwargs)
+		finally:
+			vault.pool.is_well()
+	monkeypatch.setattr(rv, 'empty_staging', empty)
+	log = rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, *args, **kwargs: lines.append(message) or log(path, message, *args, **kwargs))
+	assert sorted(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1]
+	view_truth.WRONG.clear()
+	assert any(line.startswith(f'Cannot empty {staging} for now: cannot look at ') for line in lines)

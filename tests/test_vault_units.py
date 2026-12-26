@@ -2327,11 +2327,11 @@ def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_rena
 	try:
 		with monkeypatch.context() as patched:
 			patched.setattr(rv.os, 'lstat', lstat)
-			with pytest.raises(OSError) as raised:
+			with pytest.raises(rv.VersionLookError) as raised:
 				rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
-	assert len(looked) == failing and raised.value.errno == errno.EIO
+	assert len(looked) == failing and raised.value.error.errno == errno.EIO
 	assert os.path.isdir(skeleton) and os.path.isdir(version) and not os.listdir(version)
 	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
 

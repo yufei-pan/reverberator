@@ -11200,7 +11200,7 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	copies it again. The records of a phase were on every disk before it began, so the previous version holds what was there; the walk leaves out what
 	that version forwards, as nothing changed there. The link is read through the pool, where a branch that is gone hides the links it holds: the read answers
 	"no such name", as for a name the previous version never had, and a name that version forwards would count as not forwarded, its copies on the other disks
-	version n's only ones; where a disk holds such a name or cannot tell, the scan fails instead (gone_from_version()). So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
+	version n's only ones; where a disk holds such a name or cannot tell, the scan fails instead (kind_in_version()). So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
 	with every copy as it was.
 	Each leaves the tree by one rename through the pool, from its pool path, to a once_only_name() in the job vault's staging folder, made first through the
 	pool (a staging folder removed by hand fails no scan): mergerfs renames each disk's part to that name on its disk, and a rename changes no mode or owner (it
@@ -11231,7 +11231,7 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 				if forwards_to_version(os.path.join(previous, rel), rel, number + 1):
 					continue
 			except FileNotFoundError:
-				gone_from_version(os.path.join(previous, rel))
+				kind_in_version(os.path.join(previous, rel))
 			except NotADirectoryError:
 				pass
 			folders = sum(entry.is_dir(follow_symlinks=False) for entry in found)
@@ -11334,6 +11334,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	try:
 		entries = os.scandir(staging := staging_path(job_vault))
 	except FileNotFoundError:
+		gone_from_version(staging)
 		return False
 	name = os.path.basename(os.path.normpath(tree))
 	due = set()
@@ -11344,7 +11345,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before it went in (give_links_back()'s, or a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
-				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one
+				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one. Its lstat finds it; where that finds nothing too, a disk may hide the link
+				kind_in_version(entry.path)
 				continue
 			except OSError as e:
 				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
@@ -11861,8 +11863,8 @@ def repair_pool_vault(job_vault:str, guard:PoolGuard) -> None:
 	A list with no folder there is a prune's. Anything else in staging goes as usual, a skeleton among it whose new version is not there
 	or has its list (a hand-over cut before its tree's rename; a stale skeleton beside a committed version, whose version's name may be
 	free: it is not renamed in, which would make an orphan version folder beside the committed one). Then, when anything was renamed,
-	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as
-	a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
+	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_in_version(), which on a pool
+	believes "nothing there" only once no disk holds the name): it raises, as a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
 	Staging and the job vault are listed with each disk of a pool asked (whole_listing(), VersionLookError). Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.
@@ -11878,7 +11880,7 @@ def repair_pool_vault(job_vault:str, guard:PoolGuard) -> None:
 		if not name.startswith(SKELETON_PREFIX):
 			continue
 		version = name.removeprefix(SKELETON_PREFIX)
-		if kind_at(os.path.join(job_vault, version)) is not None and finish_tree_rename(job_vault, version, guard):
+		if kind_in_version(os.path.join(job_vault, version)) is not None and finish_tree_rename(job_vault, version, guard):
 			flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
 		# on each disk, a free name and an empty folder alike: no rename through the pool lands on a name a disk's rename vacated
 		if finish_skeleton_rename(job_vault, version, guard):
@@ -12332,7 +12334,7 @@ def remove_stale_change_lists(job_vault_path:str, listing:VaultListing) -> None:
 def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultInfo:
 	'''
 	The versions job_vault_path holds, oldest first, each with the size and inodes its change list records. A job vault that
-	is not there, or holds no committed version, is an empty one, unless a scan of this daemon found committed versions in it
+	is not there (on a pool: that no disk holds), or holds no committed version, is an empty one, unless a scan of this daemon found committed versions in it
 	(VAULTS_WITH_VERSIONS): it fails then, before anything is deleted, as a backup would start a whole V0 beside them once they
 	showed again.
 
@@ -12409,9 +12411,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	# when a batch scans
 	with VaultUnit(job_vault_path, guard):
 		# a job vault that is not there has no layout to tell: the listing's own answer, its line and its refusal of a vault this daemon
-		# found versions in, with no database opened
-		if not os.path.lexists(job_vault_path) and read_vault_whole(job_vault_path, guard) is None:
-			return VaultInfo({},0,0)
+		# found versions in, with no database opened. On a pool a job folder not found is believed only once no disk holds it (gone_from_version())
+		if not os.path.lexists(job_vault_path):
+			gone_from_version(job_vault_path)
+			if read_vault_whole(job_vault_path, guard) is None:
+				return VaultInfo({},0,0)
 		check_vault_layout(job_vault_path, manifest, guard)
 		try:
 			guard.require()
@@ -13384,12 +13388,12 @@ class VersionLookError(JobFailure):
 
 def gone_from_version(path:str) -> None:
 	'''
-	A look at path, in a job's folder of a vault, found nothing there. On a mergerfs pool that is the answer too where the disk that holds it cannot be read, so each disk is asked for that name (disks_tell(), by the
+	A look at path, a job's folder of a vault or a name in it, found nothing there. On a mergerfs pool that is the answer too where the disk that holds it cannot be read, so each disk is asked for that name (disks_tell(), by the
 	last PoolGuard of the job, VAULT_TELLS): VersionLookError where one holds it or cannot tell. Nothing for any other path.
 	'''
 	for vault, tell in list(VAULT_TELLS.items()):
 		folder, name = os.path.split(os.path.normpath(path))
-		for _, error in tell(folder, name=name) if (folder + '/').startswith(vault + '/') else ():
+		for _, error in tell(folder, name=name) if os.path.join(folder, name, '').startswith(vault + '/') else ():
 			raise VersionLookError(path, error) from error
 
 def kind_in_version(path:str, follow:bool = False) -> 'str | None':
@@ -19733,7 +19737,8 @@ class TreeWriter:
 			if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
 				raise VersionLookError(self.kept_path(rel), e) from e
 			if e.errno == errno.ENOENT:
-				gone_from_version(self.kept_path(rel))
+				# a link with no text answers so too, and its lstat finds it: the disks are asked only where the name itself is not found
+				kind_in_version(self.kept_path(rel))
 			return None
 		if text == forward_text(rel, self.tree_name):
 			return rel
