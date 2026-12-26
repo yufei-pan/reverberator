@@ -2063,7 +2063,9 @@ def get_args(args = None):
 			# never one of the folder it is typed in, as the commands take none from there
 			args.rule_path, note = DEFAULT_RULE_PATH, ' (no RULE_PATH was given: taking the standard one)'
 		else:
-			parser.error(f'give the rule file: RULE_PATH. {DEFAULT_RULE_PATH}, which is taken where none is given, is not there; --drop-sample-rule RULE_PATH writes a sample')
+			# as daemon_error_log() words it, at the start of its own line, so that a unit with no path in it fails with a line the log alerts match
+			parser.print_usage(sys.stderr)
+			parser.exit(EXIT_USAGE, f'reverberator EXITING with error: give the rule file: RULE_PATH. {DEFAULT_RULE_PATH}, which is taken where none is given, is not there; --drop-sample-rule RULE_PATH writes a sample\n')
 	default_args_dict = vars(parser.parse_args([]))
 	# format a long format argument of what the user supplied and echo it back
 	startArgs = [f'> {sys.argv[0]}']

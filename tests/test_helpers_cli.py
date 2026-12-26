@@ -5,6 +5,7 @@ import sys
 import threading
 import pytest
 import reverberator as rv
+from tests.test_log_text import alerting_lines
 
 pytestmark = pytest.mark.unit
 
@@ -75,7 +76,11 @@ def test_with_no_rule_file_given_the_daemon_takes_the_units_own_or_says_what_it_
 	with pytest.raises(SystemExit) as exc:
 		rv.get_args(argv)
 	assert exc.value.code == rv.EXIT_USAGE
-	assert f'give the rule file: RULE_PATH. {standard}, which is taken where none is given, is not there' in capsys.readouterr().err
+	err = capsys.readouterr().err
+	assert f'give the rule file: RULE_PATH. {standard}, which is taken where none is given, is not there' in err
+	# FAILS on 0.56.7 as built: no line a log alert matches, so a unit with no path in it failed with none
+	line, = alerting_lines(err)
+	assert line.startswith('reverberator EXITING with error: give the rule file')
 	standard.parent.mkdir()
 	standard.write_text('x')
 	args, said = rv.get_args(argv)
