@@ -3977,7 +3977,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		# with a job, also stop once it failed, so its supervisor can join this thread
 		running = GREEN_LIGHT.is_set if job is None else job.should_run
 		while running():
-			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001)
+			# only an event or a move-out that waits, with the backup not signalled yet, is due once the tree is quiet: with none, a short interval, or none at all,
+			# is no reason to look more often, and the read returns at the first event anyway
+			waits = pendingMoveFromEvents or (to_process and not to_process_flag.is_set())
+			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001) if waits else POLL_WAIT_SECONDS
 			# every change made before this moment is in this read or an earlier one
 			read_began = time.time_ns()
 			events =  inotify_obj.read(timeout=read_delay * 1000)

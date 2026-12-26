@@ -1157,7 +1157,7 @@ def skeleton_on_the_disks(skeleton, pool, held) -> None:
 		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
-def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, **watch_kwargs) -> tuple:
+def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, timeouts:list = None, **watch_kwargs) -> tuple:
 	'''
 	Run rv.watchFolder on monitor, in this thread, with an inotify that returns each item of reads in turn and then stops.
 	An item is a list of (mask, name, cookie) on the root watch (wd 1), or of (mask, name, cookie, wd) on another folder's
@@ -1166,7 +1166,8 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	With watches (a dict), the watcher's own walk runs on the folders on disk, and the fake hands out watches as the kernel
 	does, one per folder, kept in watches as (st_dev, st_ino) -> wd from 1 (the root): watching a folder that is gone
 	raises ENOENT, and a folder watched again, at any name, gets its watch back.
-	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned.
+	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned. timeouts, a list when given, gets the milliseconds each read
+	was given at most.
 	'''
 	queue = rv.ChangeEventQueue(monitor) if queue is None else queue
 	flag = threading.Event() if flag is None else flag
@@ -1179,6 +1180,8 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 		def __exit__(self, *args):
 			return False
 		def read(self, timeout=None):
+			if timeouts is not None:
+				timeouts.append(timeout)
 			if not pending:
 				rv.GREEN_LIGHT.clear()
 				returned.append(time.time_ns())

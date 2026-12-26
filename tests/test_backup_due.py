@@ -29,12 +29,12 @@ class ScriptedClock:
 class Watched:
 	'''
 	The watcher on job's monitor through a script of reads, each (the seconds it takes, its events), the events a list of (mask, name, cookie) or a callable that
-	is given this and returns one. signals: the seconds from the start at which the watcher set the flag. waits: the seconds each read was given at most.
+	is given this and returns one. signals: the seconds from the start at which the watcher set the flag. timeouts: the milliseconds each read was given at most.
 	'''
 	def __init__(self, job, monkeypatch, reads, min_delay=60, max_delay=DAY, **kwargs):
 		self.clock = ScriptedClock()
 		monkeypatch.setattr(rv, 'time', self.clock)
-		watched, start, self.signals = self, self.clock.now, []
+		watched, start, self.signals, self.timeouts = self, self.clock.now, [], []
 		class Flag(threading.Event):
 			def set(self):
 				watched.signals.append(round(watched.clock.now - start))
@@ -45,7 +45,7 @@ class Watched:
 				self.clock.now += seconds
 				return events(self) if callable(events) else events
 			return read
-		scripted_watch(monkeypatch, job.monitor, [scripted(*read) for read in reads], flag=self.flag, queue=self.queue,
+		scripted_watch(monkeypatch, job.monitor, [scripted(*read) for read in reads], flag=self.flag, queue=self.queue, timeouts=self.timeouts,
 			min_snapshot_delay_seconds=min_delay, max_shapshot_delay_seconds=max_delay, **kwargs)
 
 	def take(self):
@@ -145,3 +145,17 @@ def test_the_maximum_delay_counts_anew_at_a_start_and_once_a_lost_root_is_back(j
 	rv.watcher(ready, job.monitor, queue, lock, threading.Event(), rv.inotify_resource_manager(), 60, DAY)
 	# at the start, and after the disk that went: none; after the overflow, whose full scan covers what waited before it: that; after the folder that was replaced: none
 	assert seen == [None, None, 20.0, None]
+
+
+def test_a_watcher_with_nothing_to_wait_for_looks_no_more_often_for_a_short_interval(job, monkeypatch):
+	# a Minimum snapshot interval of 0, or none: the reads with a short timeout are those while an event or a move-out waits, not those of an idle job, nor
+	# those while its backup, signalled, still copies
+	def take(watched):
+		watched.take()
+		return []
+	poll, short = rv.POLL_WAIT_SECONDS * 1000, 0.01
+	reads = [(1, []), (1, [(flags.MODIFY, 'doc', 0)]), (1, []), (1, []), (1, take), (1, [(flags.MOVED_FROM, 'doc', 7)]), (1, []), (1, [])]
+	watched = Watched(job, monkeypatch, reads, min_delay=0)
+	assert watched.signals == [3, 7]
+	# idle twice, then the event waits until the read at 3, the backup copies until it takes at 5, and is idle; the move-out waits until the read at 7
+	assert watched.timeouts == [poll, poll, short, poll, poll, poll, short, poll, poll]
