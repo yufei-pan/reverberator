@@ -21658,7 +21658,7 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 		# listed before the walk: one that is stale by then can only make the read wait more
 		newest = None if job is None else newest_folder_number(job_vault)
 		walked = walk_version(job_vault, number, rel, listed, tell)
-		if walked.kind in ('missing', 'unreadable') and backup_is_running(job, state_dir):
+		if (walked.kind == 'missing' or walked.kind == 'unreadable' and tell) and backup_is_running(job, state_dir):
 			ended = vault_version_number(os.path.relpath(walked.path, job_vault).partition('/')[0])
 			if newest is None or ended is None or ended + 2 > newest:
 				wait_for_backup(job, state_dir)

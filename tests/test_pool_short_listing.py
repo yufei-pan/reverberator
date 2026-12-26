@@ -660,3 +660,21 @@ def test_history_waits_for_a_batch_that_writes_before_it_believes_a_disk(job, va
 		return False
 	monkeypatch.setattr(rv, 'backup_is_running', writes)
 	assert rv.read_walked(job.job_vault, 1, f'{FOLDER}/a1', rv.vault_reading(job.job_vault, job.job_name)).kind == 'file'
+
+
+def test_history_off_a_pool_does_not_wait_for_a_batch_at_what_it_cannot_read(job, monkeypatch):
+	# FAILS: a batch that writes is waited for, and the next if one runs by then, before an entry that cannot be read is said so: a pool's alone can
+	# be one in the moment a batch has it out of its place
+	seed_monitor(job, {'d/f': 'f'})
+	run_backup(job)
+	place = os.path.join(committed_versions(job)[0], 'd', 'f')
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fspath(path) == place:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), place)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	waits = []
+	monkeypatch.setattr(rv, 'backup_is_running', lambda *args, **kwargs: not waits)
+	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: waits.append(1))
+	assert rv.read_walked(job.job_vault, 0, 'd/f', rv.vault_reading(job.job_vault, job.job_name)).kind == 'unreadable' and waits == []
