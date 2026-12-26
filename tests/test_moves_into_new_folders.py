@@ -3,8 +3,8 @@ A folder or file moved into a folder made in the same batch reaches the backup a
 unchanged file of such a move, one that kept its name or the batch's only delete, is linked to its old copy, a changed one copied (the
 no-copy move), and every batch of such moves ends as the tree, driven through the real watchFolder on real inotify: hand-built events are
 why 0.55 and before went wrong here with nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another
-order of events that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete and
-compares every byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
+order of events that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete, or,
+where the batch deletes one entry alone, below that entry whatever it was called, and compares every byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
 '''
 import contextlib
 import ctypes

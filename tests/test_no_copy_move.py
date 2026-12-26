@@ -434,7 +434,8 @@ def test_released_names_keeps_the_top_most_deletes_by_their_last_name(tmp_path):
 	assert rv.released_names(per_row_deletes_of(m, 'P/big', ['P/big/a', 'P/big/sub/b'], ['P/big/sub']), m) == {'big': 'P/big'}
 	assert rv.released_names(deletes(m, 'f.txt', 'd/'), m) == {'f.txt': 'f.txt', 'd': 'd'}
 	assert rv.released_names(deletes(m, 'f.txt', 'd/'), m + '/') == {'f.txt': 'f.txt', 'd': 'd'}    # a monitored path given with its trailing /
-	assert rv.released_names(deletes(m, 'x/src', 'y/src'), m) == {'src': None}
+	assert rv.released_names(deletes(m, 'x/src', 'y/src'), m) == {}                 # FAILS on a draft: {'src': None}, which asks each file for nothing
+	assert rv.released_names(deletes(m, 'x/src', 'y/src', 'f'), m) == {'src': None, 'f': 'f'}
 	assert rv.released_names(deletes(m, 'e', 'e/'), m) == {'e': 'e'}        # a file's and a folder's delete at one path: one old place, no ambiguity
 	assert rv.released_names({**moved(m, 'y', 'd/g'), **deletes(m, 'd/')}, m) == {}        # mv d/g y; rm -r d
 	assert rv.released_names({**moved(m, 'b', 'a'), **deletes(m, 'a')}, m) == {}           # a delete at a move's source
@@ -466,6 +467,21 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 	assert rv.old_copy({'big': 'P/big'}, 'n/other/a', st, version) is None                   # no such file below it
 	assert rv.old_copy({'big': None}, 'n/big/sub/a', st, version) is None                    # ambiguous
 	assert rv.old_copy({'big': 'P/big'}, 'n/big/missing', st, version) is None               # no file below the entry: ENOENT is "not there"
+	made(version, 'big/big/sub/a')                                          # equal too: the part that bears the deleted name is tried before an outer one
+	assert rv.old_copy({'big': 'big'}, 'n/big/sub/a', st, version) == 'big/sub/a'            # FAILS on a draft: 'big/big/sub/a'
+	assert rv.old_copy({'big': 'big'}, 'n/big/big/sub/a', st, version) == 'big/big/sub/a'
+	# what a name alone holds is looked at once, then kept: a file costs its own looks alone, and none where no old path can come from it
+	seen, real_lstat, real_listdir, looked, other_name = [], os.lstat, os.listdir, {}, SimpleNamespace(st_size=1, st_mtime_ns=0, st_mode=0, st_uid=0, st_gid=0)
+	with monkeypatch.context() as counting:
+		counting.setattr(os, 'lstat', lambda path, *args, **kwargs: seen.append(path) or real_lstat(path, *args, **kwargs))
+		counting.setattr(os, 'listdir', lambda path: seen.append(path) or real_listdir(path))
+		for names, rel in (({'sub': 'P/big/sub'}, 'p/q/r'), ({'top.iso': 'top.iso'}, 'n/new.iso')):
+			assert rv.old_copy(names, rel, other_name, version, looked=looked) is None
+		assert seen
+		seen.clear()
+		for names, rel in (({'sub': 'P/big/sub'}, 'p/q/r'), ({'sub': 'P/big/sub'}, 'a/b/c/d/e/f'), ({'top.iso': 'top.iso'}, 'n/other.iso')):
+			assert rv.old_copy(names, rel, other_name, version, looked=looked) is None
+	assert seen == [] and looked['P/big/sub'] == {'a'} and stat.S_ISREG(looked['top.iso'].st_mode)          # FAILS: no looked
 	made(version, 'd/f')                                                    # there and equal: only the old == rel guard passes it over
 	assert rv.old_copy({'d': 'd'}, 'd/f', st, version) is None                               # the old path is the new one
 	assert rv.old_copy({'notes': 'notes', 'gone': 'gone'}, 'n/notes/x', st, version) is None # a deleted file's name as a folder of the new path
@@ -486,10 +502,12 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 		rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
 	assert reached and raised.value.errno == errno.EIO
 	reached.clear()
-	monkeypatch.setattr(os, 'lstat', failing('P/big'))
-	with pytest.raises(rv.VersionLookError):                                # the strict look at a folder above it (0.55.7)
-		rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
-	assert reached
+	for folder in ('P', 'P/big/sub'):                                       # the strict look at a folder above it (0.55.7), above the deleted entry and below it
+		reached.clear()
+		monkeypatch.setattr(os, 'lstat', failing(folder))
+		with pytest.raises(rv.VersionLookError):
+			rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
+		assert reached, folder
 
 
 @pytest.mark.parametrize('blocks,extra', BLOCK_SIZES)
@@ -1644,17 +1662,17 @@ def filled_over(path, pieces) -> None:
 def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	# FAILS: the stand-in is never reached on the base. An old_copy() stand-in that acts only on its first call made while replaying().on
 	# (the estimate asks old_copy() first, before the hand-over: acting there would remove the file before the replay's walk, and the test
-	# would pass without the copy step's own handling) removes the monitored file and calls the real one: the copy step's lstat (step 3)
+	# would pass without the copy step's own handling) removes the monitored file and calls the real one: copy_path()'s lstat
 	# has seen the file, the compare's open (step 6) does not, so same_file() answers None and the file goes to the copy, which finds no
 	# source: today's line, no row, no link
 	expected = first_version(job, {'big/a': os.urandom(5000)})          # one file: no other of the folder is linked
 	mv(job, 'big', 'n/big')
 	state, real, removed = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path, unit=1, listings=None):
+	def old_copy(names, rel, st, version_path, *args, **kwargs):
 		if state.on and not removed:
 			os.remove(at(job, rel))
 			removed.append(rel)
-		return real(names, rel, st, version_path, unit, listings)
+		return real(names, rel, st, version_path, *args, **kwargs)
 	monkeypatch.setattr(rv, 'old_copy', old_copy)
 	seen, made, compared = lines(monkeypatch), linking(monkeypatch), compares(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
@@ -1722,7 +1740,7 @@ def test_an_old_copy_the_tree_still_holds_is_copied_with_no_compare(job, renames
 	shutil.copy2(at(job, 'E/f.bin'), at(job, 'E/n/f.bin'))
 	monkeypatch.setattr(rv, 'released_names', lambda *args: {'f.bin': 'D/f.bin'})
 	state, real, found = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path, unit=1, listings=None):
+	def old_copy(names, rel, st, version_path, unit=1, listings=None, looked=None):
 		answer = real(names, rel, st, version_path, unit)
 		if state.on:
 			found.append((rel, answer))
@@ -2055,8 +2073,8 @@ def test_a_stop_during_the_compare_links_nothing(job, monkeypatch):
 
 
 def test_a_failed_look_at_the_version_before_is_a_copy(job, monkeypatch):
-	# FAILS: the stand-in is never reached on the base. EIO from an os.lstat stand-in on the old path, for old_copy()'s look alone (its
-	# caller's frame), armed by a wrapper of the estimate and off once do_reverb_backup() returns, so the ground-truth plugin's reads of
+	# FAILS: the stand-in is never reached on the base. EIO from an os.lstat stand-in on the old path, for old_copy()'s look alone
+	# (old_place(), its caller's frame), armed by a wrapper of the estimate and off once do_reverb_backup() returns, so the ground-truth plugin's reads of
 	# that version around do_backup() never meet it: copied, committed; the estimate charges the file its size (leaving() answers False on
 	# the failed look)
 	import sys
@@ -2065,7 +2083,7 @@ def test_a_failed_look_at_the_version_before_is_a_copy(job, monkeypatch):
 	mv(job, 'f.bin', 'n/f.bin')
 	armed, failed, real_lstat = [], [], os.lstat
 	def lstat(path, *args, **kwargs):
-		if armed and path == old and sys._getframe(1).f_code.co_name == 'old_copy':
+		if armed and path == old and sys._getframe(1).f_code.co_name == 'old_place':
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real_lstat(path, *args, **kwargs)
@@ -2179,6 +2197,51 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 		assert own == [] and len(asked) == 1 and len(asked[0]) == (2 if names else 0)
 		counts.append(len(looks))
 	assert counts[0] > 0 and counts[0] == counts[1]
+
+
+@pytest.mark.parametrize('gone', ['x/gone', 'x/dir'])
+def test_one_unrelated_delete_costs_no_look_a_changed_file(job, tmp_path, monkeypatch, gone):
+	# FAILS on a draft of 0.56.6: a name alone was looked for at every part of every changed file's path, once in the estimate and once
+	# at the copy. A file or a folder deleted alone is looked at once in each, and the batch's lstats beside it do not grow with its
+	# changed files (counted: the ones reverberator.py makes, with the delete less without it, for 2 changed files and for 20)
+	import sys
+	extra = []
+	for files in (2, 20):
+		looks = []
+		for deleting in (True, False):
+			one = harness.create_job(str(tmp_path / f'{files}-{deleting}'))
+			tree = [f'a/b/c/f{i}' for i in range(files)]
+			first_version(one, {**dict.fromkeys(tree, b'old'), 'x/gone': b'g' * 9, 'x/dir/f': b'd' * 9})
+			for rel in tree:
+				put(one.monitor, rel, b'changed')
+			events = [(False, 'modify', rel, None) for rel in tree]
+			if deleting and gone == 'x/gone':
+				os.remove(at(one, gone))
+				events.append((False, 'delete', gone, None))
+			elif deleting:
+				shutil.rmtree(at(one, gone))
+				events += [(False, 'delete', 'x/dir/f', None), (True, 'delete', gone, None)]
+			seen, real = [], os.lstat
+			def lstat(path, *args, **kwargs):
+				if sys._getframe(1).f_code.co_filename == rv.__file__:
+					seen.append(path)
+				return real(path, *args, **kwargs)
+			with monkeypatch.context() as patch:
+				patch.setattr(os, 'lstat', lstat)
+				assert attempt_events(one, events, **BATCH)
+			looks.append(len(seen))
+		extra.append(looks[0] - looks[1])
+	assert extra[0] == extra[1], extra
+
+
+def test_a_file_under_a_folder_of_the_deleted_name_links_its_own_old_copy(job):
+	# FAILS on a draft of 0.56.6: n/big/x was compared with big/big/x, alike in size, mode, owner and mtime but not in its bytes, and
+	# copied: the part of the path that bears the deleted name goes first, as on 0.56.5
+	expected = first_version(job, {'big/x': b'1111', 'big/big/x': b'2222'})
+	mv(job, 'big', 'n/big')
+	assert batch(job, expected, into_new('big', 'n'))
+	assert one_inode(job, 'big/x', 'n/big/x') and one_inode(job, 'big/big/x', 'n/big/big/x')
+	assert_right(job, expected)
 
 
 def test_two_names_of_one_monitored_inode_each_link_their_own_old_copy(job):

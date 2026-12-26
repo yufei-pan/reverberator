@@ -1114,13 +1114,13 @@ def test_a_file_that_vanishes_before_the_walk_of_the_folder_no_row_tracks_reache
 	write(job, 's/t/g', 'g')
 	write(job, 's/t/f', 'f')
 	path = os.path.join(job.monitor, 's/t/f')
-	real = rv.monitored_there
+	real = rv.monitored_stat
 	def removed_after_the_look(look):
 		there = real(look)
 		if look == path and os.path.lexists(path):
 			os.remove(path)
 		return there
-	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
+	monkeypatch.setattr(rv, 'monitored_stat', removed_after_the_look)
 	assert len(backup(job, ('s/t/f', 'create'))) == 2
 	assert listed_changes(job, 's/t/f').row is None
 
@@ -1195,13 +1195,13 @@ def test_a_copy_that_was_never_queued_leaves_no_row(job, monkeypatch):
 	# name counted one inode too many: the version view oracle's error). The row goes with the copy that never came
 	target = failing_rename_of_x_after_it_moved_to_y(job, monkeypatch)
 	source = os.path.join(job.monitor, 'x')
-	real = rv.monitored_there
+	real = rv.monitored_stat
 	def removed_after_the_look(look):
 		there = real(look)
 		if look == target and os.path.lexists(target):
 			os.remove(target)
 		return there
-	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
+	monkeypatch.setattr(rv, 'monitored_stat', removed_after_the_look)
 	assert len(backup(job, ('y', 'move', 'x'))) == 2
 	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'x')) and not os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
 	assert not row_there(job, 'y') and not row_there(job, 'x')
@@ -1235,18 +1235,18 @@ def dirty_rows_the_commit_records(monkeypatch):
 
 
 def folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch):
-	'''V0 of a and d/f, d/f removed from the tree after the walk of d's create looks at it ( monitored_there() ), before its own copy does.'''
+	'''V0 of a and d/f, d/f removed from the tree after the walk of d's create looks at it ( monitored_stat() ), before its own copy does.'''
 	seed_monitor(job, {'a': 'a', 'd/f': 'f'})
 	run_backup(job)
 	write(job, 'a', 'a2')
 	path = os.path.join(job.monitor, 'd/f')
-	real = rv.monitored_there
+	real = rv.monitored_stat
 	def removed_after_the_look(look):
 		there = real(look)
 		if look == path and os.path.lexists(path):
 			os.remove(path)
 		return there
-	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
+	monkeypatch.setattr(rv, 'monitored_stat', removed_after_the_look)
 
 
 def test_a_file_the_walk_of_a_folder_create_finds_gone_at_its_copy_keeps_the_row_the_version_held(job, monkeypatch):

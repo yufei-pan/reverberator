@@ -9058,13 +9058,15 @@ def do_backup(backup_entries:dict,
 			names = released_names(backup_entries,monitor_path) if tree is None and any(values.event == 'delete' for values in backup_entries.values()) else {}
 			leaving = None
 			if names:
+				# what old_copy() keeps of the only deleted entry, for this estimate
+				looked = {}
 				def leaving(rel,st):
 					# whether the copy step will find the file's old copy, which the estimate then charges nothing ( spec section 3 ): the same
 					# names, path and key, in the version the deletes record into, which tree_now is until the hand-over leaves it there.
 					# on a vault that takes two names for one the copy step also passes over an old path listed under another name
 					# ( its listings ), which this does not ask: such a file is charged nothing here and copied whole
 					try:
-						return old_copy(names,rel,st,tree_now,unit=manifest.time_unit) is not None
+						return old_copy(names,rel,st,tree_now,unit=manifest.time_unit,looked=looked) is not None
 					except (OSError, VersionLookError):
 						# a look that cannot answer: charged, as the copy step copies it
 						return False
@@ -12464,7 +12466,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	The names old_copy() looks up (no-copy move spec, section 2): {last name: rel} of the batch's delete entries that lie under no
 	deleted folder (a delete keyed with its trailing /) and at or above no move's source_path, a rel the path past monitor_path (a
 	folder's without its trailing /); a name two different rels share maps to None, "ambiguous", and gives no old copy (both are
-	copied, as before); a file's and a folder's delete at one path are one rel.
+	copied, as before); a file's and a folder's delete at one path are one rel. With no name left that gives an old place, {}.
 
 	A delete names what left the tree, and its record put that into the version before at the same path, where old_copy() looks. One
 	under a deleted folder adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name
@@ -12522,40 +12524,75 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 		name = rel.rpartition('/')[2]
 		# a file's and a folder's delete at one path are one old place; two places of one name, ambiguous
 		names[name] = rel if names.get(name, rel) == rel else None
-	return names
+	# a name alone and ambiguous would have the copy step ask of each file for nothing
+	return names if any(old is not None for old in names.values()) else {}
 
-def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:dict = None) -> 'str | None':
+def old_place(version_path:str, rel:str, listings:dict = None) -> 'os.stat_result | None':
+	'''
+	The lstat() of the entry at rel in version_path where old_copy() may look for it: its folders real there (real_folders_to(),
+	strict) and, with listings, it and they listed under those very spellings (listed_in_version()). None where they are not, and
+	where nothing is there (ENOENT, ENOTDIR). Any other error of a look is raised, the entry's OSError or a folder's VersionLookError.
+	'''
+	if not real_folders_to(version_path, rel, strict=True) or listings is not None and not listed_in_version(version_path, rel, listings):
+		return None
+	try:
+		return os.lstat(os.path.join(version_path, rel))
+	except (FileNotFoundError, NotADirectoryError):
+		return None
+
+def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:dict = None, looked:dict = None) -> 'str | None':
 	'''
 	The rel of the old copy in version_path (the version before) that the monitored file at rel may be linked from (no-copy move spec,
 	section 2), or None. For each part of rel that names a delete in names (released_names()), outermost first, the old path is that
 	delete's rel followed by the parts after the name: P/new/big/sub/a, with big the name of the deleted P/big, gives P/big/sub/a; a
-	moved file is the entry itself, n/top.iso giving top.iso. Where names holds one name alone, its delete's rel is tried at each part,
-	whatever the part is called: that entry can have been renamed in the move, or while reverberator was down (mkdir n; mv big n/large:
-	n/large/sub/a gives big/sub/a). A wrong place costs its looks, or a compare: the copy step links only what it compared whole. An
-	ambiguous name (None), and an old path equal to rel, are passed over. The first old path whose folders are real
-	(real_folders_to(), strict) and whose own lstat() is a regular file with st's size, mode, owner and group, and its mtime (ns) at unit, the vault's time unit (times_differ(); 1, exact, by default), is returned: st is
-	read for those five fields only. ENOENT and ENOTDIR of the old path are
-	"not there"; any other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for
-	"not there" or "there" (spec 1, item 7): each caller takes either as no old copy, as a copy.
-	listings, given on a vault that takes two names for one (listed_in_version() keeps the folders it listed there): an old path that the version lists under another name is passed over, as the
-	books know each file by the name listed (BatchSizes).
+	moved file is the entry itself, n/top.iso giving top.iso. An ambiguous name (None) is passed over.
+
+	Where names holds one name alone, that entry can have been renamed in the move, or while reverberator was down (mkdir n;
+	mv big n/large: n/large/sub/a gives big/sub/a), so what is there decides what is tried. A file is the one old path, whatever
+	rel is called. A folder's old paths are its rel and the parts after any part of rel: the parts that bear its name first, as of
+	several names, then the others, outermost first, and only where the part after one is among the names the folder lists. What
+	is there is looked at once, at the first file that asks, and kept in looked, a dict the caller holds for its batch (the file's
+	lstat(), the folder's names, or None): a file whose path no old path can come from costs no look. The version before holds by
+	then what it will: the replay makes the deletes before it copies anything, but one that waits behind a move, which gives no
+	name (released_names()), and the estimate looks at the tree before anything changes it. A look that fails keeps nothing. A
+	wrong place costs its looks, or a compare: the copy step links only what it compared whole.
+
+	An old path equal to rel is passed over. The first one whose folders are real and whose own lstat() (old_place()) is a
+	regular file with st's size, mode, owner and group, and its mtime (ns) at unit, the vault's time unit (times_differ(); 1,
+	exact, by default), is returned: st is read for those five fields only. ENOENT and ENOTDIR of an old path are "not there"; any
+	other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for "not there" or
+	"there" (spec 1, item 7): each caller takes either as no old copy, as a copy. listings, given on a vault that takes two names
+	for one (listed_in_version() keeps the folders it listed there): an old path that the version lists under another name is
+	passed over, as the books know each file by the name listed (BatchSizes).
 	'''
+	def fits(found):
+		return (found is not None and stat.S_ISREG(found.st_mode) and (found.st_size, found.st_mode, found.st_uid, found.st_gid) == (st.st_size, st.st_mode, st.st_uid, st.st_gid)
+			and not times_differ(st.st_mtime_ns, found.st_mtime_ns, unit))
 	parts = rel.split('/')
 	alone = next(iter(names.values())) if len(names) == 1 else None
-	for i, part in enumerate(parts):
-		deleted = names.get(part, alone)
-		if deleted is None:
-			continue
-		old = '/'.join([deleted, *parts[i + 1:]])
-		if old == rel or not real_folders_to(version_path, old, strict=True) or listings is not None and not listed_in_version(version_path, old, listings):
-			continue
-		try:
-			found = os.lstat(os.path.join(version_path, old))
-		except (FileNotFoundError, NotADirectoryError):
-			continue
-		if (stat.S_ISREG(found.st_mode) and (found.st_size, found.st_mode, found.st_uid, found.st_gid) == (st.st_size, st.st_mode, st.st_uid, st.st_gid)
-				and not times_differ(st.st_mtime_ns, found.st_mtime_ns, unit)):
-			return old
+	if alone is None:
+		for i, part in enumerate(parts):
+			if names.get(part) is not None:
+				old = '/'.join([names[part], *parts[i + 1:]])
+				if old != rel and fits(old_place(version_path, old, listings)):
+					return old
+		return None
+	looked = {} if looked is None else looked
+	if alone not in looked:
+		found = old_place(version_path, alone, listings)
+		if found is not None and stat.S_ISDIR(found.st_mode):
+			found = set(look_in_version(os.listdir, os.path.join(version_path, alone)))
+		looked[alone] = found
+	held = looked[alone]
+	if not isinstance(held, set):
+		return alone if alone != rel and fits(held) else None
+	folder = os.path.join(version_path, alone)
+	for i in sorted(range(len(parts) - 1), key=lambda i: parts[i] not in names):
+		if parts[i + 1] in held:
+			below = '/'.join(parts[i + 1:])
+			old = f'{alone}/{below}'
+			if old != rel and fits(old_place(folder, below, listings)):
+				return old
 	return None
 
 # the longest path Linux takes, in bytes: PATH_MAX, 4,096 with its terminating NUL, whatever the filesystem
@@ -13582,7 +13619,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   subfolder's own folders out of the version, with no rows. An attrib entry asks it before its own lstat, as the
 	   replay's attrib branch copies the folder before it looks at the entry: a parent that is gone counts as a change there, and
 	   one that cannot be looked at fails the attempt (a VersionLookError, spec 7), where a create or a modify of a gone path drops
-	   out (copy_path() returns at its monitored_there() check first);
+	   out (copy_path() returns at its monitored_stat() look first);
 	3. only when every entry is still in doubt, each symlink: it changes the version when newest_path, the newest version
 	   (the tree before the hand-over), holds an entry at its place, as leaving the link out removes that entry, and otherwise
 	   unless the vault refuses its text, or reads one holding a backslash back otherwise (link_refused_by_vault()). On a pool (pool_guard.covers(job_vault)) a symlink always
@@ -13624,7 +13661,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			real_parents.add(parent)
 		return not real
 	def makes_folder(key, path):
-		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_there()),
+		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_stat()),
 		# and make_folder() makes the folder unless the version holds one there, which stays as it is: a change, with the line for a new folder
 		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
 	def matches_row(path, st, row_rel, tail=None, copy=False):
@@ -13653,7 +13690,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				# 2. a file or a link put at its place since the lstat: an entry of another kind, which the replay copies
 				return True
 			if e.errno == errno.ENOENT:
-				# gone since the lstat: the replay passes over it ( copy_path()'s monitored_there() ), with its line
+				# gone since the lstat: the replay passes over it ( copy_path()'s monitored_stat() ), with its line
 				lines.append(('gone', path, None))
 				return False
 			error = e
@@ -20339,24 +20376,24 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# leave its other entries out of every version. its create is replayed instead, tracking and copying all of it
 		backuperTeeLogToTl(path=monitor_path,message=f'Copying {os.path.join(monitor_path,folder_rel)} whole: no row tracks it in the version')
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
-	def copy_or_link(source_path,rel,mcae):
+	def copy_or_link(source_path,rel,mcae,st):
 		# copy_path()'s copy of a file (spec section 4): its old copy hard-linked in its place ( TreeWriter.link_kept() ) when the batch's
 		# names find one ( old_copy() ) that the version before alone holds and that compares equal to source_path, metadata (its mtime at the
 		# vault's time unit) and bytes ( same_file() ); else writer.copy(), as before. answers as writer.copy() does, which copy_path() reads:
-		# True for a link made, the copy's task, False when nothing is queued, and False at a stop during the compare, with neither made
+		# True for a link made, the copy's task, False when nothing is queued, and False at a stop during the compare, with neither made. st is
+		# copy_path()'s own look at source_path ( monitored_stat() ), so that asking takes no look of its own: True where it failed
 		nonlocal blocks, compare_raised
 		# a first version, a roll-forward, or a vault that refused a link for want of hard links: no look
 		if not names or writer.links_refused:
 			return writer.copy(source_path,rel,mcae,pending)
-		# one dict lookup a part: of several names, a file whose path holds none costs no look. a name alone is looked for whatever the file
-		# is called ( old_copy() ): some lstats beside each copy
+		# one dict lookup a part: of several names, a file whose path holds none costs no look. a name alone is asked whatever the file is
+		# called, by what stands at its delete's place, looked at once a batch ( old_copy() )
 		if len(names) > 1 and not any(names.get(part) is not None for part in rel.split('/')):
 			return writer.copy(source_path,rel,mcae,pending)
 		# steps 3 to 5 decide, and their try holds the looks alone
 		try:
-			st = os.lstat(source_path)
 			# old alone is what the books are asked of, and what link_kept() is given: the file old_copy() looked at
-			old = old_copy(names,rel,st,writer.previous,unit=manifest.time_unit,listings=old_listings) if stat.S_ISREG(st.st_mode) else None
+			old = old_copy(names,rel,st,writer.previous,unit=manifest.time_unit,listings=old_listings,looked=old_looked) if st is not True and stat.S_ISREG(st.st_mode) else None
 			if old is not None and not writer.sizes.alone(old,writer.two_renames):
 				old = None
 		except (OSError, VersionLookError):
@@ -20393,8 +20430,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# returns whether the entry is tracked and copied ( or queued ), as every write into the version goes through real
 		# folders of it only; for an entry under a folder no row tracks it is the folder's walk's answer, and the entry's own copy ( a file's ) lands
 		# or its own making ( a folder's ) is done, or not, as the walk copies or makes it ( queued ). a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
-		# with its UNREADABLE line ( monitored_there(), spec 7 )
-		if not monitored_there(source_real_path):
+		# with its UNREADABLE line ( monitored_stat(), spec 7 )
+		seen = monitored_stat(source_real_path)
+		if seen is False:
 			# recording a path we cannot copy makes the tracked list lie about this version: skip it instead.
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {source_relative_path}: source no longer exists')
 			return False
@@ -20455,19 +20493,20 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					manifest.add(subRelativePath,dirty=True)
 					written.add(subRelativePath,whole=True)
 					continue
-				if not monitored_there(subRealPath):
+				seen = monitored_stat(subRealPath)
+				if seen is False:
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {subRelativePath}: source no longer exists')
 					continue
 				# the row is made only once the copy, or the link in its place, is queued ( nothing is queued when its source went since the look above:
 				# no copy comes to put it in the version, so no row is made for it, and one the version held stays as it is, with its record )
-				if copy_or_link(subRealPath,subRelativePath,mcae):
+				if copy_or_link(subRealPath,subRelativePath,mcae,seen):
 					manifest.add(subRelativePath,dirty=True)
 			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 		else:
 			# we just copy the entire folder / file ( for recursive create purposes ). the row is made only once the copy is queued: nothing
 			# is when its source went since the look above ( no copy comes to put it in the version ), and then no row is made for it, and one the
 			# version held stays as it is, with its record and the version's last copy. a link made in the copy's place is queued as a copy is
-			if not copy_or_link(source_real_path,source_relative_path,mcae):
+			if not copy_or_link(source_real_path,source_relative_path,mcae,seen):
 				return False
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
@@ -20562,7 +20601,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# head of the caller's warning ( Not renaming <source> to <target>: <why> ), is logged once, after the look that chooses
 		# the branch, with that branch's tail; None logs nothing
 		move_targets.discard(relative_path + ('/' if isDir else ''))
-		# one that cannot be looked at is copied, as copy_path() tries it ( monitored_there() )
+		# one that cannot be looked at is copied, as copy_path() tries it ( monitored_stat() )
 		there = monitored_there(source_real_path)
 		if line is not None:
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'{line}; {COPYING_INSTEAD if there else ONLY_SOURCE_GOES}')
@@ -21092,6 +21131,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	compare_raised = False
 	# what old_copy() keeps of the folders of the version before that it listed, on a vault that takes two names for one
 	old_listings = {} if manifest.folds else None
+	# and what it keeps of the only deleted entry
+	old_looked = {}
 	linked = {}
 	try:
 		manifest.begin()
