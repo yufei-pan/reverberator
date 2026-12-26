@@ -5139,6 +5139,51 @@ def pool_places(root:str, pool:'PoolState') -> list:
 	rel = os.path.relpath(root, pool.pool)
 	return [os.path.normpath(os.path.join(branch, rel)) for branch, _ in pool.ids]
 
+def disk_places(folder:str, mount_table:list, pools:list) -> list:
+	'''
+	The place of folder (resolved) on each disk of the one of pools (PoolStates) that shows it, as pool_places() gives them, a disk's place on another of pools, one mounted
+	below that disk, given as its places on the disks of that one. [] where none of them shows folder, as where another filesystem is mounted over it (mount_table), or where
+	the disks of the one that does are not known.
+
+	Examples:
+		>>> pool, ext4 = (b'2', b'0:42', b'/', b'pool', MERGERFS_FSTYPE), (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')
+		>>> table = [('/', ext4), ('/srv/pool', pool), ('/srv/pool/usb', (b'3', *ext4[1:])), ('/mnt/a/in', (b'4', *pool[1:]))]
+		>>> pools = [PoolState('/srv/pool', (('/mnt/a', '7'), ('/mnt/b', '8')), None, '9'), PoolState('/mnt/a/in', (('/mnt/c', '5'), ('/mnt/d', '6')), None, '4')]
+		>>> disk_places('/srv/pool/x', table, pools), disk_places('/srv/pool/in/x', table, pools)
+		(['/mnt/a/x', '/mnt/b/x'], ['/mnt/c/x', '/mnt/d/x', '/mnt/b/in/x'])
+		>>> disk_places('/srv/pool/usb/x', table, pools), disk_places('/srv/other', table, pools)
+		([], [])
+	'''
+	above = [pool for pool in pools if pool is not None and pool.pool is not None and (folder + '/').startswith(pool.pool.rstrip('/') + '/')]
+	pool = max(above, key=lambda pool: len(pool.pool), default=None)
+	if pool is None or (mount_holding(mount_table, folder) or ('',))[0] != pool.pool:
+		return []
+	# never the same pool again, so a pool that lists a folder of its own ends
+	others = [other for other in pools if other is not None and other.pool != pool.pool]
+	return [disk for place in pool_places(folder, pool) for disk in disk_places(place, mount_table, others) or [place]]
+
+def disks_tell(folder:str, mount_table:list = None, pools:list = None):
+	'''
+	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
+	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
+	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
+	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so. Nothing for a folder on no pool.
+	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. mount_table and pools as disk_places() has them, each read here when None.
+	'''
+	if mount_table is None:
+		mount_table = current_mount_table()
+	if pools is None:
+		pools = [watched_pool(folder, mount_table, None)]
+	for place in disk_places(real_path(folder), mount_table, pools):
+		try:
+			with os.scandir(place) as entries:
+				for entry in entries:
+					yield entry.name + '/' * entry.is_dir(follow_symlinks=False), OSError(f'the pool did not show {entry.path}')
+		except (FileNotFoundError, NotADirectoryError):
+			continue
+		except OSError as e:
+			yield None, e
+
 def pool_inner_mounts(mount_table:list, root:str, pool:'PoolState') -> dict:
 	'''
 	The mounts under the disks of a mergerfs pool (pool, as pool_state() or watched_pool() gives it, of the pool holding root)
@@ -6345,10 +6390,13 @@ class PoolGuard:
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	'''
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
+		self.mount_table = mount_table
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
 		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
+		# the pools the monitored tree is on, or shows
+		self.shown = [state for path, state in self.states if path != self.vault]
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
@@ -6384,6 +6432,10 @@ class PoolGuard:
 		'''The pool_state() of path, one of the paths, as the step began: None when it was on no pool.'''
 		path = os.path.normpath(path)
 		return next((state for held, state in self.states if held == path), None)
+
+	def disks_tell(self, folder:str):
+		'''disks_tell() of a monitored folder, of the disks of the pools as the step began: nothing where they were not known then, as require() fails such a step.'''
+		return disks_tell(folder, self.mount_table, self.shown) if self.shown else ()
 
 	def poll(self) -> None:
 		# threads poll too: of those that come at once, one checks and the others go on
@@ -7045,7 +7097,7 @@ def link_on_the_way(folder:str, monitor_path:str) -> 'str | None':
 			return None
 	return None
 
-def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
+def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, pool_guard:'PoolGuard' = None) -> tuple:
 	'''
 	What a batch compares for what earlier batches could not read, as (folders, files), each a list of absolute paths: unread, the
 	backuper's set, maps a parent folder to the set of its paths (unread_paths()); each path that reads or went is taken out of it, and a
@@ -7060,9 +7112,10 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
 	skipped for the batch, so a folder the daemon cannot search costs one failed lstat a batch and that question (C-k); when it can (a
 	refusal of that name alone), the others are looked at; 'folder' joins the folders; 'other' (a file, a link) joins the files, the path
 	itself and never its parent, compared alone (compare_scanned_folders()); 'gone' leaves; 'failing' stays. folder_gone()'s listing of a
-	parent is read once for its paths, and let go at the next parent. The monitored root is never in the set (C-v): a walk error at the root
-	fails the attempt before anything is fed. What the batch then compares leaves the set too, but a path an lstat still cannot read
-	(drop_compared()).
+	parent is read once for its paths, and let go at the next parent. A folder on a mergerfs pool that a disk of it cannot list (disks_tell(), of pool_guard's
+	pools) is 'failing' too, though the pool lists it. The monitored root is in the set for such a disk alone (held_by_a_disk()), as a walk error at the root
+	fails the attempt before anything is fed (C-v): every other path waits for it, and once each disk lists it the whole tree is compared. What the batch then compares leaves the
+	set too, but a path an lstat still cannot read (drop_compared()).
 
 	Examples:
 		>>> root = tempfile.mkdtemp()
@@ -7108,7 +7161,10 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
 			listings = {}
 			searchable = None
 			for path in to_look:
-				answer = quiet_look(path, listings=listings)
+				# the monitored root can be given through a link, which its walk follows
+				answer = quiet_look(path, follow=path == unreadable_path(monitor_path, ''), listings=listings)
+				if answer == 'folder' and pool_guard is not None and any(name is None for name, _ in pool_guard.disks_tell(path)):
+					answer = 'failing'
 				if answer == 'refused':
 					# whose refusal it is, asked of the parent once (C-k): one the daemon cannot search skips its other paths for the batch;
 					# one it can (a security module's or a FUSE server's rule on this name alone) passes over the refused path only
@@ -7783,7 +7839,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
 				# its folders gone), so what reads is compared in this batch: a file alone, never through its folder ( spec §16 ). [Q59] the
 				# inner mount points of the batch's own table, whose paths are not looked at
-				folders, scan_files = unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)))
+				folders, scan_files = unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)), pool_guard)
 				scan_folders += folders
 			if (scan_folders or scan_files) and not full_comparison:
 				vaultInfo,manifest,full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
@@ -11337,7 +11393,7 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		again = [os.path.join(monitor_path, rel) for rel in wrote + made if not skipped_rel(walk_skip, rel) and real_folders_to(monitor_path, rel) and is_regular_file(os.path.join(monitor_path, rel))]
 		found = OrderedDict()
 		compare_scopes(found, manifest, info.tree, monitor_path, TouchedScopes([''], [], None, changed_since_wall), skip=skip, paused=paused, job_name=job_name, reported=reported,
-			trusted=frozenset(os.path.relpath(path, monitor_path) for path in again), folder_times=True)
+			trusted=frozenset(os.path.relpath(path, monitor_path) for path in again), folder_times=True, pool_guard=pool_guard)
 		if pool_guard is not None:
 			pool_guard.require()
 	except JobFailure:
@@ -17095,8 +17151,29 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
+def held_by_a_disk(deleted:list, monitor_path:str, pool_guard:'PoolGuard', skip = None) -> tuple:
+	'''
+	(kept, errors): of deleted, the rels a comparison did not meet in monitor_path, those that a disk of a mergerfs pool there holds, or may hold as it cannot list the folder
+	they were in (disks_tell()), and for each such folder (its rel, that disk's error or what the pool did not show). Only the topmost name that is missing is asked and given: what lies
+	below it goes or stays with it. So the disks are asked for a folder once, whatever went from it, and for one that is gone itself not at all. One that skip leaves out is gone, whatever
+	a disk holds. The disks are those the guard knew as the batch began: where it knew none, require() fails the batch.
+	'''
+	missing, topmost = set(deleted), {}
+	for rel in deleted:
+		above = scope_folders(rel)[:-1]
+		if missing.isdisjoint(above) and (skip is None or not skip(rel)):
+			topmost.setdefault(above[-1], {})[rel[len(above[-1]):]] = rel
+	kept, errors = set(), {}
+	for folder, names in topmost.items():
+		for name, error in pool_guard.disks_tell(os.path.join(monitor_path, folder)):
+			if name is None or name in names:
+				kept.update(names.values() if name is None else [names[name]])
+				# a disk's own error says more than a name
+				errors[folder] = error if name is None else errors.get(folder, error)
+	return kept, list(errors.items())
+
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
-		folder_times:bool = False) -> int:
+		folder_times:bool = False, pool_guard:'PoolGuard' = None) -> int:
 	'''
 	Add to backup_entries what differs between scopes of monitor_path and the manifest rows describing version_path,
 	in the caller's transaction: nothing is begun, committed or rolled back here, so the rows can be the ones a backup
@@ -17254,6 +17331,12 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				deleted.append(rel[:-1])
 			deleted.extend(manifest.unseen_under(rel) if rel else manifest.unseen())
 		deleted.extend(gone)
+		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard, skip) if deleted and pool_guard is not None and pool_guard.shown else ((), ())
+		if kept:
+			log_unreadable(job_name, monitor_path, errors, reported)
+			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
+			drop_entries_under(backup_entries, [os.path.join(monitor_path, rel).rstrip('/') + '/' for rel in kept])
+			deleted = [rel for rel in deleted if rel not in kept and kept.isdisjoint(scope_folders(rel))]
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
@@ -17496,7 +17579,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 		elif not scope_rel:
 			said = manifest.hold_to_folder(version_path)
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
-			folder_times=not isinstance(scope_rel, TouchedScopes))
+			folder_times=not isinstance(scope_rel, TouchedScopes), pool_guard=pool_guard)
 		if pool_guard is not None:
 			pool_guard.require()
 	except JobFailure:
@@ -20927,7 +21010,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# latest copy, wherever it lives: what the replay missed of an attribute change
 		fixes = OrderedDict()
 		compare_scopes(fixes, manifest, backup_folder, monitor_path, touched, None if skip_list is None else skip_list.skips, paused,
-			monitor_path if job_name is None else job_name, reported, trusted=manifest.dirty_rels())
+			monitor_path if job_name is None else job_name, reported, trusted=manifest.dirty_rels(), pool_guard=pool_guard)
 		if not GREEN_LIGHT.is_set():
 			return
 		if recheck_mounts is not None:
