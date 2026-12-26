@@ -1117,7 +1117,7 @@ def test_a_stop_while_handing_folders_over_points_at_accept(job, tmp_path, capsy
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	monkeypatch.setattr(rv, 'restore_folder_meta', restore_folder_meta)
 	assert code == rv.EXIT_COMMAND_FAILED
-	assert 'stopped while giving its folders their owners' in err and 'again with --accept' in err and 'run the same restore again' not in err
+	assert 'the restore was stopped; finish it by running the same restore again with --accept' in err and 'run the same restore again' not in err
 	assert os.lstat(os.path.join(target, 'sub/deeper')).st_uid == OTHER
 	# running it again refuses the folders already handed over; --accept finishes it
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
@@ -1130,7 +1130,8 @@ def test_a_stop_while_handing_folders_over_points_at_accept(job, tmp_path, capsy
 @pytest.mark.parametrize('place', ['in_the_walk', 'at_a_folder', 'at_the_target'])
 def test_a_stop_of_accept_can_be_finished_by_accept(place, stop, job, tmp_path, capsys, monkeypatch):
 	# FAILS: --accept left each signal its own way. SIGTERM and SIGHUP ended it where it stood with no line, and any of the three at the target's step, after the marker's removal and before
-	# the target's own metadata, left the folder 0700 with no marker: nothing for --accept to finish, and a folder in a plain run's way
+	# the target's own metadata, left the folder 0700 with no marker: nothing for --accept to finish, and a folder in a plain run's way. A stop in its walk offered a plain run again too, which
+	# refuses each folder that an earlier run gave to its owner
 	class Ended(BaseException):
 		'''What a signal's default does, which would end the test's process too.'''
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b', 'proj/sub/c.txt': 'c'})
@@ -1163,7 +1164,8 @@ def test_a_stop_of_accept_can_be_finished_by_accept(place, stop, job, tmp_path, 
 	assert sent == [stop] and after == (signal.default_int_handler if stop == 'SIGINT' else end)
 	if place != 'at_the_target':
 		# before the next folder's step
-		assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith('Interrupted: ') and 'again with --accept' in err, err
+		line = f'Interrupted: the restore was stopped; finish it by running the same restore again with --accept. {until_then(target)}\n'
+		assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', line), err
 		code, stdout, err = restore(tmp_path, capsys, *restoring, '--accept')
 	assert (code, err) == (0, '') and stdout.startswith(f'Kept {target} as it is, restored from V0: '), (code, stdout, err)
 	assert tree(target) == {'b.txt': 'b', 'sub/': None, 'sub/c.txt': 'c'}
@@ -3507,7 +3509,7 @@ def test_a_root_put_back_before_the_retry_commits_an_empty_list(job, monkeypatch
 @pytest.mark.parametrize('mark', ['clear', 'failed_write', 'failed_read', 'verified'])
 def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch, poll_fast, mark):
 	# FAILS for 'clear': 0.55.8 commits an empty V2 (DID NOT RAISE); pin for 'failed_write' and 'failed_read', an empty version as on 0.55.8
-	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_there()
+	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_stat()
 	# removes it at its first look at it, then answers as the real one), so it applies no row, and whose record write fails. With the job's
 	# record trouble clear, the attempt fails and the roll-forward commits as in the test of one failure. With the mark already 'failed',
 	# the batch commits an empty version with no failed attempt, whether an earlier batch with another change (b.txt's write) set it by a
@@ -3535,15 +3537,15 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 			assert len(calls) == 1
 		assert rv.ROOT_META_TROUBLE[(job.monitor, job.job_vault)] == 'failed'
 	gone, looks = os.path.join(job.monitor, 'a.txt'), []
-	real_there = rv.monitored_there
-	def monitored_there(path):
+	real_look = rv.monitored_stat
+	def monitored_stat(path):
 		if os.path.realpath(path) == os.path.realpath(gone) and not looks:
 			looks.append(path)
 			if mark == 'verified':
 				return False
 			os.remove(gone)
-		return real_there(path)
-	monkeypatch.setattr(rv, 'monitored_there', monitored_there)
+		return real_look(path)
+	monkeypatch.setattr(rv, 'monitored_stat', monitored_stat)
 	write(job, 'a.txt', 'new')
 	before = len(calls)
 	batch = OrderedDict([event_entry(job, 'a.txt', 'create')])

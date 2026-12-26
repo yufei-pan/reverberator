@@ -4128,9 +4128,11 @@ def test_on_a_pool_with_an_ntfs_disk_a_file_renamed_to_a_name_that_is_not_utf8_a
 	assert rule_reads == []
 	os.rename(at(SHORT_NOT_UTF8), at('s'))
 	versions = shown_failure(watched, job, ('move', at('s'), at(SHORT_NOT_UTF8)))
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 's')) == 's' and name_lines(capsys, name_limited_vault) == {}
-	# the move's source, a name the version never held, is judged by the rule as before
-	assert rule_reads == []
+	out = capsys.readouterr()
+	assert len(versions) == 3 and read(os.path.join(versions[-1], 's')) == 's' and name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == {}
+	# the move's source, a name the version never held, is judged by the rule as before: left out, so the replay tries no rename from it (one
+	# from a name the version lacks logs that it is not renaming)
+	assert 'Not renaming' not in out.out + out.err and rule_reads == []
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
@@ -4182,7 +4184,10 @@ def test_on_a_pool_a_delete_or_a_move_of_a_name_the_version_holds_is_not_held_ba
 	os.rename(at(SHORT_NOT_UTF8), at('other'))
 	versions = shown_failure(watched, job, ('move', at('other'), at(SHORT_NOT_UTF8)))
 	assert len(versions) == 4 and version_names(job, 3) == ['a.txt', 'other', 'plain'] and read(os.path.join(versions[-1], 'other')) == 's2'
-	assert name_lines(capsys, name_limited_vault) == {} and rule_reads == []
+	# the source is left out, so no rename from it is tried, which would log that it is not renaming
+	out = capsys.readouterr()
+	assert 'Not renaming' not in out.out + out.err
+	assert name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == {} and rule_reads == []
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
@@ -4210,8 +4215,8 @@ def test_on_a_pool_a_held_long_name_that_is_not_utf8_is_deleted_past_a_fallen_li
 	# main session's call C-ah, 2026-12-09: the delete of a name the version holds is judged by the path rule alone on a pool, as the
 	# encoding rule's exemption was, 9f2a452; the test of this name before it pinned the limit's rule, as Q56's answer for a name held past a
 	# fallen pool limit then stood). A name of 60 bytes that is not UTF-8, backed up at the fixture's limit of 100 while both disks were xfs,
-	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line, and the mount table
-	# is not read (test_on_a_pool_a_long_name_the_version_never_held_is_still_left_out_when_it_is_deleted pins a name the version never held)
+	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line
+	# (test_on_a_pool_a_long_name_the_version_never_held_is_still_left_out_when_it_is_deleted pins a name the version never held)
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
 	held = os.fsdecode(b'\xe9' * 60)
 	seed_monitor(job, {'a.txt': 'a', held: 'l'})
@@ -4288,11 +4293,6 @@ def test_on_a_pool_of_xfs_disks_a_name_that_is_not_utf8_is_backed_up_within_the_
 	versions = shown_failure(watched, job, ('modify', short))
 	assert len(versions) == 2 and read(os.path.join(versions[-1], SHORT_NOT_UTF8)) == 's2' and name_lines(capsys, name_limited_vault) == {}
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == [] and rule_reads == []
-	# a batch that does not touch the name, on a vault that holds it, reads no mount table: nothing there is looked at for the rule
-	write(os.path.join(job.monitor, 'a.txt'), 'a2')
-	versions = shown_failure(watched, job, ('modify', os.path.join(job.monitor, 'a.txt')))
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and name_lines(capsys, name_limited_vault) == {}
-	assert rule_reads == [] and probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
 def test_on_a_pool_the_rule_reads_no_mount_table_for_a_name_of_valid_utf8(job, fake_pool, name_limited_vault, rule_reads, capsys):
@@ -4319,7 +4319,7 @@ def test_on_a_pool_the_rule_reads_no_mount_table_for_a_name_of_valid_utf8(job, f
 def test_on_a_pool_a_disk_mounted_under_a_branch_counts_at_the_job_vaults_place_and_not_beside_it(job, fake_pool, name_limited_vault, rule_reads,
 		capsys, where):
 	# FAILS on 861e975: it asks each disk by a probe in its place of the job vault's staging, which the fake disks take: 'at the job vault', V0
-	# holds the name, with no line; 'beside it', the rule reads no mount table (and the probe makes staging on each disk). A pool of two xfs
+	# holds the name, with no line; 'beside it', the probe makes staging on each disk. A pool of two xfs
 	# disks, an ntfs3 disk mounted under the first: at the job vault's place on it (a disk nested under a branch, which a write to the job
 	# vault there reaches), the short name is left out with its line, naming that disk; beside it (another folder of the branch), the name is
 	# backed up, with no line. No read of the mount table for the rule, nothing probed or written on a disk
@@ -4340,7 +4340,7 @@ def test_on_a_pool_a_disk_mounted_under_a_branch_counts_at_the_job_vaults_place_
 
 
 def test_on_a_pool_a_disk_mounted_above_the_job_vaults_place_below_the_branch_counts(job, fake_pool, rule_reads, capsys):
-	# FAILS on 861e975 (it asks each disk by a probe, which the fake disks take: V0 holds the name, with no line); on 7f0fcca a pin: a typed mount
+	# FAILS on 861e975 (it asks each disk by a probe, which the fake disks take: V0 holds the name, with no line). A typed mount
 	# at an ancestor of the job vault's place on a branch, below the branch (the deepest mount at or above the place, mount_fingerprint()), counts,
 	# as one at the place does, and a match on the place alone would miss it. A pool of two xfs disks over a vault folder, the job vault a folder
 	# deeper (<pool>/sub/job), an ntfs3 disk mounted at <first disk>/sub: the short name is left out with its line, naming that mount
@@ -4359,8 +4359,9 @@ def test_on_a_pool_a_disk_mounted_above_the_job_vaults_place_below_the_branch_co
 @pytest.mark.parametrize('unread', ['the table', "the batch's table", "the pool's list"])
 def test_on_a_pool_a_mount_table_that_cannot_be_read_fails_the_attempt(job, fake_pool, name_limited_vault, rule_reads, capsys, unread):
 	# FAILS on 125bf1b at the last batch, whose rule reads the table of its own (once); the failed attempts are a pin of what stops them, which is not the rule: it
-	# goes by the batch's table, and with none, or with no disk listed, by the pool's limit, which takes the name. On a pool of an xfs disk and an ntfs3 one, the vault
-	# scanned and its database opened while all could be read, as the daemon holds them: [the table] no read of it answers (EACCES): the step's check of the pool fails the attempt with that;
+	# goes by the batch's table and the guard's disks, which the daemon reads before the batch and hands on, so it leaves the name out. On a pool of an xfs disk and an
+	# ntfs3 one, the vault scanned, its database opened and the table, the guard and the monitored root's mount taken while all could be read, as the daemon holds them:
+	# [the table] no read of it answers (EACCES): the step's check of the pool fails the attempt with that;
 	# [the batch's table] its one read found nothing, the guard having taken the pool before it, as in the daemon: the look at the monitored root's mount does; [the
 	# pool's list] the disks cannot be listed (ENOTSUP): the pool's check does. Not as permanent, nothing committed, nothing of the name in the vault or on a disk. Once all
 	# is read, the next attempt, a full comparison, leaves the name out with its line and makes no version, as it changes
@@ -4374,12 +4375,14 @@ def test_on_a_pool_a_mount_table_that_cannot_be_read_fails_the_attempt(job, fake
 	root = os.stat(job.monitor)
 	write(short, 's')
 	os.utime(job.monitor, ns=(root.st_atime_ns, root.st_mtime_ns))
-	held = {'vaultInfo': rv.get_vault_info(job_vault_path=job.job_vault), 'manifest': rv.VaultManifest(job.job_vault)}
+	table = rv.read_mount_table()
+	held = {'vaultInfo': rv.get_vault_info(job_vault_path=job.job_vault), 'manifest': rv.VaultManifest(job.job_vault), 'mount_table': table,
+		'root_mount': rv.mount_fingerprint(table, os.path.realpath(job.monitor)), 'pool_guard': rv.PoolGuard([job.job_vault, job.monitor], mount_table=table, vault=job.job_vault)}
 	if unread == 'the table':
 		rule_reads.raising = OSError(errno.EACCES, os.strerror(errno.EACCES), rv.MOUNTINFO_PATH)
 		reason = f'the mount table cannot be read: {os.strerror(errno.EACCES)}'
 	elif unread == "the batch's table":
-		held.update(mount_table=[], root_mount=rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(job.monitor)))
+		held.update(mount_table=[])
 		reason = f'the monitored filesystem changed under {job.monitor}'
 	else:
 		fake_pool.unreadable(job.vault)
@@ -4672,7 +4675,7 @@ def test_on_a_share_a_backslash_name_is_left_out_and_the_rest_is_backed_up(job, 
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['a:b', 'ok', 'units']
 	assert name_lines(capsys, vault) == lines_of(unit, folder, cause=cause) and probes(vault) == ['a:b', 'a\\b']
-	# a batch of events in the folder left out, and of a new name beside it, stops nothing either
+	# a batch of events in the folder left out, new entries in it among them, stops nothing either
 	new = os.path.join(folder, 'new')
 	os.mkdir(new)
 	write(os.path.join(new, 'g'), 'g')
@@ -4709,6 +4712,24 @@ def test_a_name_the_vault_answers_not_found_for_is_left_out(job, share, capsys):
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['ok'] and probes(vault) == [SHORT_NOT_UTF8]
 	assert name_lines(capsys, vault) == lines_of(*in_monitor(job, SHORT_NOT_UTF8), cause=cannot_store_line(errno.ENOENT))
+
+
+def test_history_and_restore_of_a_name_a_share_left_out_say_it_was_never_backed_up(job, share, tmp_path, capsys):
+	# FAILS: history lists the versions as holding it, down to "oldest kept copy", and restore fails it as "unreadable in the vault", exit 1: the
+	# share answers the look at such a name EINVAL, which the commands' walk read as a look that failed
+	share()
+	seed_monitor(job, {'units/a\\b': 'u', 'd\\e/f': 'f', 'ok': 'ok'})
+	shown_failure(run_backup, job)
+	write(os.path.join(job.monitor, 'ok'), 'ok2')
+	shown_failure(watched, job, ('modify', os.path.join(job.monitor, 'ok')))
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	for path in in_monitor(job, 'units/a\\b', 'd\\e', 'd\\e/f'):
+		never = rv.shown(f'{path} was never backed up')
+		code, lines, err = history_command(job, capsys, path)
+		assert (code, lines[1:], err) == (0, [never], ''), path
+		assert restore_command(job, capsys, path, out, '--at', '2100-01-01') == (rv.EXIT_USAGE, '', never + '\n'), path
+	assert os.listdir(out) == []
 
 
 # ---- round 0.56, spec section 4 [Q66 (d), the user's answer of 2026-12-09, "A plain line and the stop"]: a name a version holds that the vault's
@@ -6955,8 +6976,9 @@ def test_a_backslash_name_on_an_ntfs3_vault_is_left_out_with_its_line(job, fake_
 
 @pytest.mark.parametrize('typed', ['fuseblk', 'xfs'])
 def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, name_limited_vault, capsys, typed):
-	# pin: passes on 0.56. ntfs-3g (fuseblk) keeps a link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three,
-	# with no line; [fuseblk] the backslash's class asked once and taken; [xfs] nothing asked
+	# pin: passes on 0.56 but for the name probed (a:b there, where the backslash was of the characters' class). ntfs-3g (fuseblk) keeps a
+	# link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three, with no line; [fuseblk] the backslash's class
+	# asked once and taken; [xfs] nothing asked
 	fake_pool.add_mount(job.vault, typed)
 	seed_monitor(job, {'a\\b': 'a', 'd\\e/f': 'f', 'ok': 'ok'})
 	capsys.readouterr()
@@ -6966,8 +6988,9 @@ def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, 
 
 
 def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job, fake_pool, name_limited_vault, capsys):
-	# pin: passes on 0.56. Typed ntfs3, the stand-in's windows on (windows_names): a\b is left out with the class probe's answer,
-	# cannot_store_line(EINVAL), not BACKSLASH_LINE, as the backslash step comes after the class probes; ok backed up; the class asked once
+	# pin: passes on 0.56 but for the name probed (a:b there, where the backslash was of the characters' class). Typed ntfs3, the stand-in's
+	# windows on (windows_names): a\b is left out with the class probe's answer, cannot_store_line(EINVAL), not BACKSLASH_LINE, as the
+	# backslash step comes after the class probes; ok backed up; the class asked once
 	ntfs_typed(job, fake_pool, name_limited_vault, True)
 	seed_monitor(job, {'a\\b': 'a', 'ok': 'ok'})
 	capsys.readouterr()

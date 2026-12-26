@@ -185,7 +185,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   again. One copy for one file is a design of its own, for later.
 
   From 0.56.5 a start of a job that holds such files and has no interval says so in one WARNING, `Files with more than one name (hard links) in <path>: <N>, each name counted. ...`. It counts what the start's comparison looks at:
-  a file that is new since the last version is counted from the next start on, and a start that makes the job's first version says nothing.
+  a file that is new since the last version is counted from the next start on, and a start that makes the job's first version, or finishes a cut backup, says nothing.
   On an NTFS disk that Windows wrote, a file's short 8.3 name can count as a second one (read in the drivers' source: ntfs-3g, and ntfs3 of the kernels 6.1 and 6.6).
 - **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
   would be walked at every change.
@@ -1269,7 +1269,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     line above where it passes the reported limit, else with `reverberator job <name> NOT BACKED UP: <path>: the vault's
     filesystem refused a name in its path (File name too long); ...` and the same tail; one it cannot store (EINVAL or
     EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is not UTF-8, and for one of
-    8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in its
+    8; or ENOENT, from a share whose server finds a name invalid, as above) is left out with
+    `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in its
     path (<the error>); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's
     filesystem can store, or on a vault whose filesystem takes it, it is backed up at its next change or the next full
     comparison`; one it takes is backed up, as before 0.55.9 (a filesystem that keeps a name's bytes as they are, such as

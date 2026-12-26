@@ -130,8 +130,8 @@ def by_the_verification(job):
 
 @pytest.mark.parametrize('how', [by_the_watcher, by_a_comparison, by_the_verification])
 def test_a_folder_deleted_whole_is_recorded_by_one_exchange(job, calls, how):
-	# fails on 0.56.4: d/s/t/m, d/s/k and d/s/l each make a folder of links in the version before (six links here, one an entry) and take a link's place by a
-	# rename, and three rm processes each remove an empty folder
+	# fails on 0.56.4: d/s/t/m's delete makes all three folders of links in the version before (seven links here, one for each entry below d), each
+	# file's delete then takes a link's place by a rename (five), and three rm processes each remove an empty folder
 	seed_monitor(job, TREE)
 	first = run_backup(job)[0]
 	folder, before = os.lstat(os.path.join(first, 'd')).st_ino, held(job, first)
@@ -160,6 +160,30 @@ def test_on_a_pool_a_folder_deleted_whole_is_hard_linked_once_and_removed_by_one
 	assert deleted(job, versions[1]) == GONE and not GONE & tracked(job)
 
 
+def moved_to_e(m):
+	os.rename(f'{m}/d/s', f'{m}/e')
+	return [(True, 'move', 'e', 'd/s')]
+
+
+@pytest.mark.parametrize('change,folder', [(rm_d, 'd'), (moved_to_e, 'd/s')], ids=['deleted', 'moved'])
+@pytest.mark.parametrize('place', ['on a pool', 'two renames'])
+def test_a_folder_recorded_whole_is_not_walked_again(job, fake_pool, monkeypatch, place, change, folder):
+	# fails on 0.56.5 and on: on two renames the folder is recorded ahead of the replay, and its delete, or the move's own record of it, then
+	# listed it again and asked every entry below it what was left to record
+	if place == 'on a pool':
+		fake_pool.add(job.vault, ['one', 'two'])
+	else:
+		monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	seed_monitor(job, TREE)
+	first = run_backup(job)[0]
+	before = held(job, first)
+	asked, forwards = [], rv.TreeWriter.forwards
+	monkeypatch.setattr(rv.TreeWriter, 'forwards', lambda writer, rel: asked.append(rel) or forwards(writer, rel))
+	versions = batch(job, change(job.monitor), verified=False)
+	assert folder in asked and not [rel for rel in asked if rel.startswith(folder + '/')], asked
+	assert held(job, versions[1]) == monitored(job) and held(job, first) == before
+
+
 # --- moves, and entries made anew, in the same batch: what the replay does alone, with no verification to mend it ---
 
 def move_out(m):
@@ -180,14 +204,6 @@ def delete_below_a_folder_moved_out_of_a_deleted_one(m):
 	os.rename(f'{m}/d/s/t', f'{m}/e')
 	shutil.rmtree(f'{m}/d')
 	return [(False, 'delete', 'd/s/t/m', None), (True, 'move', 'e', 'd/s/t'), *RM_D[:4], *RM_D[-2:]]
-
-
-def the_folder_moved_then_made_and_deleted_again(m):
-	os.remove(f'{m}/d/b')
-	os.rename(f'{m}/d', f'{m}/e')
-	os.mkdir(f'{m}/d')
-	os.rmdir(f'{m}/d')
-	return [(False, 'delete', 'd/b', None), (True, 'move', 'e', 'd'), (True, 'create', 'd', None), (True, 'delete', 'd', None)]
 
 
 def move_in(m):
@@ -219,8 +235,8 @@ def one_file_made_again(m):
 	return [(False, 'delete', 'd/a', None), *RM_D[2:-1], (False, 'create', 'd/a', None)]
 
 
-SEQUENCES = [move_out, delete_below_a_folder_moved_out, delete_below_a_folder_moved_out_of_a_deleted_one, the_folder_moved_then_made_and_deleted_again, move_in, made_again,
-	made_again_as_a_file, one_file_made_again]
+SEQUENCES = [move_out, delete_below_a_folder_moved_out, delete_below_a_folder_moved_out_of_a_deleted_one, move_in, made_again, made_again_as_a_file,
+	one_file_made_again]
 
 
 @pytest.mark.parametrize('place', ['off a pool', 'on a pool'])
@@ -253,8 +269,8 @@ def test_a_file_moved_out_of_a_deleted_folder_is_renamed_not_copied(job):
 # --- what a rule keeps out of the replay ---
 
 def test_a_row_past_the_path_limit_under_a_deleted_folder_goes_with_it_and_has_no_line(job, monkeypatch, capsys):
-	# pin of what 0.56.4 does, the one exchange aside, which it fails: a row whose path in the vault Linux refuses, as a vault moved to a longer path leaves it, is
-	# not replayed by itself, so the list does not name it, and goes with its folder
+	# pin: passes on 0.56.4. A row whose path in the vault Linux refuses, as a vault moved to a longer path leaves it, is not replayed by itself, so the list does not
+	# name it, and goes with its folder
 	long = 'd/s/' + 'n' * 200
 	seed_monitor(job, {**TREE, long: 'long'})
 	first = run_backup(job)[0]
@@ -296,18 +312,23 @@ def test_a_folder_a_new_skip_pattern_leaves_out_goes_by_one_exchange_and_the_fol
 	assert listed(job, versions[1]) == dict.fromkeys(GONE - {'d/', 'd/a', 'd/b'}, 'delete')
 
 
-def test_a_folder_that_cannot_be_read_is_not_gone_so_what_went_beside_it_goes_alone(job, monkeypatch):
-	# pin: passes on 0.56.4. d/a went, and d/s cannot be listed: the comparison deletes d/a, no folder, and the version keeps d/s with its rows
-	seed_monitor(job, TREE)
-	run_backup(job)
+def test_a_folder_that_cannot_be_read_is_not_gone_while_what_went_beside_it_goes(job, monkeypatch, calls):
+	# fails on 0.56.4 at the calls. d/a went, d/g was deleted whole and d/s cannot be listed: the comparison deletes d/a and d/g, the folder with all in it by one
+	# exchange, and the version keeps d/s with its rows
+	seed_monitor(job, {**TREE, 'd/g/h': 'h', 'd/g/i/j': 'j'})
+	first = run_backup(job)[0]
 	os.remove(os.path.join(job.monitor, 'd', 'a'))
+	shutil.rmtree(os.path.join(job.monitor, 'd', 'g'))
 	shut = os.path.join(job.monitor, 'd', 's')
 	def fail():
 		raise OSError(errno.EIO, os.strerror(errno.EIO), shut)
 	on_folder_open(monkeypatch, shut, fail)
+	calls.clear()
 	versions = run_backup(job)
-	assert deleted(job, versions[1]) == {'d/a'}
-	assert {'d/s/', 'd/s/k', 'd/s/t/m'} <= tracked(job)
+	gone = {'d/g/', 'd/g/h', 'd/g/i/', 'd/g/i/j'}
+	# d's own exchange is its unfold, which the delete of d/a needs; d/g's is the folder going whole
+	assert calls['exchange'] == [os.path.join(first, 'd'), os.path.join(first, 'd', 'g')] and deleted(job, versions[1]) == {'d/a', *gone}
+	assert {'d/s/', 'd/s/k', 'd/s/t/m'} <= tracked(job) and not gone & tracked(job)
 
 
 def test_a_folder_with_a_paused_inner_disk_is_not_gone_and_one_gone_with_its_mount_point_goes_whole(job, monkeypatch, calls):

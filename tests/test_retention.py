@@ -150,16 +150,17 @@ def test_a_job_that_outgrew_its_limit_warns_once_a_backup(job, monkeypatch, limi
 		said.clear()
 
 
-@pytest.mark.parametrize('case', ['one_old_version_goes_for_size', 'keep_n', 'postponed'])
+@pytest.mark.parametrize('case', ['one_old_version_goes_for_size', 'keep_n', 'postponed', 'one_version_within_its_limit'])
 def test_a_job_that_keeps_older_versions_within_its_limit_warns_of_nothing(job, monkeypatch, case):
 	# pin: an ordinary prune, of the oldest of three versions, for size or by Keep N; and a prune put off while history or a restore reads the
-	# vault, which leaves every version over the limit: older versions are there, so nothing is said of them
+	# vault, which leaves every version over the limit: older versions are there, so nothing is said of them; and a second backup within the limit,
+	# where one version is left only because no other was made
 	seed_monitor(job, {'a.txt': '0' * HALF_MIB, 'b.txt': 'b'})
 	run_backup(job)
-	for n in (1, 2):
+	for n in () if case == 'one_version_within_its_limit' else (1, 2):
 		run_backup(job, _modify(job, str(n) * HALF_MIB))
 	options, left = {'one_old_version_goes_for_size': (dict(backup_size_limit='1700Ki'), 3), 'keep_n': (dict(keep_n_versions=3), 3),
-		'postponed': (dict(backup_size_limit='1'), 4)}[case]
+		'postponed': (dict(backup_size_limit='1'), 4), 'one_version_within_its_limit': (dict(backup_size_limit='1700Ki'), 2)}[case]
 	if case == 'postponed':
 		monkeypatch.setattr(rv, 'prune_oldest', lambda *args, **kwargs: (0, 0))
 	said = _warnings(monkeypatch)

@@ -945,10 +945,10 @@ def one_moved_over_another_while_the_daemon_is_down(vault):
 	assert {number for number, rel in vault.inodes().items() if rel == 'b/file'} == held
 
 
-@state(tree={'B/cc': 'x' * 5000, 'Cc/x': 'x', 'k': 'k'})
+@state(tree={'B/cc': 'x' * 5000, 'Cc/x': 'x', 'k': 'k'}, alike=False)
 def a_file_renamed_in_case_whose_folder_moves_while_the_daemon_is_down(vault):
 	# one comparison finds both the file's new letters and its folder's move: the newest version holds it under them, and each list is named for what its version holds (tests/version_view_ground_truth.py).
-	# The state does not tell old_copy()'s look at the listed name (listings) apart: it passes without that look as well
+	# No look here is under other letters than its entry's (alike=False): old_copy() reads the deleted folder's listing before it looks below it
 	vault.move('B/cc', 'B/Cc')
 	vault.move('B', 'Cc/B')
 	vault.backup()
@@ -1973,7 +1973,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	# one over another, whose old copy is linked in with no look at its place
 	os.replace(at('Sub/file'), at('sub/file'))
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
-	assert 'old_copy' not in askers
+	assert not askers & {'old_copy', 'old_place'}
 	assert len(asked) == len(opened) == 5
 	newest = max(filter(rv.is_version_folder_name, os.listdir(job.job_vault)), key=rv.vault_version_number)
 	assert sorted(os.listdir(os.path.join(job.job_vault, newest))) == ['Dir2', 'MAKEFILE', 'Sub', 'makefile', 'sub']

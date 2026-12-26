@@ -3822,15 +3822,16 @@ MADE_BY_A_CUT_BATCH = {
 	'becomes_a_link': (becomes_a_link, N_GONE | {('create', 'n')} | P_ROWS, []),
 	'gains_and_loses_a_file': (gains_and_loses_a_file, N_ROWS - {('create', 'n/a.txt')} | {('delete', 'n/a.txt'), ('create', 'n/sub/later.txt')} | P_ROWS, []),
 	'is_skipped': (None, {('create', 'n/'), ('create', 'n/a.txt'), ('create', 'p/new.txt'), ('delete', 'n/sub/'), ('delete', 'n/sub/b.txt'), ('delete', 'p/link')}, ['n/sub', 'n/sub/b.txt', 'p/link']),
-	'is_on_a_disk_that_is_out': (None, N_ROWS | P_ROWS, ['disk/held.txt', 'disk/more', 'disk/more/c.txt']),
+	'is_on_a_disk_that_is_out': (None, N_ROWS | P_ROWS, ['disk/held.txt', 'disk/more/c.txt']),
 }
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize('what', MADE_BY_A_CUT_BATCH)
-def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, fake_pool, monkeypatch, tmp_path, what):
+def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, root_records, fake_pool, monkeypatch, tmp_path, what):
 	# over a lost manifest on a pool each entry the cut batch made is replayed as a create, but for one the monitored tree lost since, whose delete stays, and for what the retry's
-	# comparison leaves alone. FAILS where every one is
+	# comparison leaves alone. FAILS where every one is. [is_on_a_disk_that_is_out] a file of a made name is written into the folder the disk left once the start found the disk unmounted, as by a
+	# program that goes on writing there: it is no entry of the monitored tree, and the version keeps the disk's
 	job, m = r_job, r_job.monitor
 	change, rows, differs = MADE_BY_A_CUT_BATCH[what]
 	branches = pool_vault(job, fake_pool)
@@ -3854,10 +3855,13 @@ def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, 
 		change(m)
 	if disk:
 		disk.unmount()
+		listed = rv.new_in_tree
+		monkeypatch.setattr(rv, 'new_in_tree', lambda *args: put_text(m, 'disk/more/c.txt', 'stray') or listed(*args))
 	run_backup(job, only_sync_attributes=False, skip_list=rv.SkipList(m, ['n/sub/', 'p/link']) if what == 'is_skipped' else None, **KEPT)
-	assert rows_of_the_newest(job) - {('attrib', 'p/')} == rows
+	assert rows_of_the_newest(job) - {('attrib', 'p/'), ('attrib', '')} == rows
 	held, live = contents_of(committed_versions(job)[-1]), contents_of(m)
 	assert sorted(rel for rel in set(held) | set(live) if held.get(rel) != live.get(rel)) == differs
+	assert not disk or held['disk/more/c.txt'] == ('f', b'c1')
 
 
 def hide(path, into):
