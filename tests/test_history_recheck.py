@@ -139,10 +139,13 @@ def wrong_reads(vault, offset, monkeypatch) -> list:
 	lockstep.start()
 	for _ in range(offset):
 		lockstep.advance()
-	real_lstat, real_readlink = os.lstat, os.readlink
+	# the reader's looks alone step the batch: another thread of this process that looks at a path, as a job's monitor that an earlier test left running does every few seconds, would take the child's
+	# answer from under it, and the test would wait for good (the whole suite as root in the test VM, 2026-12-26)
+	real_lstat, real_readlink, reader = os.lstat, os.readlink, threading.current_thread()
 	def stepping(real):
 		def call(*args, **kwargs):
-			lockstep.advance()
+			if threading.current_thread() is reader:
+				lockstep.advance()
 			return real(*args, **kwargs)
 		return call
 	try:
@@ -183,10 +186,13 @@ def wrong_history(vault, offset, monkeypatch) -> dict:
 	lockstep.start()
 	for _ in range(offset):
 		lockstep.advance()
-	real_lstat, real_readlink = os.lstat, os.readlink
+	# the reader's looks alone step the batch: another thread of this process that looks at a path, as a job's monitor that an earlier test left running does every few seconds, would take the child's
+	# answer from under it, and the test would wait for good (the whole suite as root in the test VM, 2026-12-26)
+	real_lstat, real_readlink, reader = os.lstat, os.readlink, threading.current_thread()
 	def stepping(real):
 		def call(*args, **kwargs):
-			lockstep.advance()
+			if threading.current_thread() is reader:
+				lockstep.advance()
 			return real(*args, **kwargs)
 		return call
 	try:

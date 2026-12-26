@@ -633,10 +633,15 @@ def nfs_mount(served: str, mount_point: str):
 			subprocess.run(['umount', mount_point], check=True)
 	finally:
 		subprocess.run(['exportfs', '-u', export], check=True)
-		# the server lets go of what it held open there, for the umount of its disk: of its export, and of the files and states of the client that is gone. The kernel's
-		# flush of its export cache takes away only entries older than the running second, so one looked up in that second stayed, and held the served disk until the
-		# cache's own clean-up, 26 to 33 s later: hence the wait of 1.1 s first (run in the test VM, 2026-12-25: 5 of 5 busy without it, 6 of 6 free at once with it)
+		# the server lets go of what it held open there, for the umount of its disk: of its export, and of the files and states of the client that is gone. The kernel's flush of its export cache
+		# takes away only entries older than the running second: hence the wait of 1.1 s first (run in the test VM: 5 of 5 busy without it, 12 of 12 free at once with it). One looked up again
+		# in that very second, as once beside the whole suite, holds the disk until the cache's own clean-up, 26 to 33 s later: waited for, not flushed again, which kept it for longer
 		time.sleep(1.1)
 		subprocess.run(['exportfs', '-f'], check=True)
 		with open('/proc/fs/nfsd/unlock_filesystem', 'w') as f:
 			f.write(os.path.realpath(served) + '\n')
+		for _ in range(45):
+			with open('/proc/fs/nfsd/exports', encoding='utf-8') as f:
+				if not any(line.startswith(os.path.realpath(served) + '\t') for line in f):
+					break
+			time.sleep(1)
