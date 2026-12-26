@@ -29,7 +29,7 @@ from tests.scratch_images import needs_mount, ScratchTmpfs
 from tests.test_pool_guards import KEEP_THE_FOLDER, record_text
 from tests.test_r_scan import cut_as_prepare_change_list_returns, link_on_a_disk, root_records
 from tests import version_view_ground_truth as view_truth
-from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
 KEPT = {'keep_n_versions': 0}
 # a source the test makes mode 000 to be unreadable at a retry: as root it reads, so the test skips there (the VM gate runs as root)
@@ -3748,6 +3748,116 @@ def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, mon
 	unreadable = [line for line in out.splitlines() if 'UNREADABLE' in line and path in line]
 	# the copy there is the cut backup's own, which the line says may be damaged (not "its last backed-up copy": the version before holds none)
 	assert len(unreadable) == 1 and unreadable[0].endswith('; keeping the copy a cut backup made of it, which may be damaged'), out
+
+
+def rows_of_the_newest(job):
+	'''The rows of the newest version's change list, as (event, rel), a folder's rel ending with /.'''
+	return {(row.event, row.path.removeprefix(job.monitor + '/')) for row in rv.iter_change_list(rv.list_versions(job.job_vault)[-1].change_list)}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('manifest', ['standing', 'lost'])
+@pytest.mark.parametrize('vault', ['off_a_pool', 'on_a_pool'])
+def test_the_list_of_a_rolled_forward_tree_names_what_the_cut_batch_made(r_job, root_records, fake_pool, monkeypatch, vault, manifest):
+	# FAILS [on_a_pool-lost]: the put-back leaves what the cut batch made in the tree there, as with no rows it cannot tell it from an entry whose record is on another disk, and the
+	# comparison finds each equal to the monitored one: no row names the folders, the link and the FIFO, and the files' say modify. The others pin the rows
+	job, m = r_job, r_job.monitor
+	branches = pool_vault(job, fake_pool) if vault == 'on_a_pool' else None
+	for rel in ('p/keep.txt', 'z/keep.txt'):
+		put_text(m, rel, 'k0')
+	base(job)
+	before = snapshot_tree(m)
+	put_text(m, 'new/a.txt', 'na')
+	put_text(m, 'new/sub/b.txt', 'nb')
+	put_text(m, 'p/new.txt', 'nn')
+	os.symlink('keep.txt', os.path.join(m, 'p/link'))
+	os.mkfifo(os.path.join(m, 'p/fifo'))
+	os.mkdir(os.path.join(m, 'z/bare'))
+	os.rename(os.path.join(m, 'd'), os.path.join(m, 'moved'))
+	put_text(m, 'small.txt', 's1')
+	after = snapshot_tree(m)
+	cut_before_the_commit(job, [(True, 'create', 'new', None), (False, 'create', 'p/new.txt', None), (False, 'create', 'p/link', None), (False, 'create', 'p/fifo', None),
+		(True, 'create', 'z/bare', None), (True, 'move', 'moved', 'd'), (False, 'modify', 'small.txt', None)], monkeypatch)
+	if manifest == 'lost':
+		(lose_the_manifest_on_a_pool if branches else lose_the_manifest)(job)
+		if branches:
+			link_on_a_disk(job, branches[0])
+	roll_forward(job)
+	made = ('new/', 'new/a.txt', 'new/sub/', 'new/sub/b.txt', 'p/new.txt', 'p/link', 'p/fifo', 'z/bare/', 'moved/', 'moved/inner.txt')
+	assert rows_of_the_newest(job) == {('create', rel) for rel in made} | {('delete', 'd/'), ('delete', 'd/inner.txt'), ('modify', 'small.txt'), ('attrib', ''), ('attrib', 'p/'), ('attrib', 'z/')}
+	assert check_vault(job.job_vault, {0: before, 1: after}, set(), folder_times=False) + unlisted_changes(job.job_vault, m, {0: before, 1: after}) == []
+
+
+def goes(m):
+	shutil.rmtree(os.path.join(m, 'n'))
+	os.remove(os.path.join(m, 'p/link'))
+
+
+def changes_kind(m):
+	shutil.rmtree(os.path.join(m, 'n'))
+	put_text(m, 'n', 'a file')
+	for rel in ('p/new.txt', 'p/link'):
+		os.remove(os.path.join(m, rel))
+		put_text(m, rel + '/in', 'in')
+
+
+def becomes_a_link(m):
+	os.rename(os.path.join(m, 'n'), m + '-away')
+	os.symlink(m + '-away', os.path.join(m, 'n'))
+
+
+def gains_and_loses_a_file(m):
+	put_text(m, 'n/sub/later.txt', 'later')
+	os.remove(os.path.join(m, 'n/a.txt'))
+
+
+N_ROWS = {('create', rel) for rel in ('n/', 'n/a.txt', 'n/sub/', 'n/sub/b.txt')}
+N_GONE = {('delete', rel) for _, rel in N_ROWS}
+P_ROWS = {('create', 'p/link'), ('create', 'p/new.txt')}
+# what the cut batch made (n, n/a.txt, n/sub/b.txt, p/link and p/new.txt) meets before the retry, the rows its list then holds beside p's own, and what the version holds otherwise than the
+# monitored tree
+MADE_BY_A_CUT_BATCH = {
+	'goes': (goes, N_GONE | {('delete', 'p/link'), ('create', 'p/new.txt')}, []),
+	'changes_kind': (changes_kind, N_GONE | {('create', 'n')} | {row for rel in ('p/link', 'p/new.txt') for row in (('delete', rel), ('create', rel + '/'), ('create', rel + '/in'))}, []),
+	'becomes_a_link': (becomes_a_link, N_GONE | {('create', 'n')} | P_ROWS, []),
+	'gains_and_loses_a_file': (gains_and_loses_a_file, N_ROWS - {('create', 'n/a.txt')} | {('delete', 'n/a.txt'), ('create', 'n/sub/later.txt')} | P_ROWS, []),
+	'is_skipped': (None, {('create', 'n/'), ('create', 'n/a.txt'), ('create', 'p/new.txt'), ('delete', 'n/sub/'), ('delete', 'n/sub/b.txt'), ('delete', 'p/link')}, ['n/sub', 'n/sub/b.txt', 'p/link']),
+	'is_on_a_disk_that_is_out': (None, N_ROWS | P_ROWS, ['disk/held.txt', 'disk/more', 'disk/more/c.txt']),
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('what', MADE_BY_A_CUT_BATCH)
+def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, fake_pool, monkeypatch, tmp_path, what):
+	# over a lost manifest on a pool each entry the cut batch made is replayed as a create, but for one the monitored tree lost since, whose delete stays, and for what the retry's
+	# comparison leaves alone. FAILS where every one is
+	job, m = r_job, r_job.monitor
+	change, rows, differs = MADE_BY_A_CUT_BATCH[what]
+	branches = pool_vault(job, fake_pool)
+	disk = InnerDisk(job, monkeypatch, os.path.join(str(tmp_path), 'aside')) if what == 'is_on_a_disk_that_is_out' else None
+	put_text(m, 'p/keep.txt', 'k0')
+	if disk:
+		put_text(m, 'disk/held.txt', 'h0')
+	base(job)
+	put_text(m, 'n/a.txt', 'na')
+	put_text(m, 'n/sub/b.txt', 'nb')
+	put_text(m, 'p/new.txt', 'nn')
+	os.symlink('keep.txt', os.path.join(m, 'p/link'))
+	events = [(True, 'create', 'n', None), (False, 'create', 'p/link', None), (False, 'create', 'p/new.txt', None)]
+	if disk:
+		put_text(m, 'disk/more/c.txt', 'c1')
+		events.append((True, 'create', 'disk/more', None))
+	cut_before_the_commit(job, events, monkeypatch)
+	lose_the_manifest_on_a_pool(job)
+	link_on_a_disk(job, branches[0])
+	if change:
+		change(m)
+	if disk:
+		disk.unmount()
+	run_backup(job, only_sync_attributes=False, skip_list=rv.SkipList(m, ['n/sub/', 'p/link']) if what == 'is_skipped' else None, **KEPT)
+	assert rows_of_the_newest(job) - {('attrib', 'p/')} == rows
+	held, live = contents_of(committed_versions(job)[-1]), contents_of(m)
+	assert sorted(rel for rel in set(held) | set(live) if held.get(rel) != live.get(rel)) == differs
 
 
 def hide(path, into):

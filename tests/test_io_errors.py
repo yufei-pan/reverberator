@@ -3709,19 +3709,17 @@ def test_a_folder_that_cannot_be_made_in_the_version_fails_the_attempt_and_drops
 	assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor)
 
 
-@pytest.mark.parametrize('site', ['forwards', 'ensure_real', 'held_in_tree', 'new_in_tree', 'new_in_tree_link', 'record_tree_folder', 'record_kept_folder'])
+@pytest.mark.parametrize('site', ['forwards', 'ensure_real', 'held_in_tree', 'new_in_tree_link', 'record_tree_folder', 'record_kept_folder'])
 def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path, monkeypatch, site):
 	# fix rounds 1 and 2 of Task 5 (M2, K1, H1, HR3, HT4): the looks of TreeWriter and of the roll-forward's new_in_tree() that Task 5 left on
 	# kind_at(), a bare lstat or a re-raise raised a plain OSError (a traceback, and in the move branch a fallback to delete & copy; for
-	# record() on two renames, "recording ... failed", the wrap of an OSError), and new_in_tree()'s nested look (is_regular_file()) took a
-	# failure for "not a regular file", leaving the file out of the batch's new ones, with no line; the text of a forward link there
+	# record() on two renames, "recording ... failed", the wrap of an OSError); the text of a forward link in new_in_tree()
 	# (readlink) was a plain OSError. EIO at each (an error a test user cannot make for real): the spec's line, naming the path
 	job_vault = tmp_path / 'vault' / 'job'
 	previous, tree = job_vault / 'V1--old', job_vault / 'V2--new'
-	for folder in (previous, tree / 'd' / 'e', tree / 'made'):
+	for folder in (previous, tree / 'd' / 'e'):
 		folder.mkdir(parents=True)
 	(tree / 'd' / 'f').write_text('f')
-	(tree / 'made' / 'g').write_text('g')
 	if site.startswith('record'):
 		# d and d/e are real folders in both versions, as the batch's earlier records made them: a delete of d meets both
 		(previous / 'd' / 'e').mkdir(parents=True)
@@ -3729,7 +3727,7 @@ def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path
 		os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
 	# record() on the two-renames route (a pool's writer, the same code as on one with the exchange, but the line its error took there)
 	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=site.startswith('record'))
-	looked = {'forwards': previous / 'd', 'ensure_real': previous, 'held_in_tree': tree / 'd', 'new_in_tree': tree / 'made' / 'g', 'new_in_tree_link': previous / 'd',
+	looked = {'forwards': previous / 'd', 'ensure_real': previous, 'held_in_tree': tree / 'd', 'new_in_tree_link': previous / 'd',
 		'record_tree_folder': tree / 'd' / 'e', 'record_kept_folder': previous / 'd' / 'e'}[site]
 	if site in ('forwards', 'new_in_tree_link'):
 		real_readlink = os.readlink
@@ -3741,7 +3739,7 @@ def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path
 	else:
 		_fail_lstat(monkeypatch, str(looked), errno.EIO)
 	calls = {'forwards': lambda: writer.forwards('d'), 'ensure_real': lambda: writer.ensure_real('d'), 'held_in_tree': lambda: writer.held_in_tree('d'),
-		'new_in_tree': lambda: rv.new_in_tree(str(previous), str(tree), ['']), 'new_in_tree_link': lambda: rv.new_in_tree(str(previous), str(tree), ['']),
+		'new_in_tree_link': lambda: rv.new_in_tree(str(previous), str(tree), ['']),
 		'record_tree_folder': lambda: writer.record('d', True), 'record_kept_folder': lambda: writer.record('d', True)}
 	with pytest.raises(rv.VersionLookError) as failed:
 		calls[site]()

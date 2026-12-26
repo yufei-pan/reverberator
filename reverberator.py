@@ -10892,7 +10892,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	   staging is emptied (put_back_staged_links()). Off a pool that is all, so the caller passes True whatever the manifest (spec
 	   section 6, item 3). On a pool over such a manifest it passes False: a cut can leave a folder's record on one disk and not
 	   another, and with no rows the repair cannot tell a removed entry from a new one (the known limitation "A manifest lost in the
-	   same cut as a split on a pool"), so what the batch made stays, which the roll-forward copies again (new_in_tree()). It rests
+	   same cut as a split on a pool"), so what the batch made stays, which the roll-forward replays as created (new_in_tree()). It rests
 	   on every disk of a pool being there as well: a branch that is gone hides the forward links on it, and the tree's entry that one
 	   names is the only copy. So each folder's listing of previous is followed by guard.require() before that folder's removals, as
 	   the scan's removal of a skeleton is preceded by one (read_job_vault_r()): PoolNotReady, with version n's entries as they were.
@@ -11282,11 +11282,12 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	its mtime set back: each such file is copied again, never read back (a file may have replaced a link there, whose row, read from
 	the tree, has no record to tell it by, or a folder, which has no row at the file's name until the manifest is rebuilt from the
 	tree). Over a manifest that does not describe the previous version, as a lost one, whose rows are listed from the tree, the scan
-	left what the batch made in the tree on a pool (off a pool its put-back removed it, and the comparison finds it new), and that is
-	copied again too (new_in_tree()): a write error that some other sync saw before
-	this attempt's handles opened, or a power cut, may have left it wrong at its right size, mtime and tail. Each of them whose monitored path is
+	left what the batch made in the tree on a pool (off a pool its put-back removed it, and the comparison finds it new): each entry of
+	that is a create (new_in_tree()), as the version before lacks it and the comparison, over a tree that has it, finds nothing, so no
+	row of the list would name it; and a write error that some other sync saw before
+	this attempt's handles opened, or a power cut, may have left a file of it wrong at its right size, mtime and tail. Each of them whose monitored path is
 	a regular file now, through real folders of the monitored tree only (a link above it leads out of that tree: what it leads to is
-	no entry of it), is trusted by the comparison, as present and of its kind, and replayed as a modify; one that is not is compared
+	no entry of it), is trusted by the comparison, as present and of its kind, and copied again; one that is not is compared
 	as any other entry. A roll-forward is the first batch of an attempt, the full comparison every start runs, so it is given no
 	entries. delta_generate_backup_entries() is never called on it, as it commits naming the
 	version it compares, and it would name the tree. The rows are held against the tree first, as
@@ -11299,7 +11300,7 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	'''
 	previous = info.vault_info_dict[next(reversed(info.vault_info_dict))].path
 	# what the cut batch wrote over, and, over a rebuilt manifest, what it made
-	wrote = [rel.rstrip('/') for rel in info.recorded]
+	wrote, made = [rel.rstrip('/') for rel in info.recorded], []
 	manifest.begin()
 	try:
 		said = []
@@ -11310,11 +11311,11 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		else:
 			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe the version before {info.tree}, listing the tree')
 			manifest.rebuild(previous,tree_path=info.tree)
-			wrote += new_in_tree(previous, info.tree, [''] + [rel.rstrip('/') for rel in info.recorded if rel.endswith('/')])
+			made = new_in_tree(previous, info.tree, [''] + [rel.rstrip('/') for rel in info.recorded if rel.endswith('/')])
 		read_rows_from_tree(manifest, info.tree)
 		walk_skip = skip_paused(skip, paused)
 		# a regular file of the monitored tree, through no link: one a link of the monitored tree leads to is not its entry
-		again = [os.path.join(monitor_path, rel) for rel in wrote if not skipped_rel(walk_skip, rel) and real_folders_to(monitor_path, rel) and is_regular_file(os.path.join(monitor_path, rel))]
+		again = [os.path.join(monitor_path, rel) for rel in wrote + made if not skipped_rel(walk_skip, rel) and real_folders_to(monitor_path, rel) and is_regular_file(os.path.join(monitor_path, rel))]
 		found = OrderedDict()
 		compare_scopes(found, manifest, info.tree, monitor_path, TouchedScopes([''], [], None, changed_since_wall), skip=skip, paused=paused, job_name=job_name, reported=reported,
 			trusted=frozenset(os.path.relpath(path, monitor_path) for path in again), folder_times=True)
@@ -11327,6 +11328,11 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		backuperTeeLogToTl(path=os.path.dirname(info.tree),message=line,warning=True)
 	# one time and one record for all of these, as compare_scopes() has it for what it finds
 	copy_again = BackupEntryValues(datetime.datetime.now().isoformat(), 'modify', None)
+	for rel in made:
+		path = os.path.join(monitor_path, rel)
+		# what is gone from the monitored tree since was found deleted, and stays so
+		if not skipped_rel(walk_skip, rel) and (path not in found or found[path].event != 'delete'):
+			found[path] = copy_again._replace(event='create')
 	for path in again:
 		if path in found or path + '/' in found:
 			continue
@@ -11360,7 +11366,7 @@ def skipped_rel(skip, rel:str) -> bool:
 
 def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	'''
-	The regular files of the tree of a cut batch that the batch made: each entry of a real folder of the previous version
+	What the batch made in the tree of a cut batch, each folder ending with / and right before what is in it: each entry of a real folder of the previous version
 	(folders, rels with no trailing /, '' for its root) that the folder does not list beside its twin in the tree, and all
 	under such an entry. A real folder lists every entry the tree held when it was made real, and a new entry always has
 	one as its parent, as TreeWriter.make_folders() makes it real first: so these are the batch's creates and the targets of
@@ -11381,7 +11387,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 		...     os.mkdir(os.path.join(kept, 'ln'))
 		...     os.symlink('new', os.path.join(tree, 'ln'))
 		...     sorted(new_in_tree(kept, tree, ['', 'ln']))
-		['made', 'new/f', 'was_file/g']
+		['link', 'made', 'new/', 'new/f', 'was_file/', 'was_file/g']
 	'''
 	made = []
 	errors = []
@@ -11406,8 +11412,9 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 				except OSError as e:
 					raise VersionLookError(twin, e) from e
 			if entry.is_dir(follow_symlinks=False):
-				made.extend(below for path, below, is_dir in iter_tree_entries(entry.path, rel + '/', errors=errors) if not is_dir and kind_in_version(path) == 'f')
-			elif entry.is_file(follow_symlinks=False):
+				made.append(rel + '/')
+				made.extend(below for _, below, _ in iter_tree_entries(entry.path, rel + '/', errors=errors))
+			else:
 				made.append(rel)
 	if errors:
 		raise OSError(errno.EIO, f'cannot read {", ".join(rel for rel, _ in errors)} in {tree}{KEEP_CUT_FOLDER}')
