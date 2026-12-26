@@ -9354,7 +9354,7 @@ def do_backup(backup_entries:dict,
 			# what was the newest version holds only what the tree let go in this batch, and its list is named for that from
 			# this commit on, as the size limit counts it. the numbers are the batch's, not its old whole tree's
 			# a roll-forward's counters know nothing of what the cut batch did
-			previous_size, previous_inodes = writer.sizes.result(writer.two_renames) if tree is None else measure_previous(latest_version_info.path,tree,pool_guard.vault_tell)
+			previous_size, previous_inodes = writer.sizes.result(writer.two_renames) if tree is None else measure_previous(latest_version_info.path,tree,names_only(pool_guard.vault_tell))
 			previous_entry = latest_version_info._replace(size=previous_size,inode=previous_inodes)
 			vault_size += previous_size - latest_version_info.size
 			vault_inodes += previous_inodes - latest_version_info.inode
@@ -11711,10 +11711,10 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 		if link is None or (linked is not None and linked < vault_version_number(name)):
 			swap_current_version(job_vault, name)
 			fsync_vault_folder(job_vault)
-		size, inodes = measure_version(orphan, set())
+		size, inodes = measure_version(orphan, set(), names_only(guard.vault_tell))
 		if newest is not None:
 			previous = listing.versions[newest].path
-			measured = change_list_path(previous, *measure_previous(previous, orphan))
+			measured = change_list_path(previous, *measure_previous(previous, orphan, names_only(guard.vault_tell)))
 		# the walks decide the names: a disk out of the pool's list meanwhile would put a short size into one
 		guard.require()
 		if newest is not None and os.path.basename(listing.change_lists[newest]) != os.path.basename(measured):
@@ -13478,11 +13478,16 @@ class ShownEntry:
 	def is_symlink(self) -> bool:
 		return stat.S_ISLNK(self.found.st_mode)
 
+def names_only(tell):
+	'''tell (PoolGuard.vault_tell) for what only counts: the names, with no error, so a disk that cannot list and a name no look finds stop nothing (whole_listing()).'''
+	return tell and (lambda folder: ((name, None) for name, _ in tell(folder) if name is not None))
+
 def whole_listing(listing, folder:str, tell):
 	'''
 	The entries of listing, an os.scandir() of folder in a version, and with tell (PoolGuard.vault_tell, None off a pool) what it left out. mergerfs lists a folder that one of its disks cannot read by the others alone, with
 	no error, so once the listing ended each disk is asked (disks_tell()). A name that one of them holds there and the listing lacked is looked up through the pool: found, it comes too, as a pool can leave a name out of every
 	listing with every disk well. Where nothing is found, or a disk cannot list the folder, VersionLookError names the folder and the disk. So who links, moves or removes what a folder holds does it only once the listing ended.
+	With names_only(tell) there is no error, and nothing is raised.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13510,6 +13515,8 @@ def whole_listing(listing, folder:str, tell):
 				raise error
 			entry = ShownEntry(os.path.join(folder, name.rstrip('/')))
 		except OSError:
+			if error is None:
+				continue
 			raise VersionLookError(folder, error) from error
 		given.add(entry.name)
 		yield entry
@@ -19387,11 +19394,11 @@ def version_entries(version:str, errors:list = None):
 			errors.append((above, e))
 		pending += sorted(found, key=storable_name, reverse=True)
 
-def tree_usage(path:str) -> tuple:
+def tree_usage(path:str, tell = None) -> tuple:
 	'''
 	(bytes, inodes) of what the folder at path holds, as a version's size counts them (spec section 6): what vault_room() gives
 	for a file, 4 KiB for a folder, no bytes for a link, one inode each; path itself is left out, and so is an entry past PATH_LIMIT,
-	a folder with all under it, which no call reaches.
+	a folder with all under it, which no call reaches. tell: whole_listing()'s.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -19404,8 +19411,8 @@ def tree_usage(path:str) -> tuple:
 	# a list, as a tree may be deeper than the interpreter's stack
 	pending = [path]
 	while pending:
-		with os.scandir(pending.pop()) as entries:
-			for entry in entries:
+		with os.scandir(folder := pending.pop()) as entries:
+			for entry in whole_listing(entries, folder, tell):
 				# past PATH_LIMIT no call reaches it
 				if len(os.fsencode(entry.path)) > PATH_LIMIT:
 					continue
@@ -19993,7 +20000,7 @@ class TreeWriter:
 			spared = self.manifest.look_at_rooms(self.tree, rel)[1]
 			size, inodes = self.manifest.size_under(rel)
 			return size - spared, inodes
-		return tree_usage(self.path(rel))
+		return tree_usage(self.path(rel), names_only(self.tell))
 
 	def record(self, rel:str, keep:bool) -> None:
 		'''

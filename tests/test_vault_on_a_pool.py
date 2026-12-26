@@ -18,6 +18,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
+from tests import version_view_ground_truth as view_truth
 from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import A, B, FOLDER, Disks
 from tests.test_r_scan import root_records
@@ -481,3 +482,47 @@ def test_a_cut_backup_whose_tree_the_vaults_folder_does_not_list_is_no_absence(c
 	cut.pool.is_well()
 	cut.back_up()
 	cut.is_right()
+
+# ---- every other listing of a vault that decides something
+
+def cut_once_the_list_is_whole(job, monkeypatch, entries):
+	'''A batch of entries cut once its change list is whole, in its private folder.'''
+	real = rv.prepare_change_list
+	def then_cut(*args, **kwargs):
+		real(*args, **kwargs)
+		raise Cut()
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', then_cut)
+		with pytest.raises(Cut):
+			run_backup(job, entries)
+
+
+@pytest.mark.parametrize('kept', [2, 0], ids=['two_versions_kept', 'every_version_kept'])
+def test_a_cut_backup_rolls_forward_past_a_folder_it_leaves_alone(cut, kept):
+	# FAILS: what the version before alone holds is counted over the whole tree, and each attempt stops at other, which nobody touched
+	tree = next(path for name in os.listdir(cut.job.job_vault) if version_number(name) == 2 and os.path.isdir(path := os.path.join(cut.job.job_vault, name)))
+	cut.pool.alone = set()
+	cut.pool.fails(os.path.join(tree, 'other'))
+	cut.back_up(keep_n_versions=kept)
+	cut.is_right((1, 2) if kept else (0, 1, 2))
+
+
+def test_a_removed_folder_is_counted_with_what_the_pool_does_not_list(job, root_records, fake_pool, monkeypatch):
+	# FAILS: a size too small, by what no listing gives; a disk that cannot list stops no count
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	writer = rv.TreeWriter(vault.newest(), tell=rv.PoolGuard([job.job_vault], vault=job.job_vault).vault_tell)
+	whole = writer.folder_usage('photos')
+	vault.pool.never_lists('a2')
+	assert writer.folder_usage('photos') == whole
+	vault.pool.fails(vault.newest(FOLDER))
+	writer.folder_usage('photos')
+
+
+def test_the_sizes_of_the_lists_a_start_places_count_what_the_pool_does_not_list(job, root_records, fake_pool, monkeypatch):
+	# FAILS: a list's name says less than its version holds, and the size limit goes by the name
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	cut_once_the_list_is_whole(job, monkeypatch, changes(job, 'made_real'))
+	vault.pool.never_lists('b1')
+	rv.get_vault_info(job.job_vault)
+	vault.pool.is_well()
+	assert view_truth.wrong_lists(job.job_vault) == []
