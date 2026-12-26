@@ -1255,7 +1255,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     `windows_names` (a reserved character, `" * : < > ? |`; a backslash; a control character, 0x01 to 0x1F; a last space or dot; a
     device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by one
     probe a backup for its class, of a fixed name of the class (`a:b`, `a\b`, `a` and 0x01, `a.`, `CON`), each name asked of each
-    class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from ntfs3 with
+    class it is of, and left out with the cannot-store line below where the vault refuses the class, or takes the probe's name
+    and lists it under one of its own, as a Samba server takes `CON` and lists it by a short name (run in the test VM, 2026-12-25) (EINVAL, from ntfs3 with
     the option and ntfs-3g with `-o windows_names` for every name of these classes in the test VM, 2026-12-09 and
     2026-12-13), backed up where it takes it (both drivers without the option, 2026-12-09). A share mounted without `posix`
     refuses a backslash, at every look and create (EINVAL), and sends the other reserved characters, a control character and
