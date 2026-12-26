@@ -3475,11 +3475,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** a disk whose device is gone is looked for under the monitored folder itself, its pool and the vault, not under a mount inside the monitored folder.
 - **Revisit when:** the release after 0.56.6.
 
-### New files that a disk's short listing hid at a comparison wait for the next whole comparison
+### What one disk of a mergerfs pool does not list at the moment something is new waits for the next comparison
 
 - **Kind:** deferred.
-- **What the operator sees:** a monitored folder on a mergerfs pool, where a disk fails a read as a comparison passes a folder. Files that only that disk holds there and that no version has yet (made while
-  reverberator was stopped, say) are not copied then, with no line where nothing that the version held is missing. Nothing is lost: the next start or whole comparison copies them, as does their next change.
-  Until this is mended, restart reverberator once the disk is right.
-- **Why:** the disks are asked only about what a version holds and the comparison did not find.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, or has one inside it, and one of its disks fails a read just as reverberator meets something new. (a) A file or folder that no version holds yet, which
+  a comparison did not get from the pool: no line says so, and it is in no version until it changes, or until the next comparison of its folder (each start makes one of the whole tree, and each Full Comparison Interval).
+  (b) A folder just made (`mkdir -p`, `cp -r`, an archive unpacked) whose own subfolder the look at its event did not get: that subfolder is not watched until the next start: a change in it waits for that, or for a comparison of the whole tree,
+  and a file moved into it is recorded as deleted where it was. Nothing that a version holds is taken for deleted by the read that failed, and a folder that was there before the start, or that is moved in, is asked of each disk
+  (README line 89). Way out: after a read error of a disk of the pool, restart reverberator once the disk reads again.
+- **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
+  (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
 - **Revisit when:** the release after 0.56.6.
