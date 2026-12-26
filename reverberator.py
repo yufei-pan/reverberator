@@ -5577,23 +5577,28 @@ def branch_mount(mount_table:list, branch:str) -> tuple:
 	disk = next(point for point, mount in mount_table if mount == fingerprint)
 	return disk, fingerprint[0] if found is None else found[0]
 
-def f2fs_failed(mount_table:list, mount_point:str) -> bool:
+def disk_failed(mount_table:list, mount_point:str) -> bool:
 	'''
-	Whether the f2fs mounted at mount_point (the topmost mount there) has stopped on an error; False when it is not f2fs,
-	or when only its checkpoint status is missing from a sysfs folder that is there (an old kernel): warned of once per
-	mount point and taken for whole, as nothing says it failed. Raises OSError when it cannot be told: its device is gone
-	(ENODEV, as for a disk the kernel removed that stays mounted), its sysfs folder is not there, or its status cannot be read.
+	Whether the filesystem mounted at mount_point (the topmost mount there) says that it has stopped on an error, which only f2fs does: False for any other whose
+	device is there, and for an f2fs when only its checkpoint status is missing from a sysfs folder that is there (an old kernel): warned of once per
+	mount point and taken for whole, as nothing says it failed. Raises OSError when it cannot be told: its device is gone, of any type
+	(ENODEV, as for a disk the kernel removed that stays mounted: ext4 and FAT go on answering for what they keep in memory, FAT listing a folder it cannot read as an empty one),
+	or an f2fs's sysfs folder is not there, or its status cannot be read.
 	'''
-	fingerprints = [fingerprint for point, fingerprint in mount_table if point == mount_point]
-	if not fingerprints or fingerprints[-1][4:5] != (F2FS_FSTYPE,):
+	fingerprints = [fingerprint for point, fingerprint in mount_table if point == mount_point and fingerprint[4:5]]
+	if not fingerprints:
 		return False
 	# sysfs names it after its device, which mountinfo's major:minor finds whatever the source is called (/dev/root,
 	# /dev/mapper/x, UUID=...): /sys/dev/block/<major:minor> leads to sda1, dm-<n>, nvme0n1p1. It goes with the device
-	# when the kernel removes it, while /sys/fs/f2fs/<device> stays until umount, with the error flag set
+	# when the kernel removes it, while /sys/fs/f2fs/<device> stays until umount, with the error flag set. A mount of major number 0
+	# (btrfs, ZFS, FUSE, NFS, tmpfs, overlay) has no entry there, and a container may have no such folder at all
+	f2fs = fingerprints[-1][4] == F2FS_FSTYPE
 	major_minor = os.fsdecode(fingerprints[-1][1])
 	link = os.path.join(SYS_DEV_BLOCK_PATH, major_minor)
-	if not os.path.lexists(link):
+	if not os.path.lexists(link) and (f2fs or (not major_minor.startswith('0:') and os.path.isdir(SYS_DEV_BLOCK_PATH))):
 		raise OSError(errno.ENODEV, f'its device {major_minor} is gone')
+	if not f2fs:
+		return False
 	device = os.path.basename(real_path(link))
 	try:
 		with open(os.path.join(F2FS_SYSFS_PATH, device, 'stat', 'cp_status'), 'rb') as f:
@@ -5822,7 +5827,7 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 	marker (round 0.56.2, spec section 9, [Q118]: branch_mount(), which reads the marker at every look; its id the mount holding it).
 	A branch is missing when it is on no mounted disk (an unmarked folder, a folder of the root filesystem, marked or not; a disk's bare
 	mount point is most often one of these, and one that sits on another mounted disk and carries the marker is taken for that disk,
-	spec section 9, Q119), when its statx or its marker's read fails, as for a shut-down XFS that is still mounted, or when
+	spec section 9, Q119), when its statx or its marker's read fails, as for a shut-down XFS that is still mounted, when its disk's device is gone, or when
 	its disk is an f2fs whose checkpoint reports an error (asked of the disk's mount point, the text naming the branch). A disk fstab
 	names under a branch, at or above path's place on it, that is not mounted is a missing disk of the pool too
 	(unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
@@ -5896,12 +5901,12 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 		branch = real_path(branch)
 		try:
 			# [Q118] a branch is its disk where something is mounted at it, or a folder carrying mergerfs's branch marker on a mount off the root
-			# filesystem: its disk is the mount holding it, which the f2fs check reads (f2fs_failed(), a yes or no); the failed line below is
+			# filesystem: its disk is the mount holding it, which disk_failed() looks at (a yes or no); the failed line below is
 			# this function's own, naming the branch by its resolved path
 			disk, mount_id = branch_mount(mount_table, branch)
 			if mount_id is None:
 				unmounted.append(branch)
-			elif f2fs_failed(mount_table, disk):
+			elif disk_failed(mount_table, disk):
 				failed.append(f'disk {branch} of pool {pool} has failed: its f2fs checkpoint reports an error')
 				mount_id = None
 			elif vault:
@@ -6355,7 +6360,7 @@ def bare_fstab_point(place:str, table:list, fstab:'dict | list') -> 'str | None'
 def plain_disk_problem(path:str, mount_table:list) -> 'str | None':
 	'''
 	What is wrong with the disk holding path when it is on no mergerfs pool, as pool_state() tells it of a pool's disk:
-	its statx fails, as for a shut-down XFS that is still mounted, or it is an f2fs whose checkpoint reports an error.
+	its statx fails, as for a shut-down XFS that is still mounted, its device is gone, or it is an f2fs whose checkpoint reports an error.
 	None when nothing is, when path is on a pool (pool_state() checks its disks), or when the table has no mount for it.
 	'''
 	fingerprint = mount_fingerprint(mount_table, real_path(path))
@@ -6364,7 +6369,7 @@ def plain_disk_problem(path:str, mount_table:list) -> 'str | None':
 	disk = next(point for point, mount in mount_table if mount == fingerprint)
 	try:
 		mount_id_at(mount_table, disk)
-		if f2fs_failed(mount_table, disk):
+		if disk_failed(mount_table, disk):
 			return f'disk {disk} has failed: its f2fs checkpoint reports an error'
 	except OSError as e:
 		return f'disk {disk} cannot be read: {e.strerror or e}'

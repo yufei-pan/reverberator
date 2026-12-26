@@ -10,6 +10,12 @@ from tests.harness import write_rule, seed_monitor, wait_for_committed_count, wa
 ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 
 
+@pytest.fixture(autouse=True)
+def _no_sysfs(tmp_path, monkeypatch):
+	# the disks these tables name are none of this machine's, whose /sys/dev/block would say that they are gone
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))
+
+
 def write_mountinfo(path, *extra_lines):
 	with open(path, 'w', encoding='utf-8') as f:
 		f.write(ROOT_LINE + ''.join(extra_lines))

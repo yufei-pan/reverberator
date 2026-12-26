@@ -127,19 +127,12 @@ def test_an_f2fs_disk_without_its_checkpoint_status_cannot_be_told_and_is_taken_
 	assert dict(rv.pool_state(pool2).ids)[c] is not None
 
 
-def remove_block_link(fake_pool, disk:str):
-	"""The kernel removing the device of an f2fs disk that stays mounted: its /sys/dev/block/<major:minor> link goes."""
-	major_minor = fake_pool.major_minor(disk)
-	os.remove(os.path.join(fake_pool.sys_dev_block, major_minor))
-	return major_minor
-
-
 @pytest.mark.unit
 def test_an_f2fs_disk_whose_device_is_gone_is_named_even_with_its_error_flag_set(fake_pool, f2fs_pool):
 	# a SAS disk dropped off its HBA: /sys/fs/f2fs/<device> stays with CP_ERROR_FLAG until umount, /sys/dev/block/<major:minor> goes
 	pool2, c, _ = f2fs_pool
 	assert rv.pool_problem(pool2) is None
-	major_minor = remove_block_link(fake_pool, c)
+	major_minor = fake_pool.unplug(c)
 	fake_pool.fail_disk(c)
 	assert rv.pool_problem(pool2) == f'disk {c} of pool {pool2} cannot be read: its device {major_minor} is gone'
 	assert dict(rv.pool_state(pool2).ids)[c] is None
@@ -148,8 +141,21 @@ def test_an_f2fs_disk_whose_device_is_gone_is_named_even_with_its_error_flag_set
 @pytest.mark.unit
 def test_an_f2fs_disk_whose_device_is_gone_is_named_without_the_flag_too(fake_pool, f2fs_pool):
 	pool2, c, _ = f2fs_pool
-	major_minor = remove_block_link(fake_pool, c)
+	major_minor = fake_pool.unplug(c)
 	assert rv.pool_problem(pool2) == f'disk {c} of pool {pool2} cannot be read: its device {major_minor} is gone'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('fstype', ['ext4', 'vfat', 'xfs'])
+def test_a_disk_of_a_pool_whose_device_is_gone_is_named_whatever_its_type(tmp_path, fake_pool, fstype):
+	# FAILS: None. An ext4 disk the kernel dropped answers a look at its root from memory, and what it holds reads as gone
+	pool = os.path.realpath(tmp_path / 'pool')
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'a'), fstype, device='8:33')
+	fake_pool.add(pool, [disk], fstype=None)
+	assert rv.pool_problem(pool) is None
+	fake_pool.unplug(disk)
+	assert rv.pool_problem(pool) == f'disk {disk} of pool {pool} cannot be read: its device 8:33 is gone'
+	assert rv.pool_state(pool).ids == ((disk, None),)
 
 
 @pytest.mark.unit

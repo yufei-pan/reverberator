@@ -499,6 +499,34 @@ def test_a_plain_f2fs_disk_whose_device_is_gone_is_named_even_with_its_error_fla
 	assert rv.vault_disk_problem(vault) == f'disk {disk} cannot be read: its device {major_minor} is gone'
 
 
+@pytest.mark.parametrize('fstype', ['ext4', 'vfat', 'xfs'])
+def test_a_plain_disk_whose_device_is_gone_pauses_the_job_whatever_its_type(tmp_path, monkeypatch, fake_pool, fstype):
+	# FAILS: the flag stays set. A FAT stick pulled while mounted lists its folders as empty, with no error; it is the monitored folder's here, or a vault's
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	monkeypatch.setattr(fake_pool.monitor, 'start', lambda: None)
+	disk = fake_pool.add_mount(str(tmp_path / 'usb'), fstype, device='8:33')
+	folder = os.path.join(disk, 'data')
+	os.mkdir(folder)
+	flag = fake_pool.monitor.register(folder, 'N/A')
+	fake_pool.monitor.check_changed()
+	assert flag.is_set() and rv.vault_disk_problem(folder) is None
+	fake_pool.unplug(disk)
+	fake_pool.monitor.check_changed()
+	assert not flag.is_set() and rv.vault_disk_problem(folder) == f'disk {disk} cannot be read: its device 8:33 is gone'
+	assert lines[-1] == f'{folder}: disk {disk} cannot be read: its device 8:33 is gone, pausing.'
+
+
+@pytest.mark.parametrize('why', ['a_mount_with_no_device', 'no_such_folder_in_sysfs'])
+def test_a_disk_that_sysfs_can_name_no_device_of_is_taken_for_there(tmp_path, monkeypatch, fake_pool, why):
+	# pin: btrfs and the like show major number 0, which /sys/dev/block never has; a container may have no /sys/dev/block
+	disk = fake_pool.add_mount(str(tmp_path / 'disk'), 'btrfs', device='0:55' if why == 'a_mount_with_no_device' else '8:33')
+	fake_pool.unplug(disk)
+	if why == 'no_such_folder_in_sysfs':
+		monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'none'))
+	assert rv.vault_disk_problem(os.path.join(disk, 'v')) is None
+
+
 def test_a_plain_f2fs_disk_with_no_sysfs_folder_cannot_be_read(tmp_path, fake_pool):
 	disk, status = f2fs_mount_named_by_its_device(tmp_path, fake_pool, '/dev/sda2', 'sda2')
 	shutil.rmtree(os.path.dirname(os.path.dirname(status)))

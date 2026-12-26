@@ -623,6 +623,8 @@ def test_fs_monitor_rechecks_failed_pairs_through_mount_churn(tmp_path, monkeypa
 	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: calls.append(path) or False)
 	mountinfo = tmp_path / 'mountinfo'
 	mountinfo.write_text('22 1 8:1 / / rw - ext4 /dev/sda1 rw\n')
+	# a disk of that number is none of this machine's
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))
 	monitor = rv.fs_signature_monitor(mountinfo_path=str(mountinfo))
 	monitor.register(str(tmp_path), 'UUID-X')
 	thread = monitor.thread

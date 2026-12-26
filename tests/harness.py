@@ -552,7 +552,8 @@ class FakePool:
 	ids counted up from 100. read() stands in for rv.read_pool_branches, statx_mount() for rv.statx_mount, whose
 	unique mount ids count up from 1000 on every mount, and option_reader() for os.getxattr's reads of a pool's options and of its
 	branch list's modes (user.mergerfs.branches, set_mode()). An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
-	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block. Every change rewrites the file and wakes the monitor.
+	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block, which has the root filesystem's too and any
+	add_mount() is given, until unplug(). Every change rewrites the file and wakes the monitor.
 	os.statvfs is stood in for from the start, through monkeypatch (statvfs_reader()): a branch, or a disk mounted below one
 	(add_mount()), that set_read_only() made read-only answers ST_RDONLY in f_flag, for itself and for every path on it.
 	A pool's branches can be folders of disks instead (round 0.56.2, spec section 9): add(..., fstype=None) writes the pool's line alone, over
@@ -617,6 +618,7 @@ class FakePool:
 		# real path of a folder -> the value of the attribute user.mergerfs.branch mark() gave it, which option_reader() answers
 		self.marker_attributes = {}
 		monkeypatch.setattr(os, 'statvfs', self.statvfs_reader(os.statvfs))
+		self.add_block_device(self.ROOT_DEVICE, 'sda1')
 		self.write()
 
 	def write(self):
@@ -664,7 +666,17 @@ class FakePool:
 		'''/sys/dev/block/<major:minor> leading to a device folder named device, as sysfs has it.'''
 		os.makedirs(self.sys_dev_block, exist_ok=True)
 		os.makedirs(os.path.join(self.tmp_path, 'sys_devices', device), exist_ok=True)
-		os.symlink(os.path.join('..', 'sys_devices', device), os.path.join(self.sys_dev_block, major_minor))
+		link = os.path.join(self.sys_dev_block, major_minor)
+		if os.path.lexists(link):
+			# another mount of the same device: a bind of a root-filesystem folder shown as an f2fs one
+			os.unlink(link)
+		os.symlink(os.path.join('..', 'sys_devices', device), link)
+
+	def unplug(self, mount_point:str) -> str:
+		'''The kernel removes the device of the disk at mount_point, which stays mounted: its /sys/dev/block link goes. Its major:minor.'''
+		major_minor = self.major_minor(mount_point)
+		os.remove(os.path.join(self.sys_dev_block, major_minor))
+		return major_minor
 
 	def f2fs_status(self, branch:str) -> str:
 		'''The cp_status file of an f2fs branch.'''
@@ -714,6 +726,8 @@ class FakePool:
 		real = os.path.realpath(mount_point)
 		if device is not None:
 			self.devices[real] = device
+			if fstype != 'f2fs' and not os.path.lexists(os.path.join(self.sys_dev_block, device)):
+				self.add_block_device(device, f'disk-{device}')
 		self.lines.append(self.line(real, fstype, self.f2fs_source(real) if fstype == 'f2fs' else '/dev/fake'))
 		self.write()
 		return real

@@ -125,6 +125,8 @@ def fake_mount_table(tmp_path, monkeypatch):
 	monitor = rv.fs_signature_monitor(mountinfo_path=path)
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', path)
 	monkeypatch.setattr(rv, 'FS_SIGNATURE_MONITOR', monitor)
+	# the disks the table names are none of this machine's
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))
 
 	class Table:
 		def __init__(self):
