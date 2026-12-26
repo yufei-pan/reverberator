@@ -1029,16 +1029,18 @@ def test_a_deletion_below_a_name_a_disk_cannot_store_is_recorded(job, disks, cap
 	assert said(capsys) == [] and rows(committed_versions(job)[-1]) == [('delete', folder + 'f1')]
 
 
-def test_a_folder_a_disk_lists_and_cannot_read_so_is_kept(job, disks, capsys):
-	# pin: d2 lists damaged/ and answers EINVAL for what is in it, as ntfs3 does for a damaged record: what the pool does not show of it is kept, with its line
-	disks.put('d1', {'damaged/f1': 'f1'})
-	disks.put('d2', {'damaged/g1': 'g1'})
+@pytest.mark.parametrize('below', ['', 'sub/'], ids=['at_it', 'one_folder_below'])
+def test_a_folder_a_disk_lists_and_cannot_read_so_is_kept(job, disks, capsys, below):
+	# pin: d2 lists damaged/ and answers EINVAL for it and for what is in it, as ntfs3 does for a damaged record: what the pool does not show there is kept, with its line
+	folder = f'damaged/{below}'
+	disks.put('d1', {folder + 'f1': 'f1'})
+	disks.put('d2', {folder + 'g1': 'g1'})
 	run_backup(job)
 	disks.cannot_store('d2', 'damaged')
-	disks.hide('d2', 'damaged')
+	disks.hide('d2', folder.rstrip('/'))
 	capsys.readouterr()
 	run_backup(job)
-	assert said(capsys) == [cannot_list(os.path.join(job.monitor, 'damaged'), disks.at('d2', 'damaged'), errno.EINVAL)]
+	assert said(capsys) == [cannot_list(os.path.join(job.monitor, folder.rstrip('/')), disks.at('d2', folder.rstrip('/')), errno.EINVAL)]
 	assert len(committed_versions(job)) == 1
 
 

@@ -498,6 +498,18 @@ def test_every_walk_of_what_is_there_already_asks_the_disks(job, fake_pool, monk
 
 
 @pytest.mark.unit
+def test_a_folder_a_disk_lists_and_cannot_read_so_is_said_by_the_walk_for_watches(job, pool):
+	# pin: d2 lists damaged/ and answers EINVAL for its listing, as ntfs3 does for a damaged record: the folder's parent names it, so it is there, and what d2 holds in it cannot be told
+	pool.put('d1', {'damaged/f1': 'f1'})
+	pool.put('d2', {'damaged/g1': 'g1'})
+	pool.cannot_store('d2', 'damaged')
+	table = rv.read_mount_table()
+	walked = dict.fromkeys(path.rstrip('/') for path, _, is_dir in rv.iter_tree_entries(pool.top) if is_dir)
+	missed = rv.folders_missed(pool.top, walked, table, [rv.watched_pool(job.monitor, table, None)], {})
+	assert [(folder, child, error.errno) for folder, child, error in missed] == [(os.path.join(pool.top, 'damaged'), None, errno.EINVAL)]
+
+
+@pytest.mark.unit
 def test_a_disk_mounted_over_a_pool_at_the_same_table_answers_for_itself(job, fake_pool, monkeypatch):
 	# pin: a pool and a disk over a folder of it come at one table, so the pool's walk passes a mount that no table before had: what the pool's own disk holds below it is not missed
 	os.makedirs(os.path.join(job.monitor, 'inner/usb/shown'))
