@@ -398,16 +398,17 @@ def test_a_row_keeps_its_number_of_cells_but_for_those_the_daemon_found(cells, w
 
 @pytest.mark.parametrize('signature', ['N/A', '4b1c', 'auto'])
 def test_a_vault_path_the_defaults_row_gives_is_written_into_the_jobs_row(signature, job, monkeypatch, tmp_path):
-	# FAILS on the draft that wrote the Vault Path with a signature it had found, and with that alone: a later edit of the defaults row began the job anew in another vault. With [auto] the folder is
-	# not there yet, so no signature is found either
+	# FAILS on a draft that wrote the Vault Path with a signature it had found, and with that alone: a later edit of the defaults row began the job anew in another vault. With [auto] the folder is
+	# not there yet, so no signature is found either. With [4b1c] the defaults row names the disk of that path: it goes into the row beside it, as the next edit of the defaults row names another disk
 	asked = _asking(monkeypatch)
 	vault = str(tmp_path / 'later' / 'vaults') if signature == 'auto' else job.vault
 	row = [job.job_name, job.monitor]
 	_rule_file(job, HEADER_12, ['#_defaults_#', '', vault, 'N/A', *[''] * 6, signature], row)
 	rule, = rv.parse_rules(job.rule_path)
-	assert (rule.vault_path, _row(job, 2), asked) == (vault, [*row, vault], [])
-	_rule_file(job, HEADER_12, ['#_defaults_#', '', '/elsewhere', 'N/A', *[''] * 6, signature], _row(job, 2))
-	assert [rule.vault_path for rule in rv.parse_rules(job.rule_path)] == [vault]
+	assert (rule.vault_path, _row(job, 2), asked) == (vault, [*row, vault, *([*[''] * 7, '4b1c'] if signature == '4b1c' else [])], [])
+	_rule_file(job, HEADER_12, ['#_defaults_#', '', '/elsewhere', 'N/A', *[''] * 6, '5e2f' if signature == '4b1c' else signature], _row(job, 2))
+	again, = rv.parse_rules(job.rule_path)
+	assert (again.vault_path, again.vault_fs_signature) == (vault, rule.vault_fs_signature)
 
 
 def test_parse_rules_slugified_name_does_not_spawn_a_second_job(job):

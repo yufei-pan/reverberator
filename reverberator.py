@@ -2975,12 +2975,10 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		if looks and not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
 		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
-		held = ()
-		if reason is not None:
+		linked = reason is not None
+		if linked:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
-		if reason is not None or not mon_path_exists:
-			# the row keeps its path as written, and nothing read behind a link another user can turn goes into it, the signature neither
-			held = ('mon_path', 'mon_fs_signature')
+		if linked or not mon_path_exists:
 			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
 			# behind a link leads the text does not tell: the daemon alone resolves such a path, and a command finds no job by it
 			if '..' not in inRule['mon_path'].split('/'):
@@ -2988,10 +2986,9 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			elif not read_only:
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
-			# the row keeps the path as it is written, and each start follows its links as they are then, to whatever disk: a signature read behind one does not go into the row either.
-			# with a .. in it the text does not tell whether one lies before that
-			if newSourcePath != os.path.abspath(inRule['mon_path']) or '..' in inRule['mon_path'].split('/'):
-				held = ('mon_fs_signature',)
+			# with a .. in it the text does not tell whether a link lies before that
+			linked = newSourcePath != os.path.abspath(inRule['mon_path']) or '..' in inRule['mon_path'].split('/')
+			# the row keeps the path as it is written, and each start follows its links as they are then
 			if not os.path.isabs(inRule['mon_path']):
 				# but a relative one, which another start, or a command, would take from another folder
 				written['mon_path'] = os.path.join(os.getcwd(), inRule['mon_path'])
@@ -3009,6 +3006,9 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			word = inRule[key].strip().lower()
 			if word in ('n/a', 'na', 'none'):
 				inRule[key] = 'N/A'
+			elif word not in ('', 'auto') and column == 10 and 'vault_path' in written:
+				# the disk of the path that goes into the row: it goes with it
+				written[key] = inRule[key]
 			if word not in ('', 'auto') or read_only or (column == 3 and not mon_path_exists):
 				continue
 			inRule[key] = 'auto'
@@ -3020,15 +3020,14 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			signatures = get_fs_signatures(path)
 			if signatures and signatures[0]:
 				inRule[key] = signatures[0]
-				# a device path, all there is where lsblk failed, holds for this start alone: the next one asks again
-				if not signatures[0].startswith('/dev/'):
+				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; and what was read behind a link, which can lead to another disk by then
+				if not (signatures[0].startswith('/dev/') or column == 3 and linked):
 					written[key] = signatures[0]
 				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 			else:
 				tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
-		written = {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items() if key not in held}
 		if written:
-			rulesToUpdate[ruleName] = (inRule['job_name'], written)
+			rulesToUpdate[ruleName] = (inRule['job_name'], {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items()})
 		returnReverbRules.append(ReverbRule(**inRule))
 	# rewrite the updated rows in place once; a row whose cleaned name collides with another's is left as written,
 	# as renaming it would merge the two rows in the file; a row whose name cleaned to nothing is left as written too
