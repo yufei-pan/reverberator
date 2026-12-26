@@ -118,6 +118,16 @@ def test_parse_rules_na_signatures_unchanged(job):
 	assert rules[0].vault_fs_signature == 'N/A'
 
 
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+@pytest.mark.parametrize('cell', ['n/a', 'NA', 'none', ' None', 'N/a'])
+def test_a_signature_cell_that_says_none_asks_for_no_disk(cell, read_only, job):
+	# FAILS on 0.56.5: each was taken for the label of a disk, which no disk has, so the job waited for good
+	write_rule(job, mon_fs_signature=cell, vault_fs_signature=cell)
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert (rule.mon_fs_signature, rule.vault_fs_signature) == ('N/A', 'N/A') and rv.check_fs_signature(job.monitor, rule.mon_fs_signature)
+	assert (_row(job)[3], _row(job)[10]) == (cell, cell)
+
+
 def test_parse_rules_auto_fills_when_signatures_returned(job, monkeypatch):
 	write_rule(job, mon_fs_signature='auto', vault_fs_signature='auto')
 	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])

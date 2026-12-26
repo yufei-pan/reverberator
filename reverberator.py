@@ -2981,43 +2981,28 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
 			# given by the defaults row: the job's versions lie there, so a later edit of that row does not part it from them
 			written['vault_path'] = inRule['vault_path']
-		# mon_fs_signature
-		if not mon_path_exists or read_only:
-			pass
-		elif not inRule["mon_fs_signature"] or inRule["mon_fs_signature"].lower() == 'auto':
-			# only from a folder whose disk is there: a bare folder under an unmounted mount point is the root disk's
-			why = signature_folder_problem(inRule["mon_path"])
-			if why is not None:
-				tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]} which {why[0]}: its Monitoring File System Signature stays auto until a start after {why[1]}'),level='warning')
-				inRule["mon_fs_signature"] = 'auto'
-			else:
-				signatures = get_fs_signatures(inRule["mon_path"])
-				if signatures and signatures[0]:
-					inRule["mon_fs_signature"] = written["mon_fs_signature"] = signatures[0]
-					tl.teelog(log_text(f'Auto filled Monitoring File System Signature for {ruleName}: {inRule["mon_fs_signature"]}'),level='info')
-				else:
-					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
-					inRule["mon_fs_signature"] = 'auto'
 		for key, words in RULE_CELL_WORDS.items():
 			inRule[key] = words.get(inRule[key].strip().lower(), inRule[key])
-		# vault_fs_signature
-		if read_only:
-			pass
-		elif not inRule["vault_fs_signature"] or inRule["vault_fs_signature"].lower() == 'auto':
-			vault_path = inRule["vault_path"]
-			# no folder is made here: the job's start makes it once its disk is there
-			why = signature_folder_problem(vault_path)
+		# the two signatures, each with the path it is of
+		for column, path_column in ((3, 1), (10, 2)):
+			key, name, path = REVERB_RULE_HEADER[column], REVERB_RULE_TSV_HEADER[column], inRule[REVERB_RULE_HEADER[path_column]]
+			word = inRule[key].strip().lower()
+			if word in ('n/a', 'na', 'none'):
+				inRule[key] = 'N/A'
+			if word not in ('', 'auto') or read_only or (column == 3 and not mon_path_exists):
+				continue
+			inRule[key] = 'auto'
+			# only from a folder whose disk is there: a bare folder under an unmounted mount point is the root disk's. no folder is made here: the job's start makes the vault's once its disk is there
+			why = signature_folder_problem(path)
 			if why is not None:
-				tl.teelog(log_text(f'Warning: Rule {ruleName} has Vault Path {vault_path} which {why[0]}: its Vault File System Signature stays auto until a start after {why[1]}'),level='warning')
-				inRule["vault_fs_signature"] = 'auto'
+				tl.teelog(log_text(f'Warning: Rule {ruleName} has {REVERB_RULE_TSV_HEADER[path_column]} {path} which {why[0]}: its {name} stays auto until a start after {why[1]}'),level='warning')
+				continue
+			signatures = get_fs_signatures(path)
+			if signatures and signatures[0]:
+				inRule[key] = written[key] = signatures[0]
+				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 			else:
-				signatures = get_fs_signatures(vault_path)
-				if signatures and signatures[0]:
-					inRule["vault_fs_signature"] = written["vault_fs_signature"] = signatures[0]
-					tl.teelog(log_text(f'Auto filled Vault File System Signature for {ruleName}: {inRule["vault_fs_signature"]}'),level='info')
-				else:
-					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
-					inRule["vault_fs_signature"] = 'auto'
+				tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
 		written = {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items() if key not in held}
 		if written:
 			rulesToUpdate[ruleName] = (inRule['job_name'], written)
