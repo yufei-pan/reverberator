@@ -416,6 +416,30 @@ def test_a_folder_that_moves_while_the_disk_fails_is_still_looked_at(job, pool, 
 		wait_until(lambda: ('create', os.path.join(job.monitor, to, 'deep/late')) in appended, message='the folder in the moved one is not watched')
 
 
+@pytest.mark.inotify
+def test_a_folder_moved_in_whose_name_a_disk_cannot_store_is_watched(job, pool, monkeypatch, tmp_path):
+	# FAILS: a line names d2, which is well, the folder is taken for unwatched, and no read time is published while it is there
+	walks, lines = _walks(monkeypatch), _watcher_lines(monkeypatch)
+	name = short_listing.NAME
+	pool.cannot_store('d2', name)
+	outside = tmp_path / 'outside'
+	outside.mkdir()
+	with _ready_watch(job) as (to_process, lock, flag):
+		os.mkdir(pool.at('d1', name))
+		os.rename(outside, os.path.join(job.monitor, name))
+		for n in range(2):
+			_wait_watch_ready(job, to_process, lock)
+			_consume_batch(to_process, lock, flag)
+		del walks[:]
+		for text in ('one', 'two'):
+			write(job, 'other/keep', text)
+			_wait_watch_ready(job, to_process, lock)
+			_consume_batch(to_process, lock, flag)
+		_wait_watch_ready(job, to_process, lock)
+		assert walks == [] and to_process.read_wall_ns is not None
+	assert [line for line, _ in lines if line.startswith(LINE)] == []
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('once', [True, False], ids=['once', 'while_the_disk_fails'])
 @pytest.mark.parametrize('walk', ['its_pool_lists_a_disk', 'an_inner_pool_is_mounted', 'an_inner_pool_lists_a_disk', 'an_inner_pool_below_a_disk'])

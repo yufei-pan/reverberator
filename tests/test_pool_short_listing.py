@@ -27,6 +27,7 @@ pytestmark = pytest.mark.unit
 A = [f'a{n}' for n in range(1, 4)]	# on disk 1
 B = [f'b{n}' for n in range(1, 4)]	# on disk 2
 FOLDER = 'photos/2019'
+NAME = os.fsdecode(b'bj\xf6rk')	# a name that is not UTF-8, which a disk of NTFS cannot store
 
 
 @pytest.fixture(autouse=True)
@@ -56,18 +57,19 @@ class Disks:
 	'''
 	A mergerfs pool of fake_pool's at folder over disks of these names, whose view this keeps. listed: each folder of a disk a listing was asked of,
 	in order. fail() has a disk's listings of a folder fail, and its looks at what is in it, and hides from the pool's view what that disk alone holds there; back() ends all.
-	Every folder has one mtime throughout, on the disks and in the view, so none is a change of its own.
+	Every folder has one mtime throughout, on the disks and in the view, so none is a change of its own. cannot_store() has a disk answer for a name its filesystem cannot store.
 	'''
 	def __init__(self, fake_pool, folder, monkeypatch, *names):
 		self.disks = dict(zip(names, fake_pool.add(folder, list(names))))
 		self.top = os.path.realpath(folder)
-		self.failing, self.listed = {}, []
+		self.failing, self.listed, self.unstored = {}, [], {}
 		real_scandir = os.scandir
 		def scandir(path='.'):
 			if not isinstance(path, int):
 				place = os.path.abspath(os.fsdecode(path))
 				if any(place == disk or place.startswith(disk + '/') for disk in self.disks.values()):
 					self.listed.append(place)
+				self.refuse_unstored(place)
 				for failing, (code, whole, opens) in self.failing.items():
 					if place == failing or (whole and place.startswith(failing + '/')):
 						error = OSError(code, os.strerror(code), place)
@@ -80,11 +82,21 @@ class Disks:
 		def lstat(path, *args, **kwargs):
 			if not isinstance(path, int):
 				place = os.path.abspath(os.fsdecode(path))
+				self.refuse_unstored(place)
 				for failing, (code, whole, _) in self.failing.items():
 					if os.path.dirname(place) == failing or (whole and place.startswith(failing + '/')):
 						raise OSError(code, os.strerror(code), place)
 			return real_lstat(path, *args, **kwargs)
 		monkeypatch.setattr(os, 'lstat', lstat)
+
+	def cannot_store(self, disk, name, code=errno.EINVAL):
+		'''Each listing and look at a path of the disk that holds name answers code, as ntfs3 does for a name that is not UTF-8. The view stays as it is.'''
+		self.unstored[self.disks[disk], name] = code
+
+	def refuse_unstored(self, place):
+		for (disk, name), code in self.unstored.items():
+			if place.startswith(disk + '/') and name in place[len(disk) + 1:].split('/'):
+				raise OSError(code, os.strerror(code), place)
 
 	def at(self, disk, rel=''):
 		return os.path.join(self.disks[disk], rel) if rel else self.disks[disk]
@@ -844,3 +856,52 @@ def test_history_off_a_pool_does_not_wait_for_a_batch_at_what_it_cannot_read(job
 	monkeypatch.setattr(rv, 'backup_is_running', lambda *args, **kwargs: not waits)
 	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: waits.append(1))
 	assert rv.read_walked(job.job_vault, 0, 'd/f', rv.vault_reading(job.job_vault, job.job_name)).kind == 'unreadable' and waits == []
+
+
+# ---- a disk of the pool whose filesystem cannot store a name: what holds that name is not on it, unless the folder above lists it
+
+@pytest.mark.parametrize('code', [errno.EINVAL, errno.EILSEQ, errno.ENAMETOOLONG])
+@pytest.mark.parametrize('below', ['', 'sub/', 'sub/deep/'], ids=['at_it', 'one_folder_below', 'two_below'])
+def test_a_deletion_below_a_name_a_disk_cannot_store_is_recorded(job, disks, capsys, below, code):
+	# FAILS: a line names d2, which is well, at each comparison, and the delete of f1 is in no version
+	folder = f'{NAME}/{below}'
+	disks.put('d1', {folder + 'f1': 'f1', folder + 'f2': 'f2'})
+	run_backup(job)
+	disks.cannot_store('d2', NAME, code)
+	disks.take('d1', folder + 'f1')
+	capsys.readouterr()
+	run_backup(job)
+	assert said(capsys) == [] and rows(committed_versions(job)[-1]) == [('delete', folder + 'f1')]
+
+
+def test_a_folder_a_disk_lists_and_cannot_read_so_is_kept(job, disks, capsys):
+	# pin: d2 lists damaged/ and answers EINVAL for what is in it, as ntfs3 does for a damaged record: what the pool does not show of it is kept, with its line
+	disks.put('d1', {'damaged/f1': 'f1'})
+	disks.put('d2', {'damaged/g1': 'g1'})
+	run_backup(job)
+	disks.cannot_store('d2', 'damaged')
+	disks.hide('d2', 'damaged')
+	capsys.readouterr()
+	run_backup(job)
+	assert said(capsys) == [cannot_list(os.path.join(job.monitor, 'damaged'), disks.at('d2', 'damaged'), errno.EINVAL)]
+	assert len(committed_versions(job)) == 1
+
+
+def test_a_name_a_disk_of_the_vaults_pool_cannot_store_was_never_backed_up(job, vault, tmp_path, capsys):
+	# FAILS: history and restore say that what the version holds cannot be read, exit 1, for a name that no disk holds
+	vault.cannot_store('v2', NAME)
+	path = os.path.join(job.monitor, FOLDER, NAME)
+	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
+	assert (code, stdout.splitlines()[-1], stderr) == (0, f'{rv.shown(path)} was never backed up', '')
+	assert restore(job, tmp_path, capsys, f'{FOLDER}/{NAME}')[::2] == (2, [f'{rv.shown(path)} was never backed up'])
+
+
+def test_a_restore_of_a_folder_whose_name_a_disk_of_the_vaults_pool_cannot_store_ends_well(job, vault, tmp_path, capsys):
+	# FAILS: exit 1 with a FAILED line, each time, though everything came back
+	seed_monitor(job, {f'{NAME}/x': 'x'})
+	run_backup(job, OrderedDict([event_entry(job, f'{NAME}/', 'create')]))
+	vault.spread('v1', os.path.join(os.path.relpath(committed_versions(job)[-1], job.vault), NAME), ['x'])
+	vault.cannot_store('v2', NAME)
+	code, back, lines = restore(job, tmp_path, capsys, NAME, '--version', '2')
+	assert (code, back) == (0, [f'{NAME}/x']), lines
+

@@ -4812,10 +4812,12 @@ class FolderGone(OSError):
 def folder_gone(path:str, listings:dict = None) -> bool:
 	'''
 	Whether path is gone, as its parent says: the parent's listing no longer names it, or fails with ENOENT or ENOTDIR (the parent is
-	gone, or no longer a folder). A name the parent still lists is not gone, whatever an open or an lstat of it answers: a FUSE, CIFS or
-	NTFS mount can list a name it cannot look up, and fails an lstat of it with ENOENT too, every time. False when the parent cannot
-	be listed for another reason. One listing of the parent, on the error path only: iter_tree_entries() asks it of its root, and
-	below that judges by the same rule, with one listing of a parent for each run of failed opens in it, whose names it keeps.
+	gone, or no longer a folder), or fails as for a name its filesystem cannot store (HELD_NAME_ERRORS) where the parent is gone by this
+	rule: a name in the parent's own path is one that filesystem does not hold. A name the parent still lists is not gone, whatever an open
+	or an lstat of it answers: a FUSE, CIFS or NTFS mount can list a name it cannot look up, and fails an lstat of it with ENOENT too,
+	every time. False when the parent cannot be listed for another reason. One listing of the parent, and one more for each folder above
+	that fails so, on the error path only: iter_tree_entries() asks it of its root, and below that judges by the same rule, with one
+	listing of a parent for each run of failed opens in it, whose names it keeps.
 	With listings, a dict kept for one pass of looks (unread_to_scan()), a parent's listing (its names, or the error that ended it) is
 	read once for the dict and shared by the looks under it.
 
@@ -4839,7 +4841,7 @@ def folder_gone(path:str, listings:dict = None) -> bool:
 		if listings is not None:
 			listings[parent] = names
 	if isinstance(names, OSError):
-		return names.errno in (errno.ENOENT, errno.ENOTDIR)
+		return names.errno in (errno.ENOENT, errno.ENOTDIR) or (names.errno in HELD_NAME_ERRORS and folder_gone(parent, listings))
 	return name not in names
 
 def quiet_look(path:str, follow:bool = False, listings:dict = None) -> str:
@@ -5193,7 +5195,8 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
 	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
-	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so. Nothing for a folder on no pool.
+	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so: a disk that answers as for a name its filesystem cannot store
+	(HELD_NAME_ERRORS) tells nothing where the folder above does not list the name (folder_gone()). Nothing for a folder on no pool.
 	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
 	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
 	PoolGuard.tell is this with both given.
@@ -5210,7 +5213,8 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		except OSError as e:
-			yield None, e
+			if not (e.errno in HELD_NAME_ERRORS and folder_gone(place if name is None else path)):
+				yield None, e
 
 def disks_to_ask(mount_table:list, pool:'PoolState | None', inner_mounts:dict, inner_pools:dict) -> 'tuple | None':
 	'''
@@ -5255,7 +5259,8 @@ def folders_missed(root:str, walked:dict, mount_table:list, pools:list, inner_mo
 			except (FileNotFoundError, NotADirectoryError):
 				continue
 			except OSError as e:
-				yield folder, None, e
+				if not (e.errno in HELD_NAME_ERRORS and folder_gone(place)):
+					yield folder, None, e
 
 def pool_inner_mounts(mount_table:list, root:str, pool:'PoolState') -> dict:
 	'''
