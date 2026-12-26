@@ -36,8 +36,8 @@ NOT_ASKED = {
 	# the private folders named in a refusal's step, which the refusal makes anyway
 	'layout_refusal': {'private_change_lists'}, 'refused_privates': {'private_change_lists'}, 'read_job_vault': {'private_change_lists'},
 	'finish_r_commit': {'private_change_lists'}, 'read_job_vault_r': {'private_change_lists'},
-	# a name left out makes a copy, a word or a line, and nothing goes
-	'old_place': {'listed_in_version'}, 'VaultNames.say_second': {'listed_in_version'}, 'with_names_alike': {'listed_in_version'}, 'sweep_version_folder': {'listed_in_version', 'TreeWriter'},
+	# a name left out makes a copy, a word or a line, and nothing goes; a pruned version's list left behind is only cleared away
+	'prune_version': {'version_change_list'}, 'old_place': {'listed_in_version'}, 'VaultNames.say_second': {'listed_in_version'}, 'with_names_alike': {'listed_in_version'}, 'sweep_version_folder': {'listed_in_version', 'TreeWriter'},
 	'VaultManifest.hold_to_folder': {'version_entries'},
 	# what is there is no folder, or a restore's temp
 	'put_back_recorded': {'remove_entry'}, 'TreeWriter.discard_temp': {'remove_entry'},

@@ -1062,3 +1062,19 @@ def test_a_stale_skeleton_is_not_renamed_in_where_the_newest_list_is_left_out(jo
 	rv.repair_pool_vault(job.job_vault, rv.PoolGuard([job.job_vault], vault=job.job_vault))
 	view_truth.WRONG.clear()
 	assert vault.pool.once is None and renamed == []
+
+
+def test_a_pruned_versions_list_that_no_listing_gives_is_left_and_stops_nothing(job, root_records, fake_pool, monkeypatch):
+	# pin: clearing away goes by the pool's listing, with no question to the disks: what is left is a list whose folder went, which a pool keeps and no step reads
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	older = os.path.basename(committed_versions(job)[0])
+	listed, = (entry for entry in os.listdir(job.job_vault) if entry.startswith(older + '--'))
+	vault.pool.never_lists(listed)
+	run_backup(job, changes(job, 'made_real'), keep_n_versions=2)
+	vault.pool.is_well()
+	assert [name for name in os.listdir(job.job_vault) if name.startswith(older)] == [listed]
+	seed_monitor(job, {'other/z': 'z'})
+	vault.pool.never_lists(listed)
+	again = run_backup(job, keep_n_versions=2)
+	view_truth.WRONG.clear()
+	assert [version_number(os.path.basename(path)) for path in again] == [2, 3]

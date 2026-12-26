@@ -6498,8 +6498,7 @@ class PoolGuard:
 		self.states = [(path, state) for path, state in ((path, unread or pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
 		def tell_of(vault):
-			# with no table no disk is asked: require() fails the step
-			pools = [] if unread else pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
+			pools = pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
 			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
 		VAULT_TELLS.pop(self.vault, None)
@@ -18633,10 +18632,10 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 		backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {entry.path}, for now: {cause}', error=True)
 	guard.require()
 	try:
-		change_list = version_change_list(job_vault, entry, guard.vault_tell)
+		change_list = version_change_list(job_vault, entry)
 		if change_list is not None:
 			os.remove(change_list)
-	except (OSError, VersionLookError) as e:
+	except OSError as e:
 		backuperTeeLogToTl(job_vault, f'Cannot remove the change list of {entry.path}, which is gone: {e}', error=True)
 
 def prune_tree_version(vault_info_dict:OrderedDict, job_name:str, guard:PoolGuard = None) -> tuple:
