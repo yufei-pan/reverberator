@@ -19336,9 +19336,32 @@ def forward_text(rel:str, next_name:str) -> str:
 	ups = rel.count('/') + 1
 	return f"{'../' * ups}{next_name}/{rel}"
 
+# a name of a device (aux.c, CON), or a short name such as a Samba server with its default settings lists one under, and finds it by too (AHY9U3~9.C, CSHOFG~F: hash2_name_to_8_3() and
+# is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the first three letters of its ending
+DEVICE_OR_SHORT = re.compile(r'(?<![^/])(?:(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.[^/]*)?|[^/]{6}~[^/](?:\.[^/]{1,3})?)(?![^/])', re.IGNORECASE)
+
+def by_names_of(text:str, rel:str) -> str:
+	'''
+	text, that of a link found at rel of a version, with the place it leads to in the next version written as rel where the two are one path but for a device's name that the one has and the other has under the
+	short name that a Samba server lists it by. A folder's links are made by its listing, and rel is what the job calls the file, or what a listing calls it once the server's "mangled names" was changed: so the
+	link is rel's own, whichever way each is written, with no look. What is not of that form stays as it is.
+
+	Examples:
+		>>> by_names_of('../../V2--x/src/AHY9U3~9.C', 'src/aux.c'), by_names_of('../../../V2--x/CON/d/f', 'CSHOFG~F/d/f')
+		('../../V2--x/src/aux.c', '../../../V2--x/CSHOFG~F/d/f')
+		>>> # another file's, another folder's, a name that is no device's
+		>>> [by_names_of('../../V2--x/src/AHY9U3~9.C', rel) for rel in ('src/con.c', 'lib/aux.c', 'src/auxiliary.c')] == ['../../V2--x/src/AHY9U3~9.C'] * 3
+		True
+	'''
+	if '~' not in text + rel:
+		return text
+	head, *names = text.rsplit('/', rel.count('/') + 1)
+	same = lambda path: DEVICE_OR_SHORT.sub(lambda found: found[0][0].upper(), path)
+	return f'{head}/{rel}' if same('/'.join(names)) == same(rel) else text
+
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''
-	Whether the entry at path, at rel of its version, is a forward link to the version numbered number, by its text alone: up
+	Whether the entry at path, at rel of its version, is a forward link to the version numbered number, by its text alone (by_names_of()): up
 	to the job vault, then a version folder's name of that number, then rel. Raises OSError when it cannot be read.
 
 	Examples:
@@ -19348,7 +19371,7 @@ def forwards_to_version(path:str, rel:str, number:int) -> bool:
 		[True, False, False, False]
 	'''
 	try:
-		text = os.readlink(path)
+		text = by_names_of(os.readlink(path), rel)
 	except OSError as e:
 		if e.errno == errno.EINVAL:
 			return False
@@ -19711,14 +19734,14 @@ class TreeWriter:
 
 	def forwards(self, rel:str) -> 'str | None':
 		'''
-		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text and
+		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text (a device's name in it told by the short one that a Samba server lists it under too: by_names_of()) and
 		nothing looser; VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
 		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
 		where the folder lists the very entry found at rel under it (listed_as()).
 		'''
 		try:
-			text = os.readlink(self.kept_path(rel))
+			text = by_names_of(os.readlink(self.kept_path(rel)), rel)
 		except OSError as e:
 			if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
 				raise VersionLookError(self.kept_path(rel), e) from e
@@ -21722,7 +21745,7 @@ Walked = namedtuple('Walked', ['kind', 'path', 'st', 'followed', 'detail'], defa
 
 def forward_name(text:str, rel:str, number:int) -> 'str | None':
 	'''
-	The folder name of the version after the one numbered number, when text is exactly the forward link at rel of that version;
+	The folder name of the version after the one numbered number, when text is exactly the forward link at rel of that version (by_names_of());
 	else None, as for a user's link. The name comes from the text, so a walk needs no list of versions and goes through the tree
 	of a cut batch, which has no change list.
 
@@ -21736,6 +21759,7 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 		>>> [forward_name(f'../../{name}/a/b', 'a/b', number) for number in (2, 4, None)]
 		[None, None, None]
 	'''
+	text = by_names_of(text, rel)
 	head, tail = '../' * (rel.count('/') + 1), '/' + rel
 	if number is None or len(text) <= len(head) + len(tail) or not text.startswith(head) or not text.endswith(tail):
 		return None
@@ -23441,7 +23465,8 @@ def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> st
 			# a link's text: ../ for each part of a name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters. Read from the last link to the first, which so has the say
 			names = {at: part for _, text in reversed(walked.followed) for at, part in enumerate(text.split('/')[text.count('/') // 2 + 1:])}
 			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
-			return '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/')))
+			# (a device's name that a Samba server lists under a short one is the job's own name for it)
+			return by_names_of('/' + '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/'))), rel)[1:]
 	return rel
 
 def say_held_as(version:KeptVersion, held:str, rel:str) -> None:
