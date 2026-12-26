@@ -4816,8 +4816,9 @@ def folder_gone(path:str, listings:dict = None) -> bool:
 	rule: a name in the parent's own path is one that filesystem does not hold. A name the parent still lists is not gone, whatever an open
 	or an lstat of it answers: a FUSE, CIFS or NTFS mount can list a name it cannot look up, and fails an lstat of it with ENOENT too,
 	every time. False when the parent cannot be listed for another reason. One listing of the parent, and one more for each folder above
-	that fails so, on the error path only: iter_tree_entries() asks it of its root, and below that judges by the same rule, with one
-	listing of a parent for each run of failed opens in it, whose names it keeps.
+	that fails so, on the error path only. iter_tree_entries() asks it of its root; below that it judges by one listing of a parent for
+	each run of failed opens in it, whose names it keeps: a folder is gone where that listing lacks it, or fails with ENOENT or ENOTDIR,
+	and any other error of the listing leaves each folder its own error, no folder above being listed.
 	With listings, a dict kept for one pass of looks (unread_to_scan()), a parent's listing (its names, or the error that ended it) is
 	read once for the dict and shared by the looks under it.
 
