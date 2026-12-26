@@ -609,17 +609,17 @@ def test_a_copy_for_a_rename_whose_entry_went_before_it_ran_leaves_no_row(job, l
 		return recorder(*args, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', arm)
 	real_lexists = os.path.lexists
-	# the replay's look at the monitored entry ( monitored_there(), round 0.55.7 Task 6; os.path.lexists() before ). The line comes after
+	# the replay's look at the monitored entry ( monitored_stat() ). The line comes after
 	# copy_instead_of_move()'s own look ( round 0.55.9, spec 2 ), so the removal lands at the copy's look ( copy_path()'s ), which is answered
 	# afresh: gone
-	real_there = rv.monitored_there
+	real_look = rv.monitored_stat
 	def there_then_gone(path):
-		there = real_there(path)
+		there = real_look(path)
 		if armed and there and os.fspath(path) == live:
 			os.remove(live)
-			return real_there(path)
+			return real_look(path)
 		return there
-	monkeypatch.setattr(rv, 'monitored_there', there_then_gone)
+	monkeypatch.setattr(rv, 'monitored_stat', there_then_gone)
 	del logged[:]
 	v = verified(job, *events) if with_verification else run_backup(job, batch(job, *events))[-1]
 	assert armed and not real_lexists(live)

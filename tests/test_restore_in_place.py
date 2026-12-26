@@ -3509,7 +3509,7 @@ def test_a_root_put_back_before_the_retry_commits_an_empty_list(job, monkeypatch
 @pytest.mark.parametrize('mark', ['clear', 'failed_write', 'failed_read', 'verified'])
 def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch, poll_fast, mark):
 	# FAILS for 'clear': 0.55.8 commits an empty V2 (DID NOT RAISE); pin for 'failed_write' and 'failed_read', an empty version as on 0.55.8
-	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_there()
+	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_stat()
 	# removes it at its first look at it, then answers as the real one), so it applies no row, and whose record write fails. With the job's
 	# record trouble clear, the attempt fails and the roll-forward commits as in the test of one failure. With the mark already 'failed',
 	# the batch commits an empty version with no failed attempt, whether an earlier batch with another change (b.txt's write) set it by a
@@ -3537,15 +3537,15 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 			assert len(calls) == 1
 		assert rv.ROOT_META_TROUBLE[(job.monitor, job.job_vault)] == 'failed'
 	gone, looks = os.path.join(job.monitor, 'a.txt'), []
-	real_there = rv.monitored_there
-	def monitored_there(path):
+	real_look = rv.monitored_stat
+	def monitored_stat(path):
 		if os.path.realpath(path) == os.path.realpath(gone) and not looks:
 			looks.append(path)
 			if mark == 'verified':
 				return False
 			os.remove(gone)
-		return real_there(path)
-	monkeypatch.setattr(rv, 'monitored_there', monitored_there)
+		return real_look(path)
+	monkeypatch.setattr(rv, 'monitored_stat', monitored_stat)
 	write(job, 'a.txt', 'new')
 	before = len(calls)
 	batch = OrderedDict([event_entry(job, 'a.txt', 'create')])
