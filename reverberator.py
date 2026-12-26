@@ -11773,7 +11773,7 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
 	'''
 	number = vault_version_number(name)
-	new_name = handed_over_to(job_vault, name)
+	new_name = handed_over_to(job_vault, name, guard.vault_tell)
 	if new_name is None:
 		return False
 	changed = []
@@ -11790,14 +11790,15 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 		forget_pool_cache(job_vault)
 	return bool(changed)
 
-def handed_over_to(job_vault:str, name:str) -> 'str | None':
+def handed_over_to(job_vault:str, name:str, tell = None) -> 'str | None':
 	'''
 	The folder name of the version after the one in folder name when it stands with no change list, as a hand-over past its tree's
 	rename leaves it until the commit; None otherwise. A new version with its list is committed, so a skeleton of name in staging is a
-	stale one, and the folder name holds records. Read through the pool. Raises OSError.
+	stale one, and the folder name holds records. Read through the pool, and with tell (whole_listing()'s, on a pool) from each disk too, as a list
+	left out reads as none. Raises OSError, and with tell VersionLookError.
 	'''
 	number = vault_version_number(name)
-	listed = os.listdir(job_vault)
+	listed = listed_names(job_vault, job_vault_tell(tell))
 	new_names = [other for other in listed if is_version_folder_name(other) and vault_version_number(other) == number + 1]
 	if not new_names or any(change_list_names(other, new_names[0]) for other in listed):
 		return None
@@ -11827,7 +11828,7 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	through the pool, which a disk that is gone makes true of the list it holds, so guard.require() runs before each rename: PoolNotReady,
 	with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
 	'''
-	if handed_over_to(job_vault, name) is None:
+	if handed_over_to(job_vault, name, guard.vault_tell) is None:
 		return False
 	changed = []
 	def finish(branch:str) -> None:
@@ -11862,13 +11863,13 @@ def repair_pool_vault(job_vault:str, guard:PoolGuard) -> None:
 	free: it is not renamed in, which would make an orphan version folder beside the committed one). Then, when anything was renamed,
 	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as
 	a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
-	Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
+	Staging and the job vault are listed with each disk of a pool asked (whole_listing(), VersionLookError). Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.
 	'''
 	staging = staging_path(job_vault)
 	try:
-		names = os.listdir(staging)
+		names = listed_names(staging, guard.vault_tell)
 	except (FileNotFoundError, NotADirectoryError):
 		return
 	repaired = False

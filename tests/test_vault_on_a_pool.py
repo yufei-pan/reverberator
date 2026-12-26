@@ -339,13 +339,13 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 
 
 def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
-	# pin: the cost. The job vault's own folder at a scan, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
+	# pin: the cost. The job vault's staging folder and own folder at a scan, both '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
 	# job vault's folder again, where the commit looks for V1's change list
 	vault.pool.asked.clear()
 	vault.back_up(changes(vault.job, vault.state))
 	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
-	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', 'photos', FOLDER, ''], 'deleted': ['', '', 'photos', FOLDER, ''], 'deleted_once_made_real': ['', '', 'other', 'photos', FOLDER, FOLDER, ''],
-		'handed_over': ['', '', 'other', '']}[vault.state]
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', 'photos', FOLDER, ''], 'deleted_once_made_real': ['', '', '', 'other', 'photos', FOLDER, FOLDER, ''],
+		'handed_over': ['', '', '', 'other', '']}[vault.state]
 
 
 @pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])
@@ -658,3 +658,34 @@ def test_a_cut_first_backup_with_a_name_no_listing_gives_goes(job, root_records,
 	run_backup(job)
 	pool.is_well()
 	assert check_vault(job.job_vault, {0: snapshot_tree(job.monitor)}, set(), folder_times=False) == []
+
+
+def test_a_committed_version_whose_list_the_jobs_folder_does_not_show_is_no_hand_over_to_finish(job, root_records, fake_pool, monkeypatch):
+	# FAILS: with a skeleton left in staging and the newest version's list left out of one listing, the version before is renamed to the newest one's name on each disk
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	older, newer = committed_versions(job)
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + os.path.basename(older)))
+	listed, = (entry for entry in os.listdir(job.job_vault) if entry.startswith(os.path.basename(newer) + '--'))
+	vault.pool.alone = {listed}
+	short_at(vault, job.job_vault, 'handed_over_to')
+	real, renamed = os.rename, []
+	def rename(src, dst, *args, **kwargs):
+		if vault.pool.disk_of(src) is None:
+			return real(src, dst, *args, **kwargs)
+		# the stand-in's disks follow the view, so a rename on one is only noted
+		renamed.append(os.path.basename(dst))
+	monkeypatch.setattr(os, 'rename', rename)
+	run_backup(job)
+	assert os.path.basename(newer) not in renamed
+
+
+def test_a_skeleton_that_staging_does_not_list_is_still_finished(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the rename of a hand-over's skeleton is not finished
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	newest = os.path.basename(vault.newest())
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + newest))
+	vault.pool.never_lists(rv.SKELETON_PREFIX + newest)
+	seen = []
+	monkeypatch.setattr(rv, 'finish_skeleton_rename', lambda job_vault, name, guard: seen.append(name) or False)
+	rv.repair_pool_vault(job.job_vault, rv.PoolGuard([job.job_vault], vault=job.job_vault))
+	assert seen == [newest]
