@@ -6485,14 +6485,18 @@ class PoolGuard:
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
+		unread = None
 		if mount_table is None:
-			# one read for the pools' states and for the question to their disks; where it fails, each state's own says so
-			with contextlib.suppress(OSError):
+			# one read for the pools' states and for the question to their disks; where it fails, each path's state says so
+			try:
 				mount_table = read_mount_table()
-		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
+			except OSError as e:
+				unread = PoolState(None, (), mount_table_unreadable(e), None)
+		self.states = [(path, state) for path, state in ((path, unread or pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
 		def tell_of(vault):
-			pools = pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
+			# with no table no disk is asked: require() fails the step
+			pools = [] if unread else pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
 			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
 		self.clock = clock

@@ -526,3 +526,22 @@ def test_the_sizes_of_the_lists_a_start_places_count_what_the_pool_does_not_list
 	rv.get_vault_info(job.job_vault)
 	vault.pool.is_well()
 	assert view_truth.wrong_lists(job.job_vault) == []
+
+
+def test_one_failed_read_of_the_mount_table_stops_the_attempt_and_says_so(job, root_records, fake_pool, monkeypatch):
+	# FAILS: 'NoneType' object is not iterable at the scan, as the question to the disks has no table where the pools' states then read one of their own
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	real, failed = rv.read_mount_table, []
+	def read():
+		if not failed and sys._getframe(1).f_code.co_name == '__init__' and sys._getframe(2).f_code.co_name == 'read_job_vault_r':
+			failed.append(1)
+			raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+		return real()
+	entries = changes(job, 'made_real')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'read_mount_table', read)
+		with pytest.raises(rv.JobFailure, match='the mount table cannot be read: Too many open files'):
+			run_backup(job, entries)
+	assert failed
+	vault.back_up()
+	vault.is_right()
