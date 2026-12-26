@@ -19296,7 +19296,8 @@ class TreeWriter:
 		self.two_renames = False
 		# a record was made that no flush has put on every disk yet
 		self.needs_flush = False
-		# the folders whose rm was queued, each recorded whole
+		# the folders recorded whole (swapped in by one exchange, or as one tree of hard links) and those whose rm was queued: nothing below
+		# one is left to record, so record() passes it over
 		self.removing = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
@@ -19726,7 +19727,8 @@ class TreeWriter:
 			while pending:
 				here = pending.pop()
 				parent = os.path.dirname(here)
-				# a walk from a folder above must not read it: through mergerfs a lstat of a folder an rm is removing can answer EBADF
+				# recorded whole already, by its rm or ahead of the replay (on two renames); and a walk from a folder above must not read one an
+				# rm is removing: through mergerfs a lstat of such a folder can answer EBADF
 				if here in self.removing or not self.ensure_real(parent):
 					continue
 				named = self.forwards(here)
@@ -19755,11 +19757,13 @@ class TreeWriter:
 						self.hard_link_tree(tree_path, staged, here)
 						self.exchange_in(here, st, staged)
 						self.sizes.record_dropped(0, -1)
+						self.removing.add(here)
 					else:
 						# the folder takes the forward link's place in the count, and all of it left the tree
 						size, inodes = self.folder_usage(here)
 						self.exchange_in(here, os.lstat(tree_path), tree_path)
 						self.sizes.record_dropped(size + FOLDER_BYTES, inodes)
+						self.removing.add(here)
 				elif kind_in_version(self.kept_path(here)) == 'd' and kind_in_version(self.path(here)) == 'd':
 					try:
 						pending.extend(f'{here}/{name}' for name in os.listdir(self.path(here)))

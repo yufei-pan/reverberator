@@ -160,6 +160,30 @@ def test_on_a_pool_a_folder_deleted_whole_is_hard_linked_once_and_removed_by_one
 	assert deleted(job, versions[1]) == GONE and not GONE & tracked(job)
 
 
+def moved_to_e(m):
+	os.rename(f'{m}/d/s', f'{m}/e')
+	return [(True, 'move', 'e', 'd/s')]
+
+
+@pytest.mark.parametrize('change,folder', [(rm_d, 'd'), (moved_to_e, 'd/s')], ids=['deleted', 'moved'])
+@pytest.mark.parametrize('place', ['on a pool', 'two renames'])
+def test_a_folder_recorded_whole_is_not_walked_again(job, fake_pool, monkeypatch, place, change, folder):
+	# fails on 0.56.5 and on: on two renames the folder is recorded ahead of the replay, and its delete, or the move's own record of it, then
+	# listed it again and asked every entry below it what was left to record
+	if place == 'on a pool':
+		fake_pool.add(job.vault, ['one', 'two'])
+	else:
+		monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	seed_monitor(job, TREE)
+	first = run_backup(job)[0]
+	before = held(job, first)
+	asked, forwards = [], rv.TreeWriter.forwards
+	monkeypatch.setattr(rv.TreeWriter, 'forwards', lambda writer, rel: asked.append(rel) or forwards(writer, rel))
+	versions = batch(job, change(job.monitor), verified=False)
+	assert folder in asked and not [rel for rel in asked if rel.startswith(folder + '/')], asked
+	assert held(job, versions[1]) == monitored(job) and held(job, first) == before
+
+
 # --- moves, and entries made anew, in the same batch: what the replay does alone, with no verification to mend it ---
 
 def move_out(m):
