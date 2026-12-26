@@ -3458,6 +3458,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of the vault that a backup rewrites. No vault in use here is on a pool (see "A manifest lost after a cut, on a pool").
 - **Revisit when:** the release after 0.56.6.
 
+### A mergerfs pool that another user mounted is not asked disk by disk
+
+- **Kind:** known limitation.
+- **What the operator sees:** the monitored folder is on, or holds, a mergerfs pool that a user other than root or the daemon's own mounted. reverberator backs it up and waits for its disks as for any pool, but where one of its
+  disks cannot read a folder, what only that disk holds there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies, as on every pool before round 0.56.6. Way out:
+  mount the pool as root (an fstab line does).
+- **Why:** which disks to ask is the pool's own word, so the word of whoever serves it, and it is taken from root and the daemon's user alone.
+- **Revisit when:** a pool that is backed up has to be another user's.
+- **Approved:** chief's decision, 2026-12-25; undo words: "ask such a pool's disks too, and trust the list". For this one case it goes against the user's words of 2026-10-23, "neither side's gap is ever recorded as deletions or acted
+  on", which they are told.
+
+### A daemon that is not run as root, on a mergerfs pool of root's
+
+- **Kind:** deferred.
+- **What the operator sees:** reverberator run as an ordinary user (README line 73 says to run it as root), a monitored folder on a pool that root mounted with a mergerfs up to 2.41.1, and a folder that is closed to that user on one of its
+  disks alone: what that disk holds there is recorded as deleted, with no line, as before round 0.56.6. Until this is mended, open the folder to that user on each disk, or run reverberator as root.
+- **Why:** a disk that refuses the user of `history` or `restore` is passed over, as the pool answers for it; a comparison goes by the same rule.
+- **Revisit when:** the release after 0.56.6.
+
 ### A mergerfs pool that has another mergerfs pool as one of its branches
 
 - **Kind:** deferred.
