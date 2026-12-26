@@ -90,3 +90,13 @@ def test_only_jobs_that_go_round_are_told(where, told, tmp_path, capsys):
 	path = _crossed(tmp_path, **where)
 	rv.warn_of_entangled_vaults(rv.parse_rules(path), path)
 	assert len(_entangled(capsys.readouterr().out)) == told
+
+
+def test_a_start_notes_the_rule_file_as_it_leaves_it_and_marks_its_records_as_its_own(job, start, tmp_path, monkeypatch):
+	# FAILS on 0.56.5: neither key. The row is written back first, so what is noted is the file with it
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	write_rule(job, mon_fs_signature='auto')
+	start(job.rule_path)
+	assert 'fake-uuid' in open(job.rule_path).read()
+	daemon, record = (json.loads((tmp_path / 'state' / f'{name}.json').read_text()) for name in ('daemon', f'job-{job.job_name}'))
+	assert daemon['rule_file'] == rv.rule_file_stamp(job.rule_path) and record['start_ticks'] == daemon['start_ticks'] == rv.process_start_ticks(os.getpid())

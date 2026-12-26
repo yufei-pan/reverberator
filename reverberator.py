@@ -916,6 +916,14 @@ def process_start_ticks(pid:int) -> 'int | None':
 	except (OSError, ValueError, IndexError):
 		return None
 
+def rule_file_stamp(path:str) -> 'list | None':
+	'''[mtime in ns, size] of the rule file that path leads to, None where it cannot be looked at: what tells that it was changed since the daemon read it.'''
+	try:
+		st = os.stat(path)
+	except OSError:
+		return None
+	return [st.st_mtime_ns, st.st_size]
+
 class StatusBoard:
 	'''
 	The daemon's status files in state_dir: daemon.json for the daemon and job-<name>.json for each job, for the status
@@ -927,11 +935,18 @@ class StatusBoard:
 		# the jobs' threads write at the same time, and only one of them logs the first error
 		self._failed_lock = threading.Lock()
 		self._failed = False
-		self.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
-			'started_at': time.time(), 'rule_path': rule_path})
+		self.daemon = {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
+			'started_at': time.time(), 'rule_path': rule_path}
+		self.write_file('daemon.json', self.daemon)
+
+	def note_rule_file(self, stamp:'list | None'):
+		'''Add to the daemon's record the rule file it has read, by its rule_file_stamp(), once what the daemon writes back into it is written.'''
+		self.daemon['rule_file'] = stamp
+		self.write_file('daemon.json', self.daemon)
 
 	def write_job(self, job_name:str, record:dict):
-		self.write_file(f'job-{job_name}.json', record)
+		# which run of the daemon the record is of: no clock tells it ( job_record_last_known() )
+		self.write_file(f'job-{job_name}.json', {**record, 'start_ticks': self.daemon['start_ticks']})
 
 	def write_file(self, name:str, record:dict):
 		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync.'''
@@ -2689,7 +2704,7 @@ def discard_change_list(list_path:str) -> None:
 	with contextlib.suppress(OSError):
 		os.rmdir(os.path.dirname(list_path))
 
-def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
+def rewrite_rule_rows(rule_file:str, rows:dict) -> bool:
 	'''
 	Write cells into rule rows in place. rows maps the job name cell as written in the file to the row's new cells by their column.
 	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it gets them; a line too short for one is
@@ -2701,9 +2716,12 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	Args:
 		rule_file (str): The rule file
 		rows (dict): Written job name cell -> {column from 0: the new cell}
+
+	Returns:
+		changed (bool): Whether the file was written
 	'''
 	if not rows:
-		return
+		return False
 	rule_file = real_path(rule_file)
 	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
 		read = f.read()
@@ -2727,8 +2745,10 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 			result.append(line)
 	text = '\n'.join(result)
 	# a rewrite that changes nothing (a repeated name that stays dirty) leaves the file, its inode and mtime as they are
-	if text != read:
-		replace_file_text(rule_file, text)
+	if text == read:
+		return False
+	replace_file_text(rule_file, text)
+	return True
 
 def rule_lines(content:bytes, delimiter:str = '\t') -> dict:
 	'''
@@ -2871,7 +2891,7 @@ def signature_folder_problem(path:str) -> 'tuple | None':
 	problem = vault_disk_problem(path, mount_table, fstab)
 	return None if problem is None else (f'is on a disk that is not there: {problem}', 'the disk is there')
 
-def parse_rules(rule_file:str, read_only:bool = False):
+def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 	'''
 	Parse the rule file using TSVZ and fill in the defaults and auto fields
 
@@ -2880,6 +2900,8 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		read_only (bool): For the commands: change nothing on disk, so no
 			signature looked up (those cells stay as written) and nothing written back, and a missing or empty
 			rule file raises RuleFileError rather than ending the process
+		looks (bool): False for status, which shows no monitored path: none is looked at, each stays as it is written, so a
+			disk or a server that does not answer holds no status up
 
 	Returns:
 		rules (list): The rules
@@ -2893,6 +2915,8 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		tl.teeerror(log_text(f'Error: Rule file {rule_file} does not exist.'))
 		daemon_error_log(f'rule file {rule_file} does not exist')
 		sys.exit(EXIT_ALL_STOPPED)
+	# taken before the file is read, so that an edit made while it is read shows as one made since
+	stamp = rule_file_stamp(rule_file)
 	try:
 		with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
 			content = f.read()
@@ -2962,9 +2986,9 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			inRule['job_name'] = written['job_name'] = cleanedJobName
 		# mon_path
 		# a path that leads into the job's own vault, or to a folder that holds it, is as one that is not there: the job waits, and nothing read there goes into the row
-		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name']))
-		mon_path_exists = leads is None and os.path.exists(inRule['mon_path'])
-		if not mon_path_exists:
+		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name'])) if looks else None
+		mon_path_exists = looks and leads is None and os.path.exists(inRule['mon_path'])
+		if looks and not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
 		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
 		held = ()
@@ -3023,10 +3047,13 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes.values())}
 	if rulesToUpdate and not read_only:
 		try:
-			rewrite_rule_rows(rule_file,rulesToUpdate)
+			if rewrite_rule_rows(rule_file,rulesToUpdate):
+				stamp = rule_file_stamp(rule_file)
 		except (OSError, ValueError) as e:
 			# ValueError: a compressed or non UTF-8 rule file; the rules in memory are still right
 			tl.teelog(log_text(f'Warning: Cannot write the filled in rows back to {rule_file} ({e}).'),level='warning')
+	if STATUS_BOARD is not None and not read_only:
+		STATUS_BOARD.note_rule_file(stamp)
 	return returnReverbRules
 
 def colliding_job_names(rules:list) -> dict:
@@ -22085,12 +22112,12 @@ def command_rule_path(args, status:DaemonStatus) -> str:
 		return status.record['rule_path']
 	raise CommandError('No running daemon recorded a rule file here: give the rule file with --rule PATH')
 
-def load_command_rules(rule_path:str) -> list:
-	'''The rules in the rule file for a command, read without changing anything and without printing anything.'''
+def load_command_rules(rule_path:str, looks:bool = True) -> list:
+	'''The rules in the rule file for a command, read without changing anything and without printing anything. looks: parse_rules()'s.'''
 	try:
 		# what parse_rules() has to say of a row is the daemon's to say, at its start
 		with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-			rules = parse_rules(rule_path, read_only=True)
+			rules = parse_rules(rule_path, read_only=True, looks=looks)
 	except RuleFileError as e:
 		raise CommandError(str(e))
 	except (OSError, ValueError) as e:
@@ -22230,21 +22257,22 @@ def record_number(record, key:str):
 	value = record.get(key) if record is not None else None
 	return value if isinstance(value, (int, float)) else None
 
-def job_record_last_known(record, daemon_alive:bool, daemon_started) -> bool:
+def job_record_last_known(record, daemon_alive:bool, daemon_ticks) -> bool:
 	'''
 	Whether a job's status record (None when it has none) gives only its last known state: the daemon is not alive, or
-	the record is older than this daemon run. A job with no record is unknown, not last known.
-	>>> job_record_last_known({'updated': 5}, True, 4), job_record_last_known({'updated': 5}, True, 6), job_record_last_known(None, False, None)
-	(False, True, False)
+	the record is of another run of it, by the start_ticks both hold, as the clock can have been set in between. One that holds
+	none, an older release's, counts as this run's: each job writes its record anew as the daemon starts. A job with no record is unknown, not last known.
+	>>> job_record_last_known({'start_ticks': 5}, True, 5), job_record_last_known({'start_ticks': 4}, True, 5), job_record_last_known({}, True, 5), job_record_last_known(None, False, None)
+	(False, True, False, False)
 	'''
 	if record is None:
 		return False
-	return not daemon_alive or (daemon_started is not None and (record_number(record, 'updated') or 0) < daemon_started)
+	return not daemon_alive or record.get('start_ticks', daemon_ticks) != daemon_ticks
 
-def job_state_phrase(record, daemon_alive:bool, daemon_started) -> str:
+def job_state_phrase(record, daemon_alive:bool, daemon_ticks) -> str:
 	'''
 	How a job is doing, from its status record (None when it has none): last known when the daemon is not alive or the
-	record is older than this daemon run.
+	record is of another run of it.
 	>>> job_state_phrase(None, True, 0)
 	'unknown'
 	>>> job_state_phrase({'state': 'stopped', 'detail': 'why', 'updated': 5}, False, 0)
@@ -22255,24 +22283,26 @@ def job_state_phrase(record, daemon_alive:bool, daemon_started) -> str:
 	state, detail = record['state'], record.get('detail') or ''
 	number = lambda key: record_number(record, key) or 0
 	if state == 'waiting':
-		phrase = f'waiting since {show_time(number("since"), True)}: {detail}'
+		phrase = f'waiting since {show_time(number("since"))}: {detail}'
 	elif state == 'retrying':
 		phrase = f'retrying at {show_time(number("retry_at"), True)} after {int(number("failures"))} failed attempts: {detail}'
 	elif state == 'stopped':
 		phrase = f'stopped: {detail}'
 	else:
 		phrase = state
-	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon_started) else phrase
+	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon_ticks) else phrase
 
 def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 	'''
 	The daemon as the status command shows it: whether it is alive, and the pid, version and start time it recorded
-	(None when it left no record; a daemon that is not alive keeps those of its last run), and the rule file read.
+	(None when it left no record; a daemon that is not alive keeps those of its last run), the rule file read, and whether that
+	was changed since the running daemon read it (None where that is not told: no daemon runs, it goes by another file, or it is an older release's).
 	'''
 	record = status.record or {}
 	version = record.get('version')
+	told = status.alive and record.get('rule_file') is not None and os.path.abspath(rule_path) == record.get('rule_path')
 	return {'alive': status.alive, 'pid': record.get('pid'), 'version': shown(version) if isinstance(version, str) else version,
-		'started_at': record.get('started_at'), 'rule_path': shown(rule_path)}
+		'started_at': record.get('started_at'), 'rule_path': shown(rule_path), 'rule_changed': rule_file_stamp(rule_path) != record['rule_file'] if told else None}
 
 def closed_to_this_user(e:OSError) -> str:
 	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
@@ -22283,7 +22313,8 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	One job as the status command shows it, from its status record (None when it has none) and its vault: its state
 	(unknown with no record), the phrase status prints for it (job_state_phrase()) and whether that is only the last
 	known state, the record's detail, failures, retry_at and since; the number and time of the newest kept version
-	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; how many
+	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; since when its
+	first backup is being made (first_backup_since, None where none is); how many
 	versions are kept and the limit (keep, 0 for none); and the vault: its path, whether it is mounted, its size and
 	inodes with their limits (0 for none, None where status prints no vault line), or the error that kept it from
 	being read (mounted and versions are then None). A job whose name cleans up to nothing is stopped from the rule
@@ -22292,13 +22323,13 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	'''
 	view = {'job': shown(raw_job_name(rule)), 'state': 'unknown', 'phrase': '', 'last_known': False, 'detail': '', 'failures': 0,
 		'retry_at': None, 'since': None, 'last_backup': None, 'last_version': None, 'oldest_backup': None, 'oldest_version': None,
-		'versions': 0, 'keep': rule_keep_n(rule), 'vault': None}
+		'first_backup_since': None, 'versions': 0, 'keep': rule_keep_n(rule), 'vault': None}
 	if not rule.job_name:
 		reason = nameless_reason(rule_path)
 		view.update(state='stopped', phrase=shown(f'stopped: {reason}'), detail=shown(reason))
 		return view
-	started = status.record['started_at'] if status.record is not None else None
-	view.update(phrase=shown(job_state_phrase(record, status.alive, started)), last_known=job_record_last_known(record, status.alive, started))
+	ticks = status.record['start_ticks'] if status.record is not None else None
+	view.update(phrase=shown(job_state_phrase(record, status.alive, ticks)), last_known=job_record_last_known(record, status.alive, ticks))
 	if record is not None:
 		view.update(state=record['state'], detail=shown(record.get('detail') or ''), failures=int(record_number(record, 'failures') or 0),
 			retry_at=record_number(record, 'retry_at'), since=record_number(record, 'since'))
@@ -22318,6 +22349,11 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	if versions:
 		newest, oldest = versions[-1], versions[0]
 		view.update(last_backup=newest.timestamp, last_version=newest.number, oldest_backup=oldest.timestamp, oldest_version=oldest.number)
+	elif view['state'] == 'running' and not view['last_known']:
+		# by the folder it is being made in, named with the time it began: the record's own times move with each wait
+		for folder in glob.glob(os.path.join(glob.escape(job_vault_path(rule)), 'V0--*')):
+			if is_version_folder_name(os.path.basename(folder)):
+				view['first_backup_since'] = datetime.datetime.strptime(folder.rpartition('V0--')[2], VAULT_TIMESTAMP_FORMAT).timestamp()
 	if mounted and numbers.present:
 		vault.update(size=numbers.size, size_limit=numbers.size_limit, inodes=numbers.inodes, inode_limit=numbers.inode_limit)
 	return view
@@ -22343,6 +22379,8 @@ def format_job_status(view:dict, width:int) -> list:
 		keep = f'limit {view["keep"]}' if view['keep'] else 'no limit'
 		lines.append(f'{indent}last backup {show_time(view["last_backup"])} (V{view["last_version"]})')
 		lines.append(f'{indent}{view["versions"]} versions ({keep}), oldest V{view["oldest_version"]} {show_time(view["oldest_backup"])}')
+	elif view['first_backup_since'] is not None:
+		lines.append(f'{indent}no versions yet: the first backup, a copy of everything, has been running since {show_time(view["first_backup_since"])} (cut short, it begins again from nothing)')
 	else:
 		lines.append(f'{indent}no versions yet')
 	if not vault['mounted']:
@@ -22364,7 +22402,7 @@ def status_text(view:dict) -> str:
 	else:
 		header = f'reverberator is not running (last started {show_time(daemon["started_at"])})'
 	width = max(len(job['job']) for job in view['jobs'])
-	lines = [header, '']
+	lines = [header, *(['the rule file was changed since the daemon read it: restart reverberator for the change to count'] if daemon['rule_changed'] else []), '']
 	for job in view['jobs']:
 		lines += format_job_status(job, width)
 	# the view's texts are escaped already; this keeps any line that is not
@@ -22377,7 +22415,7 @@ def status_command(args) -> int:
 	'''
 	status = read_status(state_dir_path(args.state_dir))
 	rule_path = command_rule_path(args, status)
-	view = status_view(status, load_command_rules(rule_path), rule_path)
+	view = status_view(status, load_command_rules(rule_path, looks=False), rule_path)
 	print(json.dumps(view) if args.json else status_text(view))
 	return 0
 
@@ -23148,7 +23186,7 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	reads the vault or a daemon started again begins its first attempt of the job: a scan's refusal, or one a batch raised), as one problem of cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with
 	the refusal's local time, then how to have the daemon look again once what it says is put right, as a folder restore is held on a refusal
 	that may be put right already: where the daemon is alive as status judges it (read_status()), a restart, or its next attempt at the
-	record's retry_at where the record sets one and is no older than the running daemon (status's last known, job_record_last_known(): an
+	record's retry_at where the record sets one and is the running daemon's (status's last known, job_record_last_known(): an
 	older daemon's time); else its start. None, nothing said, as on 0.56.1, where the record is missing, cannot be read, does not parse or
 	holds no such key (or one of another shape), read as status reads a job's record (read_json_record()). The command judges no state of
 	the vault: the text is the daemon's, dated by it. It reads the job's record, one small file; where a refusal is kept, also status's own
@@ -23174,9 +23212,9 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	retry_at = record_number(record, 'retry_at')
 	if not status.alive:
 		again = 'once that is put right, start reverberator, which is not running, to have it scan the vault again'
-	elif retry_at is not None and not job_record_last_known(record, True, status.record['started_at']):
-		# the next attempt only from a live record that sets one: an attempt under way has none, and a record older than the running daemon
-		# (status's last known) holds an older daemon's time
+	elif retry_at is not None and not job_record_last_known(record, True, status.record['start_ticks']):
+		# the next attempt only from a live record that sets one: an attempt under way has none, and a record of another run of the daemon
+		# (status's last known) holds that one's time
 		again = f'once that is put right, restart reverberator, or wait for its next attempt, at {show_time(retry_at, True)}, to have it scan the vault again'
 	else:
 		again = 'once that is put right, restart reverberator to have it scan the vault again'
