@@ -99,7 +99,9 @@ class Vault:
 		self.said.clear()
 		entries = OrderedDict()
 		info, manifest, whole = rv.compare_scanned_folders(entries, [os.path.join(self.job.monitor, folder) for folder in folders], self.job.job_name, self.job.monitor, self.job.vault)
-		assert not whole and run_do_backup(self.job, entries, self.options, vaultInfo=info, manifest=manifest) is True
+		# (its caller's to close, as the backuper does, where the attempt fails)
+		with contextlib.closing(manifest):
+			assert not whole and run_do_backup(self.job, entries, self.options, vaultInfo=info, manifest=manifest) is True
 		self.judged(out, None if callable(out) else ())
 
 	def judged(self, out, told) -> None:
@@ -998,7 +1000,20 @@ def found_by_scans(vault):
 	vault.move('d/In', 'd/in')
 	vault.scanned('d')
 	vault.write({'d/New': 'N', 'd/new': 'n', 'd/Sub/k': 'k', 'd/sub/l': 'l', 'd/old/p': 'p'})
-	vault.scanned('d', out=one_of(('d/New', 'd/new'), ('d/Sub', 'd/sub'), ('d/Old', 'd/old')))
+	pairs = ('d/New', 'd/new'), ('d/Sub', 'd/sub'), ('d/Old', 'd/old')
+	if vault.folding.answers is None:
+		vault.scanned('d', out=one_of(*pairs))
+	else:
+		# pins what stays on a share whose client goes on saying that nothing is at a name (tests/folding.py): it saw that no d/sub is there, d is listed for d/old beside d/Old once d/Sub is made, and so
+		# the second folder counts as free, and the server refuses to make it. The attempt fails, and so does each one after it, which asks and lists in the same order, until one of the two is renamed; no
+		# version lost anything
+		for attempt in (lambda: vault.scanned('d'), vault.attempt):
+			with pytest.raises(rv.JobFailure, match='making the folder .*/d/[sS]ub in the version failed'):
+				attempt()
+			assert {os.path.basename(path).lower() for path in vault.folding.denied} == {'sub'}
+			vault.folding.later()
+		vault.move('d/sub', 'd/sub2')
+		vault.backup(out=one_of(pairs[0], pairs[2]))
 	assert vault.out['d/old'] == 'd/Old'
 	# the monitored folder ahead of the scan
 	vault.write({'makefile': 'mm', 'e/x': 'x'})
