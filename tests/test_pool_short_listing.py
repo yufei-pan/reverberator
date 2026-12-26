@@ -1063,6 +1063,27 @@ def test_a_restore_of_a_folder_whose_name_a_disk_of_the_vaults_pool_cannot_store
 	assert (code, back) == (0, [f'{NAME}/x']), lines
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason='no folder is closed to root')
+@pytest.mark.parametrize('closed', ['the_jobs_folder_on_one_disk', 'the_jobs_folder_on_both', 'a_versions_folder_on_both'])
+def test_a_disk_closed_to_the_user_of_a_command_says_nothing_of_the_pool(job, vault, fake_pool, tmp_path, capsys, closed):
+	# FAILS: history gives a path that was never backed up a row in each version, and a restore that brought everything back fails, exit 1. Root serves the pool, so
+	# it lists its disks as root, and the user the disks' own folders are closed to sees all of it
+	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=0,group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
+	fake_pool.write()
+	places = [vault.at(disk, vault.rel if closed.startswith('a_version') else job.job_name) for disk in ('v1', 'v2')[:1 if closed.endswith('one_disk') else 2]]
+	for place in places:
+		os.chmod(place, 0)
+	try:
+		assert rv.vault_pool_warning(job.job_vault) is None
+		code, out, err = command(tmp_path, capsys, 'history', os.path.join(job.monitor, FOLDER, 'never'))
+		assert code == 0 and out.endswith('never was never backed up\n') and err == '', (out, err)
+		code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+		assert code == 0 and back == [f'2019/{name}' for name in A + B], lines
+	finally:
+		for place in places:
+			os.chmod(place, 0o755)
+
+
 def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_it_was_given(job, vault, tmp_path, capsys):
 	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over
 	assert restore(job, tmp_path, capsys, 'photos')[0] == 0
@@ -1074,3 +1095,4 @@ def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_i
 	code, _, lines = restore(job, tmp_path, capsys, 'photos', '--version', '1', '--accept')
 	warned = [line for line in lines if 'unreadable in the vault: ' in line]
 	assert code == 0 and warned and all(line.endswith('; what could not be read there keeps what the restore gave it') for line in warned), lines
+

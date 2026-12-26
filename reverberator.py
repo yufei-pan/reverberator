@@ -5197,12 +5197,14 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
 	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
 	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so: a disk that answers as for a name its filesystem cannot store
-	(HELD_NAME_ERRORS) tells nothing where the folder above does not list the name (folder_gone()). Nothing for a folder on no pool.
+	(HELD_NAME_ERRORS) tells nothing where the folder above does not list the name (folder_gone()). Nor does one that refuses this process (EACCES) where another user serves the pool, as for
+	a command that a user runs: mergerfs reads its disks as the user that serves it (its source, 2.42.0), so the pool can list what the refused one cannot. Nothing for a folder on no pool.
 	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
 	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
 	PoolGuard.tell is this with both given.
 	'''
-	for place in disk_places(real_path(folder), mount_table, pools):
+	folder = real_path(folder)
+	for place in disk_places(folder, mount_table, pools):
 		try:
 			if name is not None:
 				path = os.path.join(place, name)
@@ -5214,6 +5216,8 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		except OSError as e:
+			if e.errno == errno.EACCES and mount_fingerprint(mount_table, folder)[5:6] not in ((), (b'%d' % os.geteuid(),)):
+				continue
 			if not (e.errno in HELD_NAME_ERRORS and folder_gone(place if name is None else path)):
 				yield None, e
 
