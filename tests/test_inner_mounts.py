@@ -3185,3 +3185,20 @@ def test_a_placement_whose_database_write_fails_leaves_no_transaction_open(job, 
 		manifest.close()
 	_placed(job, rv.get_vault_info(vault))
 	assert _named_and_set(job)[1] == ['d2/', 'd3/']
+
+
+@pytest.mark.unit
+def test_only_the_disks_of_a_pool_that_root_or_the_daemon_serves_are_asked(tmp_path, monkeypatch):
+	# FAILS: the disks of another user's pool are asked, by the watcher's walk (disks_to_ask()) and by a batch's comparison (PoolGuard.tell). Judged by the table
+	# they were given: one more read of it, which fails here, would have no pool asked, and what one disk of it cannot list recorded as deleted
+	point, table_file = '/srv/m/alice/p', tmp_path / 'mountinfo'
+	monkeypatch.setattr(rv, 'read_pool_branches', lambda pool: ['/closed'])
+	def asked(options):
+		table_file.write_text(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n40 22 0:40 / {point} rw - fuse.mergerfs x {options}\n')
+		monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table_file))
+		table = rv.read_mount_table()
+		monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(tmp_path / 'absent'))
+		state = rv.PoolState(point, (('/closed', None),), None, None)
+		return rv.disks_to_ask(table, None, {point: table[1][1]}, {point: state}) is not None, rv.PoolGuard([point], mount_table=table).tell is not None
+	assert [asked(options) for options in ('rw,user_id=1234,group_id=1234,allow_other', 'rw,user_id=0,group_id=0,allow_other', f'rw,user_id={os.geteuid()},group_id=0', 'rw')] \
+		== [(False, False), (True, True), (True, True), (True, True)]

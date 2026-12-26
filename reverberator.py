@@ -5030,8 +5030,8 @@ def parse_mount_table(mountinfo:bytes) -> list:
 	r'''
 	Parse /proc/self/mountinfo content into (mount_point, fingerprint) pairs in kernel order.
 
-	The fingerprint (mount id, device, fs root, source, fstype) changes whenever the mount is replaced,
-	and later entries stack on top of earlier ones at the same mount point.
+	The fingerprint (mount id, device, fs root, source, fstype, and for a FUSE filesystem the user that serves it, its super
+	option user_id) changes whenever the mount is replaced, and later entries stack on top of earlier ones at the same mount point.
 
 	Examples:
 		>>> table = parse_mount_table(b'22 1 8:1 / / rw shared:1 - ext4 /dev/sda1 rw\n'
@@ -5040,6 +5040,8 @@ def parse_mount_table(mountinfo:bytes) -> list:
 		['/', '/mnt/my disk']
 		>>> table[1][1]
 		(b'40', b'8:17', b'/data', b'/dev/sdb1', b'xfs')
+		>>> parse_mount_table(b'40 22 0:42 / /srv/pool rw - fuse.mergerfs pool rw,user_id=0,group_id=0,allow_other\n')[0][1]
+		(b'40', b'0:42', b'/', b'pool', b'fuse.mergerfs', b'0')
 		>>> parse_mount_table(b'garbage\n')
 		[]
 	'''
@@ -5055,33 +5057,27 @@ def parse_mount_table(mountinfo:bytes) -> list:
 			fstype, source = fields[separator + 1], fields[separator + 2]
 		except (ValueError, IndexError):
 			fstype = source = b''
+		user = [option[8:] for option in fields[-1].split(b',') if option.startswith(b'user_id=')][:1] if fstype.startswith(b'fuse') else []
 		# mountinfo octal-escapes space, tab, newline and backslash
-		mount_table.append((os.fsdecode(unescape_octal(fields[4])), (fields[0], fields[2], fields[3], source, fstype)))
+		mount_table.append((os.fsdecode(unescape_octal(fields[4])), (fields[0], fields[2], fields[3], source, fstype, *user)))
 	return mount_table
 
-def other_users_mounts() -> dict:
+def other_users_mounts(mount_table:list = None) -> dict:
 	'''
-	{mount point: uid} of the mounts on top at their point that are FUSE filesystems a user other than root and this process's serves, as mountinfo's super
-	option user_id names them; {} where the mount table cannot be read. Such a user answers every look at what the mount holds as they please, so no look there
-	says who can change the way. Read beside parse_mount_table(), whose pairs its callers unpack and compare, and which keep no super options.
+	{mount point: uid} of the mounts on top at their point in mount_table (read now with none; {} where it cannot be read) that are FUSE filesystems a user other than root and this
+	process's serves. Such a user answers every look at what the mount holds as they please, so no look there says who can change the way.
 	'''
-	try:
-		with open(MOUNTINFO_PATH, 'rb') as f:
-			lines = f.read().split(b'\n')
-	except OSError:
-		return {}
-	mounts = {}
-	for line in lines:
-		for point, fingerprint in parse_mount_table(line):
-			uid = None
-			if fingerprint[4].startswith(b'fuse'):
-				uid = next((int(option[8:]) for option in line.split(b' ')[-1].split(b',') if option.startswith(b'user_id=')), None)
-			if uid in (None, 0, os.geteuid()):
-				# what is mounted last at a point stacks on top
-				mounts.pop(point, None)
-			else:
-				mounts[point] = uid
-	return mounts
+	# what is mounted last at a point stacks on top
+	on_top = dict(current_mount_table() if mount_table is None else mount_table)
+	return {point: int(fingerprint[5]) for point, fingerprint in on_top.items() if fingerprint[5:] and int(fingerprint[5]) not in (0, os.geteuid())}
+
+def pools_to_ask(pools:list, mount_table:list) -> list:
+	'''
+	Those of pools (PoolStates, found in mount_table) whose disks are asked (disks_tell()): each that root or this process's user serves. A pool's list of disks is the word of whoever
+	serves it, and it is taken from those two alone. By the table the pools were found in, so no second read of it can fail or say otherwise.
+	'''
+	theirs = other_users_mounts(mount_table) if pools else {}
+	return [pool for pool in pools if pool.pool is not None and pool.pool not in theirs]
 
 def mount_fingerprint(mount_table:list, path:str):
 	'''
@@ -5221,7 +5217,7 @@ def disks_to_ask(mount_table:list, pool:'PoolState | None', inner_mounts:dict, i
 	What a watcher's walk asks the disks by, as folders_missed() takes it: (mount_table, the pools, inner_mounts), with what the watcher read with that table: the pool holding the monitored
 	folder (watched_pool()), the inner mounts it follows (watched_inner_mounts()) and the pools among them (watched_inner_pools()). None where there is no pool, so that nothing is asked.
 	'''
-	pools = [state for state in (pool, *inner_pools.values()) if state is not None]
+	pools = pools_to_ask([state for state in (pool, *inner_pools.values()) if state is not None], mount_table)
 	return (mount_table, pools, inner_mounts) if pools else None
 
 def folders_missed(root:str, walked:dict, mount_table:list, pools:list, inner_mounts:dict):
@@ -6470,7 +6466,7 @@ class PoolGuard:
 	each check reads fstab.
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
-	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool. It tells nothing where the disks were not known
+	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool that pools_to_ask() gives. It tells nothing where the disks were not known
 	then, as require() fails such a step.
 	'''
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
@@ -6479,7 +6475,9 @@ class PoolGuard:
 		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
 		pools = [state for path, state in self.states if path != self.vault]
-		self.tell = functools.partial(disks_tell, mount_table=current_mount_table() if mount_table is None else mount_table, pools=pools) if pools else None
+		table = current_mount_table() if pools and mount_table is None else mount_table
+		pools = pools_to_ask(pools, table)
+		self.tell = functools.partial(disks_tell, mount_table=table, pools=pools) if pools else None
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
