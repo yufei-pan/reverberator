@@ -117,7 +117,7 @@ def follow_links(path:str, judge = None) -> tuple:
 	'''
 	(where path leads, every symlink on the way followed, None), what is not there or cannot be looked at taken as a name; or (the path to go by instead, why) where the walk ends before that:
 	at the 41st link, one past the kernel's own limit, and so at a loop, the path as it is written, as the kernel refuses it; and where judge(the link, the folder it lies in, its lstat),
-	when given, asked of each link before it is followed, gives a reason, what real_path() gives.
+	when given, asked of each link before it is followed, gives a reason, what real_path() gives. With no judge, which is to see every link, it ends past 4,096 names too, as real_path() says.
 	'''
 	# the working folder, which has no link on it, is asked for a relative path alone: a deleted one has no name
 	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
@@ -19936,8 +19936,8 @@ class TreeWriter:
 		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name
 		there = there_now(target)
 		# a share's client goes on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry
-		# itself. that look asks the server, and a plain one after it has the client let go of what it knew: on a real SMB share the second rename was made so (run, 8 of 8), and never with the forced look
-		# alone or the plain one before it. a failure of it is no answer
+		# itself. that look asks the server, and a plain one after it has the client let go of what it knew (read in the kernel's source): on a real SMB share with the server's numbers the second rename was
+		# made so (run, 8 of 8), and never with the forced look alone or the plain one before it (that order works with noserverino, or after a folder's rename). a failure of it is no answer
 		with contextlib.suppress(OSError):
 			os.lstat(target)
 		if not there:
