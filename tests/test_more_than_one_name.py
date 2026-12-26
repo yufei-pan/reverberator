@@ -12,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.harness import (
 	committed_versions, event_entry, latest_version, matched_ahead, run_backup, seed_monitor, wait_for_committed_count, wait_until,
-	write_incomplete_version, write_rule, write_tree,
+	write_rule, write_tree,
 )
 from tests.test_log_text import alerting_lines
 
@@ -188,16 +188,23 @@ def test_a_start_says_how_many_files_have_more_than_one_name(job, monkeypatch, c
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('state, first, second', [('first_version', 0, 2), ('cut_backup', 0, 2), ('a_new_name', 1, 2)], ids=['first_version', 'cut_backup', 'a_new_name'])
+@pytest.mark.parametrize('state, first, second', [('first_version', 0, 2), ('cut_backup', 1, 2), ('a_new_name', 1, 2)], ids=['first_version', 'cut_backup', 'a_new_name'])
 def test_a_start_counts_what_its_comparison_looks_at(job, monkeypatch, capsys, poll_fast, state, first, second):
-	# FAILS: no such line. A start that makes the first version or finishes a cut backup compares nothing with a version, and says nothing; a name that is new since the last version
-	# is copied with no look: the start after it counts each
-	seed_monitor(job, {'a': 'a'})
+	# FAILS: no such line. A start that makes the first version compares nothing with a version, and says nothing; a name that is new since the last version, at one that finishes a cut
+	# backup too, is copied with no look: the start after it counts each
+	class Cut(BaseException):
+		'''A kill at this point of an attempt: nothing after it runs.'''
+	def cut(*args, **kwargs):
+		raise Cut
+	seed_monitor(job, {'a': 'a', 'one': '1'})
 	if state != 'first_version':
 		run_backup(job)
-	second_name(job, 'a', 'b')
 	if state == 'cut_backup':
-		write_incomplete_version(job, 1, {'a': 'a'}, timestamp='2021-12-31_00-00-00_-0800')
+		write_tree(job.monitor, {'one': 'changed'})
+		with monkeypatch.context() as patched, pytest.raises(Cut):
+			patched.setattr(rv, 'prepare_change_list', cut)
+			run_backup(job)
+	second_name(job, 'a', 'b')
 	for told in (first, second):
 		lines = said_by_a_start(job, monkeypatch, capsys)
 		assert [f': {told}, each name counted' in line for line in lines] == [True] * bool(told)
