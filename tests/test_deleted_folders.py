@@ -130,8 +130,8 @@ def by_the_verification(job):
 
 @pytest.mark.parametrize('how', [by_the_watcher, by_a_comparison, by_the_verification])
 def test_a_folder_deleted_whole_is_recorded_by_one_exchange(job, calls, how):
-	# fails on 0.56.4: d/s/t/m, d/s/k and d/s/l each make a folder of links in the version before (six links here, one an entry) and take a link's place by a
-	# rename, and three rm processes each remove an empty folder
+	# fails on 0.56.4: d/s/t/m's delete makes all three folders of links in the version before (seven links here, one for each entry below d), each
+	# file's delete then takes a link's place by a rename (five), and three rm processes each remove an empty folder
 	seed_monitor(job, TREE)
 	first = run_backup(job)[0]
 	folder, before = os.lstat(os.path.join(first, 'd')).st_ino, held(job, first)
@@ -269,8 +269,8 @@ def test_a_file_moved_out_of_a_deleted_folder_is_renamed_not_copied(job):
 # --- what a rule keeps out of the replay ---
 
 def test_a_row_past_the_path_limit_under_a_deleted_folder_goes_with_it_and_has_no_line(job, monkeypatch, capsys):
-	# pin of what 0.56.4 does, the one exchange aside, which it fails: a row whose path in the vault Linux refuses, as a vault moved to a longer path leaves it, is
-	# not replayed by itself, so the list does not name it, and goes with its folder
+	# pin: passes on 0.56.4. A row whose path in the vault Linux refuses, as a vault moved to a longer path leaves it, is not replayed by itself, so the list does not
+	# name it, and goes with its folder
 	long = 'd/s/' + 'n' * 200
 	seed_monitor(job, {**TREE, long: 'long'})
 	first = run_backup(job)[0]

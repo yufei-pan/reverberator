@@ -1268,7 +1268,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     line above where it passes the reported limit, else with `reverberator job <name> NOT BACKED UP: <path>: the vault's
     filesystem refused a name in its path (File name too long); ...` and the same tail; one it cannot store (EINVAL or
     EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is not UTF-8, and for one of
-    8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in its
+    8; or ENOENT, from a share whose server finds a name invalid, as above) is left out with
+    `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in its
     path (<the error>); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's
     filesystem can store, or on a vault whose filesystem takes it, it is backed up at its next change or the next full
     comparison`; one it takes is backed up, as before 0.55.9 (a filesystem that keeps a name's bytes as they are, such as

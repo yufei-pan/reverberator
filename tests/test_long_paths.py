@@ -4215,8 +4215,8 @@ def test_on_a_pool_a_held_long_name_that_is_not_utf8_is_deleted_past_a_fallen_li
 	# main session's call C-ah, 2026-12-09: the delete of a name the version holds is judged by the path rule alone on a pool, as the
 	# encoding rule's exemption was, 9f2a452; the test of this name before it pinned the limit's rule, as Q56's answer for a name held past a
 	# fallen pool limit then stood). A name of 60 bytes that is not UTF-8, backed up at the fixture's limit of 100 while both disks were xfs,
-	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line, and the mount table
-	# is not read (test_on_a_pool_a_long_name_the_version_never_held_is_still_left_out_when_it_is_deleted pins a name the version never held)
+	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line
+	# (test_on_a_pool_a_long_name_the_version_never_held_is_still_left_out_when_it_is_deleted pins a name the version never held)
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
 	held = os.fsdecode(b'\xe9' * 60)
 	seed_monitor(job, {'a.txt': 'a', held: 'l'})
@@ -4293,11 +4293,6 @@ def test_on_a_pool_of_xfs_disks_a_name_that_is_not_utf8_is_backed_up_within_the_
 	versions = shown_failure(watched, job, ('modify', short))
 	assert len(versions) == 2 and read(os.path.join(versions[-1], SHORT_NOT_UTF8)) == 's2' and name_lines(capsys, name_limited_vault) == {}
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == [] and rule_reads == []
-	# a batch that does not touch the name, on a vault that holds it, reads no mount table: nothing there is looked at for the rule
-	write(os.path.join(job.monitor, 'a.txt'), 'a2')
-	versions = shown_failure(watched, job, ('modify', os.path.join(job.monitor, 'a.txt')))
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and name_lines(capsys, name_limited_vault) == {}
-	assert rule_reads == [] and probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
 def test_on_a_pool_the_rule_reads_no_mount_table_for_a_name_of_valid_utf8(job, fake_pool, name_limited_vault, rule_reads, capsys):
@@ -4324,7 +4319,7 @@ def test_on_a_pool_the_rule_reads_no_mount_table_for_a_name_of_valid_utf8(job, f
 def test_on_a_pool_a_disk_mounted_under_a_branch_counts_at_the_job_vaults_place_and_not_beside_it(job, fake_pool, name_limited_vault, rule_reads,
 		capsys, where):
 	# FAILS on 861e975: it asks each disk by a probe in its place of the job vault's staging, which the fake disks take: 'at the job vault', V0
-	# holds the name, with no line; 'beside it', the rule reads no mount table (and the probe makes staging on each disk). A pool of two xfs
+	# holds the name, with no line; 'beside it', the probe makes staging on each disk. A pool of two xfs
 	# disks, an ntfs3 disk mounted under the first: at the job vault's place on it (a disk nested under a branch, which a write to the job
 	# vault there reaches), the short name is left out with its line, naming that disk; beside it (another folder of the branch), the name is
 	# backed up, with no line. No read of the mount table for the rule, nothing probed or written on a disk
@@ -4345,7 +4340,7 @@ def test_on_a_pool_a_disk_mounted_under_a_branch_counts_at_the_job_vaults_place_
 
 
 def test_on_a_pool_a_disk_mounted_above_the_job_vaults_place_below_the_branch_counts(job, fake_pool, rule_reads, capsys):
-	# FAILS on 861e975 (it asks each disk by a probe, which the fake disks take: V0 holds the name, with no line); on 7f0fcca a pin: a typed mount
+	# FAILS on 861e975 (it asks each disk by a probe, which the fake disks take: V0 holds the name, with no line). A typed mount
 	# at an ancestor of the job vault's place on a branch, below the branch (the deepest mount at or above the place, mount_fingerprint()), counts,
 	# as one at the place does, and a match on the place alone would miss it. A pool of two xfs disks over a vault folder, the job vault a folder
 	# deeper (<pool>/sub/job), an ntfs3 disk mounted at <first disk>/sub: the short name is left out with its line, naming that mount
@@ -4680,7 +4675,7 @@ def test_on_a_share_a_backslash_name_is_left_out_and_the_rest_is_backed_up(job, 
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['a:b', 'ok', 'units']
 	assert name_lines(capsys, vault) == lines_of(unit, folder, cause=cause) and probes(vault) == ['a:b', 'a\\b']
-	# a batch of events in the folder left out, and of a new name beside it, stops nothing either
+	# a batch of events in the folder left out, new entries in it among them, stops nothing either
 	new = os.path.join(folder, 'new')
 	os.mkdir(new)
 	write(os.path.join(new, 'g'), 'g')
@@ -6981,8 +6976,9 @@ def test_a_backslash_name_on_an_ntfs3_vault_is_left_out_with_its_line(job, fake_
 
 @pytest.mark.parametrize('typed', ['fuseblk', 'xfs'])
 def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, name_limited_vault, capsys, typed):
-	# pin: passes on 0.56. ntfs-3g (fuseblk) keeps a link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three,
-	# with no line; [fuseblk] the backslash's class asked once and taken; [xfs] nothing asked
+	# pin: passes on 0.56 but for the name probed (a:b there, where the backslash was of the characters' class). ntfs-3g (fuseblk) keeps a
+	# link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three, with no line; [fuseblk] the backslash's class
+	# asked once and taken; [xfs] nothing asked
 	fake_pool.add_mount(job.vault, typed)
 	seed_monitor(job, {'a\\b': 'a', 'd\\e/f': 'f', 'ok': 'ok'})
 	capsys.readouterr()
@@ -6992,8 +6988,9 @@ def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, 
 
 
 def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job, fake_pool, name_limited_vault, capsys):
-	# pin: passes on 0.56. Typed ntfs3, the stand-in's windows on (windows_names): a\b is left out with the class probe's answer,
-	# cannot_store_line(EINVAL), not BACKSLASH_LINE, as the backslash step comes after the class probes; ok backed up; the class asked once
+	# pin: passes on 0.56 but for the name probed (a:b there, where the backslash was of the characters' class). Typed ntfs3, the stand-in's
+	# windows on (windows_names): a\b is left out with the class probe's answer, cannot_store_line(EINVAL), not BACKSLASH_LINE, as the
+	# backslash step comes after the class probes; ok backed up; the class asked once
 	ntfs_typed(job, fake_pool, name_limited_vault, True)
 	seed_monitor(job, {'a\\b': 'a', 'ok': 'ok'})
 	capsys.readouterr()

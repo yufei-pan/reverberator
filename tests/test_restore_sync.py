@@ -1868,10 +1868,11 @@ def test_a_name_the_target_cannot_store_is_a_failure_no_run_again_fixes(job, tmp
 
 
 @pytest.mark.unit
-def test_a_failure_of_a_name_that_is_utf8_with_einval_is_one_a_run_again_may_fix():
+def test_einval_is_final_only_at_a_name_the_target_cannot_store():
 	# FAILS on cefbb25 at its last two counts (EILSEQ at a name that is not UTF-8 was not final there). The errno alone is no sign of a name
-	# the target cannot store (name_unstored()): EINVAL at a name of valid UTF-8, or EIO at one that is not, stay failures a run again may
-	# fix, as before; EILSEQ at a name that is not UTF-8 and ENAMETOOLONG at any name are final
+	# the target cannot store (name_unstored()): EINVAL at a name of valid UTF-8 of no class Windows reserves, or EIO at one that is not
+	# UTF-8, stay failures a run again may fix, as before; EILSEQ at a name that is not UTF-8, ENAMETOOLONG at any name and EINVAL at a name
+	# of such a class, a backslash's among them, are final
 	report = rv.RestoreReport()
 	report.fail('proj/plain.txt', 'x', error=OSError(errno.EINVAL, os.strerror(errno.EINVAL)))
 	report.fail(f'proj/{UNSTORED_NAME}', 'x', error=OSError(errno.EIO, os.strerror(errno.EIO)))
