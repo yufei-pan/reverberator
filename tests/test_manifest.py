@@ -12,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_LIBC_SYNCFS, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
-from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
+from tests.harness import create_job, mark_unchecked_by_hand, on_folder_open, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
 from tests.test_names import columns, contents, database
 from tests import version_view_ground_truth as view_truth
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
@@ -989,7 +989,7 @@ def test_a_listing_anew_takes_a_small_journal(job, monkeypatch):
 		sizes.append(os.path.getsize(self.path + '-journal'))
 		real_commit(self, *args)
 	monkeypatch.setattr(rv.VaultManifest, 'commit', commit)
-	monkeypatch.setattr(rv, 'iter_tree_entries', lambda top: walked.append(top) or ((os.path.join(top, rel), rel, False) for rel in rels))
+	monkeypatch.setattr(rv, 'iter_tree_entries', lambda top, errors: walked.append(top) or ((os.path.join(top, rel), rel, False) for rel in rels))
 	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
 	manifest.begin()
 	manifest.rebuild(version)
@@ -1069,3 +1069,49 @@ def test_a_kill_between_the_emptying_and_the_listing_costs_nothing(job, root_rec
 	assert len(run_backup(job)) == len(expected)
 	assert check_vault(job.job_vault, expected, set()) == []
 	assert sorted((row[0], row[1]) for row in contents(job)[0]) == [('a/', 'd'), ('a/x.txt', 'f'), ('b/', 'd'), ('b/y.txt', 'f')]
+
+
+def emptied_to_be_listed_anew(job):
+	'''The vault database as a kill between the emptying of its rows and the listing leaves it: it names the version it named, and describes none.'''
+	conn = database(job)
+	try:
+		conn.execute('DELETE FROM entries')
+		conn.execute("UPDATE meta SET value = value || ? WHERE key = 'version'", (rv.MANIFEST_LISTING_MARK,))
+	finally:
+		conn.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['a_comparison', 'a_roll_forward'])
+def test_a_folder_that_cannot_be_listed_fails_a_listing_anew(job, root_records, monkeypatch, how):
+	# FAILS: a folder of the newest version (or [a_roll_forward] of the tree of a V1 cut before its commit) whose open answers EIO once, as a disk with a bad sector does, counts as
+	# empty, so the comparison finds all under it new: the version made then stores d/a.txt a second time. The attempt ends with a line that names the folder and what to do, no row
+	# stays, and the next one lists the folder: no version for d, or V1 with t.txt alone in its list
+	seed_monitor(job, {'d/a.txt': 'a0', 't.txt': 't0'})
+	run_backup(job)
+	expected = {0: snapshot_tree(job.monitor)}
+	if how == 'a_roll_forward':
+		seed_monitor(job, {'t.txt': 'changed in 1'})
+		def cut(*args, **kwargs):
+			raise Cut()
+		with monkeypatch.context() as patched, pytest.raises(Cut):
+			patched.setattr(rv, 'prepare_change_list', cut)
+			run_backup(job)
+		expected[1] = snapshot_tree(job.monitor)
+	emptied_to_be_listed_anew(job)
+	[holder] = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(f'V{len(expected) - 1}--') and os.path.isdir(os.path.join(job.job_vault, name))]
+	folder, stored = os.path.join(holder, 'd'), os.lstat(os.path.join(holder, 'd', 'a.txt')).st_ino
+	broken = [True]
+	def fail():
+		if broken:
+			broken.clear()
+			raise OSError(errno.EIO, os.strerror(errno.EIO), folder)
+	with monkeypatch.context() as patched, pytest.raises(rv.JobFailure) as failed:
+		on_folder_open(patched, folder, fail)
+		run_backup(job)
+	assert not failed.value.permanent and failed.value.reason.startswith(f'cannot list {folder}: Input/output error, ') and '; do not remove that folder by hand: ' in failed.value.reason, failed.value.reason
+	assert contents(job)[0] == []
+	assert len(run_backup(job)) == len(expected)
+	assert check_vault(job.job_vault, expected, set()) == []
+	assert os.lstat(os.path.join(holder, 'd', 'a.txt')).st_ino == stored
+	assert [os.path.relpath(row.path, job.monitor) for row in rv.iter_change_list(rv.list_versions(job.job_vault)[-1].change_list)] == (['t.txt'] if how == 'a_roll_forward' else [])

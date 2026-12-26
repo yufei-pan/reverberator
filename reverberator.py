@@ -16222,6 +16222,8 @@ class VaultManifest:
 		A cut between the commits, or a rollback of the listing, leaves no row and the version the database named, marked (MANIFEST_LISTING_MARK):
 		no folder is described (describes()), so the next batch lists anew, while the name and number stay for the scan's refusals of versions a
 		disk of a pool hides (recorded_version()). Nothing is lost with rows that describe another version, or none.
+		A folder that cannot be listed raises JobFailure, for the caller to roll back: taken for an empty one, all under it would be found new and stored a second time. One that is
+		gone holds nothing, and one past PATH_LIMIT, which no attempt can list, is passed over.
 		'''
 		named = self.recorded_version()
 		self.conn.execute('DELETE FROM entries')
@@ -16230,13 +16232,17 @@ class VaultManifest:
 		self.commit()
 		self.begin()
 		self._set_version(version_path)
-		batch = []
-		for _, rel, _ in iter_tree_entries(tree_path or version_path):
+		batch, errors = [], []
+		for _, rel, _ in iter_tree_entries(tree_path or version_path, errors=errors):
 			batch.append((storable_name(rel),))
 			if len(batch) >= MANIFEST_BATCH_SIZE:
 				self.conn.executemany('INSERT OR REPLACE INTO entries(path) VALUES (?)', batch)
 				batch.clear()
 		self.conn.executemany('INSERT OR REPLACE INTO entries(path) VALUES (?)', batch)
+		for rel, e in errors:
+			if not isinstance(e, FolderGone) and e.errno != errno.ENAMETOOLONG:
+				raise JobFailure(f'cannot list {os.path.join(tree_path or version_path, rel).rstrip("/")}: {e.strerror or e}, so what the newest version holds is not known, and nothing is backed up; '
+					f'the next attempt lists it again; where it fails each time, repair the filesystem it is on{KEEP_CUT_FOLDER}')
 
 	def lookup(self, rel:str):
 		'''The record for rel (all None when unverified), or None when rel is not tracked.'''
@@ -17452,13 +17458,13 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	manifest.prefetch()
 	manifest.begin()
 	said = []
-	if not manifest.describes(version_path):
-		backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe {version_path}, listing it to read from the vault')
-		manifest.rebuild(version_path)
-	elif not scope_rel:
-		said = manifest.hold_to_folder(version_path)
 	many_names = itertools.count()
 	try:
+		if not manifest.describes(version_path):
+			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe {version_path}, listing it to read from the vault')
+			manifest.rebuild(version_path)
+		elif not scope_rel:
+			said = manifest.hold_to_folder(version_path)
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
 			folder_times=not isinstance(scope_rel, TouchedScopes), many_names=many_names)
 		if pool_guard is not None:

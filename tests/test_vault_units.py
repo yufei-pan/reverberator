@@ -4142,10 +4142,10 @@ def no_sync(patched):
 	patched.setattr(rv, 'flush_vault_disks', lambda *args: ['/dev/fake'])
 
 
-def unlistable(patched, folder):
-	'''The folder cannot be listed from now on: the listings tried.'''
+def unlistable(patched, folder, after=0):
+	'''The folder cannot be listed from now on, or once it was listed after times: the listings tried.'''
 	tried = []
-	on_folder_open(patched, folder, lambda: tried.append(folder) or disk_error())
+	on_folder_open(patched, folder, lambda: tried.append(folder) or len(tried) > after and disk_error())
 	return tried
 
 
@@ -4157,8 +4157,9 @@ LINES_OF_A_CUT_FOLDER = {
 	'the_put_back': ('cut', lambda patched, job: standing_in(patched, rv, 'put_back_recorded', lambda real, *args: no_sync(patched) or True)),
 	'not_made_ready': ('cut', lambda patched, job: standing_in(patched, rv, 'give_back_folder_times', disk_error)),
 	'the_look_at_the_folder': ('cut', lambda patched, job: standing_in(patched, rv, 'is_skeleton', disk_error)),
-	'what_the_batch_made': ('cut, the rows being listed anew', lambda patched, job: unlistable(patched, os.path.join(tree_of(job), 'made'))),
+	'what_the_batch_made': ('cut, the rows being listed anew', lambda patched, job: unlistable(patched, os.path.join(tree_of(job), 'made'), after=1)),
 	'the_list_not_placed': ('cut, its list whole', lambda patched, job: standing_in(patched, rv, 'place_change_list', disk_error)),
+	'the_listing_anew': ('cut, the rows being listed anew', lambda patched, job: unlistable(patched, os.path.join(tree_of(job), 'd'))),
 	'the_copies_flush': ('fresh', lambda patched, job: standing_in(patched, rv, 'flush_copies', lambda real, *args: no_sync(patched) or real())),
 	# the flush after the tree's rename, the first with the folder there
 	'the_records_flush': ('fresh', lambda patched, job: standing_in(patched, rv.TreeWriter, 'flush', lambda real, writer: os.path.isdir(writer.tree) and no_sync(patched) or real())),
