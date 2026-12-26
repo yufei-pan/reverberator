@@ -286,6 +286,20 @@ def test_what_the_pool_shows_when_asked_is_compared_at_once(job, disks, monkeypa
 	assert compared == [] and said(capsys) == [] and rows(committed_versions(job)[-1]) == [('create', 'other/keep2')]
 
 
+def test_a_name_the_pool_shows_is_compared_while_another_disk_cannot_list_its_folder(job, disks, monkeypatch, capsys):
+	# FAILS: b1, changed while the daemon was down, is in no version. d1, asked first, cannot list photos/2019, so what it held stays; one read of d2
+	# failed as the walk passed, and the pool shows b1 when asked: it is compared by its name all the same
+	run_backup(job)
+	disks.put('d2', {f'{FOLDER}/b1': 'b1, changed'})
+	disks.fail('d1', FOLDER)
+	short_once(monkeypatch, {f'{FOLDER}/b1'})
+	capsys.readouterr()
+	run_backup(job)
+	newest = committed_versions(job)[-1]
+	assert rows(newest) == [('modify', f'{FOLDER}/b1')] and _read(newest, f'{FOLDER}/b1') == 'b1, changed' and _read(newest, f'{FOLDER}/a1') == 'the only copy of a1'
+	assert said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER))]
+
+
 @pytest.mark.parametrize('made', [False, True], ids=['nothing_made', 'a_file_made_in_it'])
 def test_a_folder_the_walk_did_not_meet_is_compared_whatever_is_made_in_it(job, disks, monkeypatch, capsys, made):
 	# FAILS: z, changed while the daemon was down, is in no version of the start's comparison, and with a file made in only_here before the disks are
