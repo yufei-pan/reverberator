@@ -3828,7 +3828,7 @@ MADE_BY_A_CUT_BATCH = {
 
 @pytest.mark.unit
 @pytest.mark.parametrize('what', MADE_BY_A_CUT_BATCH)
-def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, fake_pool, monkeypatch, tmp_path, what):
+def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, root_records, fake_pool, monkeypatch, tmp_path, what):
 	# over a lost manifest on a pool each entry the cut batch made is replayed as a create, but for one the monitored tree lost since, whose delete stays, and for what the retry's
 	# comparison leaves alone. FAILS where every one is
 	job, m = r_job, r_job.monitor
@@ -3855,7 +3855,7 @@ def test_what_a_cut_batch_made_on_a_pool_is_listed_as_it_is_at_the_retry(r_job, 
 	if disk:
 		disk.unmount()
 	run_backup(job, only_sync_attributes=False, skip_list=rv.SkipList(m, ['n/sub/', 'p/link']) if what == 'is_skipped' else None, **KEPT)
-	assert rows_of_the_newest(job) - {('attrib', 'p/')} == rows
+	assert rows_of_the_newest(job) - {('attrib', 'p/'), ('attrib', '')} == rows
 	held, live = contents_of(committed_versions(job)[-1]), contents_of(m)
 	assert sorted(rel for rel in set(held) | set(live) if held.get(rel) != live.get(rel)) == differs
 
