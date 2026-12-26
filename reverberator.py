@@ -5154,26 +5154,22 @@ def disk_places(folder:str, mount_table:list, pools:list) -> list:
 		>>> disk_places('/srv/pool/usb/x', table, pools), disk_places('/srv/other', table, pools)
 		([], [])
 	'''
-	above = [pool for pool in pools if pool is not None and pool.pool is not None and (folder + '/').startswith(pool.pool.rstrip('/') + '/')]
+	above = [pool for pool in pools if pool.pool is not None and (folder + '/').startswith(pool.pool.rstrip('/') + '/')]
 	pool = max(above, key=lambda pool: len(pool.pool), default=None)
 	if pool is None or (mount_holding(mount_table, folder) or ('',))[0] != pool.pool:
 		return []
 	# never the same pool again, so a pool that lists a folder of its own ends
-	others = [other for other in pools if other is not None and other.pool != pool.pool]
+	others = [other for other in pools if other.pool != pool.pool]
 	return [disk for place in pool_places(folder, pool) for disk in disk_places(place, mount_table, others) or [place]]
 
-def disks_tell(folder:str, mount_table:list = None, pools:list = None):
+def disks_tell(folder:str, mount_table:list, pools:list):
 	'''
 	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
 	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
 	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so. Nothing for a folder on no pool.
-	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. mount_table and pools as disk_places() has them, each read here when None.
+	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. mount_table and pools as disk_places() has them: PoolGuard.tell is this with both given.
 	'''
-	if mount_table is None:
-		mount_table = current_mount_table()
-	if pools is None:
-		pools = [watched_pool(folder, mount_table, None)]
 	for place in disk_places(real_path(folder), mount_table, pools):
 		try:
 			with os.scandir(place) as entries:
@@ -6388,15 +6384,16 @@ class PoolGuard:
 	each check reads fstab.
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
+	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool. It tells nothing where the disks were not known
+	then, as require() fails such a step.
 	'''
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
-		self.mount_table = mount_table
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
 		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
-		# the pools the monitored tree is on, or shows
-		self.shown = [state for path, state in self.states if path != self.vault]
+		pools = [state for path, state in self.states if path != self.vault]
+		self.tell = functools.partial(disks_tell, mount_table=current_mount_table() if mount_table is None else mount_table, pools=pools) if pools else None
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
@@ -6432,10 +6429,6 @@ class PoolGuard:
 		'''The pool_state() of path, one of the paths, as the step began: None when it was on no pool.'''
 		path = os.path.normpath(path)
 		return next((state for held, state in self.states if held == path), None)
-
-	def disks_tell(self, folder:str):
-		'''disks_tell() of a monitored folder, of the disks of the pools as the step began: nothing where they were not known then, as require() fails such a step.'''
-		return disks_tell(folder, self.mount_table, self.shown) if self.shown else ()
 
 	def poll(self) -> None:
 		# threads poll too: of those that come at once, one checks and the others go on
@@ -7097,7 +7090,7 @@ def link_on_the_way(folder:str, monitor_path:str) -> 'str | None':
 			return None
 	return None
 
-def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, pool_guard:'PoolGuard' = None) -> tuple:
+def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, tell = None) -> tuple:
 	'''
 	What a batch compares for what earlier batches could not read, as (folders, files), each a list of absolute paths: unread, the
 	backuper's set, maps a parent folder to the set of its paths (unread_paths()); each path that reads or went is taken out of it, and a
@@ -7112,8 +7105,8 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, pool_guard:'Po
 	skipped for the batch, so a folder the daemon cannot search costs one failed lstat a batch and that question (C-k); when it can (a
 	refusal of that name alone), the others are looked at; 'folder' joins the folders; 'other' (a file, a link) joins the files, the path
 	itself and never its parent, compared alone (compare_scanned_folders()); 'gone' leaves; 'failing' stays. folder_gone()'s listing of a
-	parent is read once for its paths, and let go at the next parent. A folder on a mergerfs pool that a disk of it cannot list (disks_tell(), of pool_guard's
-	pools) is 'failing' too, though the pool lists it. The monitored root is in the set for such a disk alone (held_by_a_disk()), as a walk error at the root
+	parent is read once for its paths, and let go at the next parent. A folder on a mergerfs pool that a disk of it cannot list (tell, the batch's
+	PoolGuard.tell) is 'failing' too, though the pool lists it. The monitored root is in the set for such a disk alone (held_by_a_disk()), as a walk error at the root
 	fails the attempt before anything is fed (C-v): every other path waits for it, and once each disk lists it the whole tree is compared. What the batch then compares leaves the
 	set too, but a path an lstat still cannot read (drop_compared()).
 
@@ -7163,7 +7156,7 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, pool_guard:'Po
 			for path in to_look:
 				# the monitored root can be given through a link, which its walk follows
 				answer = quiet_look(path, follow=path == unreadable_path(monitor_path, ''), listings=listings)
-				if answer == 'folder' and pool_guard is not None and any(name is None for name, _ in pool_guard.disks_tell(path)):
+				if answer == 'folder' and tell and any(name is None for name, _ in tell(path)):
 					answer = 'failing'
 				if answer == 'refused':
 					# whose refusal it is, asked of the parent once (C-k): one the daemon cannot search skips its other paths for the batch;
@@ -7839,7 +7832,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
 				# its folders gone), so what reads is compared in this batch: a file alone, never through its folder ( spec §16 ). [Q59] the
 				# inner mount points of the batch's own table, whose paths are not looked at
-				folders, scan_files = unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)), pool_guard)
+				folders, scan_files = unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)), pool_guard.tell)
 				scan_folders += folders
 			if (scan_folders or scan_files) and not full_comparison:
 				vaultInfo,manifest,full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
@@ -17151,12 +17144,12 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
-def held_by_a_disk(deleted:list, monitor_path:str, pool_guard:'PoolGuard', skip = None) -> tuple:
+def held_by_a_disk(deleted:list, monitor_path:str, tell, skip = None) -> tuple:
 	'''
 	(kept, errors): of deleted, the rels a comparison did not meet in monitor_path, those that a disk of a mergerfs pool there holds, or may hold as it cannot list the folder
-	they were in (disks_tell()), and for each such folder (its rel, that disk's error or what the pool did not show). Only the topmost name that is missing is asked and given: what lies
+	they were in (tell, the batch's PoolGuard.tell), and for each such folder (its rel, that disk's error or what the pool did not show). Only the topmost name that is missing is asked and given: what lies
 	below it goes or stays with it. So the disks are asked for a folder once, whatever went from it, and for one that is gone itself not at all. One that skip leaves out is gone, whatever
-	a disk holds. The disks are those the guard knew as the batch began: where it knew none, require() fails the batch.
+	a disk holds.
 	'''
 	missing, topmost = set(deleted), {}
 	for rel in deleted:
@@ -17165,7 +17158,7 @@ def held_by_a_disk(deleted:list, monitor_path:str, pool_guard:'PoolGuard', skip 
 			topmost.setdefault(above[-1], {})[rel[len(above[-1]):]] = rel
 	kept, errors = set(), {}
 	for folder, names in topmost.items():
-		for name, error in pool_guard.disks_tell(os.path.join(monitor_path, folder)):
+		for name, error in tell(os.path.join(monitor_path, folder)):
 			if name is None or name in names:
 				kept.update(names.values() if name is None else [names[name]])
 				# a disk's own error says more than a name
@@ -17331,7 +17324,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				deleted.append(rel[:-1])
 			deleted.extend(manifest.unseen_under(rel) if rel else manifest.unseen())
 		deleted.extend(gone)
-		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard, skip) if deleted and pool_guard is not None and pool_guard.shown else ((), ())
+		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard.tell, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), ())
 		if kept:
 			log_unreadable(job_name, monitor_path, errors, reported)
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
@@ -21409,13 +21402,14 @@ def as_listed(version_path:str, rel:str, listed:dict) -> str:
 		held = os.path.join(held, part)
 	return held[len(version_path) + 1:]
 
-def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None) -> Walked:
+def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tell = None) -> Walked:
 	'''
 	Where rel of the version in folder_name is (walk_version()). Each hop moves one version on, forward only, so it ends by itself at
 	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
 	whose versions link back is refused before any walk (vault_reading()); where the database records 'r' such a link is a user's, and
 	the walk meets it as one.
 	listed: None, or as VaultReading has it: a link found under another name than its folder lists is followed by that one, whose forward link it is (as_listed()).
+	tell: PoolGuard.tell of the job vault, or None: what is not there is 'unreadable', not 'missing', where a disk of the vault's pool cannot tell that, or holds it.
 	'''
 	vault = os.path.abspath(job_vault)
 	rel = os.path.normpath(rel) if rel else '.'
@@ -21467,7 +21461,8 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None) -> 
 				if not last and not stat.S_ISDIR(st.st_mode):
 					return nowhere()
 		except (FileNotFoundError, NotADirectoryError):
-			return nowhere()
+			untold = next((error for told, error in tell(os.path.dirname(path)) if told is None or told.rstrip('/') == os.path.basename(path)), None) if tell else None
+			return nowhere() if untold is None else Walked('unreadable', path, None, followed, str(untold))
 		except OSError as e:
 			if e.errno == errno.ENAMETOOLONG:
 				# a name or path too long to use: the daemon reaches its copies by path, so none it made is behind it; one an older release or a moved vault
@@ -21483,7 +21478,7 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None) -> 
 			return Walked('file', path, st, followed)
 		return Walked('folder', path, st, followed)
 
-def walk_version(job_vault:str, number:int, rel:str, listed:dict = None) -> Walked:
+def walk_version(job_vault:str, number:int, rel:str, listed:dict = None, tell = None) -> Walked:
 	'''
 	Where rel of the version numbered number is, every path part looked at with lstat, from the version's root, so the kernel
 	follows nothing and its limit of 40 links does not apply:
@@ -21492,13 +21487,13 @@ def walk_version(job_vault:str, number:int, rel:str, listed:dict = None) -> Walk
 	  the next version, as that may forward a folder above it. So on any layout, as a vault whose manifest was lost has them;
 	- the forward link of another name, found there by a vault that takes the two for one (listed, as walk_folder() has it): the same, under that name;
 	- any other link: the entry if it is the last part, else the path is missing, as nothing of a version lies behind a user's link.
-	A forward link leading nowhere reads as missing, as a version removed by hand leaves it.
+	A forward link leading nowhere reads as missing, as a version removed by hand leaves it. tell: walk_folder()'s.
 	'''
 	try:
 		with os.scandir(job_vault) as entries:
 			for entry in entries:
 				if vault_version_number(entry.name) == number and is_version_folder_name(entry.name):
-					return walk_folder(job_vault, entry.name, rel, listed)
+					return walk_folder(job_vault, entry.name, rel, listed, tell)
 	except (FileNotFoundError, NotADirectoryError):
 		pass
 	except OSError as e:
@@ -21549,8 +21544,8 @@ def newest_folder_number(job_vault:str) -> 'int | None':
 		return None
 
 # how a command that holds no lock a batch needs reads a vault. job, state_dir: read_walked()'s, so a read waits for that job's batch
-# when it has to. listed: None, or where the vault's filesystem takes names that differ in case alone for one, what as_listed() keeps of the folders listed
-VaultReading = namedtuple('VaultReading', ['job', 'state_dir', 'listed'], defaults=[None])
+# when it has to. listed: None, or where the vault's filesystem takes names that differ in case alone for one, what as_listed() keeps of the folders listed. tell: walk_folder()'s
+VaultReading = namedtuple('VaultReading', ['job', 'state_dir', 'listed', 'tell'], defaults=[None, None])
 
 def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultReading:
 	'''
@@ -21568,13 +21563,13 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	return VaultReading(job, state_dir, {} if any(os.path.lexists(os.path.join(job_vault, name.upper())) for name in (MANIFEST_FILE_NAME, STAGING_NAME)) else None)
+	return VaultReading(job, state_dir, {} if any(os.path.lexists(os.path.join(job_vault, name.upper())) for name in (MANIFEST_FILE_NAME, STAGING_NAME)) else None, PoolGuard([job_vault]).tell)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
 	'''
 	walk_version() of rel in the version numbered number, right while a batch records under the walk, as the reader holds no lock
 	a batch needs. It is returned once the links followed still read as they did: a batch only turns a link into a real entry, so
-	what the links led to was the version's all along. Else it walks again. An entry missing or a link leading nowhere while
+	what the links led to was the version's all along. Else it walks again. An entry missing (one that a disk of the vault's pool shows by the time it is asked, too) or a link leading nowhere while
 	reading.job's batch writes (backup_is_running()) can be a pool's two renames: it waits for the batch to end, whatever the wait
 	finds (the batch may end just before it), then walks again. Not when the walk ended in a version numbered at least two below a
 	version folder there, as a batch touches only the two newest, and most paths are missing from some old version. The Walked holds
@@ -21582,12 +21577,12 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2
 	such a batch holds no writing lock).
 	'''
-	job, state_dir, listed = reading
+	job, state_dir, listed, tell = reading
 	while True:
 		# listed before the walk: one that is stale by then can only make the read wait more
 		newest = None if job is None else newest_folder_number(job_vault)
-		walked = walk_version(job_vault, number, rel, listed)
-		if walked.kind == 'missing' and backup_is_running(job, state_dir):
+		walked = walk_version(job_vault, number, rel, listed, tell)
+		if walked.kind in ('missing', 'unreadable') and backup_is_running(job, state_dir):
 			ended = vault_version_number(os.path.relpath(walked.path, job_vault).partition('/')[0])
 			if newest is None or ended is None or ended + 2 > newest:
 				wait_for_backup(job, state_dir)
@@ -21595,32 +21590,37 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 		if followed_unchanged(walked.followed):
 			return walked
 
-def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:list, listed:dict = None):
+def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:list, listed:dict = None, tell = None):
 	'''
 	iter_version_entries() below rel, the folder walked as folder: each entry is walked from the version folder landed in, as the
 	links on the way there are behind it. The folders it is in are kept on a stack, not a call a level, so Python's limit of
-	1,000 frames sets no depth; a walk the caller stops early closes every listing it holds.
+	1,000 frames sets no depth; a walk the caller stops early closes every listing it holds. With tell (walk_folder()'s), a folder that a disk of
+	the vault's pool cannot list, or that holds a name there which the pool did not list, is one that cannot be listed, once what the pool did list of it was given.
 	'''
 	# the folders the walk is in, the deepest last, each [its rel, the version folder its walk landed in, its path there, its
-	# listing, the entries left of it]: the listing is None until the folder is opened, which is when the caller asks for what
+	# listing, the entries left of it, the names it listed, kept for tell alone]: the listing is None until the folder is opened, which is when the caller asks for what
 	# comes after its yield
-	stack = [[rel, os.path.relpath(folder.path, job_vault).partition('/')[0], folder.path, None, None]]
+	stack = [[rel, os.path.relpath(folder.path, job_vault).partition('/')[0], folder.path, None, None, set()]]
 	try:
 		while stack:
 			frame = stack[-1]
-			folder_rel, name, path, listing, entries = frame
+			folder_rel, name, path, listing, entries, shown = frame
 			try:
 				if listing is None:
 					listing = frame[3] = os.scandir(path)
 					entries = frame[4] = iter(listing)
 				for entry in entries:
 					entry_rel = os.path.join(folder_rel, entry.name)
-					walked = walk_folder(job_vault, name, entry_rel, listed)
+					if tell:
+						shown.add(entry.name)
+					walked = walk_folder(job_vault, name, entry_rel, listed, tell)
 					yield entry_rel, walked
 					if walked.kind == 'folder' and entry_rel not in refused:
-						stack.append([entry_rel, os.path.relpath(walked.path, job_vault).partition('/')[0], walked.path, None, None])
+						stack.append([entry_rel, os.path.relpath(walked.path, job_vault).partition('/')[0], walked.path, None, None, set()])
 						break
 				else:
+					if tell:
+						errors.extend(itertools.islice(((folder_rel, error) for told, error in tell(path) if told is None or told.rstrip('/') not in shown), 1))
 					listing.close()
 					stack.pop()
 			except Exception as e:
@@ -21641,13 +21641,14 @@ def iter_version_entries(job_vault:str, number:int, rel:str, refused = (), error
 	A link is an entry of its own, by walk_version()'s rules, so a forwarded folder comes as a folder and a forward link leading
 	nowhere as 'missing'. Nothing is listed up front. A folder whose rel is in refused by the time the caller asks for the next
 	entry is not gone into. A folder that cannot be listed adds (its rel, the error) to errors when given; what is in it is left
-	out. For a reader holding the restore lock: nothing here is read again under a running batch. listed: walk_folder()'s.
+	out. So does one that a disk of the vault's mergerfs pool cannot list (disks_tell(), one listing a folder and disk more), beside what the pool shows of it. For a reader holding the restore lock: nothing here is read again under a running batch. listed: walk_folder()'s.
 	'''
 	vault = os.path.abspath(job_vault)
-	walked = walk_version(vault, number, rel, listed)
+	tell = None if errors is None else PoolGuard([vault]).tell
+	walked = walk_version(vault, number, rel, listed, tell)
 	yield rel, walked
 	if walked.kind == 'folder' and rel not in refused:
-		yield from iter_folder_entries(vault, walked, rel, refused, errors, listed)
+		yield from iter_folder_entries(vault, walked, rel, refused, errors, listed, tell)
 
 def resolved_entry(job_vault:str, walked:Walked, monitor_path:str) -> ResolvedEntry:
 	'''
@@ -22258,7 +22259,7 @@ def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 		return 'move', changes.moved_from
 	return ('changed' if held_before else 'create'), None
 
-def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False):
+def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False, unread:list = None):
 	'''
 	Yield the HistoryRows of file_history() or folder_history(), newest first, each as it is found: the walks tell when the
 	path changed, the change lists what. Each version is walked once, or twice where it lists rel under another name
@@ -22271,6 +22272,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
+	unread, when given, gets the line that says so for each version where what the path is cannot be read: history's, of a vault on a mergerfs pool, one of whose disks may hold it.
 	'''
 	if not versions:
 		return
@@ -22291,6 +22293,8 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		if index:
 			below, older = walked_by_name(versions[index - 1].number, name)
 		held_before = bool(index) and below.kind != 'missing'
+		if walked.kind == 'unreadable' and unread is not None:
+			unread.append(f'Warning: what V{version.number} holds of {os.path.join(monitor_path, rel)} cannot be read: {walked.detail}')
 		if not held and not held_before:
 			continue
 		# this version's name, or, where it holds none, the version below's; the rows below a folder can name it by either
@@ -22520,6 +22524,8 @@ def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	record = PoolBranches(read_only=True)
 	record.load(os.path.join(state_dir_path(state_dir), POOL_DISKS_FILE_NAME), boot_id())
 	problem = pool_problem(job_vault, record=record, vault=True)
+	if problem is None and (tell := PoolGuard([job_vault]).tell):
+		problem = next((f'a disk of its pool cannot list it: {error}' for told, error in tell(job_vault) if told is None), None)
 	if problem is not None:
 		print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
 	return problem
@@ -22896,6 +22902,7 @@ def history_command(args) -> int:
 	# taken before the versions are listed, so the list is the one left by a removal of the oldest version under way. it
 	# only postpones pruning: backups go on
 	output_closed = False
+	unread = []
 	with command_lock(rule.job_name, 'history', args.state_dir):
 		incomplete = vault_pool_warning(job_vault, args.state_dir)
 		try:
@@ -22909,7 +22916,7 @@ def history_command(args) -> int:
 			if kind is not None:
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
 				# so pruning waits for the output to be read (in a pager, say)
-				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True)
+				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True, unread=unread if reading.tell else None)
 				lines = history_lines(rule, job_vault, rows, kind, args.files)
 				# an OSError from the next line is the vault's; one from writing it is the reader's going away
 				for line in lines:
@@ -22940,7 +22947,10 @@ def history_command(args) -> int:
 		cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir)
 	except OSError as e:
 		raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
-	return EXIT_COMMAND_FAILED if incomplete or cut else 0
+	if unread:
+		# the newest version's: those before it lead there, or have a reason like it
+		print(shown(unread[0]), file=sys.stderr)
+	return EXIT_COMMAND_FAILED if incomplete or cut or unread else 0
 
 # --- restore: a file, a folder or a whole job copied out of a kept version ---
 

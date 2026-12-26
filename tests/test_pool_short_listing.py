@@ -17,8 +17,9 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import change_list_of, committed_versions, event_entry, run_backup, seed_monitor, write_tree
+from tests.harness import change_list_of, committed_versions, event_entry, run_backup, seed_monitor, write_rule, write_tree
 from tests.test_io_errors import _Batches, _counting_looks, _read
+from tests.test_restore_pool import command
 
 pytestmark = pytest.mark.unit
 
@@ -297,9 +298,9 @@ def test_off_a_pool_nothing_is_asked(job, fake_pool, monkeypatch):
 	os.unlink(os.path.join(job.monitor, 'f'))
 	asked = []
 	disks_tell = rv.disks_tell
-	def noted(folder, *args):
+	def noted(folder, **kwargs):
 		asked.append(folder)
-		return disks_tell(folder, *args)
+		return disks_tell(folder, **kwargs)
 	monkeypatch.setattr(rv, 'disks_tell', noted)
 	vault.listed.clear()
 	run_backup(job)
@@ -430,3 +431,121 @@ def test_where_the_disks_cannot_be_told_nothing_is_recorded(job, disks, fake_poo
 	with pytest.raises(rv.PoolNotReady, match='cannot be listed'):
 		run_backup(job)
 	assert len(committed_versions(job)) == 1
+
+
+# ---- a vault on such a pool: a restore asks each disk for each folder of the version it lists, and history and restore before they say that a path was never backed up
+
+@pytest.fixture
+def vault(job, fake_pool, monkeypatch):
+	'''
+	The vault on a pool of v1 and v2: V0 of photos/2019 with a1 to a3, V1 with b1 to b3 too. V1's photos/2019 lies on both disks, a1 to a3 on v1 alone; V0's is a
+	folder of links into it. A command has no record of the pools' disks, which is the daemon's.
+	'''
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	pool = Disks(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
+	write_rule(job)
+	seed_monitor(job, {f'{FOLDER}/{name}': f'the only copy of {name}' for name in A})
+	run_backup(job)
+	seed_monitor(job, {f'{FOLDER}/{name}': name for name in B})
+	run_backup(job)
+	pool.versions = [os.path.relpath(version, job.vault) for version in committed_versions(job)]
+	pool.rel = os.path.join(pool.versions[1], FOLDER)
+	pool.spread('v1', pool.rel, A)
+	pool.spread('v2', pool.rel, B)
+	pool.still()
+	return pool
+
+
+def restore(job, tmp_path, capsys, rel, *argv):
+	'''(exit code, what came back below the destination, the lines printed on stdout and stderr) of a restore of rel into out/.'''
+	out = tmp_path / 'out'
+	out.mkdir(exist_ok=True)
+	code, stdout, stderr = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, rel), str(out), *(argv or ('--version', '1')))
+	return code, sorted(os.path.relpath(os.path.join(folder, name), out) for folder, _, names in os.walk(out) for name in names), (stdout + stderr).splitlines()
+
+
+@pytest.mark.parametrize('how', ['a_disk_cannot_list_it', 'the_pool_showed_it_short_once'])
+def test_a_restore_of_a_folder_that_a_disk_cannot_list_fails_it(job, vault, tmp_path, capsys, how):
+	# FAILS: "Restored 4 entries", exit 0, with b1 to b3 alone and no FAILED line. The rest is restored, the marker stays, and the same restore
+	# run again once the disk answers brings a1 to a3
+	place = vault.at('v1', vault.rel)
+	if how == 'a_disk_cannot_list_it':
+		vault.fail('v1', vault.rel)
+		whys = [f'[Errno 5] Input/output error: {place!r}']
+	else:
+		vault.hide('v1', vault.rel)
+		whys = [f'the pool did not show {place}/{name}' for name in A]
+	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+	assert code == 1 and back == ['2019/' + rv.RESTORE_MARKER_NAME] + [f'2019/{name}' for name in B]
+	assert {line for line in lines if line.startswith('FAILED')} <= {f'FAILED {FOLDER}: unreadable in the vault: {why}' for why in whys} and any(line.startswith('FAILED') for line in lines)
+	vault.failing.clear()
+	vault.show('v1')
+	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+	assert (code, back) == (0, [f'2019/{name}' for name in A + B]), lines
+	assert _read(tmp_path / 'out', '2019/a1') == 'the only copy of a1'
+
+
+def test_a_restore_from_a_whole_pool_asks_each_disk_once_a_folder(job, vault, tmp_path, capsys):
+	# pin, and what it costs: one listing a disk of each folder of the version restored, and of the vault's own folder; exit 0
+	vault.listed.clear()
+	assert restore(job, tmp_path, capsys, 'photos')[:2] == (0, [f'photos/2019/{name}' for name in A + B])
+	at = [vault.at(disk, rel) for disk in ('v1', 'v2') for rel in (job.job_name, f'{vault.versions[1]}/photos', vault.rel)]
+	assert sorted(vault.listed) == sorted(at)
+
+
+@pytest.mark.parametrize('version', ['0', '1'])
+def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, tmp_path, capsys, version):
+	# FAILS: history prints "a1 was never backed up" and exits 0, and the restore prints it and exits 2. V0 holds a link to V1's copy
+	vault.fail('v1', vault.rel)
+	why = f'[Errno 5] Input/output error: {vault.at("v1", vault.rel)!r}'
+	path = os.path.join(job.monitor, FOLDER, 'a1')
+	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
+	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split()[0] for line in stdout.splitlines()[1:]] == ['V1', 'V0']
+	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why}\n'
+	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/a1', '--version', version)
+	assert (code, back) == (1, []) and f'FAILED {FOLDER}/a1: unreadable in the vault: {why}' in lines
+	# every disk answers, and none has it
+	for rel, exits in (('photos/a1', (0, 2)), (f'{FOLDER}/b1/x', (0, 2))):
+		path = os.path.join(job.monitor, rel)
+		code, stdout, stderr = command(tmp_path, capsys, 'history', path)
+		assert (code, stdout.splitlines()[-1]) == (exits[0], f'{path} was never backed up')
+		assert restore(job, tmp_path, capsys, rel)[::2] == (exits[1], [f'{path} was never backed up'])
+
+
+def test_an_older_copy_is_not_restored_in_place_of_one_a_disk_cannot_show(job, vault, tmp_path, capsys):
+	# FAILS: exit 0 with V1's b1, as V2, the version asked for by the time, reads as one without it. V2's folder, with its b1, is on v1
+	seed_monitor(job, {f'{FOLDER}/b1': 'b1, changed'})
+	run_backup(job, OrderedDict([event_entry(job, f'{FOLDER}/b1', 'modify')]))
+	newest = os.path.relpath(committed_versions(job)[-1], job.vault)
+	vault.spread('v1', os.path.join(newest, FOLDER), ['b1'])
+	assert _read(os.path.join(job.vault, vault.rel), 'b1') == 'b1'
+	vault.fail('v1', os.path.join(newest, FOLDER))
+	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/b1', '--at', '2100-01-01')
+	assert (code, back) == (1, []) and any(line.startswith(f'FAILED {FOLDER}/b1: unreadable in the vault: ') for line in lines), lines
+
+
+def test_a_disk_that_cannot_list_the_vaults_folder_is_said(job, vault, tmp_path, capsys):
+	# FAILS: no word, exit 0: a version whose folder or change list that disk holds is not among those shown
+	vault.failing[vault.at('v1', job.job_name)] = errno.EIO, False, False
+	os.makedirs(vault.at('v1', job.job_name), exist_ok=True)
+	warning = f'Warning: a disk of its pool cannot list it: [Errno 5] Input/output error: {vault.at("v1", job.job_name)!r}: {job.job_vault} may be incomplete'
+	code, _, stderr = command(tmp_path, capsys, 'history', os.path.join(job.monitor, FOLDER, 'a1'))
+	assert (code, stderr) == (1, warning + '\n')
+	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+	assert code == 1 and warning in lines and '2019/a1' in back
+
+
+def test_history_waits_for_a_batch_that_writes_before_it_believes_a_disk(job, vault, monkeypatch):
+	# pin: a look in the moment a batch has an entry out of its place, with the disks asked once it is back, would say that the pool did not
+	# show it. The walk is made again once the batch ended
+	shown = os.path.join(job.vault, vault.rel, 'a1')
+	os.unlink(shown)
+	running = [True]
+	def writes(*args, **kwargs):
+		if running:
+			running.clear()
+			return True
+		vault.show('v1')
+		return False
+	monkeypatch.setattr(rv, 'backup_is_running', writes)
+	assert rv.read_walked(job.job_vault, 1, f'{FOLDER}/a1', rv.vault_reading(job.job_vault, job.job_name)).kind == 'file'
