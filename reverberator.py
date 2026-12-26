@@ -20230,7 +20230,7 @@ class TreeWriter:
 				self.removing.add(rel.rstrip('/'))
 
 	def take_the_rest(self, removals:list) -> None:
-		'''On a pool, what each failed rm of removals (remove_queued()'s, finished) left goes by the names its disks tell (remove_entry()), as an rm goes by the pool's listing. What stays is failed_removal()'s to say.'''
+		'''On a pool, what each failed rm of removals (remove_queued()'s, finished) left goes by the names its disks tell (remove_entry()), as an rm goes by the pool's listing: a disk that cannot tell what it holds there raises VersionLookError; what stays for another reason is failed_removal()'s to say.'''
 		for task, path in removals if self.tell is not None else ():
 			if task.returncode != 0:
 				with contextlib.suppress(OSError):
