@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import time
@@ -1123,6 +1124,51 @@ def test_a_stop_while_handing_folders_over_points_at_accept(job, tmp_path, capsy
 	assert code == 0
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 	assert metadata(target) == metadata(os.path.join(version_path(job, 0), 'proj'))
+
+
+@pytest.mark.parametrize('stop', ['SIGINT', 'SIGTERM', 'SIGHUP'])
+@pytest.mark.parametrize('place', ['in_the_walk', 'at_a_folder', 'at_the_target'])
+def test_a_stop_of_accept_can_be_finished_by_accept(place, stop, job, tmp_path, capsys, monkeypatch):
+	# FAILS: --accept left each signal its own way. SIGTERM and SIGHUP ended it where it stood with no line, and any of the three at the target's step, after the marker's removal and before
+	# the target's own metadata, left the folder 0700 with no marker: nothing for --accept to finish, and a folder in a plain run's way
+	class Ended(BaseException):
+		'''What a signal's default does, which would end the test's process too.'''
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b', 'proj/sub/c.txt': 'c'})
+	os.chmod(f'{job.monitor}/proj', 0o751)
+	run_backup(job)
+	write(job, 'proj/b.txt', 'b1')
+	backup(job, ('proj/b.txt', 'modify'))
+	write_rule(job)
+	os.remove(os.path.join(version_path(job, 1), 'proj/a.txt'))
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	restoring = (f'{job.monitor}/proj', out, '--version', '0')
+	assert restore(tmp_path, capsys, *restoring)[0] == rv.EXIT_COMMAND_FAILED and os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	step, at = ('remove_stale_partials', target) if place == 'in_the_walk' else ('restore_folder_meta', target if place == 'at_the_target' else os.path.join(target, 'sub'))
+	real, sent, sig = getattr(rv, step), [], getattr(signal, stop)
+	def stepping(*args, **kwargs):
+		if at in args and not sent:
+			sent.append(stop)
+			os.kill(os.getpid(), sig)
+		return real(*args, **kwargs)
+	def end(*_):
+		raise Ended
+	monkeypatch.setattr(rv, step, stepping)
+	before = signal.signal(sig, signal.default_int_handler if stop == 'SIGINT' else end)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, *restoring, '--accept')
+		after = signal.getsignal(sig)
+	finally:
+		signal.signal(sig, before)
+	assert sent == [stop] and after == (signal.default_int_handler if stop == 'SIGINT' else end)
+	if place != 'at_the_target':
+		# before the next folder's step
+		assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith('Interrupted: ') and 'again with --accept' in err, err
+		code, stdout, err = restore(tmp_path, capsys, *restoring, '--accept')
+	assert (code, err) == (0, '') and stdout.startswith(f'Kept {target} as it is, restored from V0: '), (code, stdout, err)
+	assert tree(target) == {'b.txt': 'b', 'sub/': None, 'sub/c.txt': 'c'}
+	for rel in ('', 'sub'):
+		assert metadata(os.path.join(target, rel)) == metadata(os.path.join(job.monitor, 'proj', rel)), rel
 
 
 def test_a_marker_that_would_not_go_is_not_rewritten_into_a_folder_being_handed_over(job, tmp_path, capsys, monkeypatch):

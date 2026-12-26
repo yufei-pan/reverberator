@@ -1552,7 +1552,7 @@ DEFAULT_RESTORE_THREADS = 4
 # a restore's progress line is rewritten this often on a terminal, and written again this often anywhere else
 RESTORE_PROGRESS_TERMINAL_SECONDS = 1
 RESTORE_PROGRESS_LINE_SECONDS = 60
-# while a restore copies, these signals only set RESTORE_STOP, which it looks at every RESTORE_WAIT_SECONDS at most:
+# while a restore runs (noting_stops()), these signals only set RESTORE_STOP, which it looks at every RESTORE_WAIT_SECONDS at most while it copies:
 # a KeyboardInterrupt raised inside the executor's bookkeeping can leave it waiting forever for a thread long gone
 RESTORE_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RESTORE_STOP = threading.Event()
@@ -24401,10 +24401,34 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 			report.look_lines.add((rel, line))
 			raise RestoreStopped
 
+@contextlib.contextmanager
+def noting_stops():
+	'''
+	Around a restore, --accept too: each of RESTORE_STOP_SIGNALS only sets RESTORE_STOP, which the run asks (check_stop()) where a run again can finish what it leaves, and has its handler
+	back after. Only the main thread can set them, and only it gets them. One ignored at the start stays ignored, as nohup leaves SIGHUP for a restore that goes on after its terminal is gone.
+	'''
+	RESTORE_STOP.clear()
+	handlers = {}
+	try:
+		if threading.current_thread() is threading.main_thread():
+			for sig in RESTORE_STOP_SIGNALS:
+				if signal.getsignal(sig) != signal.SIG_IGN:
+					handlers[sig] = signal.signal(sig, lambda signum, frame: RESTORE_STOP.set())
+		yield
+	finally:
+		for sig, handler in handlers.items():
+			# None: a handler set from outside Python, which cannot be set back
+			signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+
+def check_stop() -> None:
+	'''Raise KeyboardInterrupt once a signal asked the restore to stop (noting_stops()).'''
+	if RESTORE_STOP.is_set():
+		raise KeyboardInterrupt
+
 def folder_looks(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str):
 	'''
 	The look to call before each folder that a folder restore's hand-over, or --accept's walk or hand-over, writes in by its path (its
-	partial files, its metadata, the marker): restore_look(), on a pool its list too, as a disk come back can show something else at a folder's place,
+	partial files, its metadata, the marker): whether a signal asked it to stop (check_stop()), then restore_look(), on a pool its list too, as a disk come back can show something else at a folder's place,
 	before the first folder and every RESTORE_COPY_BATCH-th after, so a folder found moved, or a disk the look stops for, stops it
 	(RestoreStopped) as a folder restore's copies do, once per that many; and called with target True, before the target's own step in a hand-over (its
 	marker's removal and its metadata, by its path), whatever the count, so neither is written by the target's path onto a
@@ -24415,6 +24439,7 @@ def folder_looks(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str):
 	'''
 	met = itertools.count()
 	def look(target:bool = False):
+		check_stop()
 		if next(met) % RESTORE_COPY_BATCH == 0 or target:
 			restore_look(disks, folder, report, rel)
 	return look
@@ -24623,8 +24648,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice. listed: walk_folder()'s.
 	'''
 	report.version, report.rel, report.target, report.aside = version, rel, target, aside
-	RESTORE_STOP.clear()
-	handlers = {}
 	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(max(1, threads)), quiet=True)
 	pending = []
 	# (vault folder, restored folder, rel) in walk order: each folder before what is in it
@@ -24689,10 +24712,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			return False
 		return True
 
-	def check_stop():
-		if RESTORE_STOP.is_set():
-			raise KeyboardInterrupt
-
 	def finish_batch():
 		while mcae.runningThreads:
 			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier once every copy has ended; 1.51 gave
@@ -24726,12 +24745,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.fail(entry_rel, reason, rerun=resolved.kind not in RESTORE_FINAL_KINDS)
 
 	try:
-		if threading.current_thread() is threading.main_thread():
-			# only the main thread can set them, and only it gets them. one ignored at the start stays ignored, as nohup
-			# leaves SIGHUP for a restore that goes on after its terminal is gone
-			for sig in RESTORE_STOP_SIGNALS:
-				if signal.getsignal(sig) != signal.SIG_IGN:
-					handlers[sig] = signal.signal(sig, lambda signum, frame: RESTORE_STOP.set())
 		# the rels of the folders not restored, whose contents are not either
 		refused = set()
 		errors = []
@@ -24896,12 +24909,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			return
 		# looked at as --accept's hand-over looks, from its first folder and again just before the target's own step: found
 		# moved, or stopped for a disk of the pool, the target, handed over last, keeps its marker for a later --accept, and the sync below fails for what it still finds (a disk that joined it asks nothing)
-		look = folder_looks(disks, target, report, rel)
-		def stop_or_look(at_target:bool = False):
-			check_stop()
-			look(at_target)
 		try:
-			hand_over_folders(folders, report, stop_or_look, parts)
+			hand_over_folders(folders, report, folder_looks(disks, target, report, rel), parts)
 		except RestoreStopped:
 			pass
 		# and the folders' metadata and the marker's removal, before the restore says it is done: the files are on disk by now
@@ -24929,9 +24938,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
 				if unset != written:
 					rewrite('rewritten and made durable', *report.record)
-			for sig, handler in handlers.items():
-				# None: a handler set from outside Python, which cannot be set back
-				signal.signal(sig, signal.SIG_DFL if handler is None else handler)
 			close_restore_disks(disks, folder_fd if lock is None else lock)
 			if lock is not None:
 				os.close(lock)
@@ -25022,6 +25028,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	restored before holds, as its own sync was seen to succeed before the marker lost its record. A disk of the pool, or its list, stops it at such a
 	look too. Stopped in the walk, nothing is handed over, whatever the sync finds; stopped among the folders, those handed over keep what they
 	were given, the target, handed over last, keeps its marker, and the summary says to finish it with --accept once the cause is put right.
+	A signal stops it at such a call too (noting_stops()), before the next folder and never between the marker's removal and the target's own metadata, so --accept again finishes it.
 	'''
 	report.version, report.rel, report.target, report.accepted = version, rel, target, True
 	report.marker = os.path.join(target, RESTORE_MARKER_NAME)
@@ -26079,10 +26086,11 @@ def restore_command(args) -> int:
 					aside = move_target_aside(target)
 			report = RestoreReport(vault_incomplete=incomplete)
 			try:
-				if args.accept:
-					accept_restore(job_vault, version, rule.mon_path, rel, target, report, reading.listed)
-				else:
-					restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume', listed=reading.listed)
+				with noting_stops():
+					if args.accept:
+						accept_restore(job_vault, version, rule.mon_path, rel, target, report, reading.listed)
+					else:
+						restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume', listed=reading.listed)
 			except KeyboardInterrupt:
 				if report.marker is None:
 					raise
