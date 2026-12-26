@@ -10691,10 +10691,10 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 		raise VaultScanError(f'cannot read the vault {job_vault_path}: {type(e).__name__}: {e}')
 	return VaultListing(versions, change_lists, orphans, stale, sorted(kept), unfinished)
 
-def remove_orphan(job_vault_path:str, path:str) -> 'str | None':
+def remove_orphan(job_vault_path:str, path:str, tell = None) -> 'str | None':
 	'''
 	rm -rf of path, a version folder without a change list in job_vault_path: None when it is gone, else why it is not
-	(rm's first stderr line when it failed, as failed_removal() reads it).
+	(rm's first stderr line when it failed, as failed_removal() reads it). With tell (PoolGuard.vault_tell) what rm left goes by remove_entry().
 	'''
 	backuperTeeLogToTl(job_vault_path, f'Removing incomplete orphan version (no content file): {path}', error=True)
 	cause = None
@@ -10702,6 +10702,9 @@ def remove_orphan(job_vault_path:str, path:str) -> 'str | None':
 		task = multiCMD.run_command(['rm', '-rf', path], quiet=True, return_object=True)
 		if task.returncode != 0:
 			cause = rm_cause(task)
+			if tell is not None:
+				# a name that no listing of the pool gives keeps the folder from rm
+				remove_entry(path, tell)
 	except Exception as e:
 		cause = str(e)
 		backuperTeeLogToTl(job_vault_path, f'Error removing orphan {path}: {e}', error=True)
@@ -12260,7 +12263,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# for the next scan; and after it, as a disk that goes during the rm -rf keeps its part, which a batch would make a second version
 		# folder of the same number beside (every later start then fails on it until a person moves one)
 		guard.require()
-		why = remove_orphan(job_vault, skeleton)
+		why = remove_orphan(job_vault, skeleton, guard.vault_tell)
 		guard.require()
 		if why is not None:
 			raise VaultScanError(f'cannot remove the incomplete version {skeleton} ({why}), and a backup would make a version of its number beside it: '

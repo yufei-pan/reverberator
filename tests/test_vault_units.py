@@ -2099,7 +2099,7 @@ def test_a_skeleton_the_scan_cannot_remove_fails_the_scan_with_the_steps_one_end
 	skeleton, name = skeleton_beside_v0(r_job)
 	why = f"rm: cannot remove '{skeleton}/big.txt': Permission denied"
 	reached = []
-	def refused(job_vault, path):
+	def refused(job_vault, path, *args):
 		reached.append(path)
 		return why
 	monkeypatch.setattr(rv, 'remove_orphan', refused)

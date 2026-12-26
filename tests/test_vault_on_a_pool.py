@@ -608,3 +608,18 @@ def test_a_version_or_a_list_that_the_jobs_folder_does_not_show_is_looked_up(job
 		vault.pool.never_lists(name)
 	vault.back_up(changes(job, 'made_real'))
 	vault.is_right()
+
+
+def test_a_cut_first_backup_with_a_name_no_listing_gives_goes(job, root_records, fake_pool, monkeypatch):
+	# FAILS: rm cannot empty the folder by its listing, and every start fails on it
+	pool = Mirrored(fake_pool, job, monkeypatch)
+	write_rule(job)
+	seed_monitor(job, {f'{FOLDER}/seen': 'seen', f'{FOLDER}/unseen': 'unseen'})
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job)
+	pool.never_lists('unseen')
+	run_backup(job)
+	pool.is_well()
+	assert check_vault(job.job_vault, {0: snapshot_tree(job.monitor)}, set(), folder_times=False) == []
