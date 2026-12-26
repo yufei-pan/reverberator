@@ -24064,7 +24064,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	Make target, the folder a restore fills, private (0700) for the run holding it open as lock (claim_restore_target()), and give its place on each disk
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
 	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed: on a
-	pool the parts' alone, which the pool shows, as its own chmod can reach every disk.
+	pool the parts' alone, as its own chmod can reach every disk, and the pool is told, as the kernel keeps the answer of that chmod for a while and would shut other users out meanwhile.
 	Asked first, of target and of every part, before the claim touches it (open_restore_disks() has opened it already):
 	refused is one a FUSE mount of another user holds (other_users_mounts()).
 	Asked, each part opened itself, not followed: refused is a part that is no folder (a link too: mergerfs takes the name there as its folder and writes
@@ -24221,6 +24221,9 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 		for fd, mode in changed:
 			with contextlib.suppress(OSError):
 				os.fchmod(fd, stat.S_IMODE(mode))
+		if changed and disks.pool is not None:
+			with contextlib.suppress(OSError):
+				forget_pool_cache(target)
 		if isinstance(e, OSError):
 			# the place that failed, where the error has one: a part that cannot be listed
 			raise CommandError(f'{target} cannot be looked at on every disk of its pool ({f"{e.filename}: " if e.filename else ""}{e.strerror or e}). This run restored nothing; once it can be, run the restore again', EXIT_COMMAND_FAILED)

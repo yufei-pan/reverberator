@@ -3525,12 +3525,15 @@ def test_a_file_at_a_folders_name_on_a_disk_is_refused_before_anything_is_made(j
 
 @pytest.mark.parametrize('how', ['stays_open', 'not_empty', 'a_file_there'])
 def test_a_refused_whole_job_leaves_every_mode_as_it_was(how, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: the pool's root and its parts left 0700, and [stays_open] restored: the second disk's part was not looked at after its chmod
+	# FAILS: the pool's root and its parts left 0700, and [stays_open] restored: the second disk's part was not looked at after its chmod. From round 0.56.6 the pool, whose chmod the kernel
+	# keeps the answer of (cache.attr), is told once the parts have their modes back
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
 	for root, mode in ((pool.pool, 0o775), (a, 0o775), (b, 0o777)):
 		os.chmod(root, mode)
 	before = modes(pool.pool, a, b)
+	told, setxattr = [], os.setxattr
+	monkeypatch.setattr(os, 'setxattr', lambda path, name, *args, **kwargs: name == rv.MERGERFS_FORGET_XATTR and told.append((path, modes(a, b))) or setxattr(path, name, *args, **kwargs))
 	real, claim = os.fchmod, rv.claim_restore_target
 	if how == 'stays_open':
 		# a filesystem that takes no mode and says it did, as ntfs-3g's
@@ -3555,6 +3558,7 @@ def test_a_refused_whole_job_leaves_every_mode_as_it_was(how, job, tmp_path, cap
 	assert modes(a, f'{b}.away' if how == 'a_file_there' else b) == before[1:]
 	# so it keeps what the claim gave it, where the refusal came after that: the undo makes no chmod through the pool
 	assert modes(pool.pool) == ([before[0]] if how == 'a_file_there' else [0o700])
+	assert told == ([] if how == 'a_file_there' else [(os.path.join(pool.pool, rv.MERGERFS_CONTROL_FILE), before[1:])])
 	assert os.listdir(target) == []
 
 
