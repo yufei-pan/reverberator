@@ -39,6 +39,8 @@ USERS = {
 	'replace_entry': {'remove_entry'},
 	# a roll-forward's put-back of version n's entries, directly in the tree before any writer runs
 	'put_back_recorded': {'remove_entry', 'copy_file_meta'},
+	# the scan's removal of a version folder that holds nothing a version needs, where rm leaves part of it
+	'remove_orphan': {'remove_entry'},
 	# never the vault: a restore writes its destination
 	'finish_restore_copies': {'place_new_entry'},
 	'restore_entry': {'cp_af_copy_path'},
