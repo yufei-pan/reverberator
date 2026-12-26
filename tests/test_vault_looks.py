@@ -1,7 +1,7 @@
 '''
 A look by name into a vault on a mergerfs pool never takes "nothing there" from the pool alone: mergerfs answers so for what a disk that cannot read the folder holds. The sweep: a batch, or the start
 after a cut before its i-th change of the vault, in which the k-th look by name (lstat, stat, readlink) at what v1 alone holds answers "nothing there": once, or with v1 failing that folder until the
-attempt ends. Every version must read as it was made, and the job must finish a backup. It fails on whatever look is written next, where tests/test_vault_reads.py has to be told of it.
+attempt ends. Every version must read as it was made, and the job must finish a backup. A new look along these paths fails it, where tests/test_vault_reads.py names functions and not looks.
 
 A part of the sweep runs by default. REVERB_LOOK_SWEEP=<n> runs the full one: every look of each batch and of the start after one cut in n changes (1: after every cut, about a million starts), with the
 monitored folder left or put back and the database there or lost, in each set of names that v1 alone holds. At 7 it is some 150,000 starts.
@@ -155,6 +155,8 @@ def wrong_of(job, made, before):
 @pytest.mark.parametrize('state', STATES)
 def test_one_look_that_finds_nothing_loses_nothing(job, root_records, fake_pool, monkeypatch, state, alone, at):
 	monkeypatch.setattr(view_truth, 'views_of', lambda job_vault: None)
+	# thousands of starts in one test: neither their lines, which pytest would keep, nor the stand-in's record of listings
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda *args, **kwargs: None)
 	pool = Looking(fake_pool, job, monkeypatch, ALONE[alone]())
 	vault = base.Vault.__new__(base.Vault)
 	vault.job, vault.state, vault.monkeypatch, vault.pool = job, state, monkeypatch, pool
@@ -181,6 +183,8 @@ def test_one_look_that_finds_nothing_loses_nothing(job, root_records, fake_pool,
 		nonlocal starts
 		cp(f'{kept}/cut', job.vault)
 		rv.VAULTS_WITH_VERSIONS.clear()
+		pool.asked.clear()
+		pool.listed.clear()
 		pool.look_at, pool.looks, pool.disk_too, pool.found, pool.bad = look_at or 10 ** 9, 0, disk_too, None, set()
 		failures = []
 		for _ in range(4):
@@ -233,4 +237,5 @@ def test_one_look_that_finds_nothing_loses_nothing(job, root_records, fake_pool,
 				one(look_at, disk_too, first)
 		if at == 'batch':
 			break
-	assert starts > 1 and not wrong, f'{len(wrong)} of {starts} starts went wrong, as {wrong[:3]}'
+	# v1 holding all alone, every case has looks to fault; with fewer names alone a batch can have none
+	assert (starts > 1 or alone != 'every') and not wrong, f'{len(wrong)} of {starts} starts went wrong, as {wrong[:3]}'
