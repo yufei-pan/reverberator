@@ -153,6 +153,41 @@ def test_parse_rules_none_and_auto_defaults(job):
 	assert rules[0].backup_size_limit == rv.DEFAULT_BACKUP_SIZE_LIMIT
 
 
+@pytest.mark.parametrize('column, cells', [(4, {'': '0', 'auto': '60', 'none': '0', ' AUTO': '60', '1h': '1h', '90': '90'}), (5, {'': '86400', 'auto': '86400', 'None': '86400', '2d': '2d'}),
+	(6, {'': 'True', 'auto': 'True', 'none': 'True', 'False': 'False'}), (7, {'': 'True', 'auto': 'True', 'none': 'True', 'False': 'False'}),
+	(8, {'': '0', 'auto': '0', 'none': '0', '12': '12'}), (9, {'': '5%', 'auto': '5%', 'none': '0', 'NONE': '0', '9%': '9%'})])
+@pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
+def test_what_a_blank_cell_auto_and_none_stand_for(read_only, column, cells, job):
+	# FAILS on 0.56.5 for none in Backup Size Limit, which stood for 5% there, not for no limit as in every other cell, and for a word with a blank before it. The daemon and the commands read each cell alike
+	for cell, stands_for in cells.items():
+		row = rule_row(job)
+		row[column] = cell
+		_rule_file(job, HEADER_12, row)
+		rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+		assert (cell, rule[column]) == (cell, stands_for)
+		assert _row(job)[column] == cell
+
+
+def test_no_limit_is_what_none_gives_in_backup_size_limit(job):
+	write_rule(job, backup_size_limit='none')
+	rule, = rv.parse_rules(job.rule_path, read_only=True)
+	assert rv.read_size_limits(rule.backup_size_limit) is not None and rv.get_backup_limits_from_str(rule.backup_size_limit, 1000, 1000) == (0, 0)
+
+
+@pytest.mark.parametrize('cell, seconds', [('60', 60), ('0', 0), ('-5', -5), ('1h', 3600), ('1h30m', 5400), ('0.5s', 0.5), (' 90', 90), ('2 days', 172800)])
+def test_snapshot_interval_cells(cell, seconds, capsys):
+	# FAILS on 0.56.5, with int(): 1h was no number, and gave the default. A whole number below 0 goes on as it was
+	assert rv.read_snapshot_interval(cell, 'Minium', 'j', 60) == seconds
+	assert 'invalid' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('cell', ['1M', 'soon', '1e3', '--5', '-1h'])
+def test_a_snapshot_interval_that_cannot_be_read_gives_the_default_with_one_error(cell, capsys):
+	assert rv.read_snapshot_interval(cell, 'Maximum', 'j', 86400) == 86400
+	out = capsys.readouterr().out
+	assert out.count('Error: ') == 1 and f'Rule j has invalid Maximum snapshot interval value: {cell}; use a duration like 90, 45s, 30m or 1h' in out and 'Running with 86400 s' in out
+
+
 def test_parse_rules_min_and_keep_n_auto(job):
 	write_rule(job)
 	lines = open(job.rule_path, encoding='utf-8').read().splitlines()
@@ -201,15 +236,18 @@ def _old_rule_file(job, newline='\n'):
 
 
 @pytest.mark.parametrize('newline', ['\n', '\r\n'])
-def test_parse_rules_upgrades_old_header_in_place(job, newline):
-	lines = _old_rule_file(job, newline)
+def test_a_rule_file_of_11_columns_is_read_as_it_is_and_left_so(newline, job, monkeypatch, capsys):
+	# FAILS on 0.56.5: the header and the two comment rows were written anew, with a twelfth column. The rows are read by position, so a twelfth cell counts under any header
+	_asking(monkeypatch)
+	_old_rule_file(job, newline)
+	before = open(job.rule_path, newline='').read()
 	assert rv.parse_rules(job.rule_path)[0].skip_list_file == ''
-	got = open(job.rule_path, newline='').read().split(newline)
-	assert got[0] == HEADER_12
-	assert got[1] == lines[1] + '\t' + rv.SKIP_LIST_COLUMN_DESCRIPTIONS[0]
-	assert got[2] == lines[2] + '\t' + rv.SKIP_LIST_COLUMN_DESCRIPTIONS[1]
-	assert got[3:5] == lines[3:5] and got[5:] == ['']
-	assert rv.upgrade_rule_file_header(job.rule_path) is False
+	assert open(job.rule_path, newline='').read() == before
+	with open(job.rule_path, 'a', newline='') as f:
+		f.write('\t'.join(['more', job.monitor, job.vault, 'auto', *[''] * 6, 'N/A', 'skip.txt']) + newline)
+	assert [rule.skip_list_file for rule in rv.parse_rules(job.rule_path)] == ['', 'skip.txt']
+	assert open(job.rule_path, newline='').read() == before + '\t'.join(['more', job.monitor, job.vault, 'fake-uuid', *[''] * 6, 'N/A', 'skip.txt']) + newline
+	assert 'Header mismatch' not in capsys.readouterr().out
 
 
 def test_parse_rules_skip_list_value_survives_write_back(job, monkeypatch):
@@ -254,28 +292,29 @@ def test_sample_rule_file_has_all_15_columns(tmp_path):
 	assert [cell.strip() for cell in lines[0].split('\t')] == rv.REVERB_RULE_TSV_HEADER
 	# columns 14 and 15 are accepted with any value, and nothing reads them: they have no text
 	assert [len(line.split('\t')) for line in lines[1:3]] == [13, 13]
-	assert rv.upgrade_rule_file_header(str(path)) is False
 
 
-def test_upgrade_follows_symlinked_rule_file(job, tmp_path):
-	_old_rule_file(job)
+def test_a_row_is_written_back_through_a_link_to_the_rule_file(job, tmp_path, monkeypatch):
+	_asking(monkeypatch)
+	write_rule(job, mon_fs_signature='auto')
 	real = tmp_path / 'real.tsv'
 	os.replace(job.rule_path, real)
 	os.symlink(real, job.rule_path)
-	assert rv.upgrade_rule_file_header(job.rule_path) is True
-	assert os.path.islink(job.rule_path)
-	assert real.read_text().split('\n')[0] == HEADER_12
+	rv.parse_rules(job.rule_path)
+	assert os.path.islink(job.rule_path) and _row(job)[3] == 'fake-uuid'
 
 
-def test_parse_rules_survives_failed_header_upgrade(job, monkeypatch):
-	_old_rule_file(job)
+def test_parse_rules_survives_a_row_it_cannot_write_back(job, monkeypatch, capsys):
+	_asking(monkeypatch)
+	write_rule(job, mon_fs_signature='auto')
 	before = open(job.rule_path, newline='').read()
 	def deny(*args, **kwargs):
 		raise PermissionError('read-only')
 	monkeypatch.setattr(rv.tempfile, 'mkstemp', deny)
 	rules = rv.parse_rules(job.rule_path)
-	assert [rule.job_name for rule in rules] == [job.job_name]
+	assert [(rule.job_name, rule.mon_fs_signature) for rule in rules] == [(job.job_name, 'fake-uuid')]
 	assert open(job.rule_path, newline='').read() == before
+	assert f'Warning: Cannot write the filled in rows back to {job.rule_path} (read-only)' in capsys.readouterr().out
 
 
 def _asking(monkeypatch):
@@ -285,9 +324,11 @@ def _asking(monkeypatch):
 
 
 @pytest.mark.parametrize('kind', ['non_utf8_comment', 'gzip'])
-def test_parse_rules_survives_rule_file_it_cannot_decode(job, capsys, kind):
-	# TSVZ reads these, but the header upgrade reads the file as UTF-8 text
+def test_parse_rules_survives_rule_file_it_cannot_decode(job, capsys, kind, monkeypatch):
+	# TSVZ reads these, but the write-back reads the file as UTF-8 text
+	_asking(monkeypatch)
 	lines = _old_rule_file(job)
+	lines[-1] = '\t'.join(rule_row(job, mon_fs_signature='auto')[:11])
 	if kind == 'gzip':
 		import gzip
 		rule_path = job.rule_path + '.gz'
@@ -302,7 +343,7 @@ def test_parse_rules_survives_rule_file_it_cannot_decode(job, capsys, kind):
 	rules = rv.parse_rules(rule_path)
 	assert [rule.job_name for rule in rules] == [job.job_name]
 	assert open(rule_path, 'rb').read() == before
-	assert 'Cannot upgrade rule file' in capsys.readouterr().out
+	assert 'Cannot write the filled in rows back' in capsys.readouterr().out
 
 
 def test_parse_rules_write_back_rewrites_the_row_in_place(job, monkeypatch):
@@ -441,21 +482,15 @@ def test_a_defaults_row_can_set_the_new_columns(job):
 	assert (rule.full_comparison_interval, rule.chain_length) == ('1d', '20')
 
 
-def test_rule_file_header_is_the_files_own_prefix_of_12_or_more(job):
-	for n in (12, 13, 14):
-		_rule_file(job, '\t'.join(rv.REVERB_RULE_TSV_HEADER[:n]), rule_row(job))
-		assert rv.rule_file_header(job.rule_path) == rv.REVERB_RULE_TSV_HEADER[:n]
-	# a cell with trailing blanks still holds its name, as TSVZ judges it
-	_rule_file(job, HEADER_12 + ' ', rule_row(job))
-	assert rv.rule_file_header(job.rule_path) == rv.REVERB_RULE_TSV_HEADER[:12]
-
-
-def test_rule_file_header_is_the_whole_header_when_the_file_has_no_known_prefix(job, tmp_path):
-	_rule_file(job, '\t'.join(rv.REVERB_RULE_TSV_HEADER[:11]), rule_row(job))
-	assert rv.rule_file_header(job.rule_path) == rv.REVERB_RULE_TSV_HEADER
-	_rule_file(job, '\t'.join(['x'] * 12), rule_row(job))
-	assert rv.rule_file_header(job.rule_path) == rv.REVERB_RULE_TSV_HEADER
-	assert rv.rule_file_header(str(tmp_path / 'missing.tsv')) == rv.REVERB_RULE_TSV_HEADER
+@pytest.mark.parametrize('header', ['\t'.join(rv.REVERB_RULE_TSV_HEADER[:11]), HEADER_12 + ' \r', HEADER_14, '\t'.join(['x'] * 12), 'name\tfolder\tvault', '# my jobs', '', '\t\t', 'caf\xe9\t\x00'],
+	ids=['11', '12_with_a_blank', '15', 'other_names', '3', 'a_comment', 'blank', 'tabs', 'odd_bytes'])
+def test_a_first_line_of_any_form_is_the_header_and_makes_no_dump(header, job, capsys):
+	# FAILS on 0.56.5 for each but the second and third: TSVZ's `Header mismatch: [...] != [...]`, with no job and no level, came at every start
+	with open(job.rule_path, 'wb') as f:
+		f.write(header.encode('latin-1') + b'\n' + '\t'.join(rule_row(job)).encode() + b'\n')
+	for read_only in (True, False):
+		assert [rule.job_name for rule in rv.parse_rules(job.rule_path, read_only=read_only)] == [job.job_name]
+	assert 'Header mismatch' not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('text, seconds', [('1d', 86400), ('1h30m', 5400), ('90', 90), ('1.5h', 5400), (' 2m 5S ', 125),

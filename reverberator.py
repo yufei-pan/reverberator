@@ -99,7 +99,6 @@ REVERB_RULE_HEADER = ['job_name', 'mon_path','vault_path', 'mon_fs_signature',
 		'min_shapshot_time','max_shapshot_time' , 'keep_one_complete_backup', 
 		'only_sync_attributes', 'keep_n_versions', 'backup_size_limit',
 		'vault_fs_signature', 'skip_list_file', 'full_comparison_interval', 'chain_length', 'copy_threads']
-SKIP_LIST_COLUMN_DESCRIPTIONS = ('A gitignore style list of paths not to back up, matched relative to the monitored path', 'Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything')
 VAULT_ENTRY_HEADER = ['version_number','path','timestamp','size','inode']
 VAULT_INFO_HEADER = ['vault_info_dict', 'vault_size' , 'vault_inodes', 'tree', 'recorded', 'cut_prune']
 VAULT_TIMESTAMP_FORMAT = '%Y-%m-%d_%H-%M-%S_%z'
@@ -1263,6 +1262,15 @@ DEFAULT_KEEP_ONE_COMPLETE_BACKUP = True
 DEFAULT_ONLY_SYNC_ATTRIBUTES = True
 DEFAULT_KEEP_N_VERSIONS = 0
 DEFAULT_BACKUP_SIZE_LIMIT = '5%'
+# what a blank cell, auto and none stand for in these cells of a rule, read in any case, once the defaults row has filled the blank ones (README line 35). The other cells' readers say it themselves
+RULE_CELL_WORDS = {
+	'min_shapshot_time': {'': '0', 'auto': str(DEFAULT_SNAPSHOT_DELAY), 'none': '0'},
+	'max_shapshot_time': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_MAX_DELAY)),
+	'keep_one_complete_backup': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)),
+	'only_sync_attributes': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_ONLY_SYNC_ATTRIBUTES)),
+	'keep_n_versions': {'': '0', 'auto': str(DEFAULT_KEEP_N_VERSIONS), 'none': '0'},
+	'backup_size_limit': {'': DEFAULT_BACKUP_SIZE_LIMIT, 'auto': DEFAULT_BACKUP_SIZE_LIMIT, 'none': '0'},
+}
 # parse_duration's units, in seconds
 DURATION_UNITS = {unit:seconds for seconds, units in ((604800, 'w week weeks'), (86400, 'd day days'), (3600, 'h hr hrs hour hours'),
 	(60, 'm min mins minute minutes'), (1, 's sec secs second seconds')) for unit in units.split()}
@@ -1815,12 +1823,6 @@ def run_daemon():
 	global COMPARE_THREADS
 	global tl
 	global GREEN_LIGHT
-	global DEFAULT_SNAPSHOT_DELAY
-	global DEFAULT_MAX_DELAY
-	global DEFAULT_KEEP_ONE_COMPLETE_BACKUP
-	global DEFAULT_ONLY_SYNC_ATTRIBUTES
-	global DEFAULT_KEEP_N_VERSIONS
-	global DEFAULT_BACKUP_SIZE_LIMIT
 	global DEBUG
 	global STATUS_BOARD
 	apply_poll_wait_from_env()
@@ -1894,26 +1896,12 @@ def run_daemon():
 			continue
 		monitor_path = reverb_rule.mon_path
 		monitor_path_signature = reverb_rule.mon_fs_signature
-		min_snapshot_delay_seconds = DEFAULT_SNAPSHOT_DELAY
-		try:
-			min_snapshot_delay_seconds = int(reverb_rule.min_shapshot_time)
-		except Exception as _:
-			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid min_snapshot_delay_seconds value: {reverb_rule.min_shapshot_time}'))
-			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_SNAPSHOT_DELAY}"))
-		max_shapshot_delay_seconds = DEFAULT_MAX_DELAY
-		try:
-			max_shapshot_delay_seconds = int(reverb_rule.max_shapshot_time)
-		except Exception as _:
-			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid max_snapshot_delay_seconds value: {reverb_rule.max_shapshot_time}'))
-			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_MAX_DELAY}"))
-			max_shapshot_delay_seconds = DEFAULT_MAX_DELAY
+		min_snapshot_delay_seconds = read_snapshot_interval(reverb_rule.min_shapshot_time, 'Minium', job_name, DEFAULT_SNAPSHOT_DELAY)
+		max_shapshot_delay_seconds = read_snapshot_interval(reverb_rule.max_shapshot_time, 'Maximum', job_name, DEFAULT_MAX_DELAY)
 		vault_path = reverb_rule.vault_path
 		# the cell has no say on design R, but a False in it gets its line
 		read_keep_one_complete_backup(reverb_rule.keep_one_complete_backup, job_name)
-		if reverb_rule.only_sync_attributes.lower() == 'none':
-			only_sync_attributes = DEFAULT_ONLY_SYNC_ATTRIBUTES
-		else:
-			only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
+		only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
 		keep_n_versions = DEFAULT_KEEP_N_VERSIONS
 		try:
 			# below 0 is no limit, as 0 is
@@ -2078,37 +2066,6 @@ def get_args(args = None):
 				startArgs.append(f'--{argumentName}=\'{value}\'')
 	startArgs.append(f'\'{args.rule_path}\'')
 	return args, ' '.join(startArgs)
-
-def upgrade_rule_file_header(rule_file:str) -> bool:
-	'''
-	The 11 to 12 column upgrade: an old 11 column rule file gets the Skip List File column added in place, to the header
-	and to the stock comment rows of 11 cells. A 12 column file is left as it is (the three columns after it are optional
-	and never written). Every other byte, including line endings, is kept.
-
-	Args:
-		rule_file (str): The rule file
-
-	Returns:
-		changed (bool): Whether the file was rewritten
-	'''
-	rule_file = real_path(rule_file)
-	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
-		text = f.read()
-	lines = text.split('\n')
-	def cells_of(line:str) -> list:
-		return line.rstrip('\r').split('\t')
-	if [cell.strip() for cell in cells_of(lines[0])] != REVERB_RULE_TSV_HEADER[:11]:
-		return False
-	def with_suffix(line:str, suffix:str) -> str:
-		body = line.rstrip('\r')
-		return body + suffix + line[len(body):]
-	lines[0] = '\t'.join(REVERB_RULE_TSV_HEADER[:12]) + lines[0][len(lines[0].rstrip('\r')):]
-	for i, line in enumerate(lines[1:], 1):
-		for index, prefix in enumerate(('# The name for the Job', '# need to be unique')):
-			if line.startswith(prefix) and len(cells_of(line)) == 11:
-				lines[i] = with_suffix(line, '\t' + SKIP_LIST_COLUMN_DESCRIPTIONS[index])
-	replace_file_text(rule_file, '\n'.join(lines))
-	return True
 
 def replace_file_text(path:str, text:str):
 	'''
@@ -2840,6 +2797,20 @@ def parse_duration(text:str) -> float:
 		raise ValueError(f'not a duration: {text!r}')
 	return seconds
 
+def read_snapshot_interval(cell:str, which:str, job_name:str, default:int) -> float:
+	'''
+	The Minium or Maximum snapshot interval cell in seconds: a whole number, below 0 too, or a duration (parse_duration()). A cell
+	that is neither gives default, after one error line.
+
+	>>> [read_snapshot_interval(cell, 'Minium', 'j', 60) for cell in ('90', '1h', ' 30 min', '-1')]
+	[90, 3600.0, 1800.0, -1]
+	'''
+	try:
+		return int(cell) if re.fullmatch(r'\s*-?[0-9]+', cell) else parse_duration(cell)
+	except ValueError:
+		tl.teeerror(log_text(f'Error: Rule {job_name} has invalid {which} snapshot interval value: {cell}; use a duration like 90, 45s, 30m or 1h (a plain number is seconds). Running with {default} s'))
+		return default
+
 def read_full_comparison_interval(cell:str, job_name:str) -> float:
 	'''
 	The Full Comparison Interval cell in seconds, 0 for none. Blank, 0, none, off and auto give 0. A cell that is not a
@@ -2872,23 +2843,6 @@ def read_keep_one_complete_backup(cell:str, job_name:str) -> bool:
 		tl.teeprint(log_text(f'Keep 1 Complete Backup is False for {job_name}: from 0.55 its first version is always a complete copy'))
 	return True
 
-def rule_file_header(rule_file:str) -> list:
-	'''
-	The header to hand TSVZ for rule_file: the rule file's own first line when it holds the first 12 to 15 names of
-	REVERB_RULE_TSV_HEADER by TSVZ's rule (the same cell count, each name inside its right-stripped cell), so TSVZ finds no
-	mismatch in a 12 column file. Otherwise, or when the file cannot be read, the whole REVERB_RULE_TSV_HEADER.
-	'''
-	try:
-		with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
-			cells = [cell.rstrip() for cell in f.readline().decode('utf-8', errors='replace').split('\t')]
-	except Exception:
-		return REVERB_RULE_TSV_HEADER
-	for n in range(12, len(REVERB_RULE_TSV_HEADER) + 1):
-		header = REVERB_RULE_TSV_HEADER[:n]
-		if len(cells) == n and all(name in cell for name, cell in zip(header, cells)):
-			return header
-	return REVERB_RULE_TSV_HEADER
-
 def signature_folder_problem(path:str) -> 'tuple | None':
 	'''
 	Why an auto file system signature cannot be looked up from path yet, as (what is wrong, what a start waits for), None
@@ -2918,7 +2872,7 @@ def parse_rules(rule_file:str, read_only:bool = False):
 
 	Args:
 		rule_file (str): The rule file
-		read_only (bool): For the commands: change nothing on disk, so no header upgrade, no
+		read_only (bool): For the commands: change nothing on disk, so no
 			signature looked up (those cells stay as written) and nothing written back, and a missing or empty
 			rule file raises RuleFileError rather than ending the process
 
@@ -2927,17 +2881,7 @@ def parse_rules(rule_file:str, read_only:bool = False):
 	'''
 	# will read and parse the rule file using tsvz.
 	# this will also responsible for filling in the defaults and auto fields and generating actual rules
-	# and append to the end if the rule is not "explicit"
-	# explicit: no fields empty / auto
 	# will also exit if the rule file is not valid ( broken beyond repair ) / does not exit
-	global DEBUG
-	global DEFAULT_SNAPSHOT_DELAY
-	global DEFAULT_KEEP_ONE_COMPLETE_BACKUP
-	global DEFAULT_ONLY_SYNC_ATTRIBUTES
-	global DEFAULT_KEEP_N_VERSIONS
-	global DEFAULT_BACKUP_SIZE_LIMIT
-	global tl
-	global REVERB_RULE_TSV_HEADER
 	if not os.path.exists(rule_file):
 		if read_only:
 			raise RuleFileError(f'Rule file {rule_file} does not exist.')
@@ -2945,23 +2889,16 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		daemon_error_log(f'rule file {rule_file} does not exist')
 		sys.exit(EXIT_ALL_STOPPED)
 	try:
-		if read_only:
-			pass
-		elif upgrade_rule_file_header(rule_file):
-			tl.info(log_text(f'Upgraded rule file {rule_file} header with the Skip List File column.'))
-	except (OSError, ValueError) as e:
-		# ValueError: a compressed or non UTF-8 rule file, which TSVZ still reads
-		tl.teelog(log_text(f'Warning: Cannot upgrade rule file {rule_file} ({e}). The Skip List File column cannot be used until the header is upgraded.'),level='warning')
-
-	rules = TSVZ.readTabularFile(rule_file,header=rule_file_header(rule_file),verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
-	lines = {}
+		with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
+			content = f.read()
+	except Exception:
+		# TSVZ says below what is wrong with it; a file it reads that cannot be read whole here (a truncated .gz raises EOFError) gets no line of ours
+		content = b''
+	lines = rule_lines(content)
+	# the rows are read by position, whatever the first line calls the columns and however many it has: TSVZ is handed that line as it is, and finds no mismatch
+	header = content.split(b'\n', 1)[0].decode('utf-8', errors='replace') if content else REVERB_RULE_TSV_HEADER
+	rules = TSVZ.readTabularFile(rule_file,header=header,verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
 	if not read_only:
-		try:
-			with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
-				lines = rule_lines(f.read())
-		except Exception:
-			# a file TSVZ read but cannot be read again whole (a truncated .gz raises EOFError) gets no warning
-			pass
 		for name, where in lines.items():
 			if not name or len(where) == 1:
 				continue
@@ -3053,39 +2990,8 @@ def parse_rules(rule_file:str, read_only:bool = False):
 				else:
 					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
 					inRule["mon_fs_signature"] = 'auto'
-		# min_shapshot_time
-		if not inRule["min_shapshot_time"] or inRule["min_shapshot_time"].lower() == 'none':
-			inRule["min_shapshot_time"] = '0'
-			tl.info(log_text(f'Zeroed Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-		elif inRule["min_shapshot_time"].lower() == 'auto':
-			inRule["min_shapshot_time"] = str(DEFAULT_SNAPSHOT_DELAY)
-			tl.info(log_text(f'Auto filled Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-		# max_shapshot_time
-		if not inRule["max_shapshot_time"] or inRule["max_shapshot_time"].lower() == 'none':
-			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
-			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-		elif inRule["max_shapshot_time"].lower() == 'auto':
-			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
-			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-		# keep_one_complete_backup
-		if not inRule["keep_one_complete_backup"] or inRule["keep_one_complete_backup"].lower() == 'auto' or inRule["keep_one_complete_backup"].lower() == 'none':
-			inRule["keep_one_complete_backup"] = str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)
-			tl.info(log_text(f'Auto filled Keep 1 Compelete Backup for {ruleName}: {inRule["keep_one_complete_backup"]}'))
-		# only_sync_attributes
-		if not inRule["only_sync_attributes"] or inRule["only_sync_attributes"].lower() == 'auto' or inRule["only_sync_attributes"].lower() == 'none':
-			inRule["only_sync_attributes"] = str(DEFAULT_ONLY_SYNC_ATTRIBUTES)
-			tl.info(log_text(f'Auto filled Only Sync Attributes for {ruleName}: {inRule["only_sync_attributes"]}'))
-		# keep_n_versions
-		if not inRule["keep_n_versions"] or inRule["keep_n_versions"].lower() == 'none':
-			inRule["keep_n_versions"] = '0'
-			tl.info(log_text(f'Zeroed Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-		elif inRule["keep_n_versions"].lower() == 'auto':
-			inRule["keep_n_versions"] = str(DEFAULT_KEEP_N_VERSIONS)
-			tl.info(log_text(f'Auto filled Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-		# backup_size_limit
-		if not inRule["backup_size_limit"] or inRule["backup_size_limit"].lower() == 'auto' or inRule["backup_size_limit"].lower() == 'none':
-			inRule["backup_size_limit"] = DEFAULT_BACKUP_SIZE_LIMIT
-			tl.info(log_text(f'Auto filled Backup Size Limit for {ruleName}: {inRule["backup_size_limit"]}'))
+		for key, words in RULE_CELL_WORDS.items():
+			inRule[key] = words.get(inRule[key].strip().lower(), inRule[key])
 		# vault_fs_signature
 		if read_only:
 			pass
@@ -22151,7 +22057,7 @@ def command_rule_path(args, status:DaemonStatus) -> str:
 def load_command_rules(rule_path:str) -> list:
 	'''The rules in the rule file for a command, read without changing anything and without printing anything.'''
 	try:
-		# TSVZ prints a header mismatch dump for a rule file whose header was never upgraded
+		# what parse_rules() has to say of a row is the daemon's to say, at its start
 		with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
 			rules = parse_rules(rule_path, read_only=True)
 	except RuleFileError as e:
