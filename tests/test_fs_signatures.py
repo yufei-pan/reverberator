@@ -73,18 +73,24 @@ def test_a_label_that_is_not_ascii_matches_the_rules_cell(line, job, disk):
 def test_a_pool_named_by_the_list_of_its_disks_is_filled_in_as_mergerfs(job, fake_pool, monkeypatch):
 	# FAILS on 0.56.5: the row got the list, 1:2, and each job on the pool waited for good once a disk was added to it
 	fake_pool.add(job.vault, ['a', 'b'])
-	source = ['1:2']
+	source = []
+	def named(name):
+		# df gives the source of the pool's mount, as the mount table names it
+		source[:] = [name]
+		fake_pool.lines[0] = fake_pool.line(os.path.realpath(job.vault), 'fuse.mergerfs', name)
+		fake_pool.write()
+	named('1:2')
 	run = rv.multiCMD.run_command
 	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', source[0]]) if command[0] == 'df' else run(command, **kwargs))
 	write_rule(job, vault_fs_signature='auto')
 	rv.parse_rules(job.rule_path)
 	assert _cells(job)[1] == 'mergerfs'
-	source[0] = '1:2:3'
+	named('1:2:3')
 	assert rv.check_fs_signature(job.vault, 'mergerfs')
 	# a row an older release filled matches while the list stands
 	assert rv.check_fs_signature(job.vault, '1:2:3') and not rv.check_fs_signature(job.vault, '1:2')
 	# a pool with a name of its own keeps it, and answers to both
-	source[0] = 'pool'
+	named('pool')
 	assert rv.get_fs_signatures(job.vault) == ['pool', 'mergerfs']
 
 
