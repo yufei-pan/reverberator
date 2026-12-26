@@ -194,14 +194,30 @@ def test_a_disk_whose_every_read_fails_loses_nothing(job, disks, capsys):
 	assert _read(newest, 'only_here/z') == 'the only copy of z' and [_read(newest, f'{FOLDER}/{name}') for name in A] == [f'the only copy of {name}' for name in A]
 
 
+def short_once(monkeypatch, hidden):
+	'''The walk that comes next does not meet hidden (rels, a folder's ending with /, with all below it), as where one read of a disk failed while the pool listed its folder; every look finds them.'''
+	real, first = rv.iter_tree_entries, [True]
+	def walk(*args, **kwargs):
+		drop = hidden if first else ()
+		first.clear()
+		for entry in real(*args, **kwargs):
+			if not any(entry[1] == rel or rel.endswith('/') and entry[1].startswith(rel) for rel in drop):
+				yield entry
+	monkeypatch.setattr(rv, 'iter_tree_entries', walk)
+
+
+@pytest.mark.parametrize('how', ['still_not_shown', 'shown_when_asked'])
 @pytest.mark.parametrize('rel', [FOLDER, ''], ids=['a_folder', 'the_monitored_folder'])
-def test_a_listing_that_came_short_once_loses_nothing(job, disks, capsys, rel):
-	# FAILS: a1 to a3 are deleted in V1. The disk hung and failed one read as the walk passed, and answers again by the time it is asked: the
-	# name is there. The batch says so and keeps the rows, and the next batch, whatever it is of, compares that folder again, whole: what
-	# changed in it meanwhile, with no event (a2), is found
+def test_a_listing_that_came_short_once_loses_nothing(job, disks, monkeypatch, capsys, rel, how):
+	# FAILS: a1 to a3 are deleted in V1. The disk hung and failed one read as the walk passed, and answers again by the time it is asked: it holds
+	# the name, and the pool shows it again or still does not. Either way the batch says so and keeps the rows, and the next batch, whatever it
+	# is of, compares that folder again, whole: what changed in it meanwhile, with no event (a2), is found
 	backup = _Batches(job)
 	try:
-		disks.hide('d1', rel)
+		if how == 'still_not_shown':
+			disks.hide('d1', rel)
+		else:
+			short_once(monkeypatch, {f'{FOLDER}/{name}' for name in A} | (set() if rel else {'only_here/'}))
 		capsys.readouterr()
 		before = len(committed_versions(job))
 		backup.batch((True, 'scan', 'photos') if rel else (False, 'full_scan', None))
@@ -209,7 +225,9 @@ def test_a_listing_that_came_short_once_loses_nothing(job, disks, capsys, rel):
 		*top, line = said(capsys)
 		assert line in [not_shown(os.path.join(job.monitor, FOLDER), disks.at('d1', f'{FOLDER}/{name}')) for name in A]
 		assert top == ([] if rel else [not_shown(job.monitor, disks.at('d1', 'only_here'))])
-		os.unlink(disks.at('d1', f'{FOLDER}/a2'))
+		for path in (disks.at('d1', f'{FOLDER}/a2'), os.path.join(job.monitor, FOLDER, 'a2')):
+			if os.path.lexists(path):
+				os.unlink(path)
 		disks.put('d1', {f'{FOLDER}/a2': 'a2, changed'})
 		disks.put('d2', {'other/keep2': 'x'})
 		backup.batch((False, 'create', 'other/keep2'))
@@ -410,6 +428,61 @@ def test_a_file_that_is_a_folder_now(job, disks):
 	disks.put('d2', {'other/keep/in': 'in'})
 	run_backup(job)
 	assert sorted(rows(committed_versions(job)[-1])) == [('create', 'other/keep/'), ('create', 'other/keep/in'), ('delete', 'other/keep')]
+
+
+@pytest.mark.parametrize('rel', ['.X0-lock', 'only_here/app.db-wal'], ids=['in_the_monitored_folder', 'in_a_folder'])
+def test_a_name_that_came_back_while_the_comparison_ran_is_left_to_its_event(job, disks, monkeypatch, capsys, rel):
+	# FAILS: an UNREADABLE line names d1, which is well, for an app's lock file that was not there as the walk passed and was made anew before the
+	# disks were asked, and the next batch compares its folder (the whole tree for one in the monitored folder)
+	disks.put('d1', {rel: 'old'})
+	backup = _Batches(job)
+	try:
+		disks.take('d1', rel)
+		held = rv.held_by_a_disk
+		def back(*args, **kwargs):
+			monkeypatch.setattr(rv, 'held_by_a_disk', held)
+			time.sleep(0.05)	# past a tick of the coarse clock a ctime is taken from
+			disks.put('d1', {rel: 'new'})
+			return held(*args, **kwargs)
+		monkeypatch.setattr(rv, 'held_by_a_disk', back)
+		capsys.readouterr()
+		before = len(committed_versions(job))
+		backup.batch((False, 'full_scan', None))
+		assert said(capsys) == [] and len(committed_versions(job)) == before and rv.held_by_a_disk is held
+		compared = []
+		delta = rv.delta_generate_backup_entries
+		def noted(*args, **kwargs):
+			compared.append(kwargs.get('scope_rel', ''))
+			return delta(*args, **kwargs)
+		monkeypatch.setattr(rv, 'delta_generate_backup_entries', noted)
+		backup.batch((False, 'create', rel))
+	finally:
+		backup.stop()
+	newest = committed_versions(job)[-1]
+	assert compared == [] and said(capsys) == [] and rows(newest) == [('create', rel)] and _read(newest, rel) == 'new'
+
+
+@pytest.mark.parametrize('now', ['a_folder', 'a_file'])
+def test_a_name_the_pool_shows_in_the_other_kind_was_replaced(job, disks, capsys, now):
+	# FAILS: the old entry of that name, left on another disk, keeps the row, with an UNREADABLE line at every batch, and what stands there now is in no
+	# version: a file that another disk still holds where the pool shows a folder (made while that disk was out), or the other way round
+	if now == 'a_folder':
+		disks.put('d2', {'other/thing': 'an old file'})
+		run_backup(job)
+		os.unlink(os.path.join(job.monitor, 'other/thing'))	# the pool shows d1's folder now; d2 still holds the file
+		disks.put('d1', {'other/thing/in': 'in the new folder'})
+		old, new = 'other/thing', ['other/thing/', 'other/thing/in']
+	else:
+		run_backup(job)
+		shutil.rmtree(os.path.join(job.monitor, 'only_here'))	# the pool shows d2's file now; d1 still holds the folder
+		disks.put('d2', {'only_here': 'a file now'})
+		old, new = 'only_here/', ['only_here']
+	capsys.readouterr()
+	run_backup(job)
+	newest = committed_versions(job)[-1]
+	assert said(capsys) == [] and ('delete', old) in rows(newest) and sorted(rows(newest, 'create')) == [('create', rel) for rel in new]
+	run_backup(job)
+	assert said(capsys) == [] and len(committed_versions(job)) == 2
 
 
 def test_the_check_after_a_batch_asks_the_disks(job, disks, capsys):

@@ -17187,12 +17187,14 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
-def held_by_a_disk(deleted:list, monitor_path:str, tell, skip = None) -> tuple:
+def held_by_a_disk(deleted:list, monitor_path:str, tell, began:int, skip = None) -> tuple:
 	'''
 	(kept, errors): of deleted, the rels a comparison did not meet in monitor_path, those that a disk of a mergerfs pool there holds, or may hold as it cannot list the folder
 	they were in (tell, the batch's PoolGuard.tell), and for each such folder (its rel, that disk's error or what the pool did not show). Only the topmost name that is missing is asked and given: what lies
 	below it goes or stays with it. So the disks are asked for a folder once, whatever went from it, and for one that is gone itself not at all. One that skip leaves out is gone, whatever
 	a disk holds.
+	A name that a disk holds is asked of the pool once more, by one lstat, as the walk passed it long before the disks are asked: shown of the other kind, it was replaced, so it is gone; shown
+	of its own kind with a ctime from began on (ns: when the comparison began), it came back meanwhile, so it is kept with no error, as its own event brings it.
 	'''
 	missing, topmost = set(deleted), {}
 	for rel in deleted:
@@ -17202,10 +17204,23 @@ def held_by_a_disk(deleted:list, monitor_path:str, tell, skip = None) -> tuple:
 	kept, errors = set(), {}
 	for folder, names in topmost.items():
 		for name, error in tell(os.path.join(monitor_path, folder)):
-			if name is None or name in names:
-				kept.update(names.values() if name is None else [names[name]])
+			if name is None:
+				kept.update(names.values())
 				# a disk's own error says more than a name
-				errors[folder] = error if name is None else errors.get(folder, error)
+				errors[folder] = error
+				continue
+			rel = names.get(name)
+			if rel is None or rel in kept:
+				continue
+			try:
+				st = os.lstat(os.path.join(monitor_path, rel).rstrip('/'))
+			except OSError:
+				st = None
+			if st is not None and stat.S_ISDIR(st.st_mode) != rel.endswith('/'):
+				continue
+			kept.add(rel)
+			if st is None or st.st_ctime_ns < began:
+				errors.setdefault(folder, error)
 	return kept, list(errors.items())
 
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
@@ -17233,12 +17248,12 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
 	their rels, so a folder comes before what lies under it.
 	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE, and so does one that a disk of a mergerfs pool cannot list, or shows by that disk alone, for what
-	the pass did not find in it (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked); when the monitored root itself
+	the pass did not find in it and the pool does not now show (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked); when the monitored root itself
 	cannot be read, before the pass or at its end, JobFailure is raised before anything is found deleted. skip (a skip list's skips) and the paused
 	inner mounts leave entries out of the walks; the paused ones keep their tracked rows, and a scope that is skipped or
 	in a paused folder compares nothing. version_path is the tree, which holds no daemon link. On a vault that takes two names for one the scopes are widened first (with_names_alike()).
 	'''
-	start_time = time.monotonic()
+	start_time, began = time.monotonic(), time.time_ns()
 	# one time, and one record for each kind of change, for all this comparison finds: a batch of 600,000 entries holds four records, not 600,000
 	found_at = datetime.datetime.now().isoformat()
 	kinds = {event: BackupEntryValues(found_at,event,None) for event in ('create','modify','attrib','delete')}
@@ -17367,7 +17382,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				deleted.append(rel[:-1])
 			deleted.extend(manifest.unseen_under(rel) if rel else manifest.unseen())
 		deleted.extend(gone)
-		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard.tell, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), ())
+		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard.tell, began, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), ())
 		if kept:
 			log_unreadable(job_name, monitor_path, errors, reported)
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
