@@ -5227,7 +5227,7 @@ def disks_to_ask(mount_table:list, pool:'PoolState | None', inner_mounts:dict, i
 def folders_missed(root:str, walked:dict, mount_table:list, pools:list, inner_mounts:dict):
 	'''
 	What a walk of root did not see on a mergerfs pool, as (folder, child, OSError): a folder child in folder that a disk of the pool holds and walked, the folders the walk gave (normalized paths,
-	each after the one it is in), lacks; and (folder, None, error) for a disk that cannot list folder, which the pool lists by its other disks alone, with no error (disks_tell()).
+	each after the one it is in), lacks, once however many disks hold it; and (folder, None, error) for a disk that cannot list folder, which the pool lists by its other disks alone, with no error (disks_tell()).
 	Each disk is asked for the folders it holds alone, as its own listing of the folder above shows them, so no further than where it fails; the disks are looked up in the mount table
 	(disk_places()) for root and for each of inner_mounts, where another filesystem is mounted, on the pool or below one of its disks. A name that is no folder on a disk is passed over: its watch
 	is its folder's. One listing for each folder a disk holds: 10,000 folders on 2 of 20 disks each take 0.2 s, where a question to every disk for every folder takes 1.5 s.
@@ -5246,16 +5246,18 @@ def folders_missed(root:str, walked:dict, mount_table:list, pools:list, inner_mo
 	places = {}
 	for folder in (root, *walked):
 		prefix = folder.rstrip('/') + '/'
+		given = set()
 		for place in disk_places(real_path(folder), mount_table, pools) if folder == root or folder in inner_mounts else places.pop(folder, ()):
 			try:
 				with os.scandir(place) as entries:
 					for entry in entries:
 						if entry.is_dir(follow_symlinks=False):
 							child = prefix + entry.name
-							if child not in walked:
-								yield folder, child, OSError(f'the pool did not show {entry.path}')
-							else:
+							if child in walked:
 								places.setdefault(child, []).append(entry.path)
+							elif child not in given:
+								given.add(child)
+								yield folder, child, OSError(f'the pool did not show {entry.path}')
 			except (FileNotFoundError, NotADirectoryError):
 				continue
 			except OSError as e:

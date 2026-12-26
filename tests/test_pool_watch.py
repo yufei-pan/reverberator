@@ -327,6 +327,17 @@ def test_a_folder_the_pool_shows_nothing_of_is_said_and_tried_again(job, pool, m
 
 
 @pytest.mark.inotify
+def test_a_folder_that_both_disks_hold_and_the_walk_missed_is_walked_once(job, pool, monkeypatch):
+	# FAILS: it is walked, and the disks asked, once for each disk that holds it
+	for top in (pool.at('d1'), pool.at('d2'), job.monitor):
+		os.makedirs(os.path.join(top, 'photos', 'deep'))
+	pool.miss('d1', 'photos', 'deep', once=True)
+	walks = _walks(monkeypatch)
+	with _ready_watch(job):
+		assert walks == [job.monitor, os.path.join(job.monitor, 'photos', 'deep')]
+
+
+@pytest.mark.inotify
 def test_a_folder_missed_once_is_asked_for_what_it_holds_too(job, pool, monkeypatch):
 	# FAILS: no line. only_here shows by the time the disks are asked, so it is walked then, and that walk asks them as well: d1 cannot list it
 	pool.miss('d1', '', 'only_here', once=True)
