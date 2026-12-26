@@ -17,7 +17,7 @@ import reverberator as rv
 from tests import test_pool_short_listing as short_listing
 from tests.harness import committed_versions, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_inner_mounts import _AnInnerPoolsWatcher, _InnerWatches
-from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _in_one_read, _ready_watch, _wait_watch_ready, _walks, _watcher_lines
+from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _in_one_read, _ready_watch, _refusing, _wait_watch_ready, _walks, _watcher_lines
 from tests.test_io_errors import _read
 
 LINE = 'Not watching every folder in '
@@ -347,6 +347,73 @@ def test_a_folder_that_both_disks_hold_and_the_walk_missed_is_walked_once(job, p
 	walks = _walks(monkeypatch)
 	with _ready_watch(job):
 		assert walks == [job.monitor, os.path.join(job.monitor, 'photos', 'deep')]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('stays', ['a_name_no_look_finds', 'a_folder_the_pool_goes_on_not_showing'])
+def test_one_folder_the_pool_does_not_show_holds_no_other_unwatched(job, pool, monkeypatch, stays):
+	# FAILS where the take's look asks for every folder that a disk names: d1 cannot list the monitored folder at the start, so only_here has no watch; d1 is well
+	# again, and one more folder of it stays that no look finds (listed all the same, as a share lists some names, or not shown): only_here is watched at the take
+	odd = os.path.join(job.monitor, 'odd')
+	pool.put('d1', {'odd/x': 'x'})
+	pool.miss('d1', '', 'only_here')
+	if stays == 'a_name_no_look_finds':
+		real_lexists, real_open = os.path.lexists, os.open
+		monkeypatch.setattr(os.path, 'lexists', lambda path: os.fsdecode(path) != odd and real_lexists(path))
+		def opening(path, *args, **kwargs):
+			if not isinstance(path, int) and os.fsdecode(path) == odd:
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			return real_open(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'open', opening)
+	else:
+		pool.short.add(odd)
+	appended = _appended(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		pool.failing.clear()
+		pool.short.discard(os.path.join(job.monitor, 'only_here'))
+		write(job, 'other/keep', 'one')
+		_consume_batch(to_process, lock, flag)
+		def heard():
+			write(job, f'only_here/deep/{time.monotonic_ns()}', 'late')
+			return any(event == 'create' and path.startswith(os.path.join(job.monitor, 'only_here/deep/')) for event, path in appended)
+		wait_until(heard, message='only_here/deep is not watched')
+
+
+@pytest.mark.inotify
+def test_a_folder_whose_watch_failed_is_watched_though_the_pool_does_not_show_all_it_holds(job, pool, monkeypatch):
+	# FAILS where the take's look asks for every folder that a disk names: the watch of only_here fails at the start (the watch limit), and a folder in it stays that
+	# the pool does not show: only_here has no watch for good. It is watched at the take, and a file made in it is heard of
+	top = os.path.join(job.monitor, 'only_here')
+	refusals = {top: errno.ENOSPC}
+	_refusing(monkeypatch, refusals, [])
+	pool.short.add(os.path.join(top, 'deep'))
+	appended = _appended(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		refusals.clear()
+		write(job, 'other/keep', 'one')
+		_consume_batch(to_process, lock, flag)
+		def heard():
+			write(job, f'only_here/{time.monotonic_ns()}', 'late')
+			return any(event == 'create' and os.path.dirname(path) == top for event, path in appended)
+		wait_until(heard, message='only_here is not watched')
+		assert to_process.read_wall_ns is None
+
+
+@pytest.mark.inotify
+def test_a_folder_the_skip_list_leaves_out_holds_no_folder_unwatched(job, pool, monkeypatch):
+	# pin: d1 cannot list the monitored folder at the start; once it can, a folder that it holds there, that the pool does not show and that the job leaves
+	# out, keeps nothing from being walked
+	pool.miss('d1', '', 'only_here')
+	appended = _appended(monkeypatch)
+	with _ready_watch(job, skip_list=rv.SkipList(job.monitor, ['only_here/'])) as (to_process, lock, flag):
+		pool.failing.clear()
+		write(job, 'other/keep', 'one')
+		_consume_batch(to_process, lock, flag)
+		wait_until(lambda: ('full_scan', job.monitor) in appended, message='the tree is not walked again')
+		write(job, 'other/keep', 'two')
+		wait_until(lambda: to_process.read_wall_ns is not None, message='a folder is still taken for unwatched')
 
 
 @pytest.mark.inotify
