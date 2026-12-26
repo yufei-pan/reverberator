@@ -1100,6 +1100,14 @@ def backuper_on(job):
 	return SimpleNamespace(queue=queue, stop=stop)
 
 
+def tidied(job):
+	'''
+	Wait until the daemon has removed its private folder of a change list, which it does once the list has its name, so
+	wait_for_committed_count() can return before that (seen on a busy VM): check_vault() takes such a folder for one left over.
+	'''
+	wait_until(lambda: not [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)], message='a private folder of a change list stayed')
+
+
 def moves_across_the_disks(job, pool, split=True):
 	'''
 	On the pool (exdev_pool(), epmfs), the split layout with moved.bin beside kept.bin in V0 (so on the old copy's disk), then the backuper started
@@ -1186,6 +1194,7 @@ def test_epmfs_without_ignorepponrename_waits_until_it_is_set(capsys, monkeypatc
 			run.queue((False, 'create', 'c.txt', None))
 			wait_for_committed_count(job, 3, timeout=60)
 			assert output().count(marker) == seen
+			tidied(job)
 			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			run.stop()
@@ -1249,6 +1258,7 @@ def test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting(option, capsys
 			moved.run.queue(*moved.events)
 			wait_for_committed_count(job, 3, timeout=60)
 			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
+			tidied(job)
 			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			moved.run.stop()
@@ -1314,6 +1324,7 @@ def test_a_pfrd_pool_with_a_symlink_mode_goes_on(capsys, monkeypatch, poll_fast)
 			moved.run.queue(*moved.events)
 			wait_for_committed_count(job, 3, timeout=60)
 			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
+			tidied(job)
 			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			moved.run.stop()
@@ -1430,6 +1441,7 @@ def test_a_read_only_disk_makes_the_job_wait_and_commits_right_once_writable(how
 			make_read_only(pool, b, how, False)
 			wait_for_committed_count(job, 2, timeout=60)
 			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
+			tidied(job)
 			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			if run is not None:
