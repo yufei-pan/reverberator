@@ -3002,12 +3002,10 @@ def name_limited_vault(job, monkeypatch):
 	the os.readlink() current once the stand-ins above are set (this fixture's own among them), and changes no other call.
 	no_backslash, False at the start and settable: with it every call not_utf8 would refuse, a look too, raises EINVAL for a path holding a
 	name with a backslash, as the kernel's SMB client answers on a mount without posix (check_name(), fs/smb/client/dir.c, read in 7.0).
-	listed_as, empty at the start and settable: {a name a create takes: the name its folder's listing by handle shows it under}, as a Samba
-	server takes CON and lists it by a short name (run in the test VM).
 	'''
 	top = os.path.abspath(job.job_vault)
 	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top,
-		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False, readlink_slashes=False, no_backslash=False, listed_as={})
+		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False, readlink_slashes=False, no_backslash=False)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -3100,13 +3098,6 @@ def name_limited_vault(job, monkeypatch):
 		one_path(name)
 	for name in TWO_PATHS:
 		two_paths(name)
-	current_listdir = os.listdir
-	def listdir(path='.'):
-		names = current_listdir(path)
-		if vault.listed_as and isinstance(path, int) and real_readlink(f'/proc/self/fd/{path}').startswith(top + '/'):
-			return [vault.listed_as.get(name, name) for name in names]
-		return names
-	monkeypatch.setattr(os, 'listdir', listdir)
 	current_readlink = os.readlink
 	def readlink(path, *args, **kwargs):
 		# with readlink_slashes, a text read at or under the job vault as ntfs3 gives it back: each backslash a slash
@@ -4721,20 +4712,6 @@ def test_a_name_the_vault_answers_not_found_for_is_left_out(job, share, capsys):
 	shown_failure(run_backup, job)
 	assert version_names(job, 0) == ['ok'] and probes(vault) == [SHORT_NOT_UTF8]
 	assert name_lines(capsys, vault) == lines_of(*in_monitor(job, SHORT_NOT_UTF8), cause=cannot_store_line(errno.ENOENT))
-
-
-@pytest.mark.parametrize('fstype', ['cifs', 'smb3'])
-def test_on_a_share_a_name_the_server_takes_and_lists_under_another_is_left_out(job, share, capsys, fstype):
-	# FAILS: CON is written, and the version's folder shows it under the server's short name, which no row has
-	vault = share(fstype)
-	vault.listed_as = {'CON': 'CSHOFG~F'}
-	seed_monitor(job, {'CON': 'n', 'con.txt': 't', 'a:b': 'colon', 'ok': 'ok'})
-	capsys.readouterr()
-	shown_failure(run_backup, job)
-	# con.txt is of the class too, and judged by the class's one probe; the class of the colon is listed as it was asked, and is taken
-	assert version_names(job, 0) == ['a:b', 'ok']
-	assert name_lines(capsys, vault) == lines_of(*in_monitor(job, 'CON', 'con.txt'), cause=cannot_store_line(errno.EINVAL))
-	assert probes(vault) == ['CON', 'a:b']
 
 
 def test_history_and_restore_of_a_name_a_share_left_out_say_it_was_never_backed_up(job, share, tmp_path, capsys):

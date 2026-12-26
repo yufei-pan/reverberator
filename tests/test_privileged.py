@@ -2309,23 +2309,28 @@ def job_on_a_share(tmp_path, monkeypatch, fstype='cifs'):
 
 
 def test_on_a_real_share_the_names_it_refuses_are_left_out_and_the_rest_is_backed_up(tmp_path, monkeypatch, capsys):
-	# FAILS on 0.56.4: no version is ever made (the test VM's to run). What a server answers for a name that is not UTF-8, and whether it takes CON, are
-	# printed, not known: whatever they are, the job goes on
+	# FAILS on 0.56.4: no version is ever made (the test VM's to run). What a server answers for a name that is not UTF-8, and whether it takes a name
+	# Windows gives a device (CON, aux.c), are printed, not known: whatever they are, the job goes on. One it takes may be listed under a short name of
+	# the server's own, and opens by the name it was given
 	with job_on_a_share(tmp_path, monkeypatch) as job:
 		at = lambda name: os.path.join(job.monitor, name)
 		unit, folder, latin, ok = 'dev-disk-by\\x2duuid.swap', 'd\\e', os.fsdecode(b'caf\xe9'), 'ok'
-		seed_monitor(job, {unit: 'u', folder + '/f': 'f', latin: 'c', 'CON': 'n', 'a:b': 'colon', ok: 'ok'})
+		seed_monitor(job, {unit: 'u', folder + '/f': 'f', latin: 'c', 'CON': 'n', 'aux.c': 'x', 'a:b': 'colon', ok: 'ok'})
 		capsys.readouterr()
 		version = shown_failure(run_backup, job)[-1]
 		lines, held = name_lines(capsys), set(os.listdir(version))
 		n1('share', sorted(held), lines)
 		assert {'a:b', ok} <= held and read(os.path.join(version, 'a:b')) == 'colon' and not {unit, folder} & held
 		assert {name: lines.get(rv.shown(at(name))) for name in (unit, folder)} == dict.fromkeys((unit, folder), cannot_store_line(errno.EINVAL))
-		assert all((name in held) != (rv.shown(at(name)) in lines) for name in (latin, 'CON'))
+		# looked up by name: the listing may give another
+		stored = {name: text for name, text in ((latin, 'c'), ('CON', 'n'), ('aux.c', 'x')) if os.path.lexists(os.path.join(version, name))}
+		assert all((name in stored) != (rv.shown(at(name)) in lines) for name in (latin, 'CON', 'aux.c'))
+		assert {name: read(os.path.join(version, name)) for name in stored} == stored
 		write(at(folder + '/g'), 'g')
 		write(at(ok), 'ok2')
 		versions = shown_failure(watched, job, ('create', at(folder + '/g')), ('attrib', at(folder) + '/'), ('modify', at(ok)))
 		assert len(versions) == 2 and read(os.path.join(versions[-1], ok)) == 'ok2'
+		assert {name: read(os.path.join(versions[-1], name)) for name in stored} == stored
 		assert set(name_lines(capsys).values()) == {cannot_store_line(errno.EINVAL)}
 
 

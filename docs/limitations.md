@@ -1255,8 +1255,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     `windows_names` (a reserved character, `" * : < > ? |`; a backslash; a control character, 0x01 to 0x1F; a last space or dot; a
     device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by one
     probe a backup for its class, of a fixed name of the class (`a:b`, `a\b`, `a` and 0x01, `a.`, `CON`), each name asked of each
-    class it is of, and left out with the cannot-store line below where the vault refuses the class, or takes the probe's name
-    and lists it under one of its own, as a Samba server takes `CON` and lists it by a short name (run in the test VM, 2026-12-25) (EINVAL, from ntfs3 with
+    class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from ntfs3 with
     the option and ntfs-3g with `-o windows_names` for every name of these classes in the test VM, 2026-12-09 and
     2026-12-13), backed up where it takes it (both drivers without the option, 2026-12-09). A share mounted without `posix`
     refuses a backslash, at every look and create (EINVAL), and sends the other reserved characters, a control character and
@@ -1393,6 +1392,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   share: chief's decision, 2026-12-25 (Q206 (a)); undo words: name the one to be mended.
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
+
+### A Samba share lists a few names that Windows reserves under short ones
+
+- **Kind:** deferred.
+- **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
+  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Such files are backed up, with their changes and deletes, and one restored by its own path comes back under its own name (restore says that the
+  version holds the short one). A restore of the folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` each start copies such a file again and lists the short name as deleted, and a
+  restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, which ends all of it.
+  Run in the test VM on Samba 4.22, 2026-12-25.
+- **Why:** reverberator goes by the names that the vault's folders list.
+- **Revisit when:** the release after 0.56.6, which asks a folder's listing for its names anyway.
 
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 

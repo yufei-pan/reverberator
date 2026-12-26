@@ -14882,10 +14882,7 @@ class VaultNames:
 		[Q48] [Q55] [Q60] Whether the vault's filesystem takes name, one name of a monitored path, off a pool, asked of it by doing, as
 		link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
 		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
-		staging folder (opened first, made only when it is not there), then removed with its folder. None when it is created and, a name of
-		ASCII, as every class's fixed name is, its folder lists it: a share's server can take a name and list it under another (Samba takes CON
-		and lists it by a short name), which a browse, a restore's walk and a check would then go by, so such a name is refused with EINVAL
-		(a name with other letters is not asked so, as a filesystem may list it in another form and still find it); else the errno
+		staging folder (opened first, made only when it is not there), then removed with its folder. None when it is created; else the errno
 		of the create's refusal, ENAMETOOLONG (too long) or one of NAME_UNSTORED_ERRORS (EINVAL or EILSEQ: a name the vault cannot store, as
 		NTFS answers for bytes that are not UTF-8, or one holding a character it refuses) or ENOENT, as a share whose server finds a name invalid
 		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
@@ -14894,7 +14891,7 @@ class VaultNames:
 		a batch: answers keeps the answer. Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
-		rmdir in staging, and a listing of the probe's folder and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
+		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
 		on a vault of a type of RESERVED_ASKED (refused()); one more open and staging's make when it is not there. Never on a pool (refused()): there the
 		create would land where the pool's create policy puts it.
 		'''
@@ -14920,7 +14917,7 @@ class VaultNames:
 							raise
 						refused = e.errno
 					else:
-						refused = errno.EINVAL if name.isascii() and os.fsdecode(name) not in os.listdir(folder_fd) else None
+						refused = None
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:
