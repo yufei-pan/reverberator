@@ -16,6 +16,8 @@ def disk(tmp_path, monkeypatch):
 	found = types.SimpleNamespace(source='/dev/sdb1', line='4b1c-aa backup sdb1 sdb1 sdb', asked=[], table=tmp_path / 'mountinfo')
 	found.table.write_text('22 1 8:1 / / rw - ext4 /dev/sda1 rw\n')
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(found.table))
+	# the table's 8:1 is no device of this machine: with no sysfs no look at a disk's device, as in tests/test_fs_monitor.py
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))
 	def run_command(command, **kwargs):
 		found.asked.append(command)
 		answer = ['Filesystem', found.source] if command[0] == 'df' else None if found.line is None else [HEADER, found.line]
