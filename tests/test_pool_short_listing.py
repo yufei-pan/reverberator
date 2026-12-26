@@ -249,14 +249,16 @@ def test_a_listing_that_came_short_once_loses_nothing(job, disks, monkeypatch, c
 	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == ['the only copy of a1', 'a2, changed', 'the only copy of a3'] and _read(newest, 'only_here/z') == 'the only copy of z'
 
 
-def test_a_disks_own_error_is_said_before_a_name_the_pool_did_not_show(job, disks, capsys):
-	# FAILS: a1 to a3 and b1 to b3 are deleted. One line a folder: what d2 answers says more than what d1 holds
+@pytest.mark.parametrize('failing, hidden', [('d2', 'd1'), ('d1', 'd2')], ids=['a_name_met_first', 'the_error_met_first'])
+def test_a_disks_own_error_is_said_before_a_name_the_pool_did_not_show(job, disks, capsys, failing, hidden):
+	# FAILS: a1 to a3 and b1 to b3 are deleted. One line a folder: what the failing disk answers says more than what the other holds, whichever
+	# disk is asked first
 	run_backup(job)
-	disks.hide('d1', FOLDER)
-	disks.fail('d2', FOLDER)
+	disks.hide(hidden, FOLDER)
+	disks.fail(failing, FOLDER)
 	capsys.readouterr()
 	run_backup(job)
-	assert len(committed_versions(job)) == 1 and said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d2', FOLDER))]
+	assert len(committed_versions(job)) == 1 and said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at(failing, FOLDER))]
 
 
 @pytest.mark.parametrize('of', ['a_folder', 'the_monitored_folder', 'the_monitored_folder_through_a_link'])
@@ -425,10 +427,11 @@ def test_a_folder_that_is_a_file_now(job, disks, told):
 		return
 	assert len(committed_versions(job)) == 1 and _read(newest, 'only_here/z') == 'the only copy of z'
 	disks.failing.clear()
-	disks.take('d1', 'photos')
 	shutil.rmtree(disks.at('d1', 'only_here'))
+	disks.show('d1', 'photos')
 	run_backup(job)
-	assert _read(committed_versions(job)[-1], 'only_here') == 'a file now'
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'only_here') == 'a file now' and _read(newest, f'{FOLDER}/a1') == 'the only copy of a1'
 
 
 def test_a_file_that_is_a_folder_now(job, disks):
@@ -493,6 +496,45 @@ def test_a_name_the_pool_shows_in_the_other_kind_was_replaced(job, disks, capsys
 	assert said(capsys) == [] and ('delete', old) in rows(newest) and sorted(rows(newest, 'create')) == [('create', rel) for rel in new]
 	run_backup(job)
 	assert said(capsys) == [] and len(committed_versions(job)) == 2
+
+
+def test_a_link_to_a_folder_that_a_disk_holds_is_no_folder(job, disks, capsys):
+	# pin: the row of a link is a file's, whatever it leads to, and the disk's listing names it so
+	for top in (disks.at('d1'), job.monitor):
+		os.symlink('../photos', os.path.join(top, 'only_here', 'link'))
+	disks.still()
+	run_backup(job)
+	disks.hide('d1', 'only_here')
+	capsys.readouterr()
+	run_backup(job)
+	assert len(committed_versions(job)) == 1 and len(said(capsys)) == 1
+	assert os.path.islink(os.path.join(committed_versions(job)[-1], 'only_here', 'link'))
+
+
+def test_a_disk_with_a_file_where_another_has_the_folder_tells_nothing(job, disks, capsys):
+	# pin: d2 has a file at both, where the pool shows d1's folder; what is deleted in that folder is deleted
+	disks.put('d1', {'both/a': 'a', 'both/b': 'b'})
+	disks.put('d2', {'both': 'a file on d2'})
+	run_backup(job)
+	disks.take('d1', 'both/a')
+	capsys.readouterr()
+	run_backup(job)
+	assert said(capsys) == [] and rows(committed_versions(job)[-1]) == [('delete', 'both/a')]
+
+
+def test_a_folder_that_differs_between_the_disks_gets_attribute_rows_alone(job, disks, capsys):
+	# pin: the times and the mode a pool shows of a folder come from another disk while one cannot list it, so a version of attribute rows
+	# comes, with nothing deleted
+	for place, mode in ((disks.at('d1', FOLDER), 0o750), (disks.at('d2', FOLDER), 0o700), (os.path.join(job.monitor, FOLDER), 0o750)):
+		os.chmod(place, mode)
+	run_backup(job)
+	disks.fail('d1', FOLDER)
+	os.chmod(os.path.join(job.monitor, FOLDER), 0o700)	# what the pool then shows: d2's
+	capsys.readouterr()
+	run_backup(job)
+	newest = committed_versions(job)[-1]
+	assert rows(newest) == [('attrib', f'{FOLDER}/')] and said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER))]
+	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == [f'the only copy of {name}' for name in A]
 
 
 def test_the_check_after_a_batch_asks_the_disks(job, disks, capsys):
@@ -608,7 +650,7 @@ def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, t
 	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why}\n'
 	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/a1', '--version', version)
 	assert (code, back) == (1, []) and f'FAILED {FOLDER}/a1: unreadable in the vault: {why}' in lines
-	# every disk answers, and none has it
+	# no disk that is asked has it: each that is asked lists photos, and past b1, a file, no disk is asked
 	for rel, exits in (('photos/a1', (0, 2)), (f'{FOLDER}/b1/x', (0, 2))):
 		path = os.path.join(job.monitor, rel)
 		code, stdout, stderr = command(tmp_path, capsys, 'history', path)
@@ -622,6 +664,21 @@ def test_one_name_is_asked_by_a_look_at_it_on_each_disk(job, vault, tmp_path, ca
 	path = os.path.join(job.monitor, FOLDER, 'never')
 	assert command(tmp_path, capsys, 'history', path)[:2] == (0, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n')
 	assert not [place for place in vault.listed if place.endswith(FOLDER)]
+
+
+def test_a_folder_of_a_version_that_one_disk_alone_holds_and_the_pool_did_not_show_was_backed_up(job, vault, tmp_path, capsys):
+	# FAILS: history says "was never backed up" and exits 0, and so says the restore, exit 2
+	seed_monitor(job, {'sub/s1': 's1'})
+	run_backup(job, OrderedDict([event_entry(job, 'sub/', 'create')]))
+	newest = os.path.relpath(committed_versions(job)[-1], job.vault)
+	vault.spread('v1', os.path.join(newest, 'sub'), ['s1'])
+	vault.hide('v1', newest)
+	path = os.path.join(job.monitor, 'sub')
+	why = f'the pool did not show {vault.at("v1", os.path.join(newest, "sub"))}'
+	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
+	assert code == 1 and 'never backed up' not in stdout and why in stderr, (stdout, stderr)
+	code, back, lines = restore(job, tmp_path, capsys, 'sub', '--version', '2')
+	assert (code, back) == (1, []) and any(why in line for line in lines), lines
 
 
 def test_an_older_copy_is_not_restored_in_place_of_one_a_disk_cannot_show(job, vault, tmp_path, capsys):

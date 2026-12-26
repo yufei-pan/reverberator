@@ -510,6 +510,32 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 		assert reached, folder
 
 
+def test_old_copy_passes_over_rel_itself_tries_outer_parts_first_and_keeps_no_look_that_failed(tmp_path, monkeypatch):
+	# pin: every file of the version before has the monitored file's five fields, so what old_copy() answers shows which old path it tried
+	version = str(tmp_path / 'version')
+	for rel in ('d/f', 'f', 'big/x/y/a', 'big/y/a'):
+		made(version, rel)
+	st = os.lstat(made(str(tmp_path), 'monitored'))
+	for names, rel, old in (
+			({'d': 'd', 'g': 'g'}, 'd/f', None),		# rel itself, of several names
+			({'f': 'f'}, 'f', None),					# rel itself, of a file alone
+			({'d': 'd'}, 'd/f', None),					# rel itself, below a folder alone
+			({'big': 'big'}, 'n/x/y/a', 'big/x/y/a'),	# of the parts that do not bear the name, the outermost first
+	):
+		assert rv.old_copy(names, rel, st, version) == old, (names, rel)
+	# one look that fails, then one that works, in the same batch: nothing was kept of the first, or one EIO would stop every link of it
+	looked, real = {}, os.lstat
+	def fails(path, *args, **kwargs):
+		if path == os.path.join(version, 'big'):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', fails)
+		with pytest.raises(OSError):
+			rv.old_copy({'big': 'big'}, 'n/x/y/a', st, version, looked=looked)
+	assert rv.old_copy({'big': 'big'}, 'n/x/y/a', st, version, looked=looked) == 'big/x/y/a'
+
+
 @pytest.mark.parametrize('blocks,extra', BLOCK_SIZES)
 def test_same_file_compares_at_block_boundaries(tmp_path, blocks, extra):          # Review Focus 3. FAILS: no same_file()
 	B = rv.COMPARE_BLOCK_BYTES
@@ -2188,6 +2214,30 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 		assert len(asked) == 1 and len(asked[0]) == (2 if names else 0)
 		counts.append(len(looks))
 	assert counts[0] > 0 and counts[0] == counts[1]
+
+
+@pytest.mark.parametrize('kind', ['a_file_of_a_walk', 'its_own_entry'])
+def test_a_source_whose_look_fails_beside_a_delete_is_copied(job, monkeypatch, kind):
+	# FAILS with old_copy() asked of a look that failed: the batch fails with AttributeError: 'bool' object has no attribute 'st_mode'
+	import sys
+	first_version(job, {'big/a': b'1' * 5000, 'k': b'k'})
+	if kind == 'a_file_of_a_walk':
+		mv(job, 'big', 'n/big')
+		events, rel = into_new('big', 'n'), 'n/big/a'
+	else:
+		os.remove(at(job, 'k'))
+		put(job.monitor, 'new', b'new')
+		events, rel = [(False, 'delete', 'k', None), (False, 'create', 'new', None)], 'new'
+	failed, real = [], os.lstat
+	def lstat(path, *args, **kwargs):
+		if path == at(job, rel) and sys._getframe(1).f_code.co_name == 'monitored_stat' and sys._getframe(2).f_code.co_name == 'copy_path':
+			failed.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	assert attempt_events(job, events, **BATCH) and failed
+	with open(os.path.join(committed_versions(job)[-1], rel), 'rb') as copy, open(at(job, rel), 'rb') as source:
+		assert copy.read() == source.read()
 
 
 @pytest.mark.parametrize('gone', ['x/gone', 'x/dir'])
