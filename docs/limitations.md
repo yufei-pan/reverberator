@@ -1337,8 +1337,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       cases apart is not asked about two names" (deferred).
     - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
       can place a broken link, exit 0, with no line (reasoned).
-    - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
-      letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line. To be mended in the round after 0.56.5.
     - A folder renamed and removed in one batch reads `deleted`, with nothing below it counted or named by `--files`, as on a vault that tells the two names apart: the change list holds the folder's row
       alone. The version before holds it all.
     - On a share, a look at a folder of the vault by its other spelling makes the kernel's client give up the server's file numbers on that mount until it is mounted anew, with three lines in the kernel's
