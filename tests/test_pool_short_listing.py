@@ -955,3 +955,15 @@ def test_a_restore_of_a_folder_whose_name_a_disk_of_the_vaults_pool_cannot_store
 	code, back, lines = restore(job, tmp_path, capsys, NAME, '--version', '2')
 	assert (code, back) == (0, [f'{NAME}/x']), lines
 
+
+def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_it_was_given(job, vault, tmp_path, capsys):
+	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over
+	assert restore(job, tmp_path, capsys, 'photos')[0] == 0
+	target = str(tmp_path / 'out' / 'photos')
+	os.chmod(target, 0o700)
+	[version] = [version for version in rv.list_versions(job.job_vault) if version.number == 1]
+	rv.write_restore_marker(target, job.job_name, 'photos', version, made=True, new=True)
+	vault.fail('v1', os.path.join(vault.versions[1], 'photos'))
+	code, _, lines = restore(job, tmp_path, capsys, 'photos', '--version', '1', '--accept')
+	warned = [line for line in lines if 'unreadable in the vault: ' in line]
+	assert code == 0 and warned and all(line.endswith('; what could not be read there keeps what the restore gave it') for line in warned), lines

@@ -25418,7 +25418,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 			# a look stopped it: the sync below still judges the disks, and records one that is gone, but a part of the folders is never handed over as the whole
 			stopped = True
 		for entry_rel, error in errors:
-			report.warn(entry_rel, f'unreadable in the vault: {error}; the folders under it keep what the restore gave them')
+			report.warn(entry_rel, f'unreadable in the vault: {error}; what could not be read there keeps what the restore gave it')
 		# a 0.55.1 run's copies may still be dirty, and the metadata of folders a run stopped in its hand-over gave them: on
 		# disk before the marker goes
 		if not sync_restore(disks, target, report, rel):
