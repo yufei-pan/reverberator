@@ -57,6 +57,31 @@ def test_start_creates_v0(job, run_reverberator):
 	assert os.path.isfile(os.path.join(versions[0], 'a.txt'))
 
 
+def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_start(job, run_reverberator, process_env, tmp_path, capsys):
+	# FAILS on 0.56.5: the first start wrote the old folder over the link's path in the row, and the second went on over it, with no version and no word
+	seed_monitor(job, {'a.txt': 'a photo', 'b.txt': 'another'})
+	link, larger = os.path.join(job.root, 'photos'), os.path.join(job.root, 'larger')
+	os.symlink(job.monitor, link)
+	write_rule(job._replace(monitor=link), mon_fs_signature='auto')
+	row = open(job.rule_path).read()
+	daemon = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	daemon.send_signal(signal.SIGTERM)
+	daemon.wait(timeout=10)
+	# the photos are copied to a larger folder, more are added there, and the link is turned; the old copy stays for a while
+	shutil.copytree(job.monitor, larger)
+	write_tree(larger, {'c.txt': 'a new one'})
+	os.unlink(link)
+	os.symlink(larger, link)
+	run_reverberator(job.rule_path)
+	versions = wait_for_committed_count(job, 2, timeout=10)
+	assert read_text(os.path.join(versions[-1], 'c.txt')) == 'a new one' and open(job.rule_path).read() == row
+	# the commands find the job by the path in its row, and the older version under it too
+	capsys.readouterr()
+	assert rv.run_command(['history', f'{link}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	assert 'V0' in capsys.readouterr().out
+
+
 def test_file_write_creates_second_version(job, run_reverberator):
 	seed_monitor(job, {'a.txt': 'hello'})
 	write_rule(job)

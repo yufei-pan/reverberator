@@ -754,7 +754,12 @@ def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, t
 	# the record of the top folder's attributes is read as root alone
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
 	assert paths_named(job) == [names if number < 2 else [] for number in numbers]
-	assert ask(rv)[0] == ask(release_0564)[0]
+	*ours, (code, out, err) = ask(rv)[0]
+	view = json.loads(out)
+	# two keys that the older release does not have
+	del view['daemon']['rule_changed'], view['jobs'][0]['first_backup_since']
+	*theirs, (older_code, older_out, older_err) = ask(release_0564)[0]
+	assert ours == theirs and (code, view, err) == (older_code, json.loads(older_out), older_err)
 
 
 # ---- a list that is damaged, gone or not to be read

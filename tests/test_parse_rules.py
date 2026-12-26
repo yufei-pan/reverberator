@@ -92,7 +92,7 @@ def test_parse_rules_slugifies_job_name_in_place(job):
 	assert data_rows[0].split('\t')[0] == 'my-job'
 
 
-def test_parse_rules_realpath_monitor_in_place(job):
+def test_a_path_with_dots_in_it_is_resolved_and_the_row_keeps_it(job):
 	write_rule(job)
 	dirty = os.path.join(job.monitor, '..', 'monitor')
 	canonical = os.path.realpath(dirty)
@@ -105,10 +105,7 @@ def test_parse_rules_realpath_monitor_in_place(job):
 	rules = rv.parse_rules(job.rule_path)
 	assert len(rules) == 1
 	assert rules[0].mon_path == canonical
-	data_rows = open(job.rule_path, encoding='utf-8').read().splitlines()[1:]
-	assert dirty_line not in data_rows
-	assert len(data_rows) == 1
-	assert data_rows[0].split('\t')[1] == canonical
+	assert open(job.rule_path, encoding='utf-8').read().splitlines()[1:] == [dirty_line]
 
 
 def test_parse_rules_na_signatures_unchanged(job):
@@ -820,16 +817,41 @@ def test_a_repeated_dirty_name_leaves_the_rule_file_alone_at_the_second_start(jo
 
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
-def test_a_path_through_a_link_of_ones_own_is_resolved_into_the_row(read_only, job):
-	# pin: a link only this user can turn is resolved, and the daemon writes the path it leads to into the row
-	link = os.path.join(job.root, 'link')
-	os.symlink(job.monitor, link)
-	held = os.path.join(link, '..', 'link')
-	write_rule(job._replace(monitor=held))
-	before = open(job.rule_path, encoding='utf-8').read()
+@pytest.mark.parametrize('spelt', ['link', 'link/../monitor', 'above/monitor'])
+def test_a_path_through_a_link_of_ones_own_stays_in_the_row_and_each_start_follows_it(spelt, read_only, job, monkeypatch, capsys):
+	# FAILS on 0.56.5 for the daemon: the first start wrote the folder the link led to into the row, so a link turned later was not followed, and the job went on over the old folder. The signature stays
+	# auto with it, whatever else is filled in, as the link can be turned to another disk; the daemon and the commands go by the folder it leads to now
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: [f'disk of {path}'])
+	new = os.path.join(os.path.realpath(job.root), 'larger', 'monitor')
+	os.makedirs(new)
+	os.symlink(job.monitor, os.path.join(job.root, 'link'))
+	os.symlink(job.root, os.path.join(job.root, 'above'))
+	written = os.path.join(job.root, spelt)
+	write_rule(job._replace(monitor=written), mon_fs_signature='auto', vault_fs_signature='auto')
 	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
-	assert rule.mon_path == os.path.realpath(job.monitor) and rule._fields == tuple(rv.REVERB_RULE_HEADER)
-	assert open(job.rule_path, encoding='utf-8').read() == (before if read_only else before.replace(held, os.path.realpath(job.monitor)))
+	old = os.path.realpath(job.monitor)
+	assert (rule.mon_path, rule.mon_fs_signature) == (old, 'auto' if read_only else f'disk of {old}') and rule._fields == tuple(rv.REVERB_RULE_HEADER)
+	assert (_row(job)[1], _row(job)[3], _row(job)[10]) == (written, 'auto', 'auto' if read_only else f'disk of {job.vault}')
+	# the folder is moved to a larger disk and the link turned
+	for link, target in (('link', new), ('above', os.path.dirname(new))):
+		os.unlink(os.path.join(job.root, link))
+		os.symlink(target, os.path.join(job.root, link))
+	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+	assert (rule.mon_path, rule.mon_fs_signature, _row(job)[1]) == (new, 'auto' if read_only else f'disk of {new}', written)
+	assert 'Path Monitoring' not in capsys.readouterr().out.replace('Auto filled', '')
+
+
+@pytest.mark.parametrize('spelt', ['monitor', './monitor/', 'link'])
+def test_a_relative_path_is_written_from_the_root_with_its_links_as_they_are(spelt, job, monkeypatch, capsys):
+	# the next start, or a command, can run in another folder: the row gets the path the job was started with
+	os.symlink(job.monitor, os.path.join(job.root, 'link'))
+	write_rule(job._replace(monitor=spelt))
+	monkeypatch.chdir(job.root)
+	root, read = os.getcwd(), rv.parse_rules(job.rule_path)[0].mon_path
+	assert (read, _row(job)[1]) == (os.path.realpath(job.monitor), f'{root}/{spelt}')
+	assert f'Warning: Rule job has a relative Path Monitoring. Changing to {root}/{spelt}\n' in capsys.readouterr().out
+	monkeypatch.chdir('/')
+	assert [rule.mon_path for rule in rv.parse_rules(job.rule_path, read_only=True)] == [read]
 
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
@@ -867,29 +889,29 @@ def test_a_path_through_a_link_another_user_can_turn_stays_in_the_row(spelt, rea
 		assert (row[1], row[3], row[10]) == (written, 'auto', 'auto' if read_only else 'fake-uuid')
 
 
-@pytest.mark.parametrize('name', ['a\tb', 'a\nb', 'ends in a blank ', 'a<sep>b', 'a<LF>b', 'a</sep/>b', 'a</LF/>b'],
-	ids=['a_tab', 'a_line_end', 'a_blank_at_the_end', 'the_readers_tab', 'the_readers_line_end', 'the_readers_mark_for_its_tab', 'the_readers_mark_for_its_line_end'])
-def test_a_row_is_written_only_where_the_reader_reads_it_back_as_one(name, job):
-	# a link of one's own to a folder of one's own with such a name: the job runs on it, and the row stays as it was written, start after start
+@pytest.mark.parametrize('name', ['a\tb', 'a\nb', 'a<sep>b', 'a<LF>b', 'a</sep/>b', 'a</LF/>b'],
+	ids=['a_tab', 'a_line_end', 'the_readers_tab', 'the_readers_line_end', 'the_readers_mark_for_its_tab', 'the_readers_mark_for_its_line_end'])
+def test_a_row_is_written_only_where_the_reader_reads_it_back_as_one(name, job, monkeypatch):
+	# a relative path, in a working folder of such a name: the job runs on it, and the row stays as it was written, start after start
 	folder = os.path.join(os.path.realpath(job.root), name)
-	os.makedirs(folder)
-	link = os.path.join(job.root, 'link')
-	os.symlink(folder, link)
-	write_rule(job._replace(monitor=link))
+	os.makedirs(os.path.join(folder, 'data'))
+	monkeypatch.chdir(folder)
+	write_rule(job._replace(monitor='data'))
 	before = open(job.rule_path, 'rb').read()
 	for _ in ('a start', 'the next'):
 		rule, = rv.parse_rules(job.rule_path)
-		assert rule.mon_path == folder and open(job.rule_path, 'rb').read() == before
+		assert rule.mon_path == f'{folder}/data' and open(job.rule_path, 'rb').read() == before
 
 
-def test_a_row_is_written_only_where_the_reader_reads_each_cell_back(job, monkeypatch):
-	# the signature of a device whose name holds a tab: the job runs on it, and the row stays as it was written, start after start
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['a\tb'])
+@pytest.mark.parametrize('signature', ['a\tb', 'a '], ids=['a_tab', 'a_blank_at_the_end'])
+def test_a_row_is_written_only_where_the_reader_reads_each_cell_back(signature, job, monkeypatch):
+	# the signature of a device whose name holds a tab, or ends in a blank: the job runs on it, and the row stays as it was written, start after start
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: [signature])
 	write_rule(job, mon_fs_signature='auto')
 	before = open(job.rule_path, 'rb').read()
 	for _ in ('a start', 'the next'):
 		rule, = rv.parse_rules(job.rule_path)
-		assert rule.mon_fs_signature == 'a\tb' and open(job.rule_path, 'rb').read() == before
+		assert rule.mon_fs_signature == signature and open(job.rule_path, 'rb').read() == before
 
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
@@ -926,7 +948,7 @@ def test_a_row_that_names_a_folder_of_the_jobs_own_vault_says_to_put_the_row_rig
 
 
 @pytest.mark.parametrize('leads_to', ['another_jobs_vault', 'a_folder_beside_the_job_vault'])
-def test_a_link_to_another_folder_under_the_vault_path_is_written_into_the_row_as_before(leads_to, job):
+def test_a_link_to_another_folder_under_the_vault_path_is_followed_as_before(leads_to, job):
 	# pin: a job may back up another job's vault
 	folder = os.path.join(os.path.realpath(job.vault), 'other' if leads_to == 'another_jobs_vault' else 'job-notes')
 	os.makedirs(folder)
@@ -934,5 +956,4 @@ def test_a_link_to_another_folder_under_the_vault_path_is_written_into_the_row_a
 	os.symlink(folder, job.monitor)
 	write_rule(job)
 	rule, = rv.parse_rules(job.rule_path)
-	assert rule.mon_path == folder
-	assert open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')[1] == folder
+	assert (rule.mon_path, _row(job)[1]) == (folder, job.monitor)

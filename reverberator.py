@@ -3004,8 +3004,15 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			elif not read_only:
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Path Monitoring. Changing to {newSourcePath}'),level='warning')
-			inRule['mon_path'] = written['mon_path'] = newSourcePath
+			# the row keeps the path as it is written, and each start follows its links as they are then, to whatever disk: a signature read behind one does not go into the row either.
+			# with a .. in it the text does not tell whether one lies before that
+			if newSourcePath != os.path.abspath(inRule['mon_path']) or '..' in inRule['mon_path'].split('/'):
+				held = ('mon_fs_signature',)
+			if not os.path.isabs(inRule['mon_path']):
+				# but a relative one, which another start, or a command, would take from another folder
+				written['mon_path'] = os.path.join(os.getcwd(), inRule['mon_path'])
+				tl.teelog(log_text(f'Warning: Rule {ruleName} has a relative Path Monitoring. Changing to {written["mon_path"]}'),level='warning')
+			inRule['mon_path'] = newSourcePath
 		# vault_path
 		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
 			# given by the defaults row: the job's versions lie there, so a later edit of that row does not part it from them
