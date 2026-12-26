@@ -3323,6 +3323,43 @@ def test_a_start_cut_at_each_step_of_a_link_given_back(r_job, fake_pool, monkeyp
 	assert os.listdir(staging) == []
 
 
+def missed_once(patched, path):
+	'''The next os.readlink() of path finds nothing, as one look at a pool can, and every one after it finds the link: the list that gets path then, on patched.'''
+	real, missed = os.readlink, []
+	def readlink(target, *args, **kwargs):
+		if not missed and os.path.normpath(os.fspath(target)) == path:
+			missed.append(path)
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), os.fspath(target))
+		return real(target, *args, **kwargs)
+	patched.setattr(rv.os, 'readlink', readlink)
+	return missed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('step', ['given back', 'kept in staging', 'no skeleton'])
+def test_a_link_that_one_look_misses_is_no_link_with_no_text(r_job, monkeypatch, step):
+	# FAILS: the link in staging is passed over, and the version before lacks d for good with no word, or it is removed there, the entry's only record while its version's folder does not show; and a version
+	# folder that holds a user's link alone is taken for one that holds nothing
+	previous, tree, text = a_cut_between_the_renames_at_d(r_job, monkeypatch, 'lost')
+	staging = rv.staging_path(r_job.job_vault)
+	link, = (path for path in (os.path.join(staging, name) for name in os.listdir(staging)) if os.path.islink(path))
+	if step == 'no skeleton':
+		link = os.path.join(r_job.root, 'V7--2030-01-01_00-00-00_-0800', 'mine')
+		os.mkdir(os.path.dirname(link))
+		os.symlink('elsewhere', link)
+	with monkeypatch.context() as patched:
+		missed = missed_once(patched, os.path.normpath(link))
+		if step == 'given back':
+			rv.get_vault_info(r_job.job_vault)
+			assert os.readlink(os.path.join(previous, 'd')) == text
+		elif step == 'kept in staging':
+			rv.empty_staging(r_job.job_vault, 0, False)
+			assert os.listdir(staging) == [os.path.basename(link)]
+		else:
+			assert rv.is_skeleton(os.path.dirname(link)) is False
+		assert missed
+
+
 @pytest.mark.unit
 def test_a_link_is_given_back_where_staging_was_removed_by_hand(r_job, monkeypatch):
 	# pin: by the rows, which say where the link stood, though the one that the cut moved to staging went with it

@@ -14,7 +14,7 @@ pytestmark = pytest.mark.unit
 # what lists a folder
 LISTINGS = {'os.scandir', 'os.listdir', 'os.walk', 'os.fwalk'}
 # what looks at a name, and may answer that nothing is there
-LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exists', 'os.path.isdir', 'os.path.isfile', 'os.path.islink', 'os.access', 'kind_at', 'there_now', 'forwards_to_version', 'lstat_in_version'}
+LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exists', 'os.path.isdir', 'os.path.isfile', 'os.path.islink', 'os.access', 'kind_at', 'there_now', 'text_of_link', 'forwards_to_version', 'lstat_in_version'}
 
 # every function that lists a folder by itself, and why it may
 LISTERS = {
@@ -51,7 +51,7 @@ NOT_ASKED = {
 # every function that looks by name, by what a "nothing there" of it can do
 LOOKERS = {
 	'asks each disk where it finds nothing, or is the question': 'disks_tell kind_in_version real_folders_to TreeWriter.forwards WrittenFolders.settle VaultManifest.hold_to_folder remove_mixed_names',
-	'is the look: its caller says what nothing means': 'kind_at there_now forwards_to_version',
+	'is the look: its caller says what nothing means': 'kind_at there_now text_of_link forwards_to_version',
 	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name give_link_text TreeWriter.ensure_real TreeWriter.unfold',
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),

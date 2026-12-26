@@ -11002,7 +11002,7 @@ def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True,
 			continue
 		if newest is not None:
 			try:
-				text = os.readlink(path)
+				text = text_of_link(path)
 				# the version folder it names, if it names one: staged_forward_rel() judges the text
 				folder = text.lstrip('./').partition('/')[0]
 				if is_version_folder_name(folder) and vault_version_number(folder) > newest and staged_forward_rel(text, folder) is not None:
@@ -11255,6 +11255,13 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 		if cause is not None:
 			backuperTeeLogToTl(job_vault, f'Cannot remove {name}, what is left of {path}, for now: {cause}', error=True)
 
+def text_of_link(path:str) -> str:
+	'''os.readlink() of path, made once more where it finds nothing: a single look at a mergerfs pool can miss a name, and a link is taken for one with no text, which stands for nothing, only where the second says so too. Raises OSError.'''
+	try:
+		return os.readlink(path)
+	except FileNotFoundError:
+		return os.readlink(path)
+
 def give_links_back(previous:str, name:str, rels:list, guard:PoolGuard) -> bool:
 	'''
 	The forward link to the version folder name written at each of rels in previous, where nothing is, and whether there was one to write: the one act of both put-backs, after the pool's check
@@ -11333,7 +11340,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	with entries:
 		for entry in whole_listing(entries, staging, guard.vault_tell):
 			try:
-				text = os.readlink(entry.path)
+				text = text_of_link(entry.path)
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before it went in (give_links_back()'s, or a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
@@ -19411,7 +19418,7 @@ def is_skeleton(path:str, tell = None) -> bool:
 	name = os.path.basename(os.path.normpath(path))
 	for entry in vault_entries(path, tell):
 		try:
-			text = os.readlink(entry.path)
+			text = text_of_link(entry.path)
 		except FileNotFoundError:
 			# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT. A share whose server is just
 			# coming back says so of any entry: what is not listed as a link is none here, as a tree taken for a skeleton is removed

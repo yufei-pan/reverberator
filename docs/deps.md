@@ -269,7 +269,7 @@ ENOENT, and fsck.f2fs does not see it. Once the call has returned the text is wr
 
 **What we do.** No link is made at its place in a version: each is made in staging, or under a temporary name, and renamed, exchanged or hard linked in after `symlink(2)` returned (`TreeWriter`, `give_links_back()`), or goes
 with a version that its commit flushes. So such a link can be left in staging alone, where it records nothing. Three clauses take it for that: `put_back_staged_links()` passes over it, `empty_staging()` removes it (it keeps any
-other link it cannot read, as a pool answers the same for a link on a disk that is out), and `is_skeleton()` does not count it.
+other link it cannot read, as a pool answers the same for a link on a disk that is out), and `is_skeleton()` does not count it. Each reads the link once more first (`text_of_link()`), as a single look at a pool can miss a name.
 
 **Revisit when** a kernel carries the fix (reported to the f2fs maintainers and list on 2026-12-21, with a patch): then the three clauses can go.
 
