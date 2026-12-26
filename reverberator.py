@@ -11087,7 +11087,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		kept, held = os.path.join(previous, name), os.path.join(tree, name)
 		if rel.endswith('/'):
 			if kind_at(held) != 'd':
-				remove_entry(held, guard.vault_tell)
+				remove_entry(held)
 				os.mkdir(held, 0o700)
 				changed = True
 			continue

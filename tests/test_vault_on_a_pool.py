@@ -311,16 +311,20 @@ def test_a_folder_that_a_disk_cannot_list_holds_no_batch_that_leaves_it_alone(jo
 	vault.is_right((1, 2))
 
 
-@pytest.mark.parametrize('by', ['a_file', 'a_folder_moved_there', 'a_copy_put_in_place'])
+@pytest.mark.parametrize('by', ['a_file', 'a_folder_moved_there', 'a_copy_put_in_place', 'nothing'])
 def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records, fake_pool, monkeypatch, by):
 	# FAILS: V1 lacks a2, and the batch fails at each attempt, as a folder cannot be emptied by its listing
 	vault = Vault(job, fake_pool, monkeypatch, 'deleted')
 	vault.pool.never_lists(vault.unlisted)
-	if by == 'a_copy_put_in_place':
+	if by in ('a_copy_put_in_place', 'nothing'):
 		tree, new = vault.newest(), os.path.join(job.job_vault, 'new')
-		open(new, 'x').close()
-		rv.TreeWriter(tree, tell=rv.PoolGuard([job.job_vault], vault=job.job_vault).vault_tell).place(new, FOLDER)
-		assert os.path.isfile(os.path.join(tree, FOLDER))
+		writer = rv.TreeWriter(tree, tell=rv.PoolGuard([job.job_vault], vault=job.job_vault).vault_tell)
+		if by == 'nothing':
+			writer.remove_now(FOLDER)
+		else:
+			open(new, 'x').close()
+			writer.place(new, FOLDER)
+		assert os.path.isfile(os.path.join(tree, FOLDER)) == (by != 'nothing') == os.path.lexists(os.path.join(tree, FOLDER))
 		return
 	shutil.rmtree(os.path.join(job.monitor, FOLDER))
 	if by == 'a_file':
@@ -420,6 +424,26 @@ def test_what_a_cut_backup_recorded_is_put_back_whole(cut, how):
 		cut.pool.never_lists('a1')
 	cut.back_up()
 	cut.is_right()
+
+
+@pytest.mark.parametrize('made', ['fresh', 'other/x'], ids=['a_new_folder', 'a_folder_where_a_file_was'])
+def test_a_folder_a_cut_backup_made_with_a_name_the_pool_never_lists_goes(job, root_records, fake_pool, monkeypatch, made):
+	# FAILS: the scan cannot empty the folder that the cut backup made, by its listing, and each attempt fails with it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	entries = [event_entry(job, f'{made}/', 'create')]
+	if made == 'other/x':
+		os.unlink(os.path.join(job.monitor, made))
+		entries.insert(0, event_entry(job, made, 'delete'))
+	seed_monitor(job, {f'{made}/seen': 'seen', f'{made}/unseen': 'unseen'})
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, OrderedDict(entries))
+	shutil.rmtree(os.path.join(job.monitor, made))
+	seed_monitor(job, {'other/x': 'x again'})
+	vault.pool.never_lists('unseen')
+	vault.back_up()
+	vault.is_right()
 
 
 def test_a_disk_that_fails_as_a_cut_backup_is_put_back_takes_nothing_from_the_tree(cut, monkeypatch):
