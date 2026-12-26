@@ -23,7 +23,7 @@ import reverberator as rv
 from tests import crash_batches, crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
-from tests.folding import MODES, by_case, by_case_and_accents, by_lower_case, Folding
+from tests.folding import MODES, SHARES, by_case, by_case_and_accents, by_lower_case, Folding
 from tests.test_inner_mounts import _fake_disk, _real_table
 from tests.test_job_path_changed import release_0564
 from tests.vaults import version_name
@@ -306,8 +306,8 @@ def one_of(*groups):
 
 
 def by_number_alone(mode: str) -> None:
-	'''For names that differ in a character that shows nothing: ext4 and f2fs take them for one, and the number that a listing gives tells it. No share is known to, and its client gives each name a number.'''
-	if mode == 'share':
+	'''For names that differ in a character that shows nothing: ext4 and f2fs take them for one, and the number that a listing gives tells it. No share is known to, and its client gives each name a number, or takes the server's.'''
+	if mode in ('share', 'serverino'):
 		pytest.skip('no share takes such names for one')
 
 
@@ -1541,10 +1541,10 @@ def as_the_list_tells(rows: list, before: dict, after: dict) -> dict:
 
 @pytest.mark.parametrize('when', ['before_the_rename', 'after_it'])
 @pytest.mark.parametrize('change', WITHIN)
-@pytest.mark.parametrize('vault_of', ['casefold', 'share', 'ordinary'])
+@pytest.mark.parametrize('vault_of', ['casefold', *SHARES, 'ordinary'])
 def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed_in_case(job, monkeypatch, vault_of, change, when):
 	# FAILS: such a rename is a copy of what the folder holds by then, so what was deleted in it after the rename was in no row
-	vault = Vault(job, monkeypatch, 'share' if vault_of == 'share' else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
+	vault = Vault(job, monkeypatch, vault_of if vault_of in SHARES else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
 	def happens(top):
 		events = [(event, *(rel.replace('@', top) for rel in rels)) for event, *rels in WITHIN[change]]
 		for event, rel, *source in events:
@@ -1564,7 +1564,7 @@ def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed
 
 
 @pytest.mark.parametrize('goes', ['its_folder', 'its_file'])
-@pytest.mark.parametrize('mode', ['casefold', 'share'])
+@pytest.mark.parametrize('mode', ['casefold', *SHARES])
 def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_one_that_went(job, monkeypatch, mode, goes):
 	# FAILS where the folder alone is compared: its copy brought the files in, and the list had no row of them, so its history counted none
 	held = {'Sub/k': 'k'} if goes == 'its_folder' else {'Sub': 'a file'}
@@ -1578,7 +1578,7 @@ def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_on
 
 
 @pytest.mark.parametrize('comes', [None, 'ReadMe'], ids=['nothing', 'a_third_name'])
-@pytest.mark.parametrize('mode', ['casefold', 'share'])
+@pytest.mark.parametrize('mode', ['casefold', *SHARES])
 def test_the_change_list_tells_that_an_entry_renamed_in_case_is_gone(job, monkeypatch, mode, comes):
 	# pins the rows of a rename whose new name is gone by its batch, as on an ordinary vault, and that a third name in its place is told as itself: the monitored folder is ahead, the new name gone again, with nothing in its place or another file
 	vault = Vault(job, monkeypatch, mode, {'readme': 'r', 'other': 'o', 'k': 'k'})

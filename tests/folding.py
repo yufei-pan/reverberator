@@ -1,7 +1,7 @@
 '''
 A stand-in for a vault whose filesystem takes names that differ in case alone for one: a Samba share, an ext4 or f2fs folder with casefold. Every call of os.* on a path
 below the vault, rename_exchange() and the cp and rm a backup queues find an entry whatever the case its name is given in (queued on multiCMD.AsyncExecutor: a command run by
-multiCMD.run_command() gets its paths as given), and what is made keeps the name it was first made under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); three things differ among them, the modes:
+multiCMD.run_command() gets its paths as given), and what is made keeps the name it was first made under, as those filesystems do. What each does was run on real ones (a Samba share, ext4 and f2fs with casefold, 2026-12-24); four things differ among them, the modes:
 - what a rename of an entry onto its own name in other letters does: renames it (Samba), or answers done and does nothing (the kernel's vfs_rename(), where both names are
   one inode: ext4, f2fs);
 - whether there is a RENAME_EXCHANGE (ext4, f2fs) or not (a share), where a record is made by hard links before a phase and a folder goes in by two renames; a share's client takes
@@ -9,10 +9,11 @@ multiCMD.run_command() gets its paths as given), and what is made keeps the name
 - whether an answer outlives its entry (a share; run on one, kernel 7.0, 2026-12-24): the kernel's SMB client keeps what a look found under each spelling it was asked for, for a second (its
   actimeo). So under other letters than the entry that went had it is still there to a look, and to a mkdir, which answers that it exists, while the server knows of nothing below it. The same
   answer refuses an exclusive create, and a rename onto that name where one of the two is a folder and the other is none (read in the kernel's source, not run on a share). A listing
-  is the server's own, and so is a look that is forced past what the client keeps (there_now()), which mends the answer too. Here an answer is kept until later() is called, and goes along where a folder above it is renamed. Such a client also
-  gives an entry another inode number under each name it is asked for. And from kernel 6.18 on (read in the source of 7.0; a real share answered so) it goes on saying that nothing is at a name, once a
+  is the server's own, and so is a look that is forced past what the client keeps (there_now()), which mends the answer too. Here an answer is kept until later() is called, and goes along where a folder above it is renamed. And from kernel 6.18 on (read in the source of 7.0; a real share answered so) it goes on saying that nothing is at a name, once a
   look found nothing by it or the client removed what was there, for as long as it holds the listing of the folder, whatever stands there by another spelling since and however the look is made: a file or
-  a folder that the client makes, moves or removes in the folder ends that listing, and the next one begins it anew (unseen()).
+  a folder that the client makes, moves or removes in the folder ends that listing, and the next one begins it anew (unseen());
+- whether an entry keeps its one inode number under every name it is asked for. A share's default mount takes the server's numbers, and so it does (the 'serverino' mode); mounted noserverino the client
+  numbers an entry anew by each name (the 'share' mode). A client can give the server's numbers up on a default mount too, after a look at a folder under another spelling (seen on a real share): that change is not stood in for.
 '''
 import contextlib
 import errno
@@ -23,8 +24,11 @@ import zlib
 
 import reverberator as rv
 
-# the name of a mode: (a rename onto the entry's own name does something, there is a RENAME_EXCHANGE, an answer outlives its entry). The middle one is no filesystem run: the first difference alone
-MODES = {'casefold': (False, True, False), 'renames': (True, True, False), 'share': (True, False, True)}
+# the name of a mode: (a rename onto the entry's own name does something, there is a RENAME_EXCHANGE, an answer outlives its entry, an entry has another number under another name). 'renames' is no filesystem run:
+# the first difference alone
+MODES = {'casefold': (False, True, False, False), 'renames': (True, True, False, False), 'share': (True, False, True, True), 'serverino': (True, False, True, False)}
+# what a test that speaks of a share runs on
+SHARES = ('share', 'serverino')
 
 BY_PATH = ('lstat', 'stat', 'readlink', 'scandir', 'listdir', 'mkdir', 'rmdir', 'unlink', 'remove', 'open', 'utime', 'chmod', 'chown', 'lchown', 'getxattr', 'setxattr', 'listxattr',
 	'removexattr', 'truncate', 'access', 'statvfs', 'pathconf')
@@ -53,12 +57,12 @@ class Folding:
 	and denied, the paths where it said so of an entry that the folder lists by another spelling, each as it was asked for.
 	'''
 	# (a class of this name that lets a real filesystem answer makes none of them)
-	answers, gone, listings, denied = None, frozenset(), frozenset(), frozenset()
+	answers, gone, listings, denied, renumbers = None, frozenset(), frozenset(), frozenset(), False
 
 	def __init__(self, monkeypatch, root: str, mode: str, one_name=by_case):
 		self.root, self.one_name, self.reached = root, one_name, set()
 		self.real = {name: getattr(os, name) for name in BY_PATH + BY_TWO_PATHS}
-		renames, exchanges, keeps = MODES[mode]
+		renames, exchanges, keeps, self.renumbers = MODES[mode]
 		self.answers = {} if keeps else None
 		self.gone, self.listings, self.denied = set(), set(), set()
 		# {a handle: (the number of its entry, the path it was opened by)}
@@ -190,8 +194,8 @@ class Folding:
 			(self.gone.discard if there else self.gone.add)(path)
 
 	def numbered(self, path: str, st: os.stat_result) -> os.stat_result:
-		'''st, as a client gives it for path: under another name than its own an entry has another inode number, one for each.'''
-		if self.answers is None or os.path.normpath(path) == self.spelled(os.path.normpath(path)):
+		'''st, as a client gives it for path: where it numbers entries itself (renumbers), another inode number under another name than its own, one for each.'''
+		if not self.renumbers or os.path.normpath(path) == self.spelled(os.path.normpath(path)):
 			return st
 		made, (fields, more) = st.__reduce__()
 		return made((fields[0], zlib.crc32(os.fsencode(path)) << 32 | fields[1] & 0xffffffff, *fields[2:]), more)
