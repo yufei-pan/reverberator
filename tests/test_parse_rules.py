@@ -212,13 +212,15 @@ def test_parse_rules_upgrades_old_header_in_place(job, newline):
 	assert rv.upgrade_rule_file_header(job.rule_path) is False
 
 
-def test_parse_rules_skip_list_value_survives_write_back(job):
+def test_parse_rules_skip_list_value_survives_write_back(job, monkeypatch):
+	_asking(monkeypatch)
 	_old_rule_file(job)
 	rv.parse_rules(job.rule_path)
 	with open(job.rule_path, 'a') as f:
-		f.write('\t'.join(rule_row(job, min_snapshot='auto', skip_list_file='skip.txt')) + '\n')
+		f.write('\t'.join(rule_row(job, mon_fs_signature='auto', skip_list_file='skip.txt')) + '\n')
 	assert rv.parse_rules(job.rule_path)[0].skip_list_file == 'skip.txt'
-	# the auto fill above appended an updated row; reading that row back keeps the value
+	# the row was written back with its signature; reading it again keeps the value
+	assert _row(job, 5)[3] == 'fake-uuid'
 	assert rv.parse_rules(job.rule_path)[0].skip_list_file == 'skip.txt'
 
 
@@ -276,6 +278,12 @@ def test_parse_rules_survives_failed_header_upgrade(job, monkeypatch):
 	assert open(job.rule_path, newline='').read() == before
 
 
+def _asking(monkeypatch):
+	asked = []
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: asked.append(path) or ['fake-uuid'])
+	return asked
+
+
 @pytest.mark.parametrize('kind', ['non_utf8_comment', 'gzip'])
 def test_parse_rules_survives_rule_file_it_cannot_decode(job, capsys, kind):
 	# TSVZ reads these, but the header upgrade reads the file as UTF-8 text
@@ -297,14 +305,59 @@ def test_parse_rules_survives_rule_file_it_cannot_decode(job, capsys, kind):
 	assert 'Cannot upgrade rule file' in capsys.readouterr().out
 
 
-def test_parse_rules_write_back_rewrites_the_row_in_place(job):
-	write_rule(job, min_snapshot='auto')
+def test_parse_rules_write_back_rewrites_the_row_in_place(job, monkeypatch):
+	_asking(monkeypatch)
+	write_rule(job, mon_fs_signature='auto')
 	before = open(job.rule_path).read().splitlines()
 	rv.parse_rules(job.rule_path)
 	rv.parse_rules(job.rule_path)
 	after = open(job.rule_path).read().splitlines()
 	assert len(after) == len(before)
-	assert after[1].split('\t')[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert after[1].split('\t')[3] == 'fake-uuid'
+
+
+def _row(job, number=1):
+	return open(job.rule_path, encoding='utf-8').read().splitlines()[number].split('\t')
+
+
+def test_a_row_gets_back_only_what_the_daemon_found_and_goes_on_following_the_defaults_row(job, monkeypatch):
+	# FAILS on 0.56.5: each blank or auto cell was written over with its value, so the defaults row reached a job once, at its first start
+	_asking(monkeypatch)
+	defaults = lambda **cells: '\t'.join({0: '#_defaults_#', 2: '/elsewhere', 4: '5', 8: '7', 9: '9%', **{int(k[1:]): v for k, v in cells.items()}}.get(i, '') for i in range(12))
+	row = [job.job_name, job.monitor, job.vault, 'auto', '', 'auto', '', 'none', '', '', '', '']
+	_rule_file(job, HEADER_12, defaults(), row)
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.min_shapshot_time, rule.max_shapshot_time, rule.keep_n_versions, rule.backup_size_limit) == ('5', '86400', '7', '9%')
+	assert _row(job, 2) == [job.job_name, job.monitor, job.vault, 'fake-uuid', '', 'auto', '', 'none', '', '', 'fake-uuid', '']
+	# the defaults row is edited, and the job follows it at the next start
+	_rule_file(job, HEADER_12, defaults(c8='30', c9='500G'), _row(job, 2))
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.min_shapshot_time, rule.keep_n_versions, rule.backup_size_limit) == ('5', '30', '500G')
+
+
+@pytest.mark.parametrize('cells, written', [(3, 11), (11, 11), (12, 12), (13, 13), (15, 15), (17, 17)])
+def test_a_row_keeps_its_number_of_cells_but_for_those_the_daemon_found(cells, written, job, monkeypatch):
+	# FAILS on 0.56.5 for 3 and 11 cells: such a row came out with 12
+	_asking(monkeypatch)
+	row = (rule_row(job, mon_fs_signature='auto', vault_fs_signature='auto') + ['1d', '20', '4', 'a note', 'another'])[:cells]
+	_rule_file(job, HEADER_12, row)
+	first, = rv.parse_rules(job.rule_path)
+	assert _row(job) == [*row[:3], 'fake-uuid', *(row[4:10] or [''] * 6), 'fake-uuid', *row[11:]] and len(_row(job)) == written
+	assert rv.parse_rules(job.rule_path) == [first]
+
+
+@pytest.mark.parametrize('signature', ['N/A', '4b1c', 'auto'])
+def test_a_vault_path_the_defaults_row_gives_is_written_into_the_jobs_row(signature, job, monkeypatch, tmp_path):
+	# FAILS on the draft that wrote the Vault Path with a signature it had found, and with that alone: a later edit of the defaults row began the job anew in another vault. With [auto] the folder is
+	# not there yet, so no signature is found either
+	asked = _asking(monkeypatch)
+	vault = str(tmp_path / 'later' / 'vaults') if signature == 'auto' else job.vault
+	row = [job.job_name, job.monitor]
+	_rule_file(job, HEADER_12, ['#_defaults_#', '', vault, 'N/A', *[''] * 6, signature], row)
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.vault_path, _row(job, 2), asked) == (vault, [*row, vault], [])
+	_rule_file(job, HEADER_12, ['#_defaults_#', '', '/elsewhere', 'N/A', *[''] * 6, signature], _row(job, 2))
+	assert [rule.vault_path for rule in rv.parse_rules(job.rule_path)] == [vault]
 
 
 def test_parse_rules_slugified_name_does_not_spawn_a_second_job(job):
@@ -316,10 +369,11 @@ def test_parse_rules_slugified_name_does_not_spawn_a_second_job(job):
 	assert 'My Job' not in open(job.rule_path).read()
 
 
-def test_parse_rules_never_rewrites_a_row_whose_name_collides(job):
-	twin = rule_row(job, min_snapshot='auto')
+def test_parse_rules_never_rewrites_a_row_whose_name_collides(job, monkeypatch):
+	_asking(monkeypatch)
+	twin = rule_row(job, mon_fs_signature='auto')
 	twin[0] = 'JOB'
-	write_rule(job, min_snapshot='auto', extra_rows=[twin])
+	write_rule(job, mon_fs_signature='auto', extra_rows=[twin])
 	before = open(job.rule_path).read()
 	assert len(rv.parse_rules(job.rule_path)) == 2
 	assert open(job.rule_path).read() == before
@@ -328,7 +382,7 @@ def test_parse_rules_never_rewrites_a_row_whose_name_collides(job):
 def test_rewrite_rule_rows_keeps_other_lines_byte_for_byte(tmp_path):
 	path = tmp_path / 'rule.tsv'
 	path.write_bytes(b'head\tx\r\n# comment\t\r\nA\t1\r\n\r\nB\t2\r\nA\t3\r\nlast\t9')
-	rv.rewrite_rule_rows(str(path), {'A': ['a', '7']})
+	rv.rewrite_rule_rows(str(path), {'A': {1: '7'}})
 	assert path.read_bytes() == b'head\tx\r\n# comment\t\r\nA\t1\r\n\r\nB\t2\r\nA\t7\r\nlast\t9'
 
 
@@ -387,14 +441,6 @@ def test_a_defaults_row_can_set_the_new_columns(job):
 	assert (rule.full_comparison_interval, rule.chain_length) == ('1d', '20')
 
 
-@pytest.mark.parametrize('extra', [[], ['12h']])
-def test_a_row_written_back_keeps_its_cell_count(job, extra):
-	_rule_file(job, HEADER_12, rule_row(job, min_snapshot='auto') + extra)
-	rv.parse_rules(job.rule_path)
-	row = open(job.rule_path).read().splitlines()[1].split('\t')
-	assert len(row) == 12 + len(extra) and row[4] == str(rv.DEFAULT_SNAPSHOT_DELAY) and row[12:] == extra
-
-
 def test_rule_file_header_is_the_files_own_prefix_of_12_or_more(job):
 	for n in (12, 13, 14):
 		_rule_file(job, '\t'.join(rv.REVERB_RULE_TSV_HEADER[:n]), rule_row(job))
@@ -444,31 +490,33 @@ def _defaults_file(job, header, defaults, *rows):
 	_rule_file(job, header, '\t'.join(defaults), *rows)
 
 
-def test_a_row_written_back_never_writes_the_defaults_rows_new_columns(job):
-	_defaults_file(job, HEADER_14, ['#_defaults_#'] + [''] * 11 + ['1d', '20'], rule_row(job, min_snapshot='auto'))
+def test_a_row_written_back_never_writes_the_defaults_rows_new_columns(job, monkeypatch):
+	_asking(monkeypatch)
+	_defaults_file(job, HEADER_14, ['#_defaults_#'] + [''] * 11 + ['1d', '20'], rule_row(job, mon_fs_signature='auto'))
 	rule, = rv.parse_rules(job.rule_path)
 	assert (rule.full_comparison_interval, rule.chain_length) == ('1d', '20')
 	row = open(job.rule_path).read().splitlines()[2].split('\t')
-	assert row[4] == str(rv.DEFAULT_SNAPSHOT_DELAY) and len(row) == 12
+	assert row[3] == 'fake-uuid' and len(row) == 12
 	# the defaults row changes, and the job follows it
 	_defaults_file(job, HEADER_14, ['#_defaults_#'] + [''] * 11 + ['2d', '30'], *open(job.rule_path).read().splitlines()[2:])
 	rule, = rv.parse_rules(job.rule_path)
 	assert (rule.full_comparison_interval, rule.chain_length) == ('2d', '30')
 
 
-def test_a_row_written_back_gets_the_defaults_rows_vault_path_and_signature_together(job):
-	row = rule_row(job, min_snapshot='auto', vault_fs_signature='')
+def test_a_row_written_back_gets_the_defaults_rows_vault_path_and_signature_together(job, monkeypatch):
+	_asking(monkeypatch)
+	row = rule_row(job, vault_fs_signature='')
 	row[2] = ''
 	_defaults_file(job, HEADER_12, ['#_defaults_#', '', job.vault] + [''] * 7 + ['auto'], '\t'.join(row))
 	rule, = rv.parse_rules(job.rule_path)
 	written = open(job.rule_path).read().splitlines()[2].split('\t')
 	assert rule.vault_path == job.vault and len(written) == 12
-	assert written[2] == job.vault and written[10] == rule.vault_fs_signature != ''
-	assert written[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert written[2] == job.vault and written[10] == rule.vault_fs_signature == 'fake-uuid'
 
 
-def test_a_stub_line_whose_name_differs_by_a_leading_space_does_not_cost_the_job_its_row(job):
-	_rule_file(job, HEADER_12, rule_row(job, min_snapshot='auto'), ' ' + job.job_name + '\t' * 9 + 'note')
+def test_a_stub_line_whose_name_differs_by_a_leading_space_does_not_cost_the_job_its_row(job, monkeypatch):
+	_asking(monkeypatch)
+	_rule_file(job, HEADER_12, rule_row(job, mon_fs_signature='auto'), ' ' + job.job_name + '\t' * 9 + 'note')
 	first, = rv.parse_rules(job.rule_path)
 	lines = open(job.rule_path).read().splitlines()
 	assert lines[1].split('\t')[:3] == [job.job_name, job.monitor, job.vault] and lines[2].endswith('\tnote')
@@ -476,43 +524,31 @@ def test_a_stub_line_whose_name_differs_by_a_leading_space_does_not_cost_the_job
 	assert again == first
 
 
-def test_a_valid_leading_space_row_is_not_overwritten_by_a_later_stub_line(job):
-	row = rule_row(job, min_snapshot='auto')
+def test_a_valid_leading_space_row_is_not_overwritten_by_a_later_stub_line(job, monkeypatch):
+	_asking(monkeypatch)
+	row = rule_row(job, mon_fs_signature='auto')
 	row[0] = ' ' + job.job_name
 	_rule_file(job, HEADER_12, row, job.job_name + '\t' * 9 + 'note')
 	rules = rv.parse_rules(job.rule_path)
 	lines = open(job.rule_path).read().splitlines()
 	assert [rule.job_name for rule in rules] == [job.job_name]
 	# the cleaned name is not written over the cell: the stub line already carries it
-	assert lines[1].split('\t')[:3] == [' ' + job.job_name, job.monitor, job.vault] and lines[2].endswith('\tnote')
-	assert lines[1].split('\t')[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert lines[1].split('\t')[:4] == [' ' + job.job_name, job.monitor, job.vault, 'fake-uuid'] and lines[2].endswith('\tnote')
 	again = rv.parse_rules(job.rule_path)
 	assert again == rules
 
 
-def test_a_row_longer_than_14_cells_keeps_its_extra_cells_when_written_back(job):
-	_rule_file(job, HEADER_14, rule_row(job, min_snapshot='auto') + ['', '', 'note one', 'note two'])
-	rv.parse_rules(job.rule_path)
-	row = open(job.rule_path).read().splitlines()[1].split('\t')
-	assert len(row) == 16 and row[4] == str(rv.DEFAULT_SNAPSHOT_DELAY) and row[14:] == ['note one', 'note two']
-
-
-def test_a_job_name_written_with_a_leading_space_is_matched_when_written_back(job, capsys):
-	row = rule_row(job, min_snapshot='auto')
+def test_a_job_name_written_with_a_leading_space_is_matched_when_written_back(job, capsys, monkeypatch):
+	_asking(monkeypatch)
+	row = rule_row(job, mon_fs_signature='auto')
 	row[0] = ' ' + row[0]
 	_rule_file(job, HEADER_12, row)
 	rv.parse_rules(job.rule_path)
 	written = open(job.rule_path).read().splitlines()[1].split('\t')
-	assert written[0] == job.job_name and written[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert (written[0], written[3]) == (job.job_name, 'fake-uuid')
 	capsys.readouterr()
 	rv.parse_rules(job.rule_path)
 	assert 'dirty Job Name' not in capsys.readouterr().out
-
-
-def _asking(monkeypatch):
-	asked = []
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: asked.append(path) or ['fake-uuid'])
-	return asked
 
 
 @pytest.mark.parametrize('where', ['missing', 'under a file'])
@@ -522,7 +558,7 @@ def test_parse_rules_makes_no_vault_path_and_keeps_its_signature_auto(job, monke
 		vault = os.path.join(job.root, 'blocker', 'vault')
 	else:
 		vault = os.path.join(job.root, 'pool', 'reverbs')
-	row = rule_row(job, min_snapshot='auto', vault_fs_signature='auto')
+	row = rule_row(job, mon_fs_signature='auto', vault_fs_signature='auto')
 	row[2] = vault
 	with open(job.rule_path, 'w') as f:
 		f.write('\t'.join(rv.REVERB_RULE_TSV_HEADER) + '\n' + '\t'.join(row) + '\n')
@@ -530,8 +566,8 @@ def test_parse_rules_makes_no_vault_path_and_keeps_its_signature_auto(job, monke
 	rule, = rv.parse_rules(job.rule_path)
 	written = open(job.rule_path).read().splitlines()[1].split('\t')
 	assert rule.vault_fs_signature == 'auto' and vault not in asked and not os.path.lexists(vault)
-	# the row is still written back for the cells filled
-	assert written[4] == str(rv.DEFAULT_SNAPSHOT_DELAY) and written[10] == 'auto'
+	# the row is still written back for the cell filled
+	assert (written[3], written[10]) == ('fake-uuid', 'auto')
 
 
 def test_parse_rules_fills_the_vault_signature_only_once_its_fstab_mount_is_mounted(job, fake_pool, monkeypatch):
@@ -616,11 +652,11 @@ def test_parse_rules_vault_file_warning_promises_no_folder_made(job, monkeypatch
 	assert 'has made the folder' not in text
 
 
-def test_repeated_job_names_keys_lines_as_tsvz_does():
+def test_rule_lines_keys_lines_as_tsvz_does():
 	content = (b'work\tx\n' b'work\ta\n' b'# work\tb\n' b'#work\tc\n' b'work \td\r\n' b'\x00work\te\x00\n' b' work\tf\n'
-		b'#_defaults_#\tg\n' b'#_defaults_#\th\n' b'\tz\n' b'\tz\n' b'gone\ta\n' b'gone\t \t\n' b'kept\n' b'kept\tb')
-	assert rv.repeated_job_names(content) == {'work': [(2, True), (5, True), (6, True)], 'gone': [(12, True), (13, False)],
-		'kept': [(14, False), (15, True)]}
+		b'#_defaults_#\tg\n' b'#_defaults_#\th\n' b'\tz\n' b'\t \t\r\n' b'gone\ta\n' b'gone\t \t\n' b'kept\n' b'kept\tb')
+	assert rv.rule_lines(content) == {'work': [(2, ['work', 'a']), (5, ['work', 'd']), (6, ['work', 'e'])], ' work': [(7, [' work', 'f'])],
+		'': [(10, ['', 'z'])], 'gone': [(12, ['gone', 'a']), (13, ['gone', '', ''])], 'kept': [(14, ['kept']), (15, ['kept', 'b'])]}
 
 def test_each_start_warns_once_per_repeated_name_and_changes_nothing(job, capsys):
 	# the live file's shape: comment lines, a defaults row, short lines first, the full rows later; and one name whose last
@@ -646,23 +682,25 @@ def test_a_job_whose_only_rows_end_empty_is_warned_before_the_empty_file_exit(jo
 		rv.parse_rules(job.rule_path)
 	assert 'line 3 has no cell after the name' in capsys.readouterr().out
 
-def test_parse_rules_keeps_earlier_lines_with_the_same_name(job):
+def test_parse_rules_keeps_earlier_lines_with_the_same_name(job, monkeypatch):
+	_asking(monkeypatch)
 	write_rule(job)
 	with open(job.rule_path, 'a') as f:
-		f.write('\t'.join(rule_row(job, min_snapshot='auto')) + '\n')
+		f.write('\t'.join(rule_row(job, mon_fs_signature='auto')) + '\n')
 	before = open(job.rule_path).read().splitlines()
 	rv.parse_rules(job.rule_path)
 	after = open(job.rule_path).read().splitlines()
 	assert after[:2] == before[:2] and len(after) == 3
-	assert after[2].split('\t')[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert after[2].split('\t')[3] == 'fake-uuid'
 
-def test_a_repeated_dirty_name_stays_one_job_at_the_next_start(job):
-	row = rule_row(job, min_snapshot='auto')
+def test_a_repeated_dirty_name_stays_one_job_at_the_next_start(job, monkeypatch):
+	_asking(monkeypatch)
+	row = rule_row(job, mon_fs_signature='auto')
 	row[0] = 'My Job'
 	_rule_file(job, HEADER_12, row, row)
 	assert [rule.job_name for rule in rv.parse_rules(job.rule_path)] == ['my-job']
 	lines = open(job.rule_path).read().splitlines()
-	assert [line.split('\t')[0] for line in lines[1:]] == ['My Job', 'My Job'] and lines[2].split('\t')[4] == str(rv.DEFAULT_SNAPSHOT_DELAY)
+	assert [line.split('\t')[0] for line in lines[1:]] == ['My Job', 'My Job'] and lines[2].split('\t')[3] == 'fake-uuid'
 	rules = rv.parse_rules(job.rule_path)
 	assert [rule.job_name for rule in rules] == ['my-job'] and rv.colliding_job_names(rules) == {}
 
@@ -678,8 +716,9 @@ def test_a_compressed_rule_file_with_a_repeated_name_is_warned(job, capsys):
 	assert [rule.job_name for rule in rv.parse_rules(rule_path)] == [job.job_name]
 	assert f'Warning: Job name {job.job_name} is on lines 2, 3 of {rule_path}: line 3 is used and the others are ignored.' in capsys.readouterr().out
 
-def test_a_repeated_dirty_name_leaves_the_rule_file_alone_at_the_second_start(job):
-	row = rule_row(job, min_snapshot='auto')
+def test_a_repeated_dirty_name_leaves_the_rule_file_alone_at_the_second_start(job, monkeypatch):
+	_asking(monkeypatch)
+	row = rule_row(job, mon_fs_signature='auto')
 	row[0] = 'My Job'
 	_rule_file(job, HEADER_12, row, row)
 	rv.parse_rules(job.rule_path)
@@ -707,15 +746,15 @@ def test_a_path_through_a_link_of_ones_own_is_resolved_into_the_row(read_only, j
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
 @pytest.mark.parametrize('spelt, goes_by', [('later', 'later'), ('.//later/', 'later'), ('later/.', 'later'), ('not-mounted-yet/../later', 'not-mounted-yet/../later')])
-def test_a_path_that_is_not_there_stays_in_the_row_as_it_is_written(spelt, goes_by, read_only, job):
+def test_a_path_that_is_not_there_stays_in_the_row_as_it_is_written(spelt, goes_by, read_only, job, monkeypatch):
 	# FAILS where it is spelt with `.` or `//`: the job went by that spelling, which no path of its change lists has. Now by the path normalised, but with `..` in it, as links that
 	# are not there yet can lie before one; the row keeps its spelling, whatever else the daemon fills in there
 	written, top = f'{job.root}/{spelt}', job.root
-	write_rule(job._replace(monitor=written), min_snapshot='auto')
+	_asking(monkeypatch)
+	write_rule(job._replace(monitor=written), vault_fs_signature='auto')
 	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
 	assert rule.mon_path == f'{top}/{goes_by}'
-	row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
-	assert (row[1], row[4]) == (written, 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+	assert (_row(job)[1], _row(job)[10]) == (written, 'auto' if read_only else 'fake-uuid')
 
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
@@ -729,15 +768,15 @@ def test_a_path_through_a_link_another_user_can_turn_stays_in_the_row(spelt, rea
 	os.chmod(shared, 0o777)
 	link, written = os.path.join(shared, 'link'), os.path.join(shared, spelt)
 	os.symlink(job.monitor, link)
-	write_rule(job._replace(monitor=written), min_snapshot='auto', mon_fs_signature='auto')
+	write_rule(job._replace(monitor=written), mon_fs_signature='auto', vault_fs_signature='auto')
 	for _ in ('a start', 'the next'):
 		rule, = rv.parse_rules(job.rule_path, read_only=read_only)
 		assert (rule.mon_path, rule.mon_fs_signature) == (link, 'auto' if read_only else 'fake-uuid')
 		said = capsys.readouterr().out
 		assert f'Warning: Rule job has Path Monitoring {written}, where {turned_reason(link)}: the job goes by what it leads to, now {os.path.realpath(job.monitor)}\n' in said
 		assert 'dirty Path Monitoring' not in said
-		row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
-		assert (row[1], row[3], row[4]) == (written, 'auto', 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+		row = _row(job)
+		assert (row[1], row[3], row[10]) == (written, 'auto', 'auto' if read_only else 'fake-uuid')
 
 
 @pytest.mark.parametrize('name', ['a\tb', 'a\nb', 'ends in a blank ', 'a<sep>b', 'a<LF>b', 'a</sep/>b', 'a</LF/>b'],
@@ -748,7 +787,7 @@ def test_a_row_is_written_only_where_the_reader_reads_it_back_as_one(name, job):
 	os.makedirs(folder)
 	link = os.path.join(job.root, 'link')
 	os.symlink(folder, link)
-	write_rule(job._replace(monitor=link), min_snapshot='auto')
+	write_rule(job._replace(monitor=link))
 	before = open(job.rule_path, 'rb').read()
 	for _ in ('a start', 'the next'):
 		rule, = rv.parse_rules(job.rule_path)
@@ -771,17 +810,17 @@ def test_a_row_is_written_only_where_the_reader_reads_each_cell_back(job, monkey
 def test_a_path_that_is_a_link_into_the_jobs_own_vault_is_as_one_that_is_not_there(spelt, leads_to, read_only, job, capsys, monkeypatch):
 	# FAILS on the base: the row took the folder in the vault as the job's path, and the signature read there; with a link to the Vault Path the job was left out. The row keeps both cells
 	# whatever else is filled in, and the job goes by the path in the row
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: pytest.fail(f'asked behind {path}'))
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'] if path == job.vault else pytest.fail(f'asked behind {path}'))
 	folder = {'the_job_vault': job.job_vault, 'a_version': f'{job.job_vault}/V0--x', 'the_vault_path': job.vault}[leads_to]
 	os.makedirs(folder, exist_ok=True)
 	os.rmdir(job.monitor)
 	os.symlink(folder, job.monitor)
 	written = os.path.join(job.root, spelt)
-	write_rule(job._replace(monitor=written), min_snapshot='auto', mon_fs_signature='auto')
+	write_rule(job._replace(monitor=written), mon_fs_signature='auto', vault_fs_signature='auto')
 	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
 	assert (rule.mon_path, rule.mon_fs_signature) == (job.monitor, 'auto')
-	row = open(job.rule_path, encoding='utf-8').read().splitlines()[1].split('\t')
-	assert (row[1], row[3], row[4]) == (written, 'auto', 'auto' if read_only else str(rv.DEFAULT_SNAPSHOT_DELAY))
+	row = _row(job)
+	assert (row[1], row[3], row[10]) == (written, 'auto', 'auto' if read_only else 'fake-uuid')
 	assert f"Warning: Rule job has Path Monitoring: {written} which leads to {os.path.realpath(folder)}, which is, holds or lies in the job's own folder in the vault" in capsys.readouterr().out
 
 

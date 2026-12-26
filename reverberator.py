@@ -2729,18 +2729,16 @@ def discard_change_list(list_path:str) -> None:
 
 def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	'''
-	Replace the leading cells of rule rows in place. rows maps the job name cell as written in the file to the row's new
-	leading cells (the 12 columns the daemon fills in, resolved and merged with the defaults row as read).
-	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it has its first len(new row) cells
-	replaced, padded with empty cells when it is shorter; the cells after them (the optional columns 13 to 15, and any
-	past the 15th) stay exactly as the line has them, blank or absent included, so the daemon never writes them. Earlier
+	Write cells into rule rows in place. rows maps the job name cell as written in the file to the row's new cells by their column.
+	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it gets them; a line too short for one is
+	padded with empty cells up to it, and every other cell stays exactly as the line has it, blank or absent included. Earlier
 	lines with that key are kept (TSVZ ignores them; parse_rules warns of them). A new job name cell that another line
 	already carries, or a key on more than one line, is not written (the row keeps the name it has), as the lines would be
 	rows of one job on the next read. Every other line is kept byte for byte, line endings included.
 
 	Args:
 		rule_file (str): The rule file
-		rows (dict): Written job name cell -> the new leading cells (list)
+		rows (dict): Written job name cell -> {column from 0: the new cell}
 	'''
 	if not rows:
 		return
@@ -2755,43 +2753,37 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	for i, line in enumerate(lines):
 		key = keys[i]
 		if key in last_index and last_index[key] == i:
-			row = list(rows[key])
+			cells, new = line.rstrip('\r').split('\t'), dict(rows[key])
 			# a key on more than one line keeps its name cell: the cleaned name would make the kept earlier line a second row
-			if row[0].rstrip() != key and (row[0].rstrip() in taken or sum(1 for k in keys if k == key) > 1):
-				row[0] = line.split('\t', 1)[0]
-			cells = row + line.rstrip('\r').split('\t')[len(row):]
+			if 0 in new and (new[0] in taken or keys.count(key) > 1):
+				del new[0]
+			cells += [''] * (max(new, default=0) + 1 - len(cells))
+			for column, cell in new.items():
+				cells[column] = cell
 			result.append('\t'.join(cells) + line[len(line.rstrip('\r')):])
 		else:
 			result.append(line)
 	text = '\n'.join(result)
-	# a rewrite that changes nothing (a repeated name that stays dirty, every cell filled) leaves the file, its inode and mtime as they are
+	# a rewrite that changes nothing (a repeated name that stays dirty) leaves the file, its inode and mtime as they are
 	if text != read:
 		replace_file_text(rule_file, text)
 
-def repeated_job_names(content:bytes) -> OrderedDict:
+def rule_lines(content:bytes) -> dict:
 	'''
-	The job name cells that key more than one line of a rule file, as TSVZ keys them: line 1 is the header and is never
-	counted; a line is read with its \\x00 and line end stripped; an empty line or one starting with # (but not #_defaults_#)
-	is a comment; the key is the first cell right-stripped, and an empty key or #_defaults_# is skipped. Maps each such name,
-	in first-seen order, to [(line number from 1, whether a cell after the name has text), ...] in file order. TSVZ keeps
-	the last line, and deletes the key when that line has no text after the name.
+	The rows of a rule file by their job name cell, as TSVZ keys them: {name: [(line number from 1, its cells, each
+	right-stripped), ...]}, both in file order. Line 1 is the header and is never counted; a line is read with its \\x00 and
+	line end stripped; one with no text in any cell, or starting with # (the defaults row too), is no row. TSVZ keeps the last
+	line of a name, and deletes the name when that line has no text after it; a line with no name it passes over.
 
-	>>> list(repeated_job_names(b'head\\nA\\tx\\n# A\\ty\\nB\\t1\\nA \\t\\n#_defaults_#\\tz\\n\\tq\\nB\\t2').items())
-	[('A', [(2, True), (5, False)]), ('B', [(4, True), (8, True)])]
+	>>> rule_lines(b'head\\nA\\tx\\n# A\\ty\\nB\\t1\\nA \\t\\n#_defaults_#\\tz\\n\\tq\\n\\t')
+	{'A': [(2, ['A', 'x']), (5, ['A', ''])], 'B': [(4, ['B', '1'])], '': [(7, ['', 'q'])]}
 	'''
-	seen = OrderedDict()
-	for number, line in enumerate(content.split(b'\n'), 1):
-		if number == 1:
-			continue
-		line = line.decode('utf-8', errors='replace').strip('\x00').rstrip('\r\n')
-		if not line or (line.startswith('#') and not line.startswith('#_defaults_#')):
-			continue
-		cells = line.split('\t')
-		name = cells[0].rstrip()
-		if not name or name == '#_defaults_#':
-			continue
-		seen.setdefault(name, []).append((number, any(cell.rstrip() for cell in cells[1:])))
-	return OrderedDict((name, where) for name, where in seen.items() if len(where) > 1)
+	rows = {}
+	for number, line in enumerate(content.split(b'\n')[1:], 2):
+		cells = [cell.rstrip() for cell in line.decode('utf-8', errors='replace').strip('\x00').split('\t')]
+		if any(cells) and not cells[0].startswith('#'):
+			rows.setdefault(cells[0], []).append((number, cells))
+	return rows
 
 def resolve_skip_list_path(cell:str, rule_file:str) -> 'str | None':
 	'''
@@ -2962,20 +2954,23 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		tl.teelog(log_text(f'Warning: Cannot upgrade rule file {rule_file} ({e}). The Skip List File column cannot be used until the header is upgraded.'),level='warning')
 
 	rules = TSVZ.readTabularFile(rule_file,header=rule_file_header(rule_file),verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
+	lines = {}
 	if not read_only:
 		try:
 			with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
-				repeated = repeated_job_names(f.read())
+				lines = rule_lines(f.read())
 		except Exception:
 			# a file TSVZ read but cannot be read again whole (a truncated .gz raises EOFError) gets no warning
-			repeated = {}
-		for name, where in repeated.items():
-			lines = ', '.join(str(number) for number, _ in where)
-			last, filled = where[-1]
-			if filled:
-				tl.teelog(log_text(f'Warning: Job name {name} is on lines {lines} of {rule_file}: line {last} is used and the others are ignored.'),level='warning')
+			pass
+		for name, where in lines.items():
+			if not name or len(where) == 1:
+				continue
+			numbers = ', '.join(str(number) for number, _ in where)
+			last, cells = where[-1]
+			if any(cells[1:]):
+				tl.teelog(log_text(f'Warning: Job name {name} is on lines {numbers} of {rule_file}: line {last} is used and the others are ignored.'),level='warning')
 			else:
-				tl.teelog(log_text(f'Warning: Job name {name} is on lines {lines} of {rule_file}: line {last} has no cell after the name, so no line is used and the job does not run.'),level='warning')
+				tl.teelog(log_text(f'Warning: Job name {name} is on lines {numbers} of {rule_file}: line {last} has no cell after the name, so no line is used and the job does not run.'),level='warning')
 	if DEBUG:
 		tl.teeprint(log_text(f'Parsed rules: \n{rules}'))
 	else:
@@ -2994,7 +2989,8 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		ruleList = list(rules[ruleName])
 		if DEBUG:
 			tl.teeprint(log_text(f'Checking rule: {ruleList}'))
-		ruleUpdated = False
+		# what the row gets back, by column key: only what the daemon found out, so that every other cell goes on following the defaults row
+		written = {}
 		inRule = OrderedDict(zip(REVERB_RULE_HEADER, ruleList))
 		# job_name
 		if not inRule['job_name']:
@@ -3007,8 +3003,7 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			inRule['job_name'] = NamelessJobName(inRule['job_name'])
 		elif cleanedJobName != inRule['job_name']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Job Name. Changing to {cleanedJobName}'),level='warning')
-			inRule['job_name'] = cleanedJobName
-			ruleUpdated = True
+			inRule['job_name'] = written['job_name'] = cleanedJobName
 		# mon_path
 		if not inRule['mon_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Path Monitoring. Ignoring rule...'),level='warning')
@@ -3019,12 +3014,12 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		if not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
 		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
-		held = {}
+		held = ()
 		if reason is not None:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
 		if reason is not None or not mon_path_exists:
 			# the row keeps its path as written, and nothing read behind a link another user can turn goes into it, the signature neither
-			held = {key: inRule[key] for key in ('mon_path', 'mon_fs_signature')}
+			held = ('mon_path', 'mon_fs_signature')
 			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
 			# behind a link leads the text does not tell: the daemon alone resolves such a path, and a command finds no job by it
 			if '..' not in inRule['mon_path'].split('/'):
@@ -3033,12 +3028,14 @@ def parse_rules(rule_file:str, read_only:bool = False):
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Path Monitoring. Changing to {newSourcePath}'),level='warning')
-			inRule['mon_path'] = newSourcePath
-			ruleUpdated = True
+			inRule['mon_path'] = written['mon_path'] = newSourcePath
 		# vault_path
 		if not inRule['vault_path']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Vault Path. Ignoring rule...'),level='warning')
 			continue
+		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
+			# given by the defaults row: the job's versions lie there, so a later edit of that row does not part it from them
+			written['vault_path'] = inRule['vault_path']
 		# mon_fs_signature
 		if not mon_path_exists or read_only:
 			pass
@@ -3051,9 +3048,8 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			else:
 				signatures = get_fs_signatures(inRule["mon_path"])
 				if signatures and signatures[0]:
-					inRule["mon_fs_signature"] = signatures[0]
+					inRule["mon_fs_signature"] = written["mon_fs_signature"] = signatures[0]
 					tl.teelog(log_text(f'Auto filled Monitoring File System Signature for {ruleName}: {inRule["mon_fs_signature"]}'),level='info')
-					ruleUpdated = True
 				else:
 					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
 					inRule["mon_fs_signature"] = 'auto'
@@ -3061,44 +3057,35 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		if not inRule["min_shapshot_time"] or inRule["min_shapshot_time"].lower() == 'none':
 			inRule["min_shapshot_time"] = '0'
 			tl.info(log_text(f'Zeroed Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-			ruleUpdated = True
 		elif inRule["min_shapshot_time"].lower() == 'auto':
 			inRule["min_shapshot_time"] = str(DEFAULT_SNAPSHOT_DELAY)
 			tl.info(log_text(f'Auto filled Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-			ruleUpdated = True
 		# max_shapshot_time
 		if not inRule["max_shapshot_time"] or inRule["max_shapshot_time"].lower() == 'none':
 			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
 			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-			ruleUpdated = True
 		elif inRule["max_shapshot_time"].lower() == 'auto':
 			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
 			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-			ruleUpdated = True
 		# keep_one_complete_backup
 		if not inRule["keep_one_complete_backup"] or inRule["keep_one_complete_backup"].lower() == 'auto' or inRule["keep_one_complete_backup"].lower() == 'none':
 			inRule["keep_one_complete_backup"] = str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)
 			tl.info(log_text(f'Auto filled Keep 1 Compelete Backup for {ruleName}: {inRule["keep_one_complete_backup"]}'))
-			ruleUpdated = True
 		# only_sync_attributes
 		if not inRule["only_sync_attributes"] or inRule["only_sync_attributes"].lower() == 'auto' or inRule["only_sync_attributes"].lower() == 'none':
 			inRule["only_sync_attributes"] = str(DEFAULT_ONLY_SYNC_ATTRIBUTES)
 			tl.info(log_text(f'Auto filled Only Sync Attributes for {ruleName}: {inRule["only_sync_attributes"]}'))
-			ruleUpdated = True
 		# keep_n_versions
 		if not inRule["keep_n_versions"] or inRule["keep_n_versions"].lower() == 'none':
 			inRule["keep_n_versions"] = '0'
 			tl.info(log_text(f'Zeroed Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-			ruleUpdated = True
 		elif inRule["keep_n_versions"].lower() == 'auto':
 			inRule["keep_n_versions"] = str(DEFAULT_KEEP_N_VERSIONS)
 			tl.info(log_text(f'Auto filled Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-			ruleUpdated = True
 		# backup_size_limit
 		if not inRule["backup_size_limit"] or inRule["backup_size_limit"].lower() == 'auto' or inRule["backup_size_limit"].lower() == 'none':
 			inRule["backup_size_limit"] = DEFAULT_BACKUP_SIZE_LIMIT
 			tl.info(log_text(f'Auto filled Backup Size Limit for {ruleName}: {inRule["backup_size_limit"]}'))
-			ruleUpdated = True
 		# vault_fs_signature
 		if read_only:
 			pass
@@ -3112,24 +3099,21 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			else:
 				signatures = get_fs_signatures(vault_path)
 				if signatures and signatures[0]:
-					inRule["vault_fs_signature"] = signatures[0]
+					inRule["vault_fs_signature"] = written["vault_fs_signature"] = signatures[0]
 					tl.teelog(log_text(f'Auto filled Vault File System Signature for {ruleName}: {inRule["vault_fs_signature"]}'),level='info')
-					ruleUpdated = True
 				else:
 					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
 					inRule["vault_fs_signature"] = 'auto'
-		# check if the rule is explicit
-		if ruleUpdated:
-			tl.info(log_text(f'Updating rule {ruleName}: {inRule}'))
-			# columns 1-12 are written back resolved, but for those held; the optional columns 13 to 15 never are
-			rulesToUpdate[ruleName] = (inRule['job_name'], list({**inRule, **held}.values())[:12])
+		written = {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items() if key not in held}
+		if written:
+			rulesToUpdate[ruleName] = (inRule['job_name'], written)
 		returnReverbRules.append(ReverbRule(**inRule))
 	# rewrite the updated rows in place once; a row whose cleaned name collides with another's is left as written,
 	# as renaming it would merge the two rows in the file; a row whose name cleaned to nothing is left as written too
 	colliding = colliding_job_names(returnReverbRules)
 	# and a row is written only where the reader reads it back as one, each cell as it is
 	rulesToUpdate = {name:changes for name,(job_name,changes) in rulesToUpdate.items() if job_name not in colliding and job_name != ''
-		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes)}
+		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes.values())}
 	if rulesToUpdate and not read_only:
 		try:
 			rewrite_rule_rows(rule_file,rulesToUpdate)

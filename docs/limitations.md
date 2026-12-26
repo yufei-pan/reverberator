@@ -514,17 +514,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk of the vault's pool that goes, joins or is mounted again: chief's decision, 2026-12-24 (Q170 (a)); undo words:
   "keep the events when a pool's disk comes or goes".
 
-### A rewritten rule row keeps the defaults it was given
-
-- **Kind:** known limitation, already before 0.47.
-- **What the operator sees:** when reverberator fills a rule row's auto cells, it writes that row's resolved columns 1-12
-  back: a blank cell takes its #_defaults_# row value and an auto cell reverberator's own default (a cleaned-up Job Name
-  or monitored path rewrites the row too), so a later edit of the defaults row no longer reaches that job: edit the job's own row, or clear its cells, to follow
-  a changed default. Columns 13 to 15 are never written.
-- **Why:** filling in defaults and auto fields is how the rule file records what each job runs with.
-- **Revisit when:** a host relies on editing the defaults row for jobs already started.
-- **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)".
-
 ### A file edited during a full comparison is copied twice
 
 - **Kind:** known limitation, already before 0.47.
