@@ -3,7 +3,8 @@ A look by name into a vault on a mergerfs pool never takes "nothing there" from 
 after a cut before its i-th change of the vault, in which the k-th look by name (lstat, stat, readlink) at what v1 alone holds answers "nothing there": once, or with v1 failing that folder until the
 attempt ends. Every version must read as it was made, and the job must finish a backup. It fails on whatever look is written next, where tests/test_vault_reads.py has to be told of it.
 
-A part of the sweep runs by default. REVERB_LOOK_SWEEP=full runs every look, every cut, both ways for the monitored folder and the database, and each set of names that v1 alone holds.
+A part of the sweep runs by default. REVERB_LOOK_SWEEP=<n> runs the full one: every look of each batch and of the start after one cut in n changes (1: after every cut, about a million starts), with the
+monitored folder left or put back and the database there or lost, in each set of names that v1 alone holds. At 7 it is some 150,000 starts.
 '''
 import errno
 import os
@@ -24,15 +25,14 @@ from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, ver
 
 pytestmark = pytest.mark.unit
 
-FULL = os.environ.get('REVERB_LOOK_SWEEP') == 'full'
+FULL = int(os.environ.get('REVERB_LOOK_SWEEP') or 0)
 STATES = ('made_real', 'deleted', 'deleted_once_made_real', 'handed_over')
 # the names that v1 holds alone, of the files and folders of photos and other: every one, a folder's one side, two names, and the links of photos
 ALONE = {'every': lambda: Every(), 'a': lambda: set(A) | {'photos'}, 'names': lambda: {'a2', 'other'}, 'links': lambda: set(A) | set(B) | {'x', 'y'}}
 # a batch looks few times and is cheap, a start after a cut is one of many: by default one cut in CUT_STEP changes and one look in every LOOK_STEP are taken, which still find each kind of the faults this
 # sweep was written for, in about a minute on four workers
-CUT_STEP = 1 if FULL else 37
-LOOK_STEP = {True: {'batch': 1}, False: {'batch': 3}}[FULL]
-CUT_LOOK_STEP = 1 if FULL else 9
+CUT_STEP = FULL or 37
+LOOK_STEP, CUT_LOOK_STEP = (1, 1) if FULL else (3, 9)
 
 
 @pytest.fixture(autouse=True)
@@ -228,7 +228,7 @@ def test_one_look_that_finds_nothing_loses_nothing(job, root_records, fake_pool,
 		first = entries if at == 'batch' else None
 		# with no look short, to count them; where that is wrong already there is nothing to learn from the others
 		looks, broken = one(0, False, first)
-		for look_at in () if broken else range(1, looks + 1, LOOK_STEP.get(at, CUT_LOOK_STEP)):
+		for look_at in () if broken else range(1, looks + 1, LOOK_STEP if at == 'batch' else CUT_LOOK_STEP):
 			for disk_too in (False, True):
 				one(look_at, disk_too, first)
 		if at == 'batch':
