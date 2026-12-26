@@ -4956,7 +4956,8 @@ def get_fs_signatures(path:str) -> list:
 		# whoever serves it wrote its source, which says nothing of a disk
 		return [deviceName]
 	if mergerfs_mount(mount_table, path) is not None:
-		return ['mergerfs', deviceName] if ':' in deviceName else [deviceName, 'mergerfs']
+		# the list is told by the mount table's source, which is whole where df's first word is cut at a blank in a disk's path
+		return ['mergerfs', deviceName] if ':' in held[1] else [deviceName, 'mergerfs']
 	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname','--',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
 		return [deviceName]

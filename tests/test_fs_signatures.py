@@ -98,3 +98,12 @@ def test_the_mount_table_is_read_once_for_a_signature(job, disk, monkeypatch):
 	reads, read = [], rv.read_mount_table
 	monkeypatch.setattr(rv, 'read_mount_table', lambda: reads.append(1) or read())
 	assert rv.get_fs_signatures(job.monitor)[0] == '4b1c-aa' and len(reads) == 1
+
+
+def test_a_pool_whose_disks_paths_hold_a_blank_is_filled_in_as_mergerfs(job, disk):
+	# FAILS on 0.56.7 as built: df's source, cut at the blank, showed no list, so the row got its first word
+	disk.table.write_text(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n40 22 0:40 / {os.path.realpath(job.vault)} rw - fuse.mergerfs /mnt/my\\040disk1:/mnt/disk2 rw,user_id=0,group_id=0,allow_other\n')
+	disk.source = '/mnt/my disk1:/mnt/disk2'
+	assert rv.get_fs_signatures(job.vault) == ['mergerfs', '/mnt/my']
+	# a row an older release filled with that first word matches while it stands
+	assert rv.check_fs_signature(job.vault, '/mnt/my') and rv.check_fs_signature(job.vault, 'mergerfs')
