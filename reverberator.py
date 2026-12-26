@@ -2814,14 +2814,16 @@ def parse_duration(text:str) -> float:
 
 def read_snapshot_interval(cell:str, which:str, job_name:str, default:int) -> float:
 	'''
-	The Minium or Maximum snapshot interval cell in seconds: a whole number, below 0 too, or a duration (parse_duration()). A cell
+	The Minium or Maximum snapshot interval cell in seconds: a whole number as int() reads it (+90, 1_000, below 0 too), or a duration (parse_duration()). A cell
 	that is neither gives default, after one error line.
 
 	>>> [read_snapshot_interval(cell, 'Minium', 'j', 60) for cell in ('90', '1h', ' 30 min', '-1')]
 	[90, 3600.0, 1800.0, -1]
 	'''
 	try:
-		return int(cell) if re.fullmatch(r'\s*-?[0-9]+', cell) else parse_duration(cell)
+		with contextlib.suppress(ValueError):
+			return int(cell)
+		return parse_duration(cell)
 	except ValueError:
 		tl.teeerror(log_text(f'Error: Rule {job_name} has invalid {which} snapshot interval value: {cell}; use a duration like 90, 45s, 30m or 1h (a plain number is seconds). Running with {default} s'))
 		return default

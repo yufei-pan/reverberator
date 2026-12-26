@@ -183,9 +183,9 @@ def test_no_limit_is_what_none_gives_in_backup_size_limit(job):
 	assert rv.read_size_limits(rule.backup_size_limit) is not None and rv.get_backup_limits_from_str(rule.backup_size_limit, 1000, 1000) == (0, 0)
 
 
-@pytest.mark.parametrize('cell, seconds', [('60', 60), ('0', 0), ('-5', -5), ('1h', 3600), ('1h30m', 5400), ('0.5s', 0.5), (' 90', 90), ('2 days', 172800)])
+@pytest.mark.parametrize('cell, seconds', [('60', 60), ('0', 0), ('-5', -5), ('1h', 3600), ('1h30m', 5400), ('0.5s', 0.5), (' 90', 90), ('2 days', 172800), ('+90', 90), ('86_400', 86400), ('\u0661\u0662', 12)])
 def test_snapshot_interval_cells(cell, seconds, capsys):
-	# FAILS on 0.56.5, with int(): 1h was no number, and gave the default. A whole number below 0 goes on as it was
+	# FAILS on 0.56.5, with int(): 1h was no number, and gave the default. A whole number as int() reads it goes on as it was (FAILS on 0.56.7 as built for +90, 86_400 and another script's digits)
 	assert rv.read_snapshot_interval(cell, 'Minium', 'j', 60) == seconds
 	assert 'invalid' not in capsys.readouterr().out
 
