@@ -2915,7 +2915,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 	except Exception:
 		# TSVZ says below what is wrong with it; a file it reads that cannot be read whole here (a truncated .gz raises EOFError) gets no line of ours
 		content = b''
-	lines = rule_lines(content, TSVZ.get_delimiter(file_name=rule_file))
+	delimiter = TSVZ.get_delimiter(file_name=rule_file)
+	lines = rule_lines(content, delimiter)
 	# the rows are read by position, whatever the first line calls the columns and however many it has: TSVZ is handed that line as it is, and finds no mismatch
 	header = content.split(b'\n', 1)[0].decode('utf-8', errors='replace')
 	rules = TSVZ.readTabularFile(rule_file,header=header if content else REVERB_RULE_TSV_HEADER,verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
@@ -2925,7 +2926,11 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		'''Name a line that makes no job as a stopped job is named, so that log alerts see it.'''
 		if not read_only:
 			job_log(f'line-{number}', f'STOPPED: line {number} of {rule_file} makes no job: {reason}')
-	if re.search(r'\s/', header) and 'Job Name' not in header and not header.startswith('#'):
+	# line 1 is the header whatever it holds, so a row there is lost without a word: the defaults row, or a job, known by the paths in its second and third cell, split by blanks where no mark of the file's is in it
+	first = [cell.strip() for cell in (header.split(delimiter) if delimiter in header else header.split())]
+	if header.startswith(TSVZ.DEFAULTS_INDICATOR_KEY):
+		no_job(1, 'the first line is read as the header, so its #_defaults_# row is not used: the header line has to stand above it')
+	elif len(first) > 2 and not first[0].startswith('#') and first[1].startswith('/') and first[2].startswith('/'):
 		no_job(1, 'the first line is read as the header, which starts with Job Name')
 	if not read_only:
 		for name, where in lines.items():
@@ -2965,7 +2970,7 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		inRule = OrderedDict(zip(REVERB_RULE_HEADER, ruleList))
 		blank = next((REVERB_RULE_TSV_HEADER[column] for column in (1, 2) if not ruleList[column]), None)
 		if blank is not None:
-			no_job(lines.get(ruleName, [(0, ())])[-1][0], f'its {blank} is blank, and no #_defaults_# row gives one')
+			no_job(lines.get(ruleName, [(0, ())])[-1][0], f'its {blank} is blank, and no #_defaults_# row above it gives one')
 			continue
 		# job_name
 		cleanedJobName = slugify(inRule['job_name'])

@@ -551,10 +551,38 @@ def test_a_line_that_makes_no_job_is_named_with_its_number(first, job, tmp_path,
 	assert 'STOPPED' not in capsys.readouterr().out
 	assert [rule.job_name for rule in rv.parse_rules(job.rule_path)] == ['early', 'last']
 	said = _stopped(capsys.readouterr().out)
-	tabs, blank = 'nothing stands after its first cell, and cells are split by tabs, not blanks', 'is blank, and no #_defaults_# row gives one'
+	tabs, blank = 'nothing stands after its first cell, and cells are split by tabs, not blanks', 'is blank, and no #_defaults_# row above it gives one'
 	assert said == {**({} if first == 'header' else {1: 'the first line is read as the header, which starts with Job Name'}),
 		8: tabs, 9: 'its Job Name is blank', 10: tabs, 11: f'its Path Monitoring {blank}', 12: f'its Vault Path {blank}'}
 	assert open(job.rule_path).read() == before
+
+
+HEADER_JOB = 'the first line is read as the header, which starts with Job Name'
+
+
+@pytest.mark.parametrize('name, first, told', [
+	('rules.tsv', '#_defaults_#\t\t/v', 'the first line is read as the header, so its #_defaults_# row is not used: the header line has to stand above it'),
+	('rules.tsv', 'docs\t/srv/docs\t/v', HEADER_JOB), ('rules.tsv', 'docs    /srv/docs    /v', HEADER_JOB), ('rules.csv', 'docs,/srv/docs,/v', HEADER_JOB), ('rules.psv', 'docs|/srv/docs|/v', HEADER_JOB),
+	('rules.tsv', '  # the jobs of /srv /home', None), ('rules.tsv', '\ufeff# the jobs of /srv and /home', None), ('rules.tsv', 'Job\tFolder / path\tVault / folder', None), ('rules.tsv', '#docs\t/srv/docs\t/v', None),
+	('rules.tsv', 'docs\trelative\t/v', None),
+	], ids=['a_defaults_row', 'a_job', 'a_job_split_by_blanks', 'a_job_of_a_csv', 'a_job_of_a_psv', 'a_comment_set_in', 'a_comment_behind_a_mark', 'column_names_with_a_slash', 'a_comment', 'a_relative_path'])
+def test_the_first_line_is_named_where_it_is_a_job_or_the_defaults_row(name, first, told, job, capsys):
+	# FAILS on 0.56.7 as built: the defaults row went by with no word, a comment set in or behind a byte order mark and column names of one's own were taken for a job, and a job on line 1 of a .csv or .psv file was not named
+	mark = {'rules.tsv': '\t', 'rules.csv': ',', 'rules.psv': '|'}[name]
+	path = os.path.join(job.root, name)
+	open(path, 'w', encoding='utf-8').write(first + '\n' + mark.join(rule_row(job)) + '\n')
+	assert [rule.job_name for rule in rv.parse_rules(path)] == [job.job_name]
+	assert _stopped(capsys.readouterr().out) == ({1: told} if told else {})
+
+
+@pytest.mark.parametrize('column', [1, 2], ids=['path_monitoring', 'vault_path'])
+def test_a_defaults_row_below_a_job_gives_it_nothing(column, job, capsys):
+	# as TSVZ reads it: a defaults row fills the lines below it
+	row = rule_row(job)
+	row[column] = ''
+	_rule_file(job, HEADER_12, row, ['#_defaults_#', job.monitor, job.vault], ['late', *row[1:]])
+	assert [rule.job_name for rule in rv.parse_rules(job.rule_path)] == ['late']
+	assert _stopped(capsys.readouterr().out) == {2: f'its {rv.REVERB_RULE_TSV_HEADER[column]} is blank, and no #_defaults_# row above it gives one'}
 
 
 def test_each_line_named_matches_the_alerts(job, capsys):
