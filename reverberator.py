@@ -17282,9 +17282,10 @@ def held_by_a_disk(deleted:list, monitor_path:str, tell, skip = None) -> tuple:
 	'''
 	missing, topmost = set(deleted), {}
 	for rel in deleted:
-		above = scope_folders(rel)[:-1]
-		if missing.isdisjoint(above) and (skip is None or not skip(rel)):
-			topmost.setdefault(above[-1], {})[rel[len(above[-1]):]] = rel
+		# the folders above it are looked up one at a time, as a list of them would cost the square of the depth for each name
+		if not inside_folders(rel, missing) and (skip is None or not skip(rel)):
+			folder = rel[:rel.rstrip('/').rfind('/') + 1]
+			topmost.setdefault(folder, {})[rel[len(folder):]] = rel
 	kept, errors, asked, shown = set(), {}, set(), []
 	for folder, names in topmost.items():
 		for name, error in tell(os.path.join(monitor_path, folder)):

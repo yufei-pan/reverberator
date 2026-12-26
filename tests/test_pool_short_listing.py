@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import time
+import tracemalloc
 from collections import OrderedDict
 
 import pytest
@@ -668,6 +669,19 @@ def test_where_the_disks_cannot_be_told_nothing_is_recorded(job, disks, fake_poo
 	with pytest.raises(rv.PoolNotReady, match='cannot be listed'):
 		run_backup(job)
 	assert len(committed_versions(job)) == 1
+
+
+def test_the_folders_above_a_deleted_name_are_not_held_at_once():
+	# FAILS: a string for every folder above each deleted name, at once: a million characters at a depth of 1,000
+	deep = 'd/' * 1000
+	deleted = [deep] + [f'{deep}f{n}' for n in range(10)]
+	tracemalloc.start()
+	try:
+		rv.held_by_a_disk(deleted, '/nowhere', lambda folder: iter(()))
+		peak = tracemalloc.get_traced_memory()[1]
+	finally:
+		tracemalloc.stop()
+	assert peak < 100_000
 
 
 # ---- a vault on such a pool: a restore asks each disk for each folder of the version it lists, and history and restore before they say that a path was never backed up
