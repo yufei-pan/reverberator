@@ -113,41 +113,54 @@ MANIFEST_FILE_NAME = '.reverberator_manifest.sqlite'
 ChangeEvent = namedtuple('ChangeEvent', CHANGED_EVENT_HEADER)
 BackupEntryValues = namedtuple('BackupEntryValues', BACKUP_ENTRY_VALUES_HEADER)
 
-def real_path(path:str) -> str:
+def follow_links(path:str, judge = None) -> tuple:
 	'''
-	Where path leads, every symlink on the way followed, as os.path.realpath() gives it on Python 3.13, what is not there or cannot be looked at taken as a name; but
-	with two ends. At the 41st link, one past the kernel's own limit, and so at a loop, it is path made absolute as it is written (os.path.abspath()), as the
-	kernel refuses such a path. Past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, it is what the kernel answers, which counts links alone
-	(the text of /proc/self/fd), and path as written where that is no folder, or the kernel does not open it.
+	(where path leads, every symlink on the way followed, None), what is not there or cannot be looked at taken as a name; or (the path to go by instead, why) where the walk ends before that:
+	at the 41st link, one past the kernel's own limit, and so at a loop, the path as it is written, as the kernel refuses it; and where judge(the link, the folder it lies in, its lstat),
+	when given, asked of each link before it is followed, gives a reason, what real_path() gives.
 	'''
+	# the working folder, which has no link on it, is asked for a relative path alone: a deleted one has no name
 	at, names, followed, taken = '/' if path.startswith('/') else os.getcwd(), path.split('/')[::-1], 0, 0
 	while names:
 		name, taken = names.pop(), taken + 1
-		if taken > 4096:
+		if taken > 4096 and judge is None:
 			# the kernel counts links alone: where it follows such a path all the same, it says where to. of a folder alone, as its text of a pipe or a namespace is no path
 			with contextlib.suppress(OSError):
 				there = os.open(path, os.O_PATH | os.O_DIRECTORY)
 				try:
-					return os.readlink(f'/proc/self/fd/{there}')
+					return os.readlink(f'/proc/self/fd/{there}'), None
 				finally:
 					os.close(there)
-			return os.path.abspath(path)
+			return os.path.abspath(path), None
 		if name in ('', '.', '..'):
 			at = os.path.dirname(at) if name == '..' else at
 			continue
 		here = os.path.join(at, name)
 		try:
-			text = os.readlink(here) if stat.S_ISLNK(os.lstat(here).st_mode) else None
+			st = os.lstat(here)
+			text = os.readlink(here) if stat.S_ISLNK(st.st_mode) else None
 		except OSError:
 			text = None
 		if text is None:
 			at = here
 			continue
 		if followed == 40:
-			return os.path.abspath(path)
+			return path, f'{path} goes through more than 40 links, or a loop'
+		reason = None if judge is None else judge(here, at, st)
+		if reason is not None:
+			return real_path(path), reason
 		followed += 1
 		at, names = '/' if text.startswith('/') else at, names + text.split('/')[::-1]
-	return at
+	return at, None
+
+def real_path(path:str) -> str:
+	'''
+	Where path leads (follow_links()), as os.path.realpath() gives it on Python 3.13, but with two ends. At the 41st link, and so at a loop, it is path made absolute as it is written
+	(os.path.abspath()), as the kernel refuses such a path. Past 4,096 names, twice what 4,095 bytes, Linux's longest path, can hold, it is what the kernel answers, which counts links alone
+	(the text of /proc/self/fd), and path as written where that is no folder, or the kernel does not open it.
+	'''
+	at, reason = follow_links(path)
+	return at if reason is None else os.path.abspath(path)
 
 def strip_suffix(s, suffix):
 	'''
@@ -25205,7 +25218,7 @@ def resolve_through_own_links(path:str) -> tuple:
 	(unsafe_folder_on_path(), so a sticky folder is fine; on a pool on each disk too, unsafe_folder_on_disks(), where a sticky one is not, and where the
 	disks cannot be listed they could, as far as can be told). Each link is judged before it is followed, and so is each on the way it leads. What is not
 	there, or cannot be looked at, is taken as a name, as os.path.realpath() takes it. At the 41st link, one past the kernel's own limit, and so at a loop,
-	(path, reason): the kernel refuses such a path, so there is nowhere it leads. The reason is worded as the messages give it. Raises nothing for what it meets
+	(path, reason): the kernel refuses such a path, so there is nowhere it leads (follow_links()). The reason is worded as the messages give it. Raises nothing for what it meets
 	on the way.
 	>>> top = os.path.realpath(tempfile.mkdtemp())
 	>>> for name in ('open', 'real'):
@@ -25221,34 +25234,15 @@ def resolve_through_own_links(path:str) -> tuple:
 	True
 	>>> shutil.rmtree(top)
 	'''
-	# the working folder, which has no link on it, is asked for a relative path alone: a deleted one has no name
-	at, names, followed = '/' if path.startswith('/') else os.getcwd(), path.split('/'), 0
-	while names:
-		name = names.pop(0)
-		if name in ('', '.', '..'):
-			at = os.path.dirname(at) if name == '..' else at
-			continue
-		here = os.path.join(at, name)
-		try:
-			st = os.lstat(here)
-			text = os.readlink(here) if stat.S_ISLNK(st.st_mode) else None
-		except OSError:
-			text = None
-		if text is None:
-			at = here
-			continue
-		if followed == 40:
-			return path, f'{path} goes through more than 40 links, or a loop'
+	def judge(link:str, folder:str, st) -> 'str | None':
 		try:
 			# a pool may answer each look at the link from another disk, so who can change its folder is asked of every disk
-			own = st.st_uid in (0, os.geteuid()) and unsafe_folder_on_path(at) is None and unsafe_folder_on_disks(at, here) is None
+			if st.st_uid in (0, os.geteuid()) and unsafe_folder_on_path(folder) is None and unsafe_folder_on_disks(folder, link) is None:
+				return None
 		except CommandError:
-			return real_path(path), f'the disks of the pool that holds the link {here} cannot be listed'
-		if not own:
-			return real_path(path), f"the link {here} is another user's, or lies in a folder another user can change"
-		followed += 1
-		at, names = '/' if text.startswith('/') else at, text.split('/') + names
-	return at, None
+			return f'the disks of the pool that holds the link {link} cannot be listed'
+		return f"the link {link} is another user's, or lies in a folder another user can change"
+	return follow_links(path, judge)
 
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
