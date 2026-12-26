@@ -6465,6 +6465,9 @@ def plain_disk_problem(path:str, mount_table:list) -> 'str | None':
 		return f'disk {disk} cannot be read: {e.strerror or e}'
 	return None
 
+# {a job's folder in a vault on a mergerfs pool: the vault_tell of the last PoolGuard made for it}: what gone_from_version() asks the disks by
+VAULT_TELLS = {}
+
 class PoolGuard:
 	'''
 	The mergerfs pools holding paths, as they were when a step began. require() fails the step with PoolNotReady once a
@@ -6499,6 +6502,9 @@ class PoolGuard:
 			pools = [] if unread else pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
 			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
+		VAULT_TELLS.pop(self.vault, None)
+		if self.vault_tell is not None:
+			VAULT_TELLS[self.vault] = self.vault_tell
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
@@ -10954,7 +10960,7 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 		return None if task.returncode == 0 else rm_cause(task)
 	return '; '.join(cause for cause in sync_each_disk(disks, remove).values() if cause is not None) or None
 
-def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True, *, kept:'set | None' = None) -> None:
+def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True, *, kept:'set | None' = None, tell = None) -> None:
 	'''
 	Remove what staging holds: what a prune cut short left of a version that stopped being one at its rename, a record cut
 	before it reached the previous version, whose tree entry stands, and links swapped out; also the names a failed remove_mixed_names() left
@@ -10984,10 +10990,10 @@ def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True,
 	'''
 	staging = staging_path(job_vault)
 	try:
-		names = os.listdir(staging)
+		names = listed_names(staging, tell)
 	except FileNotFoundError:
 		return
-	except OSError as e:
+	except (OSError, VersionLookError) as e:
 		backuperTeeLogToTl(job_vault, f'Cannot empty {staging} for now: {e}', error=True)
 		return
 	for name in names:
@@ -11091,7 +11097,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 		name = rel.rstrip('/')
 		kept, held = os.path.join(previous, name), os.path.join(tree, name)
 		if rel.endswith('/'):
-			if kind_at(held) != 'd':
+			if kind_in_version(held) != 'd':
 				remove_entry(held)
 				os.mkdir(held, 0o700)
 				changed = True
@@ -11227,7 +11233,9 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 			try:
 				if forwards_to_version(os.path.join(previous, rel), rel, number + 1):
 					continue
-			except (FileNotFoundError, NotADirectoryError):
+			except FileNotFoundError:
+				gone_from_version(os.path.join(previous, rel))
+			except NotADirectoryError:
 				pass
 			folders = sum(entry.is_dir(follow_symlinks=False) for entry in found)
 			if folders == len(found):
@@ -11283,7 +11291,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 		if os.path.dirname(rel) not in real:
 			continue
 		place = os.path.join(previous, rel)
-		kind = kind_at(place)
+		kind = kind_in_version(place)
 		# in the tree a folder above it can be the link a cut exchange left there, which leads to itself
 		if (kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and listed_in_version(tree, rel, listed, guard.vault_tell):
 			due.append((rel, kind is not None))
@@ -11344,8 +11352,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			if rel is None or not real_folders_to(previous, rel, strict=True):
 				continue
 			place = os.path.join(previous, rel)
-			kind = kind_at(place)
-			if (kind is None or kind == 'l' and textless_link(place)) and kind_at(os.path.join(tree, rel)) is not None:
+			kind = kind_in_version(place)
+			if (kind is None or kind == 'l' and textless_link(place)) and kind_in_version(os.path.join(tree, rel)) is not None:
 				# once: a link kept in staging and a later cut at its rel leave two
 				due[rel] = kind is not None
 	if due:
@@ -11491,7 +11499,7 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 			said = manifest.hold_to_folder(info.tree)
 		else:
 			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe the version before {info.tree}, listing the tree')
-			manifest.rebuild(previous,tree_path=info.tree)
+			manifest.rebuild(previous,tree_path=info.tree,tell=pool_guard.vault_tell if pool_guard is not None else None)
 			made = new_in_tree(previous, info.tree, [''] + [rel.rstrip('/') for rel in info.recorded if rel.endswith('/')])
 		read_rows_from_tree(manifest, info.tree)
 		walk_skip = skip_paused(skip, paused)
@@ -12250,7 +12258,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	# the whole read can make the tree read as a skeleton, or its link not due, and a later check of this scan then fails it; a disk out of the pool's
 	# list at the first look hides the folder, and can show it again before the next batch has made a version, while the rows read meanwhile do not
 	# name what the link led to. And a cut prune's staged name stays while its version does (above)
-	empty_staging(job_vault, newest, guard.covers(job_vault), kept={os.path.basename(os.path.normpath(entry.path)) for entry in listing.versions.values()})
+	empty_staging(job_vault, newest, guard.covers(job_vault), kept={os.path.basename(os.path.normpath(entry.path)) for entry in listing.versions.values()}, tell=guard.vault_tell)
 	if skeleton is not None:
 		if newest is not None:
 			try:
@@ -13398,10 +13406,20 @@ class VersionLookError(JobFailure):
 		self.path = path
 		self.error = error
 
+def gone_from_version(path:str) -> None:
+	'''
+	A look at path, in a job's folder of a vault, found nothing there. On a mergerfs pool that is the answer too where the disk that holds it cannot be read, so each disk is asked for that name (disks_tell(), by the
+	last PoolGuard of the job, VAULT_TELLS): VersionLookError where one holds it or cannot tell. Nothing for any other path.
+	'''
+	for vault, tell in list(VAULT_TELLS.items()):
+		folder, name = os.path.split(os.path.normpath(path))
+		for _, error in tell(folder, name=name) if (folder + '/').startswith(vault + '/') else ():
+			raise VersionLookError(path, error) from error
+
 def kind_in_version(path:str, follow:bool = False) -> 'str | None':
 	'''
-	kind_at() of path in a version a backup writes: None only when nothing is there (ENOENT, ENOTDIR); VersionLookError for any other
-	error. With follow, of what a link there leads to, for a step that asks whether a folder is there to write in.
+	kind_at() of path in a version a backup writes: None only when nothing is there (ENOENT, ENOTDIR), on a pool by each disk's word (gone_from_version()); VersionLookError for any other
+	error. With follow, which asks no disk, as the link itself can be there, of what a link there leads to, for a step that asks whether a folder is there to write in.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13411,7 +13429,11 @@ def kind_in_version(path:str, follow:bool = False) -> 'str | None':
 	'''
 	try:
 		return entry_kind((os.stat if follow else os.lstat)(path).st_mode)
-	except (FileNotFoundError, NotADirectoryError):
+	except NotADirectoryError:
+		return None
+	except FileNotFoundError:
+		if not follow:
+			gone_from_version(path)
 		return None
 	except OSError as e:
 		raise VersionLookError(path, e) from e
@@ -13675,6 +13697,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 			if not stat.S_ISDIR(os.lstat(path).st_mode):
 				return False
 		except FileNotFoundError:
+			gone_from_version(path)
 			if missing_ok:
 				return True
 			if not make:
@@ -16441,6 +16464,12 @@ class VaultManifest:
 			try:
 				st = os.lstat(where)
 			except OSError as e:
+				try:
+					if e.errno == errno.ENOENT:
+						gone_from_version(where)
+				except VersionLookError:
+					# a disk of a pool hides it: the row stays, and a folder that no change reaches stops no job
+					return True
 				return e.errno not in (errno.ENOENT, errno.ENOTDIR, *NAME_UNSTORED_ERRORS)
 			return there_now(where) and (stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino)
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
@@ -16521,7 +16550,7 @@ class VaultManifest:
 		self.conn.execute('DELETE FROM entries')
 		self._set_version(version_path)
 
-	def rebuild(self, version_path:str, tree_path:str = None):
+	def rebuild(self, version_path:str, tree_path:str = None, tell = None):
 		'''
 		Track everything under tree_path (version_path by default) as unverified, describing version_path. The old rows go in a commit of their
 		own first, whatever transaction the caller began (neither caller has written anything in it), and the listing is in the one left open:
@@ -16542,7 +16571,7 @@ class VaultManifest:
 		self.begin()
 		self._set_version(version_path)
 		batch, errors = [], []
-		for _, rel, _ in iter_tree_entries(tree_path or version_path, errors=errors):
+		for _, rel, _ in iter_tree_entries(tree_path or version_path, errors=errors, tell=tell):
 			batch.append((storable_name(rel),))
 			if len(batch) >= MANIFEST_BATCH_SIZE:
 				self.conn.executemany('INSERT OR REPLACE INTO entries(path) VALUES (?)', batch)
@@ -17835,7 +17864,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	try:
 		if not manifest.describes(version_path):
 			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe {version_path}, listing it to read from the vault')
-			manifest.rebuild(version_path)
+			manifest.rebuild(version_path,tell=pool_guard.vault_tell if pool_guard is not None else None)
 		elif not scope_rel:
 			said = manifest.hold_to_folder(version_path)
 		compare_scopes(backupEntries, manifest, version_path, monitor_path, scopes, skip=skips, paused=paused, job_name=job_name, reported=reported,
@@ -18811,6 +18840,8 @@ class WrittenFolders:
 					except OSError as e:
 						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.EACCES) and not name_unstored(e, rel):
 							raise VersionLookError(path, e) from e
+						if e.errno == errno.ENOENT:
+							gone_from_version(path)
 						known = False
 				real[rel] = known
 			return known
@@ -19653,9 +19684,11 @@ class TreeWriter:
 		try:
 			text = os.readlink(self.kept_path(rel))
 		except OSError as e:
-			if e.errno in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
-				return None
-			raise VersionLookError(self.kept_path(rel), e) from e
+			if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
+				raise VersionLookError(self.kept_path(rel), e) from e
+			if e.errno == errno.ENOENT:
+				gone_from_version(self.kept_path(rel))
+			return None
 		if text == forward_text(rel, self.tree_name):
 			return rel
 		named = staged_forward_rel(text, self.tree_name)

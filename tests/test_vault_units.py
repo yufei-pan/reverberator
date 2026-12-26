@@ -1415,7 +1415,7 @@ def recording_rebuilds(monkeypatch):
 	'''The tree_path of each rebuild of the manifest from now on: a roll-forward over a lost manifest rebuilds it from the cut batch's tree.'''
 	rebuilt = []
 	real = rv.VaultManifest.rebuild
-	monkeypatch.setattr(rv.VaultManifest, 'rebuild', lambda self, version_path, tree_path=None: rebuilt.append(tree_path) or real(self, version_path, tree_path))
+	monkeypatch.setattr(rv.VaultManifest, 'rebuild', lambda self, version_path, tree_path=None, **kwargs: rebuilt.append(tree_path) or real(self, version_path, tree_path, **kwargs))
 	return rebuilt
 
 

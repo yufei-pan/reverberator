@@ -43,11 +43,14 @@ class Mirrored(Disks):
 	- fail(): v1 cannot read a folder of the view, by its inode, so wherever it is renamed to: its listing there is an error, the pool lists it without the names in alone, and no look finds one;
 	- short_once(): the next listing of a folder that a function of the daemon makes, or a call below it, lacks the names in alone, and every look finds them;
 	- never_lists(): no listing of the pool gives these names, and every look finds them;
-	- ghosts: {a folder's path below the pool: names} that v1 holds there beside what the view has, which no listing of the pool gives and no look finds.
+	- ghosts: {a folder's path below the pool: names} that v1 holds there beside what the view has, which no listing of the pool gives and no look finds;
+	- misses(): the next look at a path that a function of the daemon makes, or a call below it, finds nothing, with every disk well.
+	A look at a path on a disk, below the job's folder there, is answered from the view as the listings are.
 	An rm of the tree is run as rm runs through a pool: by the pool's listing, so that a folder with a name it does not see stays, with rm's error.
 	'''
 	def __init__(self, fake_pool, job, monkeypatch, *alone):
 		self.real = {name: getattr(os, name) for name in ('scandir', 'listdir', 'lstat', 'stat', 'readlink', 'fstat')}
+		self.mirroring, self.missed = False, None
 		super().__init__(fake_pool, job.vault, monkeypatch, 'v1', 'v2')
 		self.alone, self.bad, self.once, self.unlisted, self.asked, self.ghosts = set(alone), set(), None, set(), [], {}
 		on_the_disks = os.scandir
@@ -130,7 +133,24 @@ class Mirrored(Disks):
 					if name in self.alone and self.number(folder) in self.bad:
 						raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 					folder, name = os.path.split(folder)
-			return real(path, *args, **kwargs)
+			if isinstance(path, int) or kwargs.get('dir_fd') is not None or self.mirroring or not self.asking():
+				return real(path, *args, **kwargs)
+			if self.missed is not None and os.path.abspath(os.fsdecode(path)) == self.missed[0] and self.asking(self.missed[1]):
+				self.missed = None
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			disk = self.disk_of(path)
+			if disk is None or os.path.relpath(self.place(path), self.disks[disk]).count('/') < 1:
+				return real(path, *args, **kwargs)
+			# a disk holds what the view shows, as it is now, and its ghosts
+			view = self.viewed(disk, self.place(path))
+			rel, name = os.path.split(os.path.relpath(view, self.top))
+			if disk == 'v1' and name in self.ghosts.get(rel, ()):
+				return self.real['lstat'](self.top)
+			if disk == 'v2' and self.alone.intersection(os.path.join(rel, name).split('/')):
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			if disk == 'v1' and self.number(os.path.dirname(view)) in self.bad:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return real(view, *args, **kwargs)
 		return looking
 
 	def lexists(self, path):
@@ -142,7 +162,9 @@ class Mirrored(Disks):
 
 	def mirror(self, disk, rel):
 		'''The folder at rel of the disk made as the view has it now, by the names that this disk holds, and its ghosts.'''
+		self.mirroring = True
 		self.as_viewed(disk, rel)
+		self.mirroring = False
 		for name in self.ghosts.get(rel, ()) if disk == 'v1' else ():
 			os.makedirs(os.path.join(self.disks[disk], rel), exist_ok=True)
 			open(os.path.join(self.disks[disk], rel, name), 'a').close()
@@ -203,6 +225,9 @@ class Mirrored(Disks):
 
 	def never_lists(self, *names):
 		self.unlisted = set(names)
+
+	def misses(self, path, by):
+		self.missed = path, by
 
 
 class _Listing(contextlib.nullcontext):
@@ -346,13 +371,13 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 
 
 def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
-	# pin: the cost. The job vault's staging folder, its own folder and its staging folder again at a scan, all '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
+	# pin: the cost. The job vault's staging folder, its own folder and its staging folder twice again at a scan, all '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
 	# job vault's folder again, where the commit looks for V1's change list
 	vault.pool.asked.clear()
 	vault.back_up(changes(vault.job, vault.state))
 	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
-	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', '', 'photos', FOLDER, ''],
-		'deleted_once_made_real': ['', '', '', '', 'other', 'photos', FOLDER, FOLDER, ''], 'handed_over': ['', '', '', '', 'other', '']}[vault.state]
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', '', '', 'photos', FOLDER, ''],
+		'deleted_once_made_real': ['', '', '', '', '', 'other', 'photos', FOLDER, FOLDER, ''], 'handed_over': ['', '', '', '', '', 'other', '']}[vault.state]
 
 
 @pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])
@@ -790,4 +815,108 @@ def test_a_name_that_a_disk_holds_and_no_look_finds_stops_the_attempt(job, root_
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [0, 1]
 	vault.pool.ghosts = {}
 	vault.back_up()
+	vault.is_right()
+
+# ---- a look by name that answers "nothing there" where a disk holds the name
+
+def tree_of(job):
+	return next(path for name in os.listdir(job.job_vault) if version_number(name) == 2 and os.path.isdir(path := os.path.join(job.job_vault, name)))
+
+
+def lose_the_rows(job):
+	lose_the_manifest(job)
+	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+
+
+def refused_then_whole(vault, numbers=(0, 1, 2)):
+	'''The look that missed stopped the attempt, naming the disk that holds the name; the next one goes on and every version reads as it was made.'''
+	with pytest.raises(rv.JobFailure, match=r'the pool did not show .*/v1/job/V'):
+		run_backup(vault.job)
+	view_truth.WRONG.clear()
+	assert vault.pool.missed is None
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right(numbers)
+
+
+@pytest.mark.parametrize('rows', ['kept', 'lost'])
+def test_one_missed_look_at_a_folder_that_a_cut_backup_recorded_takes_nothing_from_the_tree(cut, rows):
+	# FAILS: the tree's whole folder is removed and made again with what was recorded in it: every other entry of it, the only copy that V0 and V1 lead to, is gone
+	if rows == 'lost':
+		lose_the_rows(cut.job)
+	cut.pool.misses(os.path.join(tree_of(cut.job), 'photos'), 'put_back_recorded')
+	refused_then_whole(cut)
+
+
+def test_one_missed_look_at_the_entry_of_a_link_in_staging_leaves_no_folder_out(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the version before is left without photos, for good and with no word
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(vault.newest(), 'photos'))
+	lose_the_rows(job)
+	vault.pool.misses(os.path.join(tree_of(job), 'photos'), 'put_back_staged_links')
+	refused_then_whole(vault)
+
+
+def test_a_disk_that_fails_a_folder_of_the_version_before_once_it_was_made_real_loses_no_old_file(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the look for the link to what is about to change answers "nothing there", nothing is recorded, and V0 and V1 read b1's new text, the old one gone
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	place = vault.newest(FOLDER)
+	real = rv.TreeWriter.unfold
+	def then(writer, rel):
+		real(writer, rel)
+		if rel == FOLDER:
+			vault.pool.fails(place)
+	vault.pool.alone = set(A) | set(B)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.TreeWriter, 'unfold', then)
+		with pytest.raises(rv.JobFailure, match=r'/v1/job/V1'):
+			run_backup(job, changes(job, 'made_real'))
+	view_truth.WRONG.clear()
+	vault.pool.is_well()
+	vault.back_up()
+	view_truth.WRONG.clear()
+	assert [open(os.path.join(version, FOLDER, 'b1')).read() for version in committed_versions(job)] == ['b1', 'b1', 'b1, changed']
+	vault.is_right()
+
+
+def test_a_skeleton_that_no_listing_of_staging_gives_holds_no_backup(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the skeleton stays, as staging is emptied by the pool's listing, and every attempt fails with "something is there already", naming a folder that is not there
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.TreeWriter, 'flush', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, changes(job, 'made_real'))
+	left, = os.listdir(rv.staging_path(job.job_vault))
+	vault.pool.never_lists(left)
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
+def test_a_disk_that_cannot_read_a_folder_as_the_rows_are_held_keeps_its_rows(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the rows of a folder that a disk hides go, so what the user deleted stays in the newest version with no row, and no delete is recorded
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	os.unlink(os.path.join(job.monitor, FOLDER, 'a1'))
+	real = rv.VaultManifest.hold_to_folder
+	def held(manifest, folder):
+		vault.pool.fails(vault.newest(FOLDER))
+		try:
+			return real(manifest, folder)
+		finally:
+			vault.pool.is_well()
+	monkeypatch.setattr(rv.VaultManifest, 'hold_to_folder', held)
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
+def test_rows_listed_anew_have_what_the_pool_does_not_list(job, root_records, fake_pool, monkeypatch):
+	# FAILS: with the database lost, a1 has no row where one listing lacks it, so its delete is not recorded and it stays in the newest version
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	os.unlink(os.path.join(job.monitor, FOLDER, 'a1'))
+	lose_the_rows(job)
+	short_at(vault, vault.newest(FOLDER), 'rebuild')
+	vault.back_up()
+	view_truth.WRONG.clear()
+	assert vault.pool.once is None
 	vault.is_right()

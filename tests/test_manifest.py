@@ -991,7 +991,7 @@ def test_a_listing_anew_takes_a_small_journal(job, monkeypatch):
 		sizes.append(os.path.getsize(self.path + '-journal'))
 		real_commit(self, *args)
 	monkeypatch.setattr(rv.VaultManifest, 'commit', commit)
-	monkeypatch.setattr(rv, 'iter_tree_entries', lambda top, errors: walked.append(top) or ((os.path.join(top, rel), rel, False) for rel in rels))
+	monkeypatch.setattr(rv, 'iter_tree_entries', lambda top, errors, **kwargs: walked.append(top) or ((os.path.join(top, rel), rel, False) for rel in rels))
 	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
 	manifest.begin()
 	manifest.rebuild(version)
@@ -1049,11 +1049,11 @@ def test_a_kill_between_the_emptying_and_the_listing_costs_nothing(job, root_rec
 		f.write(of_v0)
 	listed = []
 	real_rebuild = rv.VaultManifest.rebuild
-	def rebuild(self, version_path, tree_path=None):
+	def rebuild(self, version_path, tree_path=None, tell=None):
 		listed.append(version_path)
 		# in the listing alone, as the scan walks folders by the same function
 		patched.setattr(rv, 'iter_tree_entries', cut)
-		real_rebuild(self, version_path, tree_path)
+		real_rebuild(self, version_path, tree_path, tell)
 	with monkeypatch.context() as patched, pytest.raises(Cut):
 		patched.setattr(rv.VaultManifest, 'rebuild', rebuild)
 		run_backup(job)
