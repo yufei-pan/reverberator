@@ -64,7 +64,6 @@ def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_sta
 	link, larger = os.path.join(job.root, 'photos'), os.path.join(job.root, 'larger')
 	os.symlink(job.monitor, link)
 	write_rule(job._replace(monitor=link), mon_fs_signature='auto')
-	row = open(job.rule_path).read()
 	daemon = run_reverberator(job.rule_path)
 	wait_for_committed_count(job, 1, timeout=10)
 	daemon.send_signal(signal.SIGTERM)
@@ -76,7 +75,7 @@ def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_sta
 	os.symlink(larger, link)
 	run_reverberator(job.rule_path)
 	versions = wait_for_committed_count(job, 2, timeout=10)
-	assert read_text(os.path.join(versions[-1], 'c.txt')) == 'a new one' and open(job.rule_path).read() == row
+	assert read_text(os.path.join(versions[-1], 'c.txt')) == 'a new one' and open(job.rule_path).read().splitlines()[1].split('\t')[1] == link
 	# the commands find the job by the path in its row, and the older version under it too
 	capsys.readouterr()
 	assert rv.run_command(['history', f'{link}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0

@@ -2992,8 +2992,6 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			elif not read_only:
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
-			# with a .. in it the text does not tell whether a link lies before that
-			linked = newSourcePath != os.path.abspath(inRule['mon_path']) or '..' in inRule['mon_path'].split('/')
 			# the row keeps the path as it is written, and each start follows its links as they are then
 			if not os.path.isabs(inRule['mon_path']):
 				# but a relative one, which another start, or a command, would take from another folder
@@ -3026,7 +3024,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			signatures = get_fs_signatures(path)
 			if signatures and signatures[0]:
 				inRule[key] = signatures[0]
-				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; and what was read behind a link, which can lead to another disk by then
+				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; and what was read behind a link that another user can turn. behind a link of one's own it is written,
+				# so that a disk not there yet, or another disk that the link is turned to, is waited for and said
 				if not (signatures[0].startswith('/dev/') or column == 3 and linked):
 					written[key] = signatures[0]
 				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')

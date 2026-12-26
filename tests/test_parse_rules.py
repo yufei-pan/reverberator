@@ -818,27 +818,38 @@ def test_a_repeated_dirty_name_leaves_the_rule_file_alone_at_the_second_start(jo
 
 
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
-@pytest.mark.parametrize('spelt', ['link', 'link/../monitor', 'above/monitor'])
+@pytest.mark.parametrize('spelt', ['link', 'link/../monitor', 'above/monitor', '//monitor'])
 def test_a_path_through_a_link_of_ones_own_stays_in_the_row_and_each_start_follows_it(spelt, read_only, job, monkeypatch, capsys):
-	# FAILS on 0.56.5 for the daemon: the first start wrote the folder the link led to into the row, so a link turned later was not followed, and the job went on over the old folder. The signature stays
-	# auto with it, whatever else is filled in, as the link can be turned to another disk; the daemon and the commands go by the folder it leads to now
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: [f'disk of {path}'])
+	# FAILS on 0.56.5 for the daemon: the first start wrote the folder the link led to into the row, so a link turned later was not followed, and the job went on over the old folder. The signature goes into
+	# the row as for any path, as in 0.56.5: with it left auto a start before the path's disk took the signature of the disk below, and the job then stood until a restart. A path with // in front counts as
+	# any other (FAILS on 0.56.7 as built: it was taken for one through a link, and its signature left out)
+	disks = {}
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: [disks.setdefault(path, 'the disk')])
 	new = os.path.join(os.path.realpath(job.root), 'larger', 'monitor')
 	os.makedirs(new)
 	os.symlink(job.monitor, os.path.join(job.root, 'link'))
 	os.symlink(job.root, os.path.join(job.root, 'above'))
-	written = os.path.join(job.root, spelt)
+	written = '/' + job.monitor if spelt == '//monitor' else os.path.join(job.root, spelt)
 	write_rule(job._replace(monitor=written), mon_fs_signature='auto', vault_fs_signature='auto')
 	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
-	old = os.path.realpath(job.monitor)
-	assert (rule.mon_path, rule.mon_fs_signature) == (old, 'auto' if read_only else f'disk of {old}') and rule._fields == tuple(rv.REVERB_RULE_HEADER)
-	assert (_row(job)[1], _row(job)[3], _row(job)[10]) == (written, 'auto', 'auto' if read_only else f'disk of {job.vault}')
-	# the folder is moved to a larger disk and the link turned
+	old, filled = os.path.realpath(job.monitor), 'auto' if read_only else 'the disk'
+	assert (rule.mon_path, rule.mon_fs_signature) == (old, filled) and rule._fields == tuple(rv.REVERB_RULE_HEADER)
+	assert (_row(job)[1], _row(job)[3], _row(job)[10]) == (written, filled, filled)
+	if spelt == '//monitor':
+		return
+	# the folder is moved to a larger disk and the link turned: the job goes by the new folder, and on another disk it waits, with the cell's signature, until the cell is set to auto
 	for link, target in (('link', new), ('above', os.path.dirname(new))):
 		os.unlink(os.path.join(job.root, link))
 		os.symlink(target, os.path.join(job.root, link))
+	disks[new] = 'a larger disk'
 	rule, = rv.parse_rules(job.rule_path, read_only=read_only)
-	assert (rule.mon_path, rule.mon_fs_signature, _row(job)[1]) == (new, 'auto' if read_only else f'disk of {new}', written)
+	assert (rule.mon_path, rule.mon_fs_signature, _row(job)[1]) == (new, filled, written)
+	if not read_only:
+		assert not rv.check_fs_signature(new, rule.mon_fs_signature)
+		# the cell set to auto, as the alert's way out
+		write_rule(job._replace(monitor=written), mon_fs_signature='auto', vault_fs_signature='auto')
+		rule, = rv.parse_rules(job.rule_path)
+		assert rule.mon_fs_signature == _row(job)[3] == 'a larger disk' and rv.check_fs_signature(new, rule.mon_fs_signature)
 	assert 'Path Monitoring' not in capsys.readouterr().out.replace('Auto filled', '')
 
 
