@@ -1,8 +1,10 @@
 import os
+import re
 import pytest
 import TSVZ
 import reverberator as rv
 from tests.harness import write_rule, rule_row, create_job, write_fstab
+from tests.test_log_text import alerting_lines
 from tests.test_restore import turned_reason
 
 pytestmark = pytest.mark.unit
@@ -519,6 +521,47 @@ def test_a_bad_full_comparison_interval_is_off_with_an_error(cell, capsys):
 	assert rv.read_full_comparison_interval(cell, 'j') == 0
 	out = capsys.readouterr().out
 	assert 'Full Comparison Interval' in out and '1d, 12h, 30m or 45s' in out
+
+
+def _stopped(out):
+	'''{line number: reason} of the markers in out that name a line of the rule file.'''
+	return {int(number): reason for number, reason in re.findall(r'reverberator job line-(\d+) STOPPED: line \1 of \S+ makes no job: (.*)', out)}
+
+
+@pytest.mark.parametrize('first', ['header', 'job'])
+def test_a_line_that_makes_no_job_is_named_with_its_number(first, job, tmp_path, capsys):
+	# FAILS on 0.56.5: the line with blanks for tabs, the one with no name, the bare name and a job on the first line went by with no word (two of them with a WARNING that no alert takes); each is a STOPPED marker now, as a
+	# stopped job has. What is no mistake is not named: a comment, one set in, a line of tabs, a short line whose name stands on a later one, a header below a comment
+	good = rule_row(job)
+	of = lambda name, *cells: '\t'.join([name, *cells])
+	_rule_file(job, HEADER_12 if first == 'header' else '\t'.join(good), '# a comment', '', '  # a note set in', '\t' * 11, of('early'), '\t'.join(['early', *good[1:]]), f'docs    {job.monitor}    {job.vault}', of('', *good[1:]), of('bare'),
+		of('no-path', '', job.vault), of('no-vault', job.monitor), 'Job Name (Unique Key)\tPath Monitoring\tVault Path', '\t'.join(['last', *good[1:]]))
+	before = open(job.rule_path).read()
+	assert [rule.job_name for rule in rv.parse_rules(job.rule_path, read_only=True)] == ['early', 'last']
+	assert 'STOPPED' not in capsys.readouterr().out
+	assert [rule.job_name for rule in rv.parse_rules(job.rule_path)] == ['early', 'last']
+	said = _stopped(capsys.readouterr().out)
+	tabs, blank = 'nothing stands after its first cell, and cells are split by tabs, not blanks', 'is blank, and no #_defaults_# row gives one'
+	assert said == {**({} if first == 'header' else {1: 'the first line is read as the header, which starts with Job Name'}),
+		8: tabs, 9: 'its Job Name is blank', 10: tabs, 11: f'its Path Monitoring {blank}', 12: f'its Vault Path {blank}'}
+	assert open(job.rule_path).read() == before
+
+
+def test_each_line_named_matches_the_alerts(job, capsys):
+	_rule_file(job, HEADER_12, rule_row(job), 'docs /srv/docs /mnt/v')
+	rv.parse_rules(job.rule_path)
+	line, = (line for line in capsys.readouterr().out.splitlines() if 'STOPPED' in line)
+	assert alerting_lines(line) == [line]
+
+
+@pytest.mark.parametrize('name', ['rules.csv', 'rules.psv'])
+def test_a_rule_file_split_by_another_mark_is_read_as_before(name, job, capsys):
+	# TSVZ takes the mark from the file's name; no line of such a file is taken for one with blanks for tabs
+	mark = ',' if name.endswith('csv') else '|'
+	path = os.path.join(job.root, name)
+	open(path, 'w').write(''.join(mark.join(cells) + '\n' for cells in (rv.REVERB_RULE_TSV_HEADER[:12], rule_row(job))))
+	assert [rule.mon_path for rule in rv.parse_rules(path)] == [job.monitor]
+	assert 'STOPPED' not in capsys.readouterr().out
 
 
 def _defaults_file(job, header, defaults, *rows):

@@ -2725,7 +2725,7 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	if text != read:
 		replace_file_text(rule_file, text)
 
-def rule_lines(content:bytes) -> dict:
+def rule_lines(content:bytes, delimiter:str = '\t') -> dict:
 	'''
 	The rows of a rule file by their job name cell, as TSVZ keys them: {name: [(line number from 1, its cells, each
 	right-stripped), ...]}, both in file order. Line 1 is the header and is never counted; a line is read with its \\x00 and
@@ -2737,7 +2737,7 @@ def rule_lines(content:bytes) -> dict:
 	'''
 	rows = {}
 	for number, line in enumerate(content.split(b'\n')[1:], 2):
-		cells = [cell.rstrip() for cell in line.decode('utf-8', errors='replace').strip('\x00').split('\t')]
+		cells = [cell.rstrip() for cell in line.decode('utf-8', errors='replace').strip('\x00').split(delimiter)]
 		if any(cells) and not cells[0].startswith('#'):
 			rows.setdefault(cells[0], []).append((number, cells))
 	return rows
@@ -2894,16 +2894,29 @@ def parse_rules(rule_file:str, read_only:bool = False):
 	except Exception:
 		# TSVZ says below what is wrong with it; a file it reads that cannot be read whole here (a truncated .gz raises EOFError) gets no line of ours
 		content = b''
-	lines = rule_lines(content)
+	lines = rule_lines(content, TSVZ.get_delimiter(file_name=rule_file))
 	# the rows are read by position, whatever the first line calls the columns and however many it has: TSVZ is handed that line as it is, and finds no mismatch
-	header = content.split(b'\n', 1)[0].decode('utf-8', errors='replace') if content else REVERB_RULE_TSV_HEADER
-	rules = TSVZ.readTabularFile(rule_file,header=header,verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
+	header = content.split(b'\n', 1)[0].decode('utf-8', errors='replace')
+	rules = TSVZ.readTabularFile(rule_file,header=header if content else REVERB_RULE_TSV_HEADER,verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
+	# a header with a comment above it is no job
+	rules.pop(REVERB_RULE_TSV_HEADER[0], None)
+	def no_job(number:int, reason:str):
+		'''Name a line that makes no job as a stopped job is named, so that log alerts see it.'''
+		if not read_only:
+			job_log(f'line-{number}', f'STOPPED: line {number} of {rule_file} makes no job: {reason}')
+	if re.search(r'\s/', header) and 'Job Name' not in header and not header.startswith('#'):
+		no_job(1, 'the first line is read as the header, which starts with Job Name')
 	if not read_only:
 		for name, where in lines.items():
+			last, cells = where[-1]
+			if not name:
+				for number, _ in where:
+					no_job(number, 'its Job Name is blank')
+			elif not any(cells[1:]) and not name.lstrip().startswith('#'):
+				no_job(last, 'nothing stands after its first cell, and cells are split by tabs, not blanks')
 			if not name or len(where) == 1:
 				continue
 			numbers = ', '.join(str(number) for number, _ in where)
-			last, cells = where[-1]
 			if any(cells[1:]):
 				tl.teelog(log_text(f'Warning: Job name {name} is on lines {numbers} of {rule_file}: line {last} is used and the others are ignored.'),level='warning')
 			else:
@@ -2929,10 +2942,11 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		# what the row gets back, by column key: only what the daemon found out, so that every other cell goes on following the defaults row
 		written = {}
 		inRule = OrderedDict(zip(REVERB_RULE_HEADER, ruleList))
-		# job_name
-		if not inRule['job_name']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Job Name. Ignoring rule...'),level='warning')
+		blank = next((REVERB_RULE_TSV_HEADER[column] for column in (1, 2) if not ruleList[column]), None)
+		if blank is not None:
+			no_job(lines.get(ruleName, [(0, ())])[-1][0], f'its {blank} is blank, and no #_defaults_# row gives one')
 			continue
+		# job_name
 		cleanedJobName = slugify(inRule['job_name'])
 		if not cleanedJobName:
 			# kept as written for the messages and the row in the file; the job is stopped, not renamed
@@ -2942,9 +2956,6 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Job Name. Changing to {cleanedJobName}'),level='warning')
 			inRule['job_name'] = written['job_name'] = cleanedJobName
 		# mon_path
-		if not inRule['mon_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Path Monitoring. Ignoring rule...'),level='warning')
-			continue
 		# a path that leads into the job's own vault, or to a folder that holds it, is as one that is not there: the job waits, and nothing read there goes into the row
 		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name']))
 		mon_path_exists = leads is None and os.path.exists(inRule['mon_path'])
@@ -2967,9 +2978,6 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Path Monitoring. Changing to {newSourcePath}'),level='warning')
 			inRule['mon_path'] = written['mon_path'] = newSourcePath
 		# vault_path
-		if not inRule['vault_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Vault Path. Ignoring rule...'),level='warning')
-			continue
 		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
 			# given by the defaults row: the job's versions lie there, so a later edit of that row does not part it from them
 			written['vault_path'] = inRule['vault_path']
