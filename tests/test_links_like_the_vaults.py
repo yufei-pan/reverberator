@@ -268,6 +268,17 @@ def test_only_sync_attributes_syncs_such_a_link_and_does_not_copy_it(tmp_path, o
 # --- a restore ---
 
 
+def test_a_restore_run_again_keeps_the_links_it_gave(tmp_path, one_time):
+	# a copy of the vault's link with the ./ taken off is what restoring it leaves, whatever its length
+	vault_link, given, other = (str(tmp_path / name) for name in ('held', 'given', 'other'))
+	os.symlink('./' + forward('l', 5), vault_link)
+	os.symlink(forward('l', 5), given)
+	os.symlink('./' + forward('l', 5), other)
+	for path in (vault_link, given, other):
+		os.utime(path, ns=(5, 7), follow_symlinks=False)
+	assert rv.already_restored(vault_link, given) and not rv.already_restored(vault_link, other)
+
+
 def test_a_link_that_cannot_be_given_back_is_that_entrys_failure(tmp_path, one_time, monkeypatch, capsys):
 	job = fresh_job(tmp_path)
 	add_user_link(job, 'd/l', forward('d/l', 5))

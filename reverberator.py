@@ -24407,13 +24407,15 @@ def already_restored(source:str, dest:str) -> bool:
 	'''
 	try:
 		held, there = os.lstat(source), os.lstat(dest)
-		if ((there.st_mode, there.st_size, there.st_uid, there.st_gid) != (held.st_mode, held.st_size, held.st_uid, held.st_gid)
+		link = stat.S_ISLNK(held.st_mode)
+		# a link's size is its text's, which the vault can hold two bytes longer (stored_link_text())
+		if ((there.st_mode, there.st_uid, there.st_gid) != (held.st_mode, held.st_uid, held.st_gid) or not link and there.st_size != held.st_size
 				or times_differ(there.st_mtime_ns, held.st_mtime_ns, RESTORE_TIME_UNIT)):
 			return False
 		if extended_attributes(source) != extended_attributes(dest):
 			return False
-		if stat.S_ISLNK(held.st_mode):
-			return os.readlink(source) == os.readlink(dest)
+		if link:
+			return given_link_text(os.readlink(source)) == os.readlink(dest)
 	except OSError:
 		return False
 	return stat.S_ISREG(held.st_mode)
