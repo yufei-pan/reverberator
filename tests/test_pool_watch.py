@@ -448,3 +448,15 @@ def test_every_walk_of_what_is_there_already_asks_the_disks(job, fake_pool, monk
 		assert {os.path.join(top, 'lost'), os.path.join(top, 'lost/deep')} <= asked and watcher.unwatched == set()
 	else:
 		assert watcher.unwatched == {top} and [line for line, _ in watcher.lines if line.startswith(LINE)] == [f'{LINE}{top}: [Errno 5] Input/output error: {pool.at(first)!r}; looked at again at each backup']
+
+
+@pytest.mark.unit
+def test_a_disk_mounted_over_a_pool_at_the_same_table_answers_for_itself(job, fake_pool, monkeypatch):
+	# pin: a pool and a disk over a folder of it come at one table, so the pool's walk passes a mount that no table before had: what the pool's own disk holds below it is not missed
+	os.makedirs(os.path.join(job.monitor, 'inner/usb/shown'))
+	watcher = _AnInnerPoolsWatcher(job.monitor, monkeypatch)
+	pool = Pool(fake_pool, os.path.join(job.monitor, 'inner'), monkeypatch, 'i1', 'i2')
+	os.makedirs(pool.at('i1', 'usb/under'))
+	fake_pool.add_mount(os.path.join(job.monitor, 'inner/usb'))
+	assert watcher.follow() == 2
+	assert watcher.unwatched == set() and not [line for line, _ in watcher.lines if line.startswith(LINE)]
