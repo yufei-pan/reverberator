@@ -1722,10 +1722,11 @@ def hand_made_054(job, schema=None):
 	v1 = write_committed_version(job, 1, {'a/': None, 'b.txt': 'b1'}, timestamp=NEWER)
 	os.symlink(f'../../{os.path.basename(v0)}/a/x.txt', os.path.join(v1, 'a/x.txt'))
 	if schema is not None:
+		from tests.test_manifest import ENTRIES_0_56_2
 		conn = sqlite3.connect(os.path.join(job.job_vault, MANIFEST))
 		try:
 			conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
-			conn.execute(f'CREATE TABLE entries({rv.VaultManifest.SCHEMA_1_COLUMNS}, copy_version INTEGER) WITHOUT ROWID')
+			conn.execute(f'CREATE TABLE entries({ENTRIES_0_56_2}, copy_version INTEGER) WITHOUT ROWID')
 			conn.execute("INSERT INTO meta VALUES ('schema', ?)", (schema,))
 			conn.commit()
 		finally:

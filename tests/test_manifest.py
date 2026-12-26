@@ -718,12 +718,12 @@ def test_databases_with_and_without_copy_version_both_back_up_and_read(job, tmp_
 	# The entries table is made again by SQL in the shape asked, its rows kept, after V0; then a batch, history and restore
 	seed_monitor(job, {'a.txt': 'a0', 'd/b.txt': 'b'})
 	run_backup(job)
-	names = ', '.join(column.split()[0] for column in rv.VaultManifest.SCHEMA_1_COLUMNS.split(', '))
+	names = ', '.join(column.split()[0] for column in ENTRIES_0_56_2.split(', '))
 	conn = database(job)
 	try:
 		conn.execute('BEGIN')
 		conn.execute('ALTER TABLE entries RENAME TO entries_before')
-		conn.execute(f"CREATE TABLE entries({rv.VaultManifest.SCHEMA_1_COLUMNS}{', copy_version INTEGER' if copy_version else ''}) WITHOUT ROWID")
+		conn.execute(f"CREATE TABLE entries({ENTRIES_0_56_2}{', copy_version INTEGER' if copy_version else ''}) WITHOUT ROWID")
 		conn.execute(f'INSERT INTO entries({names}) SELECT {names} FROM entries_before')
 		conn.execute('DROP TABLE entries_before')
 		conn.execute('COMMIT')
@@ -734,6 +734,8 @@ def test_databases_with_and_without_copy_version_both_back_up_and_read(job, tmp_
 	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
 		f.write('a1')
 	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	# neither release made this one: the open adds it
+	shape.append('room')
 	assert columns(job) == shape
 	rows, _ = contents(job)
 	assert {row[0] for row in rows} == {'a.txt', 'd/', 'd/b.txt'}
