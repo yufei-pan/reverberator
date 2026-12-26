@@ -935,8 +935,8 @@ def test_the_links_of_the_monitored_folder_cost_a_vault_that_folds_one_listing_a
 	found.clear()
 	got, err = restored('d', '--version', '0')
 	assert got == {f'd/{name}': ('->', os.readlink(os.path.join(job.monitor, 'd', name))) for name in os.listdir(os.path.join(job.monitor, 'd'))} and notes(err) == []
-	# the folder by the walk too
-	assert found.pop(None) == 1 and sorted(found.values()) == [1, 2]
+	# and so with those of d, which have it: a version holds each with ./ before it, so none is asked about
+	assert found.pop(None) == 1 and list(found.values()) == [1, 1]
 
 
 # ---- a listing that fails

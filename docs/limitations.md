@@ -3504,3 +3504,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
   (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
 - **Revisit when:** the release after 0.56.6.
+
+### A symlink like the vault's own that a version before 0.56.7 holds
+
+- **Kind:** known limitation.
+- **What the operator sees:** from 0.56.7 a symlink of the monitored folder that has the form of the vault's own links (`../V7--<time>/x`, as an old version copied with `cp -a` holds them) is kept
+  with `./` before it. The versions made before the update hold it as it is. Where its text is exactly its own path in a version after the one that holds it, it is taken for the vault's own: a restore of
+  a folder it is in says `FAILED <path>: not in V<k>: ...` for it, exit 1, at every try, and leaves the folder private until `--accept`; every other such link comes back, one whose own text had `./` before
+  that form with one `./` less. The first backup after the update keeps those of the newest version anew. The older versions go in time as any do.
+- **Why:** nothing in those versions tells such a link from the vault's own, and versions are not rewritten.
+- **Revisit when:** such a version has to be kept for good.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A vault that lies in the monitored folder has its links copied once more by the first backup of 0.56.7
+
+- **Kind:** known limitation.
+- **What the operator sees:** a vault, or a copy of one, that lies inside the monitored folder: the first backup after the update copies each of its links once more, a `cp` each, and that version's change list has a
+  `modify` for each. Its files are not copied again.
+- **Why:** each of them is kept with `./` before it from then on, so that none can be taken for this vault's own.
+- **Revisit when:** such a vault has so many links that this first backup takes too long.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A vault that lies in the monitored folder, copied out of a version by hand, has ./ before its links
+
+- **Kind:** known limitation.
+- **What the operator sees:** a version holds the links of a vault inside the monitored folder with `./` before each. Copied out by hand (`cp -a`), that vault browses as before, but reverberator reading the copy as a
+  vault takes those links for the user's: its older versions read short. `reverberator restore` gives the vault back as it was.
+- **Why:** `cp` copies a link's text as it is.
+- **Revisit when:** someone needs such a copy read without a restore.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".

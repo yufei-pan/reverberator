@@ -52,7 +52,7 @@ NOT_ASKED = {
 LOOKERS = {
 	'asks each disk where it finds nothing, or is the question': 'disks_tell kind_in_version real_folders_to TreeWriter.forwards WrittenFolders.settle VaultManifest.hold_to_folder remove_mixed_names',
 	'is the look: its caller says what nothing means': 'kind_at there_now textless_link forwards_to_version',
-	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name TreeWriter.ensure_real TreeWriter.unfold',
+	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name give_link_text TreeWriter.ensure_real TreeWriter.unfold',
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links put_back_forward_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
 	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over cp_af_copy_path staged_name remove_entry',

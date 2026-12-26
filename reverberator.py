@@ -14161,7 +14161,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			continue
 		except OSError:
 			return False
-		cause = link_refused_by_vault(text, job_vault)
+		cause = link_refused_by_vault(stored_link_text(text), job_vault)
 		if not cause:
 			return False
 		lines.append(('refused', path, cause))
@@ -15503,8 +15503,11 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						# answer from the version, which fails the attempt ( VersionLookError, spec 7 )
 						if e.errno != errno.EINVAL:
 							raise VersionLookError(copy.temp_path, e) from e
-				if back is not None and back == text.replace('\\', '/'):
-					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash): left out as a refused link is,
+				refused = LINK_READ_BACK if back is not None and back == text.replace('\\', '/') else None
+				if refused is None and not writer.keep_link_text(copy.temp_path):
+					refused = LINK_TOO_LONG
+				if refused is not None:
+					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash), or takes none so long: left out as a refused link is,
 					# its folders just found real above. any other difference is a source changed since its copy, placed as now, its
 					# event backing it up at the next batch. the partial link goes, else it would be committed under its partial name
 					writer.discard_temp(copy.temp_path)
@@ -15516,7 +15519,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if failure is None:
 							failure = JobFailure(f'removing {copy.dest_path} from the version failed: {e}')
 					manifest.discard(rel)
-					report_link_refused(job_name, copy.source_path, LINK_READ_BACK, reported)
+					report_link_refused(job_name, copy.source_path, refused, reported)
 					done += 1
 					continue
 				writer.place(copy.temp_path, rel, stands is None or kind is None)
@@ -16522,7 +16525,7 @@ class VaultManifest:
 					return []
 				path, held = storable_name(rel), False
 				while row is not None and row[0] <= path:
-					# a user's own link of the forward form has its text on record
+					# a user's own link of the forward form, as a release before 0.56.7 stored it, has its text on record
 					held = row[0] == path and (leads is None or row[2] == storable_name(forward_text(rel, leads)))
 					if not held:
 						missed.append(row)
@@ -17083,7 +17086,7 @@ def same_contents(source_path:str, path:str, unit:int = 1) -> bool:
 		if stat.S_IFMT(source.st_mode) != stat.S_IFMT(end.st_mode):
 			return False
 		if stat.S_ISLNK(source.st_mode):
-			return os.readlink(source_path) == os.readlink(path)
+			return stored_link_text(os.readlink(source_path)) == os.readlink(path)
 		# before any open: hash_file() opens a path before it refuses what is not a regular file, and a device node's open runs its driver's
 		if not stat.S_ISREG(source.st_mode):
 			return False
@@ -17173,7 +17176,7 @@ def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:
 
 def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 	'''
-	Record what the tree version_path holds at rel. It holds no daemon link, so a link there is a user's, recorded as the link.
+	Record what the tree version_path holds at rel. It holds no daemon link, so a link there is a user's, recorded with the text it has there (stored_link_text()).
 	known, the row's record when the replay vouched for it, spares the read of the data: a file with known's size and mtime
 	is recorded with known's hash and unchecked flag, and its new mode and owner. A file it hashes itself is recorded checked:
 	every copy a version commits is flushed before its commit (do_backup()). Returns None when there is nothing readable there.
@@ -17239,7 +17242,7 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 	if kind == 'd':
 		return 'attrib' if attrs_differ or (folder_times and times_differ(monitor_stat.st_mtime_ns, record.mtime_ns, unit)) else None
 	if kind == 'l':
-		if os.readlink(monitor_entry) != record.link:
+		if stored_link_text(os.readlink(monitor_entry)) != record.link:
 			return 'modify'
 		# a link has a mode of its own on no filesystem here, but an owner ( lchown )
 		return 'attrib' if (monitor_stat.st_uid, monitor_stat.st_gid) != (record.uid, record.gid) else None
@@ -19332,6 +19335,49 @@ def forward_text(rel:str, next_name:str) -> str:
 	ups = rel.count('/') + 1
 	return f"{'../' * ups}{next_name}/{rel}"
 
+# the form of the vault's own links, of whatever version and place: ../ once or more, a version folder's name, a path. 0.54's have it too. With any ./ before it, as stored_link_text() gives a user's
+OWN_LINK_FORM = re.compile(r'(?:\./)*(?:\.\./)+(V[0-9]+--[^/]+)/')
+
+def stored_link_text(text:str) -> str:
+	'''
+	The text a version holds for a link of the monitored tree that holds text: the same, but with ./ before one of the form of the vault's own links (forward_text()), as an old version copied with cp -a
+	holds them. It leads where it led, and a link of that form in a version is the vault's own, whatever a user's says. given_link_text() takes it off.
+
+	Examples:
+		>>> name = 'V2--2021-01-01_00-00-00_-0800'
+		>>> [stored_link_text(text) for text in (f'../{name}/a', f'./../../{name}/a/b')]
+		['./../V2--2021-01-01_00-00-00_-0800/a', '././../../V2--2021-01-01_00-00-00_-0800/a/b']
+		>>> [stored_link_text(text) == text for text in ('a', './a', '../V2--x/a', f'../{name}', f'{name}/a', f'/v/{name}/a')]
+		[True, True, True, True, True, True]
+	'''
+	match = OWN_LINK_FORM.match(text)
+	return './' + text if match is not None and is_version_folder_name(match[1]) else text
+
+def given_link_text(text:str) -> str:
+	'''
+	The text of the monitored link that a version holds as text (stored_link_text()).
+
+	Examples:
+		>>> name = 'V2--2021-01-01_00-00-00_-0800'
+		>>> [given_link_text(stored_link_text(text)) == text for text in (f'../{name}/a', f'./../{name}/a', 'a', './a', './../a', f'./../{name}')]
+		[True, True, True, True, True, True]
+	'''
+	return text[2:] if text.startswith('./') and stored_link_text(text) != text else text
+
+def give_link_text(path:str, form) -> None:
+	'''The link at path made anew with form() of its text where that is another, its owner and times kept, under a name of its own first (partial_copy_path()). Nothing for an entry that is no link. Raises OSError.'''
+	try:
+		text = os.readlink(path)
+	except OSError as e:
+		if e.errno == errno.EINVAL:
+			return
+		raise
+	if form(text) != text:
+		made = partial_copy_path(path)
+		os.symlink(form(text), made)
+		copy_file_meta(path, made)
+		os.replace(made, path)
+
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''
 	Whether the entry at path, at rel of its version, is a forward link to the version numbered number, by its text alone: up
@@ -19427,7 +19473,7 @@ def version_entries(version:str, errors:list = None, tell = None):
 	forward link (a link whose text is exactly forward_text() of its place there and a version folder's name, whatever that folder's number) the name of the
 	folder it leads into, and '' for a link with no text, which f2fs can keep after a power cut and in a version is a put-back's own
 	(remove_shadowed_links()). The newest version holds such a link only after a hand-over gave its files to another folder (or in place of what such a
-	folder held, as releases before 0.56.4 could commit it on a mergerfs pool), but for a user's link of exactly that text. An entry past PATH_LIMIT, which no
+	folder held, as releases before 0.56.4 could commit it on a mergerfs pool), but for a user's link of exactly that text that a release before 0.56.7 stored (stored_link_text()). An entry past PATH_LIMIT, which no
 	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, or a file that cannot be asked, goes into errors, where given, as
 	(its rel, the error), what was listed of it before that yielded; for version itself or the folder it lies in, the job's own, and with no errors given, the OSError is raised. tell: whole_listing()'s, on a pool, for a
 	caller that decides by the walk (VersionLookError).
@@ -19710,7 +19756,7 @@ class TreeWriter:
 		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text and
 		nothing looser; VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
-		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
+		name, and the record they make stands, and each link in it leads, where the folders list the entry. A user's link that a release before 0.56.7 stored can hold any text, so another name is believed only
 		where the folder lists the very entry found at rel under it (listed_as()).
 		'''
 		try:
@@ -20264,6 +20310,19 @@ class TreeWriter:
 	def place(self, temp:str, dest_rel:str, vacant:bool = False) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
 		replace_entry(temp, self.path(dest_rel), vacant, self.tell)
+
+	def keep_link_text(self, temp:str) -> bool:
+		'''
+		The finished copy at temp made what a version holds where it is a link (stored_link_text()). Asked of the copy, as a look at the source says nothing of what cp read after it. False where the vault's
+		filesystem takes no text that long. Raises JobFailure.
+		'''
+		try:
+			give_link_text(temp, stored_link_text)
+		except OSError as e:
+			if e.errno == errno.ENAMETOOLONG:
+				return False
+			raise JobFailure(f'keeping the text of the link copied to {temp} failed: {e}; the next attempt goes on with it') from e
+		return True
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
@@ -21819,7 +21878,7 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 						if not same_inode(st, os.lstat(path)):
 							hop = True
 							break
-						return Walked('symlink', path, st, followed, text)
+						return Walked('symlink', path, st, followed, given_link_text(text))
 					return nowhere(f'{part} is a symlink in {name}')
 				if not last and not stat.S_ISDIR(st.st_mode):
 					return nowhere()
@@ -23959,6 +24018,9 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 					continue
 			if succeeded:
 				try:
+					if copy.link:
+						# the ./ that the vault holds before the form of its own links goes
+						give_link_text(copy.temp_path, given_link_text)
 					try:
 						# by a link where the target is on a mergerfs pool (pooled), as a rename through it deletes the name on every other disk, one mounted back meanwhile
 						# too, or in a folder anyone may write in; in the restore's own folder off a pool a look and a rename do. A file alone off a pool whose copy nobody
