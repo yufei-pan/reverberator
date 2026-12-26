@@ -1,5 +1,6 @@
 import contextlib
 import ctypes
+import json
 import os
 import re
 import shlex
@@ -80,6 +81,38 @@ def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_sta
 	capsys.readouterr()
 	assert rv.run_command(['history', f'{link}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
 	assert 'V0' in capsys.readouterr().out
+
+
+def test_a_second_daemon_on_the_same_rule_file_ends_before_it_writes_anything(job, run_reverberator, process_env, tmp_path):
+	# FAILS on 0.56.6: a bare reverberator typed while the service ran started a second daemon on the live rule file, and both wrote into the same vault at once
+	seed_monitor(job, {'a.txt': 'hello'})
+	write_rule(job)
+	first = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	record = tmp_path / 'state' / 'daemon.json'
+	before = record.read_bytes()
+	# the same file by another name
+	other_name = os.path.join(job.root, 'rules-by-another-name.tsv')
+	os.symlink(job.rule_path, other_name)
+	second = run_reverberator(other_name)
+	assert second.wait(timeout=10) == rv.EXIT_COMMAND_FAILED
+	for thread in second._drain_threads:
+		thread.join(timeout=5)
+	said = ''.join(second._err_buf)
+	assert said == f'reverberator EXITING with error: a daemon already runs {other_name} (pid {first.pid}): `reverberator status` shows it\n' and alerting_lines(said)
+	assert not second._out_buf and record.read_bytes() == before and first.poll() is None
+	# the service's own restart: the old daemon is gone and its record stays, so the next starts
+	first.send_signal(signal.SIGKILL)
+	first.wait(timeout=10)
+	third = run_reverberator(job.rule_path)
+	wait_until(lambda: json.loads(record.read_bytes())['pid'] == third.pid, message='the start over a dead daemon\'s record')
+	assert third.poll() is None
+	# a daemon on another rule file is none of this: it starts as before
+	other = create_job(os.path.join(job.root, 'another'))
+	seed_monitor(other, {'b.txt': 'other'})
+	write_rule(other)
+	run_reverberator(other.rule_path)
+	wait_for_committed_count(other, 1, timeout=10)
 
 
 def test_file_write_creates_second_version(job, run_reverberator):

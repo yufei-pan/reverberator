@@ -102,6 +102,12 @@ def test_a_start_notes_the_rule_file_as_it_leaves_it_and_marks_its_records_as_it
 	assert daemon['rule_file'] == rv.rule_file_stamp(job.rule_path) and record['start_ticks'] == daemon['start_ticks'] == rv.process_start_ticks(os.getpid())
 
 
+def test_a_record_of_this_very_process_keeps_no_start_from_running(job, start):
+	# the record a start left names this process and this rule file: it is no other daemon
+	write_rule(job)
+	assert list(start(job.rule_path)) == list(start(job.rule_path)) == [job.job_name]
+
+
 def test_a_start_with_no_rule_file_given_runs_on_the_standard_one_and_says_so(job, start, monkeypatch, capsys):
 	write_rule(job)
 	monkeypatch.setattr(rv, 'DEFAULT_RULE_PATH', job.rule_path)

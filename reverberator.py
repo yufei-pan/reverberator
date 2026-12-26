@@ -1835,6 +1835,12 @@ def run_daemon():
 	args, argString = get_args()
 	# the compile of this file and the parse are garbage now: about 29 MB glibc would keep
 	trim_heap()
+	# two daemons on one rule file write into the same vaults at once, so the second ends here, before it has written anything. a dead daemon's record is told by its start_ticks, and a state folder that cannot be read says nothing
+	running = read_status(state_dir_path())
+	if (running.alive and not args.drop_sample_reverb_rule_file and running.record['pid'] != os.getpid()
+			and real_path(str(running.record.get('rule_path'))) == real_path(os.path.abspath(args.rule_path))):
+		print(shown(f"reverberator EXITING with error: a daemon already runs {args.rule_path} (pid {running.record['pid']}): `reverberator status` shows it"), file=sys.stderr)
+		sys.exit(EXIT_COMMAND_FAILED)
 	if not args.no_log:
 		# the log names every file that is backed up, so its folder is made for the daemon's user alone, as a job's vault is; one that is there keeps its mode
 		with contextlib.suppress(OSError):
