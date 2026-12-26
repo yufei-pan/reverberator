@@ -446,17 +446,28 @@ def test_a_rename_by_way_of_staging_goes_over_nothing(job, monkeypatch, mode, wh
 
 
 def test_a_rename_in_case_looks_at_the_new_name_twice(job, monkeypatch, mode):
-	# FAILS where the forced look alone is made: on a real share the second rename then came back with nothing done, where a plain look by the name first had it made (run on one). An ordinary rename asks neither
+	# FAILS where the forced look is made alone, or after the plain one: on a real share the second rename then came back with nothing done, and with a plain look after it, it was made (run on one). An ordinary
+	# rename asks neither
 	vault = Vault(job, monkeypatch, mode, {'Photos/a': 'a', 'Notes': 'n', 'k': 'k'})
 	for old, new in (('Photos', 'photos'), ('Notes', 'notes'), ('k', 'kk')):
 		vault.move(old, new)
-	seen, lstat, there_now = [], os.lstat, rv.there_now
+	seen = []
+	def noted(what, call, at):
+		# what a call asks inside itself (the stand-in's do) is not its caller's
+		def noting(*args, **kwargs):
+			before = len(seen)
+			try:
+				return call(*args, **kwargs)
+			finally:
+				seen[before:] = [(what, args[at])]
+		return noting
 	with monkeypatch.context() as patched:
-		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: seen.append(('plain', path)) or lstat(path, *args, **kwargs))
-		patched.setattr(rv, 'there_now', lambda path, *args, **kwargs: seen.append(('forced', path)) or there_now(path, *args, **kwargs))
+		for where, name, what, at in ((os, 'lstat', 'plain', 0), (rv, 'there_now', 'forced', 0), (os, 'rename', 'rename', 1)):
+			patched.setattr(where, name, noted(what, getattr(where, name), at))
 		vault.backup(('move', 'photos/', 'Photos/'), ('move', 'notes', 'Notes'), ('move', 'kk', 'k'))
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
-	twice = [path for (first, path), (then, other) in zip(seen, seen[1:]) if (first, then) == ('plain', 'forced') and path == other]
+	# right before the rename out of staging
+	twice = [target for n, (what, target) in enumerate(seen) if what == 'rename' and seen[max(n - 2, 0):n] == [('forced', target), ('plain', target)]]
 	assert sorted(os.path.relpath(path, newest) for path in twice) == ['notes', 'photos']
 
 

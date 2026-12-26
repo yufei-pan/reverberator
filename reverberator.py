@@ -19890,13 +19890,14 @@ class TreeWriter:
 		self.flush_if_needed()
 		os.rename(source, aside)
 		failed = None
-		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name. and a share's client goes
-		# on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry itself.
-		# so a plain look by the name goes before that one: on a real SMB share with the server's inode numbers the second rename came back with nothing done (run, 11 times of 11) with the forced look alone,
-		# and with this one first it was made (run, 3 of 3). why this look gets past the client's cache was not looked into. a failure of it is no answer
+		# asked of the filesystem at this moment, as the second rename would go over what stands at target: a disk of a pool that kept its part has it there still, under either name
+		there = there_now(target)
+		# a share's client goes on for a second to find the entry at the name it was just asked for, by the entry's own number where the server gives it one, and the kernel renames nothing onto the entry
+		# itself. that look asks the server, and a plain one after it has the client let go of what it knew: on a real SMB share the second rename was made so (run, 8 of 8), and never with the forced look
+		# alone or the plain one before it. a failure of it is no answer
 		with contextlib.suppress(OSError):
 			os.lstat(target)
-		if not there_now(target):
+		if not there:
 			try:
 				os.rename(aside, target)
 			except OSError as e:
