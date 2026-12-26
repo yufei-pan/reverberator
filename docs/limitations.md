@@ -3435,3 +3435,50 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (`sqlite3.OperationalError: attempt to write a readonly database`), then `reverberator job <name> FAILED: OperationalError: attempt to write a readonly database; retrying in <N>s`. The next attempt opens the database that is there, says what of the newest version is missing from it, and goes on. Nothing is lost by it.
 - **Why:** SQLite finds that the file at its path is no longer the one it opened, and the attempt takes that error for one nobody expected. One plain line that names the cause would do.
 - **Revisit when:** the round after 0.56.5.
+
+### A vault on a mergerfs pool records a version short while one disk cannot list a folder
+
+- **Kind:** deferred.
+- **What the operator sees:** only where the vault itself is on a mergerfs pool. While one of its disks cannot read a folder of the newest version (a dying disk, or one failed read), a backup that changes or deletes
+  something in that folder can leave older versions without files they held there, with no line and for good: putting the disk right does not bring them back. Of a folder that was deleted, the copies left out can
+  be the last ones. A restore of such a version gives what is left of it and exits 0. Until this is mended, keep a vault on a disk of its own, and at a read error of a disk of the vault's pool stop reverberator
+  before anything else, and put the disk right before it runs again.
+- **Why:** mergerfs lists such a folder by its other disks alone, with no error. reverberator asks each disk of a pool about the monitored folder and about what history and restore read, not yet about the folders
+  of the vault that a backup rewrites. No vault in use here is on a pool (see "A manifest lost after a cut, on a pool").
+- **Revisit when:** the release after 0.56.6.
+
+### A mergerfs pool that has another mergerfs pool as one of its branches
+
+- **Kind:** deferred.
+- **What the operator sees:** reverberator asks the disks of a pool, not the disks behind a pool that is itself one of its branches. Where a disk of that inner pool cannot read a folder, what only that disk holds
+  there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies; and a restore from a vault on such a pool ends with exit 0 without it.
+  Until this is mended, list the disks themselves as the outer pool's branches.
+- **Why:** the disks to ask come from the pools that hold the job's folders or are mounted inside the monitored one, not from a branch of one.
+- **Revisit when:** the release after 0.56.6.
+
+### history and restore --at while a disk of the vault's pool cannot list a folder
+
+- **Kind:** deferred.
+- **What the operator sees:** a vault on a mergerfs pool, one of whose disks cannot read a folder of a version. `history` of a path in that folder can show versions that did not hold it, and says `changed` where
+  the path was deleted, with a warning that what the version holds cannot be read, exit 1. `restore --at` can then pick such a version and fail (`FAILED <path>: unreadable in the vault`), exit 1, though an older
+  version holds a copy: name that one with `--version`.
+- **Why:** reverberator cannot tell whether that disk holds the path, so it does not take it for absent, which would hand out an older copy with no word. The version's own change list could say that the path was
+  deleted.
+- **Revisit when:** the release after 0.56.6.
+
+### A FAT disk mounted inside the monitored folder and pulled without an unmount reads as emptied
+
+- **Kind:** deferred.
+- **What the operator sees:** a FAT disk mounted inside the monitored folder, a USB stick say, is pulled while it stays mounted. FAT then lists a folder it cannot read as an empty one, so what the disk held is
+  recorded as deleted, and Keep N Versions or a size limit can later remove its last copies. Until this is mended, unmount such a disk before pulling it.
+- **Why:** a disk whose device is gone is looked for under the monitored folder itself, its pool and the vault, not under a mount inside the monitored folder.
+- **Revisit when:** the release after 0.56.6.
+
+### New files that a disk's short listing hid at a comparison wait for the next whole comparison
+
+- **Kind:** deferred.
+- **What the operator sees:** a monitored folder on a mergerfs pool, where a disk fails a read as a comparison passes a folder. Files that only that disk holds there and that no version has yet (made while
+  reverberator was stopped, say) are not copied then, with no line where nothing that the version held is missing. Nothing is lost: the next start or whole comparison copies them, as does their next change.
+  Until this is mended, restart reverberator once the disk is right.
+- **Why:** the disks are asked only about what a version holds and the comparison did not find.
+- **Revisit when:** the release after 0.56.6.
