@@ -11037,7 +11037,7 @@ def give_back_folder_times(previous:str, manifest:'VaultManifest', past_left:boo
 	with /. Raises OSError when a folder cannot be read or given its time. Idempotent.
 	With past_left an entry whose path passes PATH_LIMIT, which no call reaches, is passed over, a folder with all under it: for the removal
 	of a skeleton, after which nothing is linked again from the list, and no call of the cut batch reached such an entry, so neither it nor
-	its time can have changed. Without, it raises, as a roll-forward links again what the list names. tell: whole_listing()'s, on a pool, for that roll-forward: VersionLookError where a disk cannot tell what a folder of previous holds.
+	its time can have changed. Without, it raises, as a roll-forward links again what the list names. tell: whole_listing()'s, on a pool: VersionLookError where a disk cannot tell what a folder of previous holds.
 	'''
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	recorded = []
@@ -11203,7 +11203,7 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	copies it again. The records of a phase were on every disk before it began, so the previous version holds what was there; the walk leaves out what
 	that version forwards, as nothing changed there. The link is read through the pool, where a branch that is gone hides the links it holds: the read answers
 	"no such name", as for a name the previous version never had, and a name that version forwards would count as not forwarded, its copies on the other disks
-	version n's only ones. So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
+	version n's only ones; where a disk holds such a name or cannot tell, the scan fails instead (gone_from_version()). So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
 	with every copy as it was.
 	Each leaves the tree by one rename through the pool, from its pool path, to a once_only_name() in the job vault's staging folder, made first through the
 	pool (a staging folder removed by hand fails no scan): mergerfs renames each disk's part to that name on its disk, and a rename changes no mode or owner (it
@@ -11316,7 +11316,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	until a version has the tree's number, so a cut anywhere, or a judgement a disk gone made wrong, which a later check of the scan fails, leaves it for the
 	next scan. On a pool "holds nothing" is an absence, which a disk that is gone makes true of what it holds: so the links due are judged
 	first, and guard.require() runs before the first is written: PoolNotReady, with nothing written. A look that fails otherwise than as
-	an absence (EIO) raises, at a folder above rel VersionLookError (real_folders_to( strict=True )), at the entry its OSError (kind_at()):
+	an absence (EIO) raises VersionLookError (real_folders_to( strict=True ), kind_in_version()), and so does a look of a pool that finds nothing where a disk holds the name:
 	a link judged not due on it would let the scan roll the tree forward and commit it without the link. A link
 	there is no longer due, so a cut repeats it, unless it has no text (textless_link(): a power cut on f2fs can keep the link this wrote so):
 	that one is unlinked and written again with the forward text, as put_back_forward_links() does (spec 5, and safe there for the same
@@ -11347,7 +11347,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 					raise
 				continue
 			rel = staged_forward_rel(text, name)
-			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_at(),
+			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_in_version(),
 			# real_folders_to( strict=True )): it raises, and the scan fails with the link kept
 			if rel is None or not real_folders_to(previous, rel, strict=True):
 				continue
@@ -11777,7 +11777,7 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	last checkpoint. Each disk whose folder under the old name holds more than the links of a skeleton has it renamed there, directly on the disk. A
 	skeleton's own rename came after a flush, so it never meets a tree cut half way. A new version with its change list is committed: a skeleton left beside it is stale, and nothing is renamed.
 	That a new version has no list is an absence through the pool, which a disk that is gone makes true of the list it holds, so guard.require() runs before each rename:
-	PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
+	PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	number = vault_version_number(name)
 	new_name = handed_over_to(job_vault, name, guard.vault_tell)
@@ -11833,7 +11833,7 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	and was cut before flushing is flushed with this one's, at the end, and a cut between the two leaves a state the next scan finishes, as
 	each disk keeps its own order. That the new version has no list is an absence
 	through the pool, which a disk that is gone makes true of the list it holds, so guard.require() runs before each rename: PoolNotReady,
-	with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
+	with nothing renamed after it. Whether a disk changed. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	if handed_over_to(job_vault, name, guard.vault_tell) is None:
 		return False
@@ -13677,7 +13677,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
 	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
 	otherwise (EIO, EACCES) answers False, as no real folder; with strict, or with make (a caller that writes there is one that acts on
-	the answer "no"), it raises VersionLookError, and a mkdir that fails otherwise than as EEXIST (ENOSPC, EROFS, EACCES, EIO) a JobFailure
+	the answer "no"), it raises VersionLookError (which a look on a pool that finds nothing where a disk holds the name raises strict or not: gone_from_version()), and a mkdir that fails otherwise than as EEXIST (ENOSPC, EROFS, EACCES, EIO) a JobFailure
 	naming the folder and the error, as a caller that acts on the answer "no" may not read a failure as one (spec 7). A mkdir that meets ENOENT
 	or ENOTDIR (the folder above it went, or became a file, since the look: a race) answers False, as the look does; one that meets EEXIST
 	(another process made the entry since the look) looks at it: a real folder is one, whatever else is there is none, and a look that fails raises.
@@ -18816,7 +18816,7 @@ class WrittenFolders:
 		disk that drops stops it with PoolNotReady). Each folder given the monitored one's times is kept in settled, as
 		( mtime_ns, its folder row ), for its row to record ( VaultManifest.set_folder_mtimes() ). Returns the rels whose
 		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
-		in any way but four is a VersionLookError: an absence, a path past the limit, a name the vault cannot store and a folder on the way it
+		in any way but four is a VersionLookError: an absence (on a pool, one that each disk bears out: gone_from_version()), a path past the limit, a name the vault cannot store and a folder on the way it
 		cannot search are no real folder to give times to (no raise, as is_real() says below), and a record in the version before that fails once it
 		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
 		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved. Any
@@ -19683,7 +19683,7 @@ class TreeWriter:
 	def forwards(self, rel:str) -> 'str | None':
 		'''
 		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text and
-		nothing looser. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
+		nothing looser; VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
 		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
 		where the folder lists the very entry found at rel under it (listed_as()).
