@@ -107,7 +107,7 @@ def listing(monkeypatch, job, fail=None, first=None, scandir_code=None):
 		entries = list(real_scandir(path))
 		if first is not None:
 			entries.sort(key=lambda entry: 0 if first(entry.name) else 1)
-		return iter([Entry(entry, (fail or {}).get(entry.name)) for entry in entries])
+		return Listed([Entry(entry, (fail or {}).get(entry.name)) for entry in entries])
 	monkeypatch.setattr(rv.os, 'scandir', scandir)
 
 
@@ -495,7 +495,7 @@ def test_a_listing_that_leaves_out_a_middle_versions_list_removes_nothing(tmp_pa
 	def scandir(path='.'):
 		if listed_folder(path) != os.path.realpath(job.job_vault):
 			return real_scandir(path)
-		return iter([entry for entry in real_scandir(path) if entry.name != os.path.basename(v1.change_list)])
+		return Listed([entry for entry in real_scandir(path) if entry.name != os.path.basename(v1.change_list)])
 	monkeypatch.setattr(rv.os, 'scandir', scandir)
 	with pytest.raises(rv.JobFailure):
 		rv.get_vault_info(job.job_vault)
@@ -1163,7 +1163,7 @@ def test_a_vault_that_shows_no_version_after_its_versions_were_seen_fails_the_sc
 		def scandir(path='.'):
 			if listed_folder(path) != os.path.realpath(job.job_vault):
 				return real_scandir(path)
-			return iter([entry for entry in real_scandir(path) if not entry.name.startswith('V')])
+			return Listed([entry for entry in real_scandir(path) if not entry.name.startswith('V')])
 		monkeypatch.setattr(rv.os, 'scandir', scandir)
 	before = vault_names(job)
 	with pytest.raises(rv.JobFailure):
