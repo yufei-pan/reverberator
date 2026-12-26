@@ -5076,8 +5076,8 @@ def other_users_mounts(mount_table:list = None) -> dict:
 
 def pools_to_ask(pools:list, mount_table:list) -> list:
 	'''
-	Those of pools (PoolStates, found in mount_table) whose disks are asked (disks_tell()): each that root or this process's user serves. A pool's list of disks is the word of whoever
-	serves it, and it is taken from those two alone. By the table the pools were found in, so no second read of it can fail or say otherwise.
+	Those of pools (PoolStates) whose disks are asked (disks_tell()): each that root or this process's user serves, by mount_table. A pool's list of disks is the word of whoever
+	serves it, and it is taken from those two alone. A batch and the watcher give the table they found the pools in, so no second read of it can fail or say otherwise there.
 	'''
 	theirs = other_users_mounts(mount_table) if pools else {}
 	return [pool for pool in pools if pool.pool is not None and pool.pool not in theirs]

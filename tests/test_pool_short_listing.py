@@ -203,6 +203,20 @@ def test_what_a_disk_cannot_list_stays_in_every_version(job, disks, capsys, code
 	assert [_read(newest, f'{FOLDER}/{name}') for name in A + B] == [f'the only copy of {name}' for name in A] + B
 
 
+def test_what_a_disk_refuses_the_user_that_serves_the_pool_stays(job, disks, fake_pool, capsys):
+	# FAILS where such a refusal tells nothing, as it does for a user's own command on another's pool: a1 to a3 are deleted. A real pool's mount names who serves it, root for a daemon run as root;
+	# here both are the user that runs the tests
+	fake_pool.lines = [(point, line.replace(' pool rw', f' pool rw,user_id={os.geteuid()},group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
+	fake_pool.write()
+	run_backup(job)
+	disks.fail('d1', FOLDER, errno.EACCES)
+	disks.put('d2', {'other/new': 'new'})
+	capsys.readouterr()
+	run_backup(job)
+	assert rows(committed_versions(job)[-1], 'delete') == []
+	assert said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER), errno.EACCES)]
+
+
 def test_a_disk_whose_every_read_fails_loses_nothing(job, disks, capsys):
 	# FAILS: only_here and what is in it, and a1 to a3, are deleted in V1. The disk stays mounted, and its root answers a look; the folder the
 	# topmost missing name was in is the monitored folder itself for the one, photos/2019 for the others
