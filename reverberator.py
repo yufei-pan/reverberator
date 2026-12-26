@@ -2980,7 +2980,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		mon_path_exists = looks and leads is None and os.path.exists(inRule['mon_path'])
 		if looks and not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
-		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
+		# resolved where its end is not there too: with the disk behind one's own link out, the job waits for the folder and the commands find it, by the folder the link leads to
+		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if looks and leads is None else (inRule['mon_path'], None)
 		linked = reason is not None
 		if linked:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
@@ -2988,8 +2989,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
 			# behind a link leads the text does not tell: the daemon alone resolves such a path, and a command finds no job by it
 			if '..' not in inRule['mon_path'].split('/'):
-				inRule['mon_path'] = os.path.abspath(inRule['mon_path'])
-			elif not read_only:
+				inRule['mon_path'] = os.path.abspath(inRule['mon_path'] if linked else newSourcePath)
+			elif not read_only and mon_path_exists:
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
 			# the row keeps the path as it is written, and each start follows its links as they are then
@@ -21550,8 +21551,10 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 	The rule monitoring path, and path relative to its monitored path: (rule, rel), rel '' for the monitored path
 	itself, with no leading or trailing slash. A relative path is relative to the working folder, or to the job's
 	monitored path when job_name names the job. Of the jobs whose monitored path holds the path (on a folder
-	boundary), the one with the longest monitored path is taken. Raises CommandError, naming what there is, when no
-	job fits, and, with restoring, when path is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
+	boundary), the one with the longest monitored path is taken. A path under none is looked for again with the links
+	on its folders followed, and then, where each link on it is one's own, with its last name followed too, as a row can
+	name its job by such a link. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
+	is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
 	A path that goes through more than 40 links leads nowhere: only its text can put it under one.
 
 	Examples:
@@ -21591,6 +21594,10 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 		best = holder(resolved)
 		if best is not None and reason is not None and restoring:
 			raise CommandError(f'{path}: {reason}; give it by its real path, {resolved}, once you have looked that it is the one you mean')
+		if best is None:
+			# the job's own path, as its row has it where it is a link of one's own: nothing is backed up under that name, so it is followed too
+			resolved, reason = resolve_through_own_links(path)
+			best = holder(resolved) if reason is None else None
 		if best is not None:
 			path = resolved
 	if best is None:

@@ -853,6 +853,28 @@ def test_a_path_through_a_link_of_ones_own_stays_in_the_row_and_each_start_follo
 	assert 'Path Monitoring' not in capsys.readouterr().out.replace('Auto filled', '')
 
 
+@pytest.mark.parametrize('there', [True, False], ids=['there', 'gone'])
+def test_a_command_finds_the_job_by_the_link_in_its_row_and_by_the_folder_it_leads_to(there, job):
+	# FAILS on 0.56.7 as built: with the folder there the row's own path was under no job, and with it gone (the disk out) the folder's real path was, and the daemon's wait named the link
+	real, link = (os.path.join(os.path.realpath(job.root), *names) for names in (('disk1', 'photos'), ('photos',)))
+	if there:
+		os.makedirs(real)
+	os.symlink(real, link)
+	write_rule(job._replace(monitor=link))
+	for read_only in (True, False):
+		rules = rv.parse_rules(job.rule_path, read_only=read_only)
+		assert [rule.mon_path for rule in rules] == [real] and _row(job)[1] == link
+		for typed in (link, real):
+			assert [rv.find_job(rules, path, restoring=True) for path in (typed, f'{typed}/a.txt')] == [(rules[0], ''), (rules[0], 'a.txt')]
+	# a link another user can turn is not followed to a job by its own name
+	shared = os.path.join(job.root, 'shared')
+	os.mkdir(shared)
+	os.chmod(shared, 0o777)
+	os.symlink(real, os.path.join(shared, 'link'))
+	with pytest.raises(rv.CommandError):
+		rv.find_job(rules, os.path.join(shared, 'link'))
+
+
 @pytest.mark.parametrize('spelt', ['monitor', './monitor/', 'link'])
 def test_a_relative_path_is_written_from_the_root_with_its_links_as_they_are(spelt, job, monkeypatch, capsys):
 	# the next start, or a command, can run in another folder: the row gets the path the job was started with
