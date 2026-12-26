@@ -20,6 +20,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
+from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_short_listing import A, B, FOLDER, Disks
 from tests.test_r_scan import root_records
 from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, unlisted_changes, version_number
@@ -497,6 +498,21 @@ def cut_once_the_list_is_whole(job, monkeypatch, entries):
 			run_backup(job, entries)
 
 
+def cut_between_the_renames(job, monkeypatch, entries, place):
+	'''A batch of entries cut between the two renames that bring a folder of the version before real, at place: its link is in staging.'''
+	real = os.rename
+	def rename(src, dst, *args, **kwargs):
+		if os.path.abspath(os.fsdecode(dst)) == place and os.fsdecode(src).startswith(rv.staging_path(job.job_vault)):
+			raise Cut()
+		return real(src, dst, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'rename', rename)
+		with pytest.raises(Cut):
+			run_backup(job, entries)
+	# the version before lacks the folder until a start gives its link back
+	view_truth.WRONG.clear()
+
+
 def short_at(vault, folder, by):
 	'''The next listing that the daemon's function by makes of folder comes short.'''
 	vault.pool.once = (lambda path: vault.pool.place(path) == folder), by
@@ -607,6 +623,25 @@ def test_a_version_or_a_list_that_the_jobs_folder_does_not_show_is_looked_up(job
 	else:
 		vault.pool.never_lists(name)
 	vault.back_up(changes(job, 'made_real'))
+	vault.is_right()
+
+
+@pytest.mark.parametrize('how', ['short_once', 'never_listed'])
+def test_a_link_that_staging_does_not_list_is_given_back(job, root_records, fake_pool, monkeypatch, how):
+	# FAILS: with the database lost in the same cut, the version before lacks the whole folder, for good and with no line
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(vault.newest(), 'photos'))
+	lose_the_manifest(job)
+	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+	staging = rv.staging_path(job.job_vault)
+	link, = (name for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name)))
+	vault.pool.alone = {link}
+	if how == 'short_once':
+		short_at(vault, staging, 'put_back_staged_links')
+	else:
+		vault.pool.never_lists(link)
+	vault.back_up()
+	view_truth.WRONG.clear()
 	vault.is_right()
 
 

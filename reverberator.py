@@ -11318,14 +11318,14 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	put_back_forward_links() says. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	try:
-		entries = os.scandir(staging_path(job_vault))
+		entries = os.scandir(staging := staging_path(job_vault))
 	except FileNotFoundError:
 		return False
 	name = os.path.basename(os.path.normpath(tree))
 	# {rel: whether a link with no text stands there}
 	due = {}
 	with entries:
-		for entry in entries:
+		for entry in whole_listing(entries, staging, guard.vault_tell):
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
