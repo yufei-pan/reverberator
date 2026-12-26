@@ -1872,6 +1872,7 @@ def run_daemon():
 		tl.teeerror(log_text(f'Error: Rule file {args.rule_path} appears empty after parsing.'))
 		daemon_error_log(f'rule file {args.rule_path} has no rules')
 		sys.exit(EXIT_ALL_STOPPED)
+	warn_of_entangled_vaults(rules, args.rule_path)
 	# one supervisor per job runs its watcher and backuper, and starts them again after a failure
 	supervisors = []
 	results = [None] * len(rules)
@@ -3030,6 +3031,28 @@ def colliding_job_names(rules:list) -> dict:
 	'''
 	counts = Counter(rule.job_name for rule in rules)
 	return {name:count for name,count in counts.items() if count > 1}
+
+def warn_of_entangled_vaults(rules:list, rule_path:str) -> None:
+	'''
+	One WARNING for each two jobs whose own folders in the vault each lie in the other's monitored folder: a backup of one wakes the other, which backs up what that wrote, for good.
+	None where a skip list leaves one of the two out, which ends it: the line gives the pattern for each. By the real paths, as the daemon watches them.
+	'''
+	places = [(rule, real_path(rule.mon_path), real_path(job_vault_path(rule))) for rule in rules if rule.job_name]
+	for one, other in itertools.combinations(places, 2):
+		if not (lies_below(other[2], one[1]) and lies_below(one[2], other[1])):
+			continue
+		ways = []
+		for (rule, folder, _), (*_, vault) in ((one, other), (other, one)):
+			rel, skip_list = vault[len(folder.rstrip('/')) + 1:], resolve_skip_list_path(rule.skip_list_file, rule_path)
+			# a list that cannot be read is said at the job's start
+			with contextlib.suppress(OSError, ValueError):
+				if skip_list is not None and SkipList.load(folder, skip_list).deciding_pattern(rel, True) is not None:
+					break
+			pattern = re.sub(r'([\\*?[\]])', r'\\\1', rel)
+			ways.append(f'/{pattern}/ in that of {rule.job_name}')
+		else:
+			tl.teelog(log_text(f'Warning: Jobs {one[0].job_name} and {other[0].job_name} back up each other for good: the vault of each ({one[2]}, {other[2]}) lies in the folder the other watches, so each backup of one wakes the other. '
+				f'Leave one of the two out with a line in a Skip List File: {ways[0]}, or {ways[1]}'),level='warning')
 
 def slugify(value, allow_unicode=False):
 	"""

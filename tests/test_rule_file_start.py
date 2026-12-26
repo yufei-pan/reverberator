@@ -51,3 +51,42 @@ def test_the_intervals_reach_the_watcher_in_seconds(job, start):
 	write_rule(job, min_snapshot='1h', max_snapshot='12h')
 	watcher, _ = start(job.rule_path)[job.job_name]
 	assert watcher[6:8] == (3600, 43200)
+
+
+def _crossed(tmp_path, a_vault='b/vaults', b_vault='a/vaults', a_list='', b_list=''):
+	'''Two jobs, a and b, each with a folder of its name; the vault of each where its argument says. The rule file's path.'''
+	jobs = []
+	for name, vault, skip_list in (('a', a_vault, a_list), ('b', b_vault, b_list)):
+		os.makedirs(tmp_path / name, exist_ok=True)
+		os.makedirs(tmp_path / vault, exist_ok=True)
+		if skip_list:
+			(tmp_path / f'{name}.skip').write_text(skip_list + '\n')
+		jobs.append(rule_row(create_job(str(tmp_path / 'unused'), name)._replace(monitor=str(tmp_path / name), vault=str(tmp_path / vault)), skip_list_file=f'{name}.skip' if skip_list else ''))
+	path = tmp_path / 'rules.tsv'
+	path.write_text(''.join('\t'.join(row) + '\n' for row in (rv.REVERB_RULE_TSV_HEADER[:12], *jobs)))
+	return str(path)
+
+
+def _entangled(out):
+	return [line for line in out.splitlines() if 'back up each other for good' in line]
+
+
+def test_two_jobs_that_back_up_each_others_vault_are_told_once_with_the_patterns_that_part_them(tmp_path, start, capsys):
+	# FAILS on 0.56.5: no line. Both jobs start all the same
+	path = _crossed(tmp_path, a_vault='b/my [vaults]')
+	assert sorted(start(path, jobs=2)) == ['a', 'b']
+	line, = _entangled(capsys.readouterr().out)
+	assert f'Warning: Jobs a and b back up each other for good: the vault of each ({tmp_path}/b/my [vaults]/a, {tmp_path}/a/vaults/b) lies in the folder the other watches' in line
+	assert line.endswith(r'Leave one of the two out with a line in a Skip List File: /vaults/b/ in that of a, or /my \[vaults\]/a/ in that of b')
+	# either pattern, written down as the line has it, ends both the loop and the line
+	for lists in ({'a_list': '/vaults/b/'}, {'b_list': r'/my \[vaults\]/a/'}):
+		rv.warn_of_entangled_vaults(rv.parse_rules(_crossed(tmp_path, a_vault='b/my [vaults]', **lists)), path)
+		assert _entangled(capsys.readouterr().out) == []
+
+
+@pytest.mark.parametrize('where, told', [({'b_vault': 'elsewhere'}, 0), ({'a_vault': 'b', 'b_vault': 'a'}, 1), ({'a_list': '*.tmp'}, 1), ({'a_list': 'vaults/'}, 0), ({'a_list': '[z-a]'}, 1)],
+	ids=['one_way_alone', 'right_below', 'another_pattern', 'a_folder_above_it', 'a_list_that_cannot_be_read'])
+def test_only_jobs_that_go_round_are_told(where, told, tmp_path, capsys):
+	path = _crossed(tmp_path, **where)
+	rv.warn_of_entangled_vaults(rv.parse_rules(path), path)
+	assert len(_entangled(capsys.readouterr().out)) == told
