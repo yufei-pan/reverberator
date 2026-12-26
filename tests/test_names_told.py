@@ -108,6 +108,30 @@ def test_a_listing_that_fails_part_way_is_a_look_that_failed(tmp_path, monkeypat
 	assert failed.value.error.errno == errno.EIO
 
 
+def test_a_name_in_other_letters_is_told_by_the_listing_where_a_client_says_that_nothing_is_there(tmp_path, monkeypatch):
+	# FAILS where a look at the name comes before its lower case is asked for: FileNotFoundError. The share's client saw that nothing was at either name before the entries came, and holds the listings
+	version, older = tmp_path / 'vault' / 'V1--new', tmp_path / 'vault' / 'V0--old'
+	for folder in (version, older, version / 'Photos'):
+		folder.mkdir(parents=True)
+	(version / 'link').symlink_to('Photos')
+	Folding(monkeypatch, str(tmp_path / 'vault'), 'share')
+	other = [str(version / 'readme'), str(version / 'Photos' / 'A')]
+	assert not any(map(os.path.lexists, other))
+	for path in (version / 'README', version / 'Photos' / 'a'):
+		os.close(os.open(path, os.O_CREAT | os.O_WRONLY))
+	assert (os.listdir(version / 'Photos'), sorted(os.listdir(version))) == (['a'], ['Photos', 'README', 'link'])
+	assert not any(map(os.path.lexists, other)) and not any(map(rv.there_now, other))
+	kept, looked, there_now = {}, [], rv.there_now
+	monkeypatch.setattr(rv, 'there_now', lambda path, *args: looked.append(os.path.relpath(path, version)) or there_now(path, *args))
+	asked = {'readme': 'README', 'photos/A': 'Photos/a', 'README': 'README', 'gone': 'gone', 'PHOTOS/gone/a': 'Photos/gone/a', 'README/a': 'README/a', 'LINK/a': 'link/a'}
+	assert {rel: rv.as_listed(str(version), rel, kept) for rel in asked} == asked
+	# a look only for a name that no lower case tells, and never through a link, which can lead to a share whose server is away
+	assert looked == ['gone', 'Photos/gone']
+	# what is kept is one version's
+	assert str(version / 'Photos') in kept
+	assert rv.as_listed(str(older), 'x', kept) == 'x' and list(kept) == [str(older)]
+
+
 class Listed:
 	'''The folders that os.listdir() and os.scandir() list while the block runs, each counted.'''
 

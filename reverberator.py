@@ -13470,22 +13470,37 @@ def letters(name:str) -> str:
 	'''name without what upper and lower case, or the way an accent is written, tell: what two names that a filesystem takes for one share, but for characters that show nothing.'''
 	return unicodedata.normalize('NFD', name.casefold())
 
-def name_in(listed:dict, name:str, number:int) -> str:
+def names_in(folder:str) -> tuple:
+	'''
+	What folder lists: {name: inode number}, and {a name in lower case: the name}, by which a vault that takes names that differ in case alone for one is asked for another spelling with no look. Raises OSError.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.mkdir(os.path.join(folder, 'Photos'))
+		...     listed, lowered = names_in(folder)
+		...     listed == {'Photos': os.lstat(os.path.join(folder, 'Photos')).st_ino}, lowered
+		(True, {'photos': 'Photos'})
+	'''
+	with os.scandir(folder) as entries:
+		listed = {entry.name: entry.inode() for entry in entries}
+	return listed, {name.lower(): name for name in listed}
+
+def name_in(listed:dict, name:str, number:int) -> 'str | None':
 	'''
 	The name under which listed, a folder's {name: inode number} as its listing gives them, has the entry that a look at name found there, of that inode number, where the vault's filesystem takes
 	two names for one: name itself where it is listed. Else one of those with the number; of several, hard links of one file, or of all where the listing gives it to none (a client of a share can
 	number an entry anew under each name), the first the same in lower case (a server that lowers letters one to one holds Straße beside Strasse), else the first the same by letters(). Where no
-	letters tell, the one of that number, else name.
+	letters tell, the one of that number, else None.
 
 	Examples:
 		>>> listed = {'Strasse': 1, 'Straße': 2, 'a.txt': 3, 'b.txt': 3}
 		>>> [name_in(listed, name, number) for name, number in (('STRAßE', 2), ('STRASSE', 9), ('STRAßE', 9), ('B.TXT', 3), ('c.txt', 3), ('c.txt', 9))]
-		['Straße', 'Strasse', 'Straße', 'b.txt', 'a.txt', 'c.txt']
+		['Straße', 'Strasse', 'Straße', 'b.txt', 'a.txt', None]
 		>>> name_in({'a.txt': 1, 'Straße': 2}, 'STRASSE', 9)
 		'Straße'
 	'''
 	numbered = [other for other in listed if listed[other] == number]
-	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [name])[0])
+	return name if name in listed else next((other for way in (str.lower, letters) for other in numbered or listed if way(other) == way(name)), (numbered or [None])[0])
 
 def listed_name(folder:str, name:str) -> 'str | None':
 	'''
@@ -13505,10 +13520,8 @@ def listed_name(folder:str, name:str) -> 'str | None':
 	if kind_in_version(folder) != 'd' or not there_now(path):
 		return None
 	found = lstat_in_version(path)
-	with look_in_version(os.scandir, folder) as entries:
-		listed = look_in_version(lambda _: {entry.name: entry.inode() for entry in entries}, folder)
-	other = name_in(listed, name, found.st_ino)
-	return other if other in listed else UNTOLD_NAME
+	listed, _ = look_in_version(names_in, folder)
+	return name_in(listed, name, found.st_ino) or UNTOLD_NAME
 
 def listed_as(version_path:str, rel:str, named:str) -> bool:
 	'''
@@ -21564,18 +21577,23 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 
 def as_listed(version_path:str, rel:str, listed:dict) -> str:
 	'''
-	rel, at which a look found an entry of the version at version_path, as the folders on its way list it: a vault that takes names that differ in case alone for one finds an entry under any of
-	them. A name listed as it was given is that one, else the one of the entry that a look at it finds (name_in()). listed, filled here: {a folder: its {name: inode number}} and {(a folder, a name
-	asked for that it does not list): the listed one}, so a folder kept there is not listed again. Raises OSError.
+	rel as the folders of the version at version_path list it, where the vault takes names that differ in case alone for one: each part as it is listed under that very name, else in other letters, which
+	needs no look, as a client of a share can go on saying that nothing is there by the one where the folder lists the other (walk_folder()), else the one of the entry that a look at it finds (name_in()).
+	From the first part that is not there on, or that lies in no real folder, through which nothing is looked at, as it was given. listed, filled here: {a folder: what it lists (names_in())}, so a folder kept there is not listed again, and a
+	name that a look told is not looked at again. It keeps the folders of one version at a time, or a history held every version's to its end. Only for a time in which nothing is written there. Raises OSError.
 	'''
-	held = version_path
-	for part in rel.split('/'):
-		names = listed[held] = listed.get(held) or {entry.name: entry.inode() for entry in os.scandir(held)}
-		if part not in names:
-			# the key first: it is the name asked for, which the last target of the line replaces
-			listed[held, part] = part = listed.get((held, part)) or name_in(names, part, os.lstat(os.path.join(held, part)).st_ino)
-		held = os.path.join(held, part)
-	return held[len(version_path) + 1:]
+	held, parts = version_path, rel.split('/')
+	if version_path not in listed:
+		listed.clear()
+	for at, part in enumerate(parts):
+		path = os.path.join(held, part)
+		names, lowered = listed[held] = listed.get(held) or (names_in(held) if kind_at(held) == 'd' else ({}, {}))
+		name = part if part in names else lowered.get(part.lower()) or names and there_now(path) and name_in(names, part, os.lstat(path).st_ino)
+		if not name:
+			break
+		parts[at] = lowered[part.lower()] = name
+		held = os.path.join(held, name)
+	return '/'.join(parts)
 
 def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tell = None) -> Walked:
 	'''
@@ -23239,16 +23257,13 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
 	rel, at which walked found an entry, by the name that the version walked lists: each part as the first link followed that names it has it, and for the rest what the version where the walk ended lists
-	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed. What reading keeps of another version's listings is let go here.
+	(as_listed()). rel itself where the vault tells names by their case, or where a folder cannot be listed.
 	'''
 	if rel and reading.listed is not None:
 		with contextlib.suppress(OSError):
 			# a link's text: ../ for each part of a name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters. Read from the last link to the first, which so has the say
 			names = {at: part for _, text in reversed(walked.followed) for at, part in enumerate(text.split('/')[text.count('/') // 2 + 1:])}
 			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
-			if landed not in reading.listed:
-				# or a history of a file that each version changed held every version's listings to its end
-				reading.listed.clear()
 			return '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/')))
 	return rel
 

@@ -731,29 +731,31 @@ def test_a_history_lists_each_folder_it_lands_in_once_whatever_the_versions_and_
 	assert max(kept, default=0) == (0 if not held else held.count('/') + 1)
 
 
-def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monkeypatch, restored, listings):
+@pytest.mark.parametrize('mode, folder, other, looked_for', [('share', 'Photos', 'photos', []), ('casefold', 'caf\u00e9', 'cafe\u0301', ['cafe\u0301'])], ids=['in_case', 'in_an_accent'])
+def test_a_restore_under_another_spelling_lists_no_more_for_each_entry(job, monkeypatch, restored, listings, mode, folder, other, looked_for):
 	# FAILS: the folder above was listed again for each entry that leads on to a later version: 303 listings for the 300 files here
-	files = {f'Top/Photos/f{number}': 'x' for number in range(300)}
-	vault = Vault(job, monkeypatch, 'share', {**files, 'Top/Photos/x': 'x', 'k': 'k'})
-	vault.write({'Top/Photos/x': 'xx'})
-	vault.backup(('modify', 'Top/Photos/x'))
+	held = f'Top/{folder}'
+	files = {f'{held}/f{number}': 'x' for number in range(300)}
+	vault = Vault(job, monkeypatch, mode, {**files, f'{held}/x': 'x', 'k': 'k'}, one_name=by_case_and_accents)
+	vault.write({f'{held}/x': 'xx'})
+	vault.backup(('modify', f'{held}/x'))
 	write_rule(job)
 	asks, name_in = [], rv.name_in
 	monkeypatch.setattr(rv, 'name_in', lambda names, name, number: asks.append(name) or name_in(names, name, number))
 	found = listings()
 	counts, sought = [], []
-	for typed in ('Top/Photos', 'top/photos'):
+	for typed in (held, f'top/{other}'):
 		found.clear()
 		asks.clear()
 		got, err = restored(typed, '--version', '0')
-		assert len(got) == 301 and set(got.values()) == {'x'} and notes(err) == ([] if typed == 'Top/Photos' else [whose(0, 'Top/Photos', typed)])
+		assert len(got) == 301 and set(got.values()) == {'x'} and notes(err) == ([] if typed == held else [whose(0, held, typed)])
 		assert found.pop(None) == 1
 		counts.append(sum(found.values()))
 		sought.append(list(asks))
 	# the two folders above it for the name that the version lists, and the folder by the walk; under another spelling the folder once more, for the names of its entries
 	assert counts == [3, 4]
-	# and each name above it that the version lists otherwise is sought among the folder's names once, not for each of the 301 entries that lead on
-	assert sought == [[], ['top', 'photos']]
+	# and a name above it that the version lists otherwise is told by its lower case, or, where that does not tell it, sought among the folder's names once, not for each of the 301 entries that lead on
+	assert sought == [[], looked_for]
 
 
 def test_the_walks_of_a_command_share_what_was_listed(job, monkeypatch, restored, listings):
