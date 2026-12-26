@@ -117,13 +117,25 @@ def test_status_with_a_reused_pid(job, tmp_path, capsys):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('clock', [-7200, 0, 7200], ids=['set_back', 'right', 'set_forward'])
-@pytest.mark.parametrize('run, last_known', [(-1, True), (0, False), (None, False)], ids=['an_earlier_run', 'this_run', 'an_older_releases'])
+@pytest.mark.parametrize('run, last_known', [(-1, True), (0, False)], ids=['an_earlier_run', 'this_run'])
 def test_a_record_is_the_running_daemons_by_its_start_ticks_whatever_the_clock_did(run, last_known, clock, job, tmp_path, capsys):
 	# FAILS on 0.56.5, which went by the clock: [this_run] once it was set back after the start, a healthy job read as last known for as long; [an_earlier_run] the reverse
 	two_versions(job)
 	daemon = daemon_record(job, started_at=time.time() - 10)
 	write_state(tmp_path, 'daemon.json', daemon)
-	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() - 5 + clock, **({} if run is None else {'start_ticks': daemon['start_ticks'] + run})))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() - 5 + clock, start_ticks=daemon['start_ticks'] + run))
+	code, out, err = status(tmp_path, capsys)
+	assert 'running since' in out and ('last known: running' in out) == last_known
+	assert status_json(tmp_path, capsys)[1]['jobs'][0]['last_known'] is last_known
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('updated, last_known', [(-5, False), (-20, True)], ids=['written_since_the_start', 'written_before_it'])
+def test_an_older_releases_record_with_no_start_ticks_is_told_by_the_clock(updated, last_known, job, tmp_path, capsys):
+	# FAILS on 0.56.7 as built for [written_before_it]: taken for the running daemon's, so a job taken out of the rules, or a start that had not reached its jobs yet, showed an old record as running
+	two_versions(job)
+	write_state(tmp_path, 'daemon.json', daemon_record(job, started_at=time.time() - 10))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() + updated))
 	code, out, err = status(tmp_path, capsys)
 	assert 'running since' in out and ('last known: running' in out) == last_known
 	assert status_json(tmp_path, capsys)[1]['jobs'][0]['last_known'] is last_known

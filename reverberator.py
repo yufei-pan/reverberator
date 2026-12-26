@@ -22262,19 +22262,23 @@ def record_number(record, key:str):
 	value = record.get(key) if record is not None else None
 	return value if isinstance(value, (int, float)) else None
 
-def job_record_last_known(record, daemon_alive:bool, daemon_ticks) -> bool:
+def job_record_last_known(record, daemon_alive:bool, daemon) -> bool:
 	'''
 	Whether a job's status record (None when it has none) gives only its last known state: the daemon is not alive, or
-	the record is of another run of it, by the start_ticks both hold, as the clock can have been set in between. One that holds
-	none, an older release's, counts as this run's: each job writes its record anew as the daemon starts. A job with no record is unknown, not last known.
-	>>> job_record_last_known({'start_ticks': 5}, True, 5), job_record_last_known({'start_ticks': 4}, True, 5), job_record_last_known({}, True, 5), job_record_last_known(None, False, None)
-	(False, True, False, False)
+	the record is of another run of it, by the start_ticks that it and the daemon's record (daemon) both hold, as the clock can
+	have been set in between. One that holds none, an older release's, is told by the clock as before: of another run where it
+	was updated before the daemon started. A job with no record is unknown, not last known.
+	>>> daemon = {'start_ticks': 5, 'started_at': 4}
+	>>> [job_record_last_known(record, True, daemon) for record in ({'start_ticks': 5}, {'start_ticks': 4}, {'updated': 5}, {'updated': 3})], job_record_last_known(None, False, None)
+	([False, True, False, True], False)
 	'''
 	if record is None:
 		return False
-	return not daemon_alive or record.get('start_ticks', daemon_ticks) != daemon_ticks
+	if not daemon_alive:
+		return True
+	return record['start_ticks'] != daemon['start_ticks'] if 'start_ticks' in record else (record_number(record, 'updated') or 0) < daemon['started_at']
 
-def job_state_phrase(record, daemon_alive:bool, daemon_ticks) -> str:
+def job_state_phrase(record, daemon_alive:bool, daemon) -> str:
 	'''
 	How a job is doing, from its status record (None when it has none): last known when the daemon is not alive or the
 	record is of another run of it.
@@ -22295,7 +22299,7 @@ def job_state_phrase(record, daemon_alive:bool, daemon_ticks) -> str:
 		phrase = f'stopped: {detail}'
 	else:
 		phrase = state
-	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon_ticks) else phrase
+	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon) else phrase
 
 def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 	'''
@@ -22333,8 +22337,7 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 		reason = nameless_reason(rule_path)
 		view.update(state='stopped', phrase=shown(f'stopped: {reason}'), detail=shown(reason))
 		return view
-	ticks = status.record['start_ticks'] if status.record is not None else None
-	view.update(phrase=shown(job_state_phrase(record, status.alive, ticks)), last_known=job_record_last_known(record, status.alive, ticks))
+	view.update(phrase=shown(job_state_phrase(record, status.alive, status.record)), last_known=job_record_last_known(record, status.alive, status.record))
 	if record is not None:
 		view.update(state=record['state'], detail=shown(record.get('detail') or ''), failures=int(record_number(record, 'failures') or 0),
 			retry_at=record_number(record, 'retry_at'), since=record_number(record, 'since'))
@@ -23217,7 +23220,7 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	retry_at = record_number(record, 'retry_at')
 	if not status.alive:
 		again = 'once that is put right, start reverberator, which is not running, to have it scan the vault again'
-	elif retry_at is not None and not job_record_last_known(record, True, status.record['start_ticks']):
+	elif retry_at is not None and not job_record_last_known(record, True, status.record):
 		# the next attempt only from a live record that sets one: an attempt under way has none, and a record of another run of the daemon
 		# (status's last known) holds that one's time
 		again = f'once that is put right, restart reverberator, or wait for its next attempt, at {show_time(retry_at, True)}, to have it scan the vault again'
