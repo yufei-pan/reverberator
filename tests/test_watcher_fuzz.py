@@ -1,7 +1,7 @@
 '''
 Random batches through the real watcher on real inotify: folders made, files and folders moved (into new folders most of all),
 written, removed, moved out of the tree and back in, given another mode or time, links made, a file where a folder of its name was
-and the other way round, files copied into a new folder under their own names and then removed (a
+and the other way round, files copied into a new folder under their own names or others and then removed (a
 twin, poked one time in two), with takes landing anywhere. After each round everything settles, a marker goes into every folder
 (one with no working watch shows then), and the newest version must equal the tree. The tests behind it are hand-picked orders;
 this found what they did not.
@@ -58,6 +58,7 @@ def step(r, monitor, outside, log):
 	folders, files = folders_of(monitor), files_of(monitor)
 	where = lambda: r.choice(['.'] + folders)
 	at = lambda rel: os.path.normpath(os.path.join(monitor, rel))
+	into = lambda source, names: r.choice([os.path.basename(source), r.choice(names)])
 	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new', 'twin', 'chmod', 'touch', 'link'],
 		[4, 6, 4, 2, 1, 1, 3, 2, 2, 8, 5, 3, 2, 2, 2])[0]
 	try:
@@ -75,19 +76,20 @@ def step(r, monitor, outside, log):
 			log.append(('mv', source, path))
 			os.rename(at(source), at(path))
 		elif kind in ('mvd_new', 'mvf_new'):
-			# the shape under test: mkdir n; mv x n/x
+			# the shape under test: mkdir n; mv x n/x, or under another name ( mv x n/y )
 			pool = folders if kind == 'mvd_new' else files
 			if pool:
 				source = r.choice(pool)
 				new = os.path.normpath(os.path.join(where(), 'n%d' % r.randrange(3)))
 				log.append(('mkdir', new))
 				os.makedirs(at(new))
-				log.append(('mv', source, os.path.join(new, os.path.basename(source))))
-				os.rename(at(source), at(os.path.join(new, os.path.basename(source))))
+				path = os.path.join(new, into(source, FOLDER_NAMES if kind == 'mvd_new' else FILE_NAMES))
+				log.append(('mv', source, path))
+				os.rename(at(source), at(path))
 		elif kind == 'twin' and files:
 			# pin: the no-copy move's links (Task 4) under random batches, so it passes on the code it checks: a copy of a file (shutil.copy2:
-			# its bytes, mode and times) into a new folder under its own name, then the file removed, so the batch deletes the name the
-			# twin's path holds. An unpoked twin can be linked to its source's old copy only when the source is unchanged since the version
+			# its bytes, mode and times) into a new folder under its own name or another, then the file removed, so the batch deletes the name the
+			# twin's path holds, or that entry alone. An unpoked twin can be linked to its source's old copy only when the source is unchanged since the version
 			# before and its delete and the copy land in one batch; a poked one (other bytes than its source's, the same size and times) only
 			# to an old copy that holds its very bytes, as only the compare tells (a twin of a poked twin, poked again, holds the first
 			# source's). The step asserts neither: the round's oracles below are the bytes and the shape
@@ -97,7 +99,7 @@ def step(r, monitor, outside, log):
 			while os.path.lexists(at(os.path.join(folder, 'n%d' % k))):
 				k += 1
 			new = os.path.normpath(os.path.join(folder, 'n%d' % k))
-			copy, poked = os.path.join(new, os.path.basename(source)), r.random() < 0.5
+			copy, poked = os.path.join(new, into(source, FILE_NAMES)), r.random() < 0.5
 			log.append(('twin', source, copy, poked))
 			os.makedirs(at(new))
 			shutil.copy2(at(source), at(copy))
