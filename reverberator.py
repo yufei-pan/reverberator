@@ -22585,7 +22585,7 @@ def require_job_vault(job_vault:str):
 	if not there:
 		raise CommandError(f'The vault {job_vault} is not there (is its disk mounted?)', EXIT_COMMAND_FAILED)
 
-def vault_pool_warning(job_vault:str, state_dir:str = None, held:dict = None) -> 'str | None':
+def vault_pool_warning(job_vault:str, state_dir:str = None, on_disks:dict = None) -> 'str | None':
 	'''
 	Warn once on stderr when a disk of the mergerfs pool job_vault is on is missing, or out of the pool's list as the daemon's
 	record has it, or read-only and holding part of job_vault (a job vault's look: a hand-over that a read-only disk split leaves
@@ -22598,7 +22598,7 @@ def vault_pool_warning(job_vault:str, state_dir:str = None, held:dict = None) ->
 	(state_dir_path()'s, as --state_dir gives it), of this boot only, read into a read-only PoolBranches: a disk the daemon saw
 	the pool's mount list in this boot and the pool lists no more (with unique mount ids; before kernel 6.8 the daemon writes
 	no file). The command feeds nothing and writes nothing (POOL_BRANCHES stays the daemon's alone).
-	held, when given, gets {a version folder that a disk of the pool holds, with a change list of its own: what a disk says of that list} for unshown_warning(),
+	on_disks, when given, gets {a version folder that a disk of the pool holds, with a change list of its own: what a disk says of that list} for unshown_warning(),
 	after the command listed the versions: asked before it, so a version a batch commits meanwhile is not among them.
 	'''
 	record = PoolBranches(read_only=True)
@@ -22611,22 +22611,22 @@ def vault_pool_warning(job_vault:str, state_dir:str = None, held:dict = None) ->
 				problem = f'a disk of its pool cannot list it: {error}'
 				break
 			names[told] = error
-		if held is not None:
-			held.update((parsed[1], error) for name, error in names.items() if (parsed := parse_change_list_name(name)) and parsed[1] + '/' in names)
+		if on_disks is not None:
+			on_disks.update((parsed[1], error) for name, error in names.items() if (parsed := parse_change_list_name(name)) and parsed[1] + '/' in names)
 	if problem is not None:
 		print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
 	return problem
 
-def unshown_warning(job_vault:str, held:dict, versions:list) -> 'str | None':
+def unshown_warning(job_vault:str, on_disks:dict, versions:list) -> 'str | None':
 	'''
-	Warn once on stderr where versions, what a command listed, lack a version that held (vault_pool_warning()'s) has: mergerfs lists a folder that one of its disks
+	Warn once on stderr where versions, what a command listed, lack a version that on_disks (vault_pool_warning()'s) has: mergerfs lists a folder that one of its disks
 	cannot read by the others alone, with no error, so a version whose folder or list the pool did not show is left out without a word, and --at would take an
 	older one. Returns the problem, what the disk says of the newest such version, None with none.
 	'''
-	missing = held.keys() - {version.name for version in versions}
+	missing = on_disks.keys() - {version.name for version in versions}
 	if not missing:
 		return None
-	problem = str(held[max(missing, key=vault_version_number)])
+	problem = str(on_disks[max(missing, key=vault_version_number)])
 	print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
 	return problem
 
@@ -23003,16 +23003,16 @@ def history_command(args) -> int:
 	# only postpones pruning: backups go on
 	output_closed = False
 	unread = []
-	held = {}
+	on_disks = {}
 	with command_lock(rule.job_name, 'history', args.state_dir):
-		incomplete = vault_pool_warning(job_vault, args.state_dir, held)
+		incomplete = vault_pool_warning(job_vault, args.state_dir, on_disks)
 		try:
 			require_job_vault(job_vault)
 			# the layout, read once for the whole command, before any version is listed: a vault this release does not read is refused
 			# with its text first, and a listing that fails, or waits for a batch, never comes before it
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
-			incomplete = incomplete or unshown_warning(job_vault, held, versions)
+			incomplete = incomplete or unshown_warning(job_vault, on_disks, versions)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is not None:
@@ -26180,16 +26180,16 @@ def restore_command(args) -> int:
 	job_vault = job_vault_path(rule)
 	# taken before the versions are listed and held to the last copy, so the daemon removes none of them meanwhile; the
 	# picker and the prompt hold only this, so a restore left at its prompt never holds a backup off
-	held = {}
+	on_disks = {}
 	with command_lock(rule.job_name, 'history', args.state_dir):
-		incomplete = vault_pool_warning(job_vault, args.state_dir, held)
+		incomplete = vault_pool_warning(job_vault, args.state_dir, on_disks)
 		try:
 			require_job_vault(job_vault)
 			# the layout, read once for the picking, before any version is listed, as history does. no restore lock is held yet, so the
 			# reads below are checked against a running batch, and may wait for it
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
-			incomplete = incomplete or unshown_warning(job_vault, held, versions)
+			incomplete = incomplete or unshown_warning(job_vault, on_disks, versions)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is None:
