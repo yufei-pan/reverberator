@@ -24,6 +24,28 @@ def by_short_names(name: str) -> str:
 	return {'privat~1': 'private documents', 'report~1.txt': 'reports of the year.txt'}.get(name.casefold(), name.casefold())
 
 
+# what a Samba server lists a name under that Windows keeps for a device, and finds it by (run on one)
+SHORT = {'aux.c': 'AHY9U3~9.C', 'con': 'CSHOFG~F'}
+
+
+def test_a_name_that_the_server_lists_under_a_short_one_stays_at_each_start(job, monkeypatch):
+	# FAILS on a share mounted noserverino (stood in for: a client that gives an entry another number by each name): each start took the short name for an entry that nobody tracks and deleted it, so every other
+	# start's version lacked aux.c, and all below CON
+	spelled = Folding.spelled
+	def listed(folding, path):
+		found = spelled(folding, path)
+		return '/'.join(SHORT.get(part.lower(), part) for part in found.split('/')) if isinstance(found, str) and found.startswith(job.job_vault) else found
+	monkeypatch.setattr(Folding, 'spelled', listed)
+	# (Vault.right() asks for the names of the monitored folder)
+	monkeypatch.setattr(Vault, 'right', lambda vault: None)
+	vault = Vault(job, monkeypatch, 'share', {'src/aux.c': 'aux', 'src/CON/x': 'x', 'src/CON/d/y': 'y', 'src/plain.c': 'p'},
+		one_name=lambda name: {short.lower(): long for long, short in SHORT.items()}.get(name.lower(), name.lower()))
+	held = {'src/AHY9U3~9.C': 'aux', 'src/CSHOFG~F/x': 'x', 'src/CSHOFG~F/d/y': 'y', 'src/plain.c': 'p'}
+	for _ in range(3):
+		vault.backup()
+		assert vault.newest() == held and len(vault.versions()) == 1
+
+
 @pytest.mark.parametrize('kind', ['a_folder', 'a_file'])
 def test_a_name_that_is_found_and_not_told_leaves_the_held_one(job, monkeypatch, mode, kind):
 	# FAILS where an entry found that neither its number nor its letters tell counts as the name's own: every version read the second one's text, and once it went the held folder was gone from all of them

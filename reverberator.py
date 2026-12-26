@@ -16334,7 +16334,7 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids or its letters(), gets
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), gets
 		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
@@ -16350,7 +16350,8 @@ class VaultManifest:
 			return (f'{e.filename or folder} cannot be read ({e.strerror or e}), so whether {name} still holds its files cannot be told; if it does not, backups leave files out '
 				'until it can: the next comparison of the whole tree, as each start of reverberator makes one, looks again')
 		def at(path:str):
-			# what a stored path's name finds: (whether a folder, its ids), False for nothing, True where the look tells nothing. Asked past what the kernel
+			# what a stored path's name finds: (whether a folder, its ids, or on a vault that takes two names for one its size and time, as a client of a share that does not
+			# take the server's numbers gives an entry another one by each name), False for nothing, True where the look tells nothing. Asked past what the kernel
 			# keeps of a FUSE pool's names, which can show one for a while after its disk went (there_now()). The lstat comes first: a path too long to be
 			# looked at tells nothing by it, where there_now() answers that nothing is there. A name the filesystem cannot hold, as one in a vault copied
 			# to NTFS that is not UTF-8, is not there
@@ -16359,7 +16360,7 @@ class VaultManifest:
 				st = os.lstat(where)
 			except OSError as e:
 				return e.errno not in (errno.ENOENT, errno.ENOTDIR, *NAME_UNSTORED_ERRORS)
-			return there_now(where) and (stat.S_ISDIR(st.st_mode), st.st_dev, st.st_ino)
+			return there_now(where) and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
 		# (the rel of a folder that cannot be read, error)
 		missed, new, into, errors = [], {}, set(), []

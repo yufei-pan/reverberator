@@ -1396,11 +1396,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
   lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Such files are backed up, with their changes and deletes, and one restored by its own path comes back under its own name (restore says that the
-  version holds the short one). A restore of the folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` each start copies such a file again and lists the short name as deleted, and a
-  restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, which ends all of it.
-  Run in the test VM on Samba 4.22, 2026-12-25.
+  version holds the short one). A restore of the folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino`, where nothing tells that the two names are one entry, a
+  restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its folder in place of it. There, too, no older version keeps what such a file held before a change, or the
+  file once it is deleted (run on a stand-in for such a share, not on a real one). Way out: `mangled names = no` for the share in the server's smb.conf, which ends all of it.
+  Run in the test VM on Samba 4.22, 2026-12-25, but for what says otherwise.
 - **Why:** reverberator goes by the names that the vault's folders list.
-- **Revisit when:** the release after 0.56.6, which asks a folder's listing for its names anyway.
+- **Revisit when:** a change and a delete of such a name were run on a real share mounted `noserverino`, which comes before the next release.
 
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 
