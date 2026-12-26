@@ -11271,7 +11271,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 	'''
 	errors = []
 	real = {''}
-	real.update(rel.rstrip('/') for _, rel, is_dir in iter_tree_entries(previous, errors=errors) if is_dir)
+	real.update(rel.rstrip('/') for _, rel, is_dir in iter_tree_entries(previous, errors=errors, tell=guard.vault_tell) if is_dir)
 	if errors:
 		raise OSError(errno.EIO, f'cannot read {", ".join(rel or previous for rel, _ in errors)} in {previous}')
 	name = os.path.basename(os.path.normpath(tree))
@@ -11285,7 +11285,7 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 		place = os.path.join(previous, rel)
 		kind = kind_at(place)
 		# in the tree a folder above it can be the link a cut exchange left there, which leads to itself
-		if (kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and listed_in_version(tree, rel, listed):
+		if (kind is None or kind == 'l' and textless_link(place)) and real_folders_to(tree, rel, strict=True) and listed_in_version(tree, rel, listed, guard.vault_tell):
 			due.append((rel, kind is not None))
 	if due:
 		guard.require()
@@ -13495,7 +13495,9 @@ def names_only(tell):
 	return tell and (lambda folder: ((name, None) for name, _ in tell(folder) if name is not None))
 
 def listed_names(folder:str, tell) -> list:
-	'''The names in folder, of a vault, as whole_listing() gives them with tell. Raises OSError or VersionLookError.'''
+	'''The names in folder, of a vault: os.listdir() of it, and with tell those whole_listing() gives. Raises OSError or VersionLookError.'''
+	if tell is None:
+		return os.listdir(folder)
 	with os.scandir(folder) as entries:
 		return [entry.name for entry in whole_listing(entries, folder, tell)]
 
@@ -13538,11 +13540,11 @@ def whole_listing(listing, folder:str, tell):
 		given.add(entry.name)
 		yield entry
 
-def listed_in_version(version_path:str, rel:str, listings:dict = None) -> bool:
+def listed_in_version(version_path:str, rel:str, listings:dict = None, tell = None) -> bool:
 	'''
 	Whether the version a backup writes, or the one before it, lists rel under that very spelling, each folder above it too: a look by path does not tell, as a vault's filesystem
 	that takes names that differ in case alone for one finds another name's entry. One listing a part of rel; one that fails is look_in_version()'s to raise.
-	listings, when given, keeps the names of each folder listed, for a caller that asks about many entries and changes none of those folders meanwhile.
+	listings, when given, keeps the names of each folder listed, for a caller that asks about many entries and changes none of those folders meanwhile. tell: whole_listing()'s, on a pool.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -13554,7 +13556,7 @@ def listed_in_version(version_path:str, rel:str, listings:dict = None) -> bool:
 	here = version_path
 	for part in rel.rstrip('/').split('/'):
 		if here not in listings:
-			listings[here] = set(look_in_version(os.listdir, here))
+			listings[here] = set(look_in_version(functools.partial(listed_names, tell=tell), here))
 		if part not in listings[here]:
 			return False
 		here = os.path.join(here, part)

@@ -626,6 +626,28 @@ def test_a_version_or_a_list_that_the_jobs_folder_does_not_show_is_looked_up(job
 	vault.is_right()
 
 
+@pytest.mark.parametrize('lacking', ['the_version_befores_folder', 'the_trees_folder'])
+def test_a_link_that_a_cut_exchange_moved_is_given_back_by_its_row(job, root_records, fake_pool, monkeypatch, lacking):
+	# FAILS: the version before lacks photos/2019 for good. Its link is not in staging, as after a power cut, so the rows alone say where it stood
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	previous = vault.newest()
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(previous, FOLDER))
+	staging = rv.staging_path(job.job_vault)
+	for name in os.listdir(staging):
+		if os.path.islink(os.path.join(staging, name)):
+			os.unlink(os.path.join(staging, name))
+	tree = next(path for name in os.listdir(job.job_vault) if version_number(name) == 2 and os.path.isdir(path := os.path.join(job.job_vault, name)))
+	if lacking == 'the_version_befores_folder':
+		vault.pool.alone = {'photos'}
+		short_at(vault, previous, 'put_back_forward_links')
+	else:
+		vault.pool.alone = {'2019'}
+		short_at(vault, os.path.join(tree, 'photos'), 'put_back_forward_links')
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
 @pytest.mark.parametrize('how', ['short_once', 'never_listed'])
 def test_a_link_that_staging_does_not_list_is_given_back(job, root_records, fake_pool, monkeypatch, how):
 	# FAILS: with the database lost in the same cut, the version before lacks the whole folder, for good and with no line
