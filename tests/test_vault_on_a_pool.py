@@ -338,12 +338,13 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 
 
 def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
-	# pin: the cost. The job vault's own folder at a scan, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it
+	# pin: the cost. The job vault's own folder at a scan, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
+	# job vault's folder again, where the commit looks for V1's change list
 	vault.pool.asked.clear()
 	vault.back_up(changes(vault.job, vault.state))
 	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
-	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', 'photos', FOLDER], 'deleted': ['', '', 'photos', FOLDER], 'deleted_once_made_real': ['', '', 'other', 'photos', FOLDER, FOLDER],
-		'handed_over': ['', '', 'other']}[vault.state]
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', 'photos', FOLDER, ''], 'deleted': ['', '', 'photos', FOLDER, ''], 'deleted_once_made_real': ['', '', 'other', 'photos', FOLDER, FOLDER, ''],
+		'handed_over': ['', '', 'other', '']}[vault.state]
 
 
 @pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])
@@ -466,20 +467,19 @@ def test_a_disk_that_fails_as_a_cut_backup_is_put_back_takes_nothing_from_the_tr
 
 
 @pytest.mark.parametrize('how', ['short_once', 'stays_bad'])
-def test_a_cut_backup_whose_tree_the_vaults_folder_does_not_list_is_no_absence(cut, monkeypatch, how):
-	# FAILS: a second folder of V2 is made beside the first, and every later start fails on the two
+def test_a_cut_backup_whose_tree_the_vaults_folder_does_not_list_is_no_absence(cut, how):
+	# FAILS: a second folder of V2 is made beside the first, and every later start fails on the two. A listing that comes short is made whole by the name's own look;
+	# a disk that cannot list the folder fails the attempt
 	names = [name for name in os.listdir(cut.job.job_vault) if version_number(name) == 2]
 	cut.pool.alone = set(names)
 	if how == 'short_once':
-		cut.pool.once = (lambda path: cut.pool.place(path) == cut.job.job_vault), 'read_job_vault'
-		why = f'the pool did not show .*/v1/job/{re.escape(names[0])}$'
+		short_at(cut, cut.job.job_vault, 'read_job_vault')
 	else:
 		cut.pool.fails(cut.job.job_vault)
-		why = r"\[Errno 5\] Input/output error: '.*/v1/job'$"
-	with pytest.raises(rv.JobFailure, match=f'^cannot list the vault {cut.job.job_vault}: {why}'):
-		run_backup(cut.job)
-	assert [name for name in os.listdir(cut.job.job_vault) if version_number(name) == 2] == names
-	cut.pool.is_well()
+		with pytest.raises(rv.JobFailure, match=rf"^cannot list the vault {cut.job.job_vault}: \[Errno 5\] Input/output error: '.*/v1/job'$"):
+			run_backup(cut.job)
+		assert [name for name in os.listdir(cut.job.job_vault) if version_number(name) == 2] == names
+		cut.pool.is_well()
 	cut.back_up()
 	cut.is_right()
 
@@ -495,6 +495,11 @@ def cut_once_the_list_is_whole(job, monkeypatch, entries):
 		patched.setattr(rv, 'prepare_change_list', then_cut)
 		with pytest.raises(Cut):
 			run_backup(job, entries)
+
+
+def short_at(vault, folder, by):
+	'''The next listing that the daemon's function by makes of folder comes short.'''
+	vault.pool.once = (lambda path: vault.pool.place(path) == folder), by
 
 
 @pytest.mark.parametrize('kept', [2, 0], ids=['two_versions_kept', 'every_version_kept'])
@@ -558,4 +563,48 @@ def test_what_a_cut_backup_made_and_no_listing_gives_goes(job, root_records, fak
 	os.unlink(os.path.join(job.monitor, FOLDER, 'new'))
 	vault.pool.never_lists('new')
 	vault.back_up()
+	vault.is_right()
+
+
+@pytest.mark.parametrize('lacking', ['the_private_folder_once', 'the_private_folder_always', 'the_list_in_it_once', 'the_list_in_it_while_a_disk_is_bad'])
+def test_a_whole_list_that_a_listing_lacks_still_keeps_its_backup(job, root_records, fake_pool, monkeypatch, lacking):
+	# FAILS: the tree is rolled forward as one cut before its list was whole, and what only the cut backup held is in no version: b1's second text
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	seed_monitor(job, {f'{FOLDER}/b1': 'b1, second'})
+	vault.made_of[2] = snapshot_tree(job.monitor)
+	cut_once_the_list_is_whole(job, monkeypatch, OrderedDict([event_entry(job, f'{FOLDER}/b1', 'modify')]))
+	private, = (os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(rv.WHOLE_LIST_FOLDER_PREFIX))
+	seed_monitor(job, {f'{FOLDER}/b1': 'b1, third'})
+	if lacking == 'the_private_folder_once':
+		vault.pool.alone = {os.path.basename(private)}
+		short_at(vault, job.job_vault, 'read_job_vault')
+	elif lacking == 'the_private_folder_always':
+		vault.pool.never_lists(os.path.basename(private))
+	else:
+		vault.pool.alone = set(os.listdir(private))
+		if lacking == 'the_list_in_it_once':
+			short_at(vault, private, 'private_change_lists')
+		else:
+			vault.pool.fails(private)
+			with pytest.raises(rv.JobFailure, match=r"Input/output error: '.*/v1/job/\.reverberator-change-list-w-"):
+				run_backup(job)
+			vault.pool.is_well()
+	vault.back_up()
+	vault.is_right((0, 1, 2, 3))
+
+
+@pytest.mark.parametrize('what', ['the_newest_folder', 'its_change_list'])
+@pytest.mark.parametrize('how', ['short_once', 'never_listed'])
+def test_a_version_or_a_list_that_the_jobs_folder_does_not_show_is_looked_up(job, root_records, fake_pool, monkeypatch, how, what):
+	# FAILS: the attempt stops at the job's folder, and for a name that no listing gives every attempt, with every disk well
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	name = os.path.basename(vault.newest())
+	if what == 'its_change_list':
+		name, = (entry for entry in os.listdir(job.job_vault) if entry.startswith(name + '--'))
+	vault.pool.alone = {name}
+	if how == 'short_once':
+		short_at(vault, job.job_vault, 'read_job_vault')
+	else:
+		vault.pool.never_lists(name)
+	vault.back_up(changes(job, 'made_real'))
 	vault.is_right()

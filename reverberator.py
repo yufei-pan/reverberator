@@ -9362,7 +9362,7 @@ def do_backup(backup_entries:dict,
 			previous_entry = latest_version_info._replace(size=previous_size,inode=previous_inodes)
 			vault_size += previous_size - latest_version_info.size
 			vault_inodes += previous_inodes - latest_version_info.inode
-			previous_list = version_change_list(job_vault,latest_version_info)
+			previous_list = version_change_list(job_vault,latest_version_info,pool_guard.vault_tell)
 			if previous_list is None:
 				manifest.rollback()
 				raise JobFailure(f'the change list of {latest_version_info.path} is not there; if a disk is missing, it comes back at the next attempt')
@@ -10418,7 +10418,7 @@ def unplaced_change_list(unfinished:list, list_name:str) -> 'str | None':
 			return listed
 	return None
 
-def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool = False) -> list:
+def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool = False, tell = None) -> list:
 	'''
 	The paths, sorted, of every regular file in a private folder of unfinished (one whose name begins with CHANGE_LIST_FOLDER_PREFIX, not an
 	inner mount points' temp) whose name change_list_names() reads as a change list of the version folder folder_name, under any record, or,
@@ -10432,7 +10432,7 @@ def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool =
 	but for current_version where 0.56 or an older release rolled the folder forward with the link already naming it and was cut inside that
 	list's write, which leaves part of one, a known limitation [Q108] (a): the link tells that a commit of the folder passed its commit
 	point, not that this list is that commit's. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it
-	is no evidence of an absence.
+	is no evidence of an absence. tell: whole_listing()'s, for a caller that places or keeps a list by the answer.
 	'''
 	found = []
 	for path in unfinished:
@@ -10440,7 +10440,7 @@ def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool =
 		if not os.path.basename(path).startswith(WHOLE_LIST_FOLDER_PREFIX if whole else CHANGE_LIST_FOLDER_PREFIX):
 			continue
 		try:
-			names = os.listdir(path)
+			names = listed_names(path, tell)
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		for name in names:
@@ -10453,8 +10453,8 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	'''
 	What job_vault_path holds, read whole before anything in it is deleted; None when there is no job vault (it is not
 	there: FileNotFoundError alone says so). pool: the job vault is on a mergerfs pool (the caller's guard covers it; no look
-	is made here). tell: PoolGuard.vault_tell there: a disk that cannot list the job vault, or holds a version's folder or list there that the pool did not list, makes it one that cannot be listed, as that can be
-	the tree of a cut backup, beside which the next one would make a second folder of its number.
+	is made here). tell: PoolGuard.vault_tell there: a version's folder, list or private folder that a disk holds there and the pool did not list is looked up by its name (whole_listing()); one that is not found, or a disk
+	that cannot list the job vault, makes it one that cannot be listed, as that can be the tree of a cut backup, beside which the next one would make a second folder of its number.
 
 	A version folder is a folder (not a link to one) named V<n>--<timestamp>, n in ASCII digits and the timestamp
 	VAULT_TIMESTAMP_FORMAT's (is_version_folder_name()); any other folder is no version, and is left alone. An entry of
@@ -10500,7 +10500,7 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	entries = []
 	unfinished = []
 	try:
-		for entry in os.scandir(job_vault_path):
+		for entry in whole_listing(os.scandir(job_vault_path), job_vault_path, job_vault_tell(tell)):
 			name = entry.name
 			if name.startswith(CHANGE_LIST_FOLDER_PREFIX):
 				if entry.is_dir(follow_symlinks=False):
@@ -10524,12 +10524,10 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 				folders[name] = entry.path
 			if not (is_dir and version_form):
 				entries.append((name, entry.path, entry.is_file(follow_symlinks=False), is_dir))
-		given = {*folders, *(entry[0] for entry in entries)}
-		for name, error in tell(job_vault_path) if tell is not None else ():
-			if name is None or name.startswith('V') and '--' in name and name.rstrip('/') not in given:
-				raise error
 	except VaultScanError:
 		raise
+	except VersionLookError as e:
+		raise VaultScanError(f'cannot list the vault {job_vault_path}: {e.error}')
 	except Exception as e:
 		raise VaultScanError(f'cannot list the vault {job_vault_path}: {e}')
 	try:
@@ -11681,7 +11679,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	name = os.path.basename(orphan)
 	newest = max(listing.versions) if listing.versions else None
 	try:
-		lists = private_change_lists(listing.unfinished, name, whole=True)
+		lists = private_change_lists(listing.unfinished, name, whole=True, tell=guard.vault_tell)
 	except OSError as e:
 		raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
 	if not lists:
@@ -12181,7 +12179,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		listed_newest = max(listing.versions) if listing.versions else None
 		hidden = []
 		try:
-			for path in private_change_lists(listing.unfinished, None, whole=True):
+			for path in private_change_lists(listing.unfinished, None, whole=True, tell=guard.vault_tell):
 				folder = parse_change_list_name(os.path.basename(path))[1]
 				number = vault_version_number(folder)
 				if folder not in shown and (listed_newest is None or number is None or number > listed_newest):
@@ -13480,6 +13478,13 @@ class ShownEntry:
 
 	def is_symlink(self) -> bool:
 		return stat.S_ISLNK(self.found.st_mode)
+
+	def is_file(self, follow_symlinks:bool = False) -> bool:
+		return stat.S_ISREG(self.found.st_mode)
+
+def job_vault_tell(tell):
+	'''tell (PoolGuard.vault_tell) for the job's own folder in the vault: the names a scan goes by (a version folder's and what is named after one, a private folder's) and every disk that cannot list it.'''
+	return tell and (lambda folder: (told for told in tell(folder) if told[0] is None or told[0].startswith(CHANGE_LIST_FOLDER_PREFIX) or told[0].startswith('V') and '--' in told[0]))
 
 def names_only(tell):
 	'''tell (PoolGuard.vault_tell) for what only counts: the names, with no error, so a disk that cannot list and a name no look finds stop nothing (whole_listing()).'''
@@ -18531,11 +18536,11 @@ class BackupLocks:
 				os.close(fd)
 			self.fds = None
 
-def version_change_list(job_vault:str, entry:VaultEntry) -> 'str | None':
-	'''The path of the change list of the version entry, found by listing, as a scan reads its size off the name and rounding need not give that name again; None when it has none. Only a regular file is one, as read_job_vault() takes it: a folder or a link with a list's name is no list, and the prune leaves it where it is. Raises OSError.'''
+def version_change_list(job_vault:str, entry:VaultEntry, tell = None) -> 'str | None':
+	'''The path of the change list of the version entry, found by listing, as a scan reads its size off the name and rounding need not give that name again; None when it has none. Only a regular file is one, as read_job_vault() takes it: a folder or a link with a list's name is no list, and the prune leaves it where it is. Raises OSError, and with tell (whole_listing()'s, on a pool) VersionLookError.'''
 	folder_name = os.path.basename(os.path.normpath(entry.path))
 	with os.scandir(job_vault) as entries:
-		names = sorted(entry.name for entry in entries if change_list_names(entry.name, folder_name) and entry.is_file(follow_symlinks=False))
+		names = sorted(entry.name for entry in whole_listing(entries, job_vault, job_vault_tell(tell)) if change_list_names(entry.name, folder_name) and entry.is_file(follow_symlinks=False))
 	return os.path.join(job_vault, names[0]) if names else None
 
 def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> None:
@@ -18582,10 +18587,10 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 		backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {entry.path}, for now: {cause}', error=True)
 	guard.require()
 	try:
-		change_list = version_change_list(job_vault, entry)
+		change_list = version_change_list(job_vault, entry, guard.vault_tell)
 		if change_list is not None:
 			os.remove(change_list)
-	except OSError as e:
+	except (OSError, VersionLookError) as e:
 		backuperTeeLogToTl(job_vault, f'Cannot remove the change list of {entry.path}, which is gone: {e}', error=True)
 
 def prune_tree_version(vault_info_dict:OrderedDict, job_name:str, guard:PoolGuard = None) -> tuple:
