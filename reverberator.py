@@ -11345,13 +11345,14 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		raise
 	for line in said:
 		backuperTeeLogToTl(path=os.path.dirname(info.tree),message=line,warning=True)
-	# one time and one record for all of these, as compare_scopes() has it for what it finds
+	# one time and one record for all of each kind, as compare_scopes() has it for what it finds
 	copy_again = BackupEntryValues(datetime.datetime.now().isoformat(), 'modify', None)
+	new = copy_again._replace(event='create')
 	for rel in made:
 		path = os.path.join(monitor_path, rel)
 		# what is gone from the monitored tree since was found deleted, and stays so
 		if not skipped_rel(walk_skip, rel) and (path not in found or found[path].event != 'delete'):
-			found[path] = copy_again._replace(event='create')
+			found[path] = new
 	for path in again:
 		if path in found or path + '/' in found:
 			continue
