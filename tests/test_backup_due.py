@@ -79,6 +79,43 @@ def test_the_maximum_delay_is_asked_at_a_read_that_brings_nothing_too(job, monke
 	assert watched.signals == [603]
 
 
+SKIPPED = {
+	'written': [(flags.MODIFY, 'a.log', 0)],
+	'made and removed': [(flags.CREATE, 'b.log', 0), (flags.MODIFY, 'b.log', 0), (flags.ATTRIB, 'b.log', 0), (flags.DELETE, 'b.log', 0)],
+	'saved by a rename': [(flags.CREATE, 'new.log', 0), (flags.MOVED_FROM, 'new.log', 5), (flags.MOVED_TO, 'a.log', 5)],
+	'a folder': [(flags.CREATE | flags.ISDIR, 'build', 0), (flags.DELETE | flags.ISDIR, 'build', 0)],
+}
+
+
+@pytest.mark.parametrize('events', SKIPPED.values(), ids=SKIPPED)
+def test_what_the_skip_list_leaves_out_holds_no_backup_back(job, monkeypatch, events):
+	# something skipped changes each second; a document is saved at 10: its backup is due a minute later, as if nothing else had happened
+	watched = Watched(job, monkeypatch, [(1, events)] * 9 + [(1, [(flags.MODIFY, 'doc', 0)])] + [(1, events)] * 70, skip_list=rv.SkipList(job.monitor, ['*.log', 'build/']))
+	assert watched.signals == [10 + 61]
+	assert [event.path for event in watched.queue] == [f'{job.monitor}/doc']
+
+
+def test_a_read_that_brings_another_change_too_starts_the_quiet_time_anew(job, monkeypatch):
+	log, doc = [(flags.MODIFY, 'a.log', 0)], [(flags.MODIFY, 'doc', 0)]
+	watched = Watched(job, monkeypatch, [(1, doc)] + [(1, log)] * 49 + [(1, log + doc + log)] + [(1, log)] * 70, skip_list=rv.SkipList(job.monitor, ['*.log']))
+	assert watched.signals == [51 + 61]
+
+
+def test_a_move_out_is_a_delete_once_only_skipped_files_change(job, monkeypatch):
+	# its pair would have come right behind it: the read after it took all that the kernel held
+	watched = Watched(job, monkeypatch, [(1, [(flags.MOVED_FROM, 'old', 7)])] + [(1, [(flags.MODIFY, 'a.log', 0)])] * 70, skip_list=rv.SkipList(job.monitor, ['*.log']))
+	assert watched.signals == [1 + 61]
+	assert [(event.event, event.path) for event in watched.queue] == [('delete', f'{job.monitor}/old')]
+
+
+def test_a_move_to_a_skipped_name_is_the_change_it_is(job, monkeypatch):
+	# the move-out read before it is held until this read: a delete, whose quiet time begins here
+	log = [(flags.MODIFY, 'a.log', 0)]
+	watched = Watched(job, monkeypatch, [(1, [(flags.MOVED_FROM, 'doc', 7)]), (1, [(flags.MOVED_TO, 'doc.log', 7)])] + [(1, log)] * 70, skip_list=rv.SkipList(job.monitor, ['*.log']))
+	assert watched.signals == [2 + 61]
+	assert [(event.event, event.path) for event in watched.queue] == [('delete', f'{job.monitor}/doc')]
+
+
 def test_a_full_scan_waits_since_the_first_event_it_covers():
 	event = lambda at, kind: rv.ChangeEvent(at, False, kind, '/m/x', None)
 	queue = rv.ChangeEventQueue('/m')

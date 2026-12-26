@@ -4018,6 +4018,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
 			for cookie in expired_move_cookies:
 				expire_move_out(cookie)
+			if skip_list and all(event.name and event.wd in wdDic and event.cookie not in cookieDic and skip_list.skips_path(os.path.join(wdDic[event.wd],event.name),bool(event.mask & flags.ISDIR)) for event in events):
+				# the skip list leaves out the path of every event, and no move-out held here ends at one of them: nothing is to be done for this read, which counts as
+				# one that brought nothing, or a skipped log that is written all the time would hold every other change back until the maximum
+				events = []
 			# asked at a read that brought nothing too, or a tree that goes quiet right before the maximum would wait a minimum more. read once, as a take empties it
 			since = to_process.waiting_since
 			if since is not None and not to_process_flag.is_set() and time.monotonic() - since > max_shapshot_delay_seconds:
