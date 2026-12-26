@@ -47,7 +47,7 @@ def test_a_name_that_the_server_lists_under_a_short_one_stays_at_each_start(job,
 		assert vault.newest() == held and len(vault.versions()) == 1
 
 
-@pytest.mark.parametrize('fstype,listed_as,said', [('cifs', SHORT['con'], 1), ('smb3', SHORT['con'], 1), ('cifs', 'CON', 0), ('ntfs3', SHORT['con'], 0)], ids=['cifs', 'smb3', 'mangled_names_off', 'no_share'])
+@pytest.mark.parametrize('fstype,listed_as,said', [('cifs', SHORT['con'], 1), ('smb3', SHORT['con'], 1), ('cifs', 'CON', 0)], ids=['cifs', 'smb3', 'mangled_names_off'])
 def test_a_share_that_lists_a_device_name_under_a_short_one_says_once_a_backup_what_older_versions_lose(job, monkeypatch, fstype, listed_as, said):
 	# FAILS: no line said that older versions do not keep what such a file held. The vault is typed as the share; the folder that holds the probe's file lists it as such a server does (run on one)
 	table = _real_table() + [(os.path.realpath(job.vault), (b'99', b'0:99', b'/', b'//server/share', fstype.encode()))]

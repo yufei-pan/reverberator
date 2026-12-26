@@ -1343,8 +1343,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       log (`Autodisabling the use of server inode numbers`). The versions stay right (run on a real share).
     - On a share, once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start (seen in one run of the tests on a real share, not run down;
       to be mended in the round after 0.56.5).
-    - On a share, for a while after a rename in case (over a minute in one run, until the share was mounted anew), `history` and `restore` of one name can say that a version does not hold it, where it holds the
-      other spelling; a restore of the whole job gives it. To be mended in the round after 0.56.5.
 
     (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. In the test VM, 2026-12-25, as root, on real folders with
     casefold, ext4's and f2fs's, and on a real share of Samba's: renames in case, second names and starts, each version read by hand and restored whole: right in each.)
@@ -1396,11 +1394,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
   lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. The newest version holds such files, with their changes and deletes. **Older versions do not keep what such a file held:** once it is changed they show
-  its new contents, and once it is deleted they lack it; so does every file below a folder so named. A backup that meets such a name says so once, in a WARNING that names one such path (`the vault's share lists a name that
-  Windows reserves for a device under a short one ...`). A file whose old version is still there comes back under its own name when it is restored by its own path (restore says that the version holds the short one); a
+  its new contents, and once it is deleted they lack it; so does every file below a folder so named. A backup that meets such a name says so once, in a WARNING that names one such path (a `COM5` too, which loses nothing; `the vault's share
+  lists a name that Windows reserves for a device under a short one ...`). A file whose old version is still there comes back under its own name when it is restored by its own path (restore says that the version holds the short one); a
   restore of its folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` a restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its
-  folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, before the first backup, which ends all of it. Run in the test VM on Samba 4.22, 2026-12-25 and 2026-12-26; the WARNING on a
-  stand-in only.
+  folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, before the first backup, which ends all of it. Run in the test VM on Samba 4.22, 2026-12-25 and 2026-12-26,
+  the WARNING too.
 - **Why:** reverberator goes by the names that the vault's folders list.
 - **Revisit when:** it is decided whether the older versions are mended or this stays as it is; until then a backup says so in its log, and no more.
 

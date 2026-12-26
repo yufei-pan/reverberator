@@ -14636,7 +14636,7 @@ class VaultNames:
 		self.job_name = job_name
 		self.reported = reported
 		self.disk = self.slashes = self.devices = self.short_path = None
-		self.reserved = self.share = self.short_listed = False
+		self.reserved = self.short_listed = False
 		if mount_table:
 			root = real_path(job_vault)
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
@@ -14645,8 +14645,6 @@ class VaultNames:
 			# job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
 			self.disk = unstoring_disk(mount_table, places)
 			self.reserved = not pooled and unstoring_disk(mount_table, places, types=RESERVED_ASKED) is not None
-			# whether the vault is a share, whose server may list a device name under a short one of its own (probe())
-			self.share = not pooled and unstoring_disk(mount_table, places, types={b'cifs', b'smb3'}) is not None
 			# [Q102] the mount whose type reads a link's backslash back as a slash, over the same places
 			self.slashes = unstoring_disk(mount_table, places, types=BACKSLASH_AS_SLASH)
 			# [Q126] the mount that reads a device node's number back as 0:0, over the same places
@@ -14924,8 +14922,8 @@ class VaultNames:
 		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
 		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
 		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
-		a batch: answers keeps the answer. On a share the folder holding the file of the device class's name (CON) is listed too, and short_listed tells whether the name is listed otherwise.
-		Any other error of the create, of that listing, or of the folders' open or mkdir, fails the attempt (JobFailure, not
+		a batch: answers keeps the answer. The folder holding the file of the device class's name (CON) is listed too, and short_listed tells whether the name is listed otherwise.
+		Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
 		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
@@ -14955,9 +14953,10 @@ class VaultNames:
 						refused = e.errno
 					else:
 						refused = None
-						if self.share and name == b'CON':
+						if name == b'CON':
 							# a Samba server finds a device name as it was made and lists it under a short one: the folder holds this one file
-							self.short_listed = os.listdir(folder_fd) != ['CON']
+							with contextlib.suppress(OSError):
+								self.short_listed = os.listdir(folder_fd) != ['CON']
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:
