@@ -4711,6 +4711,24 @@ def test_a_name_the_vault_answers_not_found_for_is_left_out(job, share, capsys):
 	assert name_lines(capsys, vault) == lines_of(*in_monitor(job, SHORT_NOT_UTF8), cause=cannot_store_line(errno.ENOENT))
 
 
+def test_history_and_restore_of_a_name_a_share_left_out_say_it_was_never_backed_up(job, share, tmp_path, capsys):
+	# FAILS: history lists the versions as holding it, down to "oldest kept copy", and restore fails it as "unreadable in the vault", exit 1: the
+	# share answers the look at such a name EINVAL, which the commands' walk read as a look that failed
+	share()
+	seed_monitor(job, {'units/a\\b': 'u', 'd\\e/f': 'f', 'ok': 'ok'})
+	shown_failure(run_backup, job)
+	write(os.path.join(job.monitor, 'ok'), 'ok2')
+	shown_failure(watched, job, ('modify', os.path.join(job.monitor, 'ok')))
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	for path in in_monitor(job, 'units/a\\b', 'd\\e', 'd\\e/f'):
+		never = rv.shown(f'{path} was never backed up')
+		code, lines, err = history_command(job, capsys, path)
+		assert (code, lines[1:], err) == (0, [never], ''), path
+		assert restore_command(job, capsys, path, out, '--at', '2100-01-01') == (rv.EXIT_USAGE, '', never + '\n'), path
+	assert os.listdir(out) == []
+
+
 # ---- round 0.56, spec section 4 [Q66 (d), the user's answer of 2026-12-09, "A plain line and the stop"]: a name a version holds that the vault's
 # filesystem now refuses (one whose bytes are not UTF-8 on a pool with an NTFS disk, a reserved one off a pool on an NTFS-typed vault, one past a
 # pool's fallen limit) still stops each attempt that writes it anew, as on 0.55.9, but the attempt fails with one plain line naming the entry
