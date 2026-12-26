@@ -1192,3 +1192,44 @@ def test_a_link_in_staging_with_no_text_is_passed_over(job, root_records, fake_p
 	assert rv.put_back_staged_links(previous, tree_of(job), job.job_vault, guard) is False
 	assert answered
 	view_truth.WRONG.clear()
+
+
+# ---- the job's own folder, where one disk of the pool holds it alone
+
+def test_a_job_folder_that_the_pool_does_not_find_and_a_disk_holds_is_no_new_vault(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the vault's folder does not read on the one disk that holds the job's: the start finds no version, and the next backup begins a second V0 on another disk
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	rv.VAULTS_WITH_VERSIONS.clear()
+	vault.pool.alone = {job.job_name}
+	vault.pool.fails(job.vault)
+	with pytest.raises(rv.JobFailure, match='cannot look at .* in the vault: '):
+		rv.get_vault_info(job.job_vault)
+	view_truth.WRONG.clear()
+
+
+@pytest.mark.parametrize('place', ['in_the_vaults_folder', 'in_a_vault_folder_not_there_yet'])
+def test_a_job_folder_that_no_disk_of_a_pool_holds_is_a_new_vault(job, root_records, fake_pool, monkeypatch, place):
+	# pin: every disk says it holds no such folder, so the pool's word stands
+	Mirrored(fake_pool, job, monkeypatch)
+	job_vault = job.job_vault if place == 'in_the_vaults_folder' else os.path.join(job.vault, 'not-yet', job.job_name)
+	real, asked = rv.disks_tell, []
+	monkeypatch.setattr(rv, 'disks_tell', lambda folder, *args, **kwargs: asked.append((folder, kwargs.get('name'))) or real(folder, *args, **kwargs))
+	info = rv.get_vault_info(job_vault)
+	assert dict(info.vault_info_dict) == {} and info.tree is None and not os.path.lexists(job_vault)
+	assert (os.path.dirname(job_vault), job.job_name) in asked, asked
+
+
+def test_off_a_pool_a_job_folder_that_cannot_be_looked_at_is_refused_by_the_listings_own_line(job, root_records, monkeypatch):
+	# pin: off a pool there are no disks to ask, and the refusal is the vault's, with the words it had
+	write_rule(job)
+	seed_monitor(job, {'f': 'f'})
+	run_backup(job)
+	real = os.lstat
+	def fails(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fspath(path) == job.job_vault:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', fails)
+		with pytest.raises(rv.VaultScanError, match=r'^cannot look at the vault .*: \[Errno 5\]'):
+			rv.get_vault_info(job.job_vault)

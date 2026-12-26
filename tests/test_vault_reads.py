@@ -49,7 +49,7 @@ NOT_ASKED = {
 
 # every function that looks by name, by what a "nothing there" of it can do
 LOOKERS = {
-	'asks each disk where it finds nothing, or is the question': 'disks_tell kind_in_version real_folders_to TreeWriter.forwards WrittenFolders.settle VaultManifest.hold_to_folder remove_mixed_names',
+	'asks each disk where it finds nothing, or is the question': 'disks_tell kind_in_version real_folders_to TreeWriter.forwards WrittenFolders.settle VaultManifest.hold_to_folder remove_mixed_names get_vault_info',
 	'is the look: its caller says what nothing means': 'kind_at there_now textless_link forwards_to_version',
 	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name TreeWriter.ensure_real TreeWriter.unfold',
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links put_back_forward_links remove_shadowed_links finish_tree_rename '
@@ -58,7 +58,7 @@ LOOKERS = {
 	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
 		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder'),
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '
-		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault get_vault_info do_backup VaultManifest._open VaultUnit.holding command_to_close backuper read_command_version'),
+		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault do_backup VaultManifest._open VaultUnit.holding command_to_close backuper read_command_version'),
 	'a command, which changes nothing': ('list_versions as_listed walk_folder followed_unchanged vault_reading vault_numbers job_view never_backed_up require_job_vault whole_lists_waiting cut_backup_problems'),
 	'a restore, which writes outside the vault': ('place_new_entry link_read_back_slashed finish_restore_copies restore_folder_meta read_restore_marker move_aside make_restore_folder already_restored remove_stale_partials '
 		'open_restore_disks claim_parts marker_places restore_look sync_restore restore_entry accept_restore unsafe_folder_on_path unsafe_folder_on_disks unsafe_folder_reason restore_target holds_nothing require_empty_root '

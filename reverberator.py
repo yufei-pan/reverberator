@@ -11234,7 +11234,6 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 				if forwards_to_version(os.path.join(previous, rel), rel, number + 1):
 					continue
 			except FileNotFoundError:
-				# as TreeWriter.forwards(): a link with no text stands there
 				kind_in_version(os.path.join(previous, rel))
 			except NotADirectoryError:
 				pass
@@ -12342,7 +12341,7 @@ def remove_stale_change_lists(job_vault_path:str, listing:VaultListing) -> None:
 def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultInfo:
 	'''
 	The versions job_vault_path holds, oldest first, each with the size and inodes its change list records. A job vault that
-	is not there, or holds no committed version, is an empty one, unless a scan of this daemon found committed versions in it
+	is not there (on a pool: that no disk holds), or holds no committed version, is an empty one, unless a scan of this daemon found committed versions in it
 	(VAULTS_WITH_VERSIONS): it fails then, before anything is deleted, as a backup would start a whole V0 beside them once they
 	showed again.
 
@@ -12419,9 +12418,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	# when a batch scans
 	with VaultUnit(job_vault_path, guard):
 		# a job vault that is not there has no layout to tell: the listing's own answer, its line and its refusal of a vault this daemon
-		# found versions in, with no database opened
-		if not os.path.lexists(job_vault_path) and read_vault_whole(job_vault_path, guard) is None:
-			return VaultInfo({},0,0)
+		# found versions in, with no database opened. On a pool a job folder not found is believed only once no disk holds it (gone_from_version())
+		if not os.path.lexists(job_vault_path):
+			gone_from_version(job_vault_path)
+			if read_vault_whole(job_vault_path, guard) is None:
+				return VaultInfo({},0,0)
 		check_vault_layout(job_vault_path, manifest, guard)
 		try:
 			guard.require()
@@ -13418,12 +13419,12 @@ class VersionLookError(JobFailure):
 
 def gone_from_version(path:str) -> None:
 	'''
-	A look at path, in a job's folder of a vault, found nothing there. On a mergerfs pool that is the answer too where the disk that holds it cannot be read, so each disk is asked for that name (disks_tell(), by the
+	A look at path, a job's folder of a vault or a name in it, found nothing there. On a mergerfs pool that is the answer too where the disk that holds it cannot be read, so each disk is asked for that name (disks_tell(), by the
 	last PoolGuard of the job, VAULT_TELLS): VersionLookError where one holds it or cannot tell. Nothing for any other path.
 	'''
 	for vault, tell in list(VAULT_TELLS.items()):
 		folder, name = os.path.split(os.path.normpath(path))
-		for _, error in tell(folder, name=name) if (folder + '/').startswith(vault + '/') else ():
+		for _, error in tell(folder, name=name) if os.path.join(folder, name, '').startswith(vault + '/') else ():
 			raise VersionLookError(path, error) from error
 
 def kind_in_version(path:str, follow:bool = False) -> 'str | None':
