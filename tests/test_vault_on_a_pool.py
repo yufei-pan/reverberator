@@ -943,3 +943,58 @@ def test_what_a_cut_backup_made_is_copied_again_where_a_listing_lacks_it(job, ro
 	view_truth.WRONG.clear()
 	assert vault.pool.once is None
 	vault.is_right()
+
+
+# ---- what a start says of a folder of the vault that a disk cannot read
+
+@pytest.mark.parametrize('disk', ['answers_again', 'has_left'])
+@pytest.mark.parametrize('folder', ['staging', 'private'])
+def test_a_folder_of_the_vault_that_a_disk_cannot_list_is_the_vaults_refusal_or_the_pools_wait(job, root_records, fake_pool, monkeypatch, folder, disk):
+	# FAILS: a plain error of the look, which a start does not keep for history and restore, which is no wait naming a disk that left, and which speaks of a version
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	seed_monitor(job, {f'{FOLDER}/b1': 'b1, second'})
+	cut_once_the_list_is_whole(job, monkeypatch, OrderedDict([event_entry(job, f'{FOLDER}/b1', 'modify')]))
+	private, = (os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(rv.WHOLE_LIST_FOLDER_PREFIX))
+	path = rv.staging_path(job.job_vault) if folder == 'staging' else private
+	vault.pool.fails(path)
+	if disk == 'has_left':
+		real = rv.VersionLookError.__init__
+		def then_left(error, *args):
+			real(error, *args)
+			monkeypatch.setattr(rv.PoolGuard, 'problem', lambda guard: 'disk v1 of the pool cannot be read: Input/output error')
+		monkeypatch.setattr(rv.VersionLookError, '__init__', then_left)
+	with pytest.raises(rv.PoolNotReady if disk == 'has_left' else rv.VaultScanError) as failed:
+		rv.get_vault_info(job.job_vault)
+	view_truth.WRONG.clear()
+	if disk == 'answers_again':
+		assert failed.value.reason.startswith(f'cannot look at {path} in the vault: [Errno 5] Input/output error: '), failed.value.reason
+
+
+def test_a_refusal_of_two_folders_of_a_number_names_no_class_of_the_program(tmp_path):
+	# FAILS: the operator's line reads "cannot read the vault ...: VersionLookError: cannot look at ..."
+	job_vault = str(tmp_path / 'job')
+	first = os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800')
+	os.makedirs(first)
+	open(f'{first}--0.0B_1', 'x').close()
+	for day in (2, 3):
+		os.makedirs(os.path.join(job_vault, f'V1--2021-01-0{day}_00-00-00_-0800'))
+	def tell(folder):
+		if folder == first:
+			yield None, OSError(errno.EIO, 'Input/output error', '/disk/V0')
+	with pytest.raises(rv.JobFailure) as refused:
+		rv.read_job_vault(job_vault, True, tell)
+	assert refused.value.reason.startswith(f'cannot look at {first} in the version: [Errno 5] '), refused.value.reason
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='no folder is closed to root')
+def test_rms_own_line_stays_where_what_it_left_does_not_go_either(tmp_path):
+	# FAILS: the cause said is Python's error from the second try, not rm's line
+	path = tmp_path / 'V2--2021-01-01_00-00-00_-0800'
+	os.makedirs(path / 'kept')
+	open(path / 'kept' / 'f', 'x').close()
+	os.chmod(path / 'kept', 0o555)
+	try:
+		why = rv.remove_orphan(str(tmp_path), str(path), lambda folder: ())
+	finally:
+		os.chmod(path / 'kept', 0o755)
+	assert why.startswith('rm: '), why

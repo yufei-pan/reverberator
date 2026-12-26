@@ -10691,7 +10691,7 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 			except OSError as e:
 				raise VaultScanError(f'cannot tell whether {folder}, which {os.path.basename(path)} records, is gone: {e}')
 			raise VaultScanError(f'{os.path.basename(path)} records {folder}, which is in {job_vault_path} but was not listed as a folder; move both out of the job vault, keeping them{goes_on}')
-	except VaultScanError:
+	except (VaultScanError, VersionLookError):
 		raise
 	except Exception as e:
 		raise VaultScanError(f'cannot read the vault {job_vault_path}: {type(e).__name__}: {e}')
@@ -10710,7 +10710,8 @@ def remove_orphan(job_vault_path:str, path:str, tell = None) -> 'str | None':
 			cause = rm_cause(task)
 			if tell is not None:
 				# a name that no listing of the pool gives keeps the folder from rm
-				remove_entry(path, tell)
+				with contextlib.suppress(OSError):
+					remove_entry(path, tell)
 	except Exception as e:
 		cause = str(e)
 		backuperTeeLogToTl(job_vault_path, f'Error removing orphan {path}: {e}', error=True)
@@ -12430,7 +12431,7 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 			manifest = VaultManifest(job_vault_path)
 		try:
 			return read_job_vault_r(job_vault_path, manifest, os.path.basename(job_vault_path))
-		except VaultScanError as e:
+		except (VaultScanError, VersionLookError) as e:
 			# round 0.56.2 (Task 19c, fix round 1): a disk that left the pool since this scan began hides what it holds from every look the
 			# scan makes through the pool, and the refusals read_job_vault_r() makes from such a look (a walk that fails, a folder or a list no
 			# longer showing) are then the departure's, not the vault's: the pool's wait, which names the disk, as read_vault_whole() makes it
@@ -12442,7 +12443,10 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 			problem = guard.problem()
 			if problem:
 				raise PoolNotReady(problem) from e
-			raise
+			if isinstance(e, VaultScanError):
+				raise
+			# a look of the scan that failed is a refusal of the vault too, kept for history and restore
+			raise VaultScanError(e.reason) from e
 		finally:
 			if own_manifest:
 				manifest.close()
@@ -13381,16 +13385,21 @@ class VersionLookError(JobFailure):
 	the limit, which no shorter vault path mends for a name: the line says only how long it lasts.
 
 	Examples:
-		>>> VersionLookError('/v/V1/d', OSError(errno.EIO, 'Input/output error')).reason
-		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error, and the next attempt goes on, or names what is next'
-		>>> long = '/v/V1/' + 'd' * 4090
+		>>> version = '/v/V1--2021-01-01_00-00-00_-0800'
+		>>> VersionLookError(version + '/d', OSError(errno.EIO, 'Input/output error')).reason
+		'cannot look at /v/V1--2021-01-01_00-00-00_-0800/d in the version: [Errno 5] Input/output error, and the next attempt goes on, or names what is next'
+		>>> VersionLookError('/v/.reverberator_staging', OSError(errno.EIO, 'Input/output error')).reason
+		'cannot look at /v/.reverberator_staging in the vault: [Errno 5] Input/output error, and the next attempt goes on, or names what is next'
+		>>> long = version + '/' + 'd' * 4063
 		>>> VersionLookError(long, OSError(errno.ENAMETOOLONG, 'File name too long', long)).reason == ('cannot look at ' + long + ' in the version: File name too long; '
 		...     "its path is 4,096 bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails until the vault's path is short enough to hold it again")
 		True
-		>>> VersionLookError('/v/V1/d', OSError(errno.ENAMETOOLONG, 'File name too long', '/v/V1/d')).reason
-		"cannot look at /v/V1/d in the version: File name too long; a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long"
+		>>> VersionLookError(version + '/d', OSError(errno.ENAMETOOLONG, 'File name too long', version + '/d')).reason
+		"cannot look at /v/V1--2021-01-01_00-00-00_-0800/d in the version: File name too long; a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long"
 	'''
 	def __init__(self, path:str, error:OSError):
+		# staging, a private folder and the job's own folder are no version
+		where = 'in the version' if any(vault_version_number(part) is not None for part in path.split('/')) else 'in the vault'
 		if error.errno == errno.ENAMETOOLONG:
 			size = len(os.fsencode(path))
 			if size > PATH_LIMIT:
@@ -13399,9 +13408,9 @@ class VersionLookError(JobFailure):
 			else:
 				what = (f"a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of {PATH_LIMIT:,} bytes, so no "
 					"attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long")
-			super().__init__(f'cannot look at {path} in the version: {os.strerror(errno.ENAMETOOLONG)}; {what}')
+			super().__init__(f'cannot look at {path} {where}: {os.strerror(errno.ENAMETOOLONG)}; {what}')
 		else:
-			super().__init__(f'cannot look at {path} in the version: {error}, and the next attempt goes on, or names what is next')
+			super().__init__(f'cannot look at {path} {where}: {error}, and the next attempt goes on, or names what is next')
 		self.path = path
 		self.error = error
 
@@ -13537,7 +13546,7 @@ def whole_listing(listing, folder:str, tell):
 		...     try: names('a', ('c', OSError('the pool did not show /disk/c')))
 		...     except VersionLookError as e: print(e.reason.replace(folder, '/v'))
 		[('a', True), ('b', True)]
-		cannot look at /v in the version: the pool did not show /disk/c, and the next attempt goes on, or names what is next
+		cannot look at /v in the vault: the pool did not show /disk/c, and the next attempt goes on, or names what is next
 	'''
 	if tell is None:
 		yield from listing
