@@ -6,6 +6,7 @@ import errno
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from collections import Counter, OrderedDict
@@ -840,6 +841,41 @@ def test_a_vault_whose_database_is_gone_is_still_known_to_take_two_names_for_one
 	assert restored('photos', '--version', '3') == ({'photos/a': '333', 'photos/s/B': 'b'}, whose(3, 'Photos', 'photos'))
 
 
+@pytest.mark.parametrize('rel', ['photos', 'PHOTOS/a', 'readme', 'README'])
+def test_a_copy_of_the_vault_without_its_dot_files_reads_as_the_vault(job, monkeypatch, asked, restored, mode, rel):
+	# FAILS: neither the database nor the staging folder is there to be asked for in upper case, so the copy was read by the letters typed: versions missing from the history, a broken link restored, exit 0,
+	# and no line. Each version's change list is there
+	vault = renamed(job, monkeypatch, mode)
+	def all_of_it():
+		return asked(rel, '--files'), [restored(rel, '--version', str(number)) for number in range(6)]
+	before = all_of_it()
+	for name in os.listdir(job.job_vault):
+		if name.startswith('.'):
+			subprocess.run(['rm', '-rf', os.path.join(job.job_vault, name)], check=True)
+	assert not [name for name in os.listdir(job.job_vault) if name.startswith('.')]
+	# (a client of a share still answers for what went a moment ago)
+	vault.folding.later()
+	assert all_of_it() == before
+
+
+@pytest.mark.parametrize('command', ['history', 'restore'])
+def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, monkeypatch, tmp_path, capsys, command):
+	# FAILS: a share away for that very moment was read as a vault that tells the cases apart: V0 alone in the history, a link into the vault restored, broken where it was put, exit 0
+	changed(job, monkeypatch, 'share')
+	lstat, failed = os.lstat, []
+	def failing(path, *args, **kwargs):
+		if os.path.basename(os.fspath(path)) == rv.MANIFEST_FILE_NAME.upper():
+			failed.append(path)
+			raise OSError(errno.EHOSTDOWN, os.strerror(errno.EHOSTDOWN), path)
+		return lstat(path, *args, **kwargs)
+	path = os.path.join(job.monitor, 'photos')
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', failing)
+		code, out, err = history(tmp_path, capsys, path) if command == 'history' else restore(tmp_path, capsys, path, destination(tmp_path), '--version', '3')
+	assert failed and (code, out) == (rv.EXIT_COMMAND_FAILED, '') and f'The vault {job.job_vault} cannot be read: ' in err and os.strerror(errno.EHOSTDOWN) in err
+	assert command == 'history' or os.listdir(tmp_path / 'out') == []
+
+
 def planted_links(job) -> None:
 	'''Three versions of links of the monitored folder, on the vault's filesystem as it is: d holds 30 that say what a forward link of V2, where they are read, for the name in other letters would, e some of anyone's.'''
 	for name in ('d', 'e'):
@@ -854,7 +890,7 @@ def planted_links(job) -> None:
 	write_rule(job)
 
 
-def test_a_vault_that_tells_the_cases_apart_is_asked_by_two_lstats_a_command_and_lists_nothing(job, monkeypatch, asked, restored, listings):
+def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_no_version_is_listed(job, monkeypatch, asked, restored, listings):
 	# FAILS: a link of the monitored folder that says what the vault's own for another name would had the folders above it listed, each time it was met
 	planted_links(job)
 	# and a restore walks no version once more for the name that it lists
@@ -863,18 +899,18 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_two_lstats_a_command_and
 	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walks.append(number) or real(job_vault, number, *args))
 	found = listings()
 	for rel, extra in (('d', ()), ('d/Link1', ()), ('k', ()), ('k', ('--files',))):
-		assert asked(rel, *extra)[1] == '' and found == {None: 2}, rel
+		assert asked(rel, *extra)[1] == '' and found == {None: 1}, rel
 		found.clear()
 	walks.clear()
 	got, _ = restored('d/Link1', '--version', '0')
-	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 2}
+	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 1}
 	# what the path is, asked of the newest version, and whether V0 holds it, asked twice
 	assert walks == [2, 0, 0]
 	found.clear()
 	got, _ = restored('d', '--version', '0')
 	# the folder is listed by the walk alone
 	assert len(got) == 30 and all(text[0] == '->' for text in got.values())
-	assert found == {None: 2, os.path.join(rv.list_versions(job.job_vault)[-1].name, 'd'): 1}
+	assert found == {None: 1, os.path.join(rv.list_versions(job.job_vault)[-1].name, 'd'): 1}
 
 
 
