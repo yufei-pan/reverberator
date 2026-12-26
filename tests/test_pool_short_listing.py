@@ -216,18 +216,14 @@ def short_once(monkeypatch, hidden):
 	monkeypatch.setattr(rv, 'iter_tree_entries', walk)
 
 
-@pytest.mark.parametrize('how', ['still_not_shown', 'shown_when_asked'])
 @pytest.mark.parametrize('rel', [FOLDER, ''], ids=['a_folder', 'the_monitored_folder'])
-def test_a_listing_that_came_short_once_loses_nothing(job, disks, monkeypatch, capsys, rel, how):
-	# FAILS: a1 to a3 are deleted in V1. The disk hung and failed one read as the walk passed, and answers again by the time it is asked: it holds
-	# the name, and the pool shows it again or still does not. Either way the batch says so and keeps the rows, and the next batch, whatever it
-	# is of, compares that folder again, whole: what changed in it meanwhile, with no event (a2), is found
+def test_a_listing_that_came_short_once_loses_nothing(job, disks, monkeypatch, capsys, rel):
+	# FAILS: a1 to a3 are deleted in V1. The disk hung and failed one read as the walk passed: it holds the name, and the pool still does not show it
+	# when asked. The batch says so and keeps the rows, and the next batch, whatever it is of, compares that folder again, whole: what changed in it
+	# meanwhile, with no event (a2), is found
 	backup = _Batches(job)
 	try:
-		if how == 'still_not_shown':
-			disks.hide('d1', rel)
-		else:
-			short_once(monkeypatch, {f'{FOLDER}/{name}' for name in A} | (set() if rel else {'only_here/'}))
+		disks.hide('d1', rel)
 		capsys.readouterr()
 		before = len(committed_versions(job))
 		backup.batch((True, 'scan', 'photos') if rel else (False, 'full_scan', None))
@@ -247,6 +243,91 @@ def test_a_listing_that_came_short_once_loses_nothing(job, disks, monkeypatch, c
 	newest = committed_versions(job)[-1]
 	assert sorted(rows(newest)) == [('create', 'other/keep2'), ('modify', f'{FOLDER}/a2')]
 	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == ['the only copy of a1', 'a2, changed', 'the only copy of a3'] and _read(newest, 'only_here/z') == 'the only copy of z'
+
+
+@pytest.mark.parametrize('rel', [FOLDER, ''], ids=['a_folder', 'the_monitored_folder'])
+def test_what_the_pool_shows_when_asked_is_compared_at_once(job, disks, monkeypatch, capsys, rel):
+	# FAILS: a line, and what changed with no event is in no version until the batch after. One read of d1 failed as the walk passed, and it answers again
+	# by the time the disks are asked: the pool shows each name, so each is compared by it in that batch, with no line, and nothing is left for the next
+	backup = _Batches(job)
+	try:
+		hidden = {f'{FOLDER}/{name}' for name in A} | (set() if rel else {'only_here/'})
+		disks.put('d1', {f'{FOLDER}/a2': 'a2, changed'} | ({} if rel else {'only_here/z': 'z, changed'}))
+		short_once(monkeypatch, hidden)
+		capsys.readouterr()
+		backup.batch((True, 'scan', 'photos') if rel else (False, 'full_scan', None))
+		changed = [('modify', f'{FOLDER}/a2')] + ([] if rel else [('modify', 'only_here/z')])
+		assert said(capsys) == [] and sorted(rows(committed_versions(job)[-1])) == sorted(changed)
+		compared = []
+		delta = rv.delta_generate_backup_entries
+		def noted(*args, **kwargs):
+			compared.append(kwargs.get('scope_rel', ''))
+			return delta(*args, **kwargs)
+		monkeypatch.setattr(rv, 'delta_generate_backup_entries', noted)
+		disks.put('d2', {'other/keep2': 'x'})
+		backup.batch((False, 'create', 'other/keep2'))
+	finally:
+		backup.stop()
+	assert compared == [] and said(capsys) == [] and rows(committed_versions(job)[-1]) == [('create', 'other/keep2')]
+
+
+@pytest.mark.parametrize('made', [False, True], ids=['nothing_made', 'a_file_made_in_it'])
+def test_a_folder_the_walk_did_not_meet_is_compared_whatever_is_made_in_it(job, disks, monkeypatch, capsys, made):
+	# FAILS: z, changed while the daemon was down, is in no version of the start's comparison, and with a file made in only_here before the disks are
+	# asked no line comes and nothing looks again. The walk did not meet only_here, and the pool shows it when asked: it is compared then
+	run_backup(job)
+	disks.put('d1', {'only_here/z': 'z, changed while down'})
+	short_once(monkeypatch, {'only_here/'})
+	held = rv.held_by_a_disk
+	def then(*args, **kwargs):
+		if made and not os.path.lexists(disks.at('d1', 'only_here/new')):
+			disks.put('d1', {'only_here/new': 'new'})
+		return held(*args, **kwargs)
+	monkeypatch.setattr(rv, 'held_by_a_disk', then)
+	capsys.readouterr()
+	run_backup(job)
+	newest = committed_versions(job)[-1]
+	assert said(capsys) == [] and _read(newest, 'only_here/z') == 'z, changed while down'
+	assert sorted(rows(newest)) == ([('create', 'only_here/new')] if made else []) + [('modify', 'only_here/z')]
+
+
+def never_listed(monkeypatch, path):
+	'''No walk that starts above path (absolute) gives it or what is in it, as a pool can leave a name out of every listing; every look finds them.'''
+	real = rv.iter_tree_entries
+	def walk(top, *args, **kwargs):
+		inside = (top.rstrip('/') + '/').startswith(path + '/')
+		for entry in real(top, *args, **kwargs):
+			if inside or not (entry[0].rstrip('/') + '/').startswith(path + '/'):
+				yield entry
+	monkeypatch.setattr(rv, 'iter_tree_entries', walk)
+
+
+@pytest.mark.parametrize('hidden, changed', [('V', 'V'), ('Q3', 'Q3/report'), ('photos/V', 'photos/V'), ('photos/Q3', 'photos/Q3/report')],
+		ids=['a_file_at_the_top', 'a_folder_at_the_top', 'a_file_in_a_folder', 'a_folder_in_a_folder'])
+def test_what_the_pool_never_lists_is_compared_by_its_name(job, disks, monkeypatch, capsys, hidden, changed):
+	# FAILS: a line at each start, and a change made while the daemon was down is in no version of it; at the top of the monitored folder every batch after
+	# is a comparison of the whole tree that does not meet the name, so no later change of it is in any version
+	disks.put('d1', {changed: 'as at first'})
+	run_backup(job)
+	never_listed(monkeypatch, os.path.join(job.monitor, hidden))
+	disks.put('d1', {changed: 'changed while down'})
+	capsys.readouterr()
+	backup = _Batches(job)
+	try:
+		assert said(capsys) == [] and _read(committed_versions(job)[-1], changed) == 'changed while down'
+		compared = []
+		delta = rv.delta_generate_backup_entries
+		def noted(*args, **kwargs):
+			compared.append(kwargs.get('scope_rel', ''))
+			return delta(*args, **kwargs)
+		monkeypatch.setattr(rv, 'delta_generate_backup_entries', noted)
+		for text in ('changed once', 'changed twice'):
+			disks.put('d1', {changed: text})
+			backup.batch((False, 'modify', changed))
+			assert _read(committed_versions(job)[-1], changed) == text
+	finally:
+		backup.stop()
+	assert compared == [] and said(capsys) == []
 
 
 @pytest.mark.parametrize('failing, hidden', [('d2', 'd1'), ('d1', 'd2')], ids=['a_name_met_first', 'the_error_met_first'])
@@ -444,9 +525,9 @@ def test_a_file_that_is_a_folder_now(job, disks):
 
 
 @pytest.mark.parametrize('rel', ['.X0-lock', 'only_here/app.db-wal'], ids=['in_the_monitored_folder', 'in_a_folder'])
-def test_a_name_that_came_back_while_the_comparison_ran_is_left_to_its_event(job, disks, monkeypatch, capsys, rel):
-	# FAILS: an UNREADABLE line names d1, which is well, for an app's lock file that was not there as the walk passed and was made anew before the
-	# disks were asked, and the next batch compares its folder (the whole tree for one in the monitored folder)
+def test_a_name_that_came_back_while_the_comparison_ran_is_compared_at_once(job, disks, monkeypatch, capsys, rel):
+	# FAILS: the batch records nothing of an app's lock file that was not there as the walk passed and was made anew before the disks were asked, though
+	# the pool shows it then
 	disks.put('d1', {rel: 'old'})
 	backup = _Batches(job)
 	try:
@@ -454,14 +535,12 @@ def test_a_name_that_came_back_while_the_comparison_ran_is_left_to_its_event(job
 		held = rv.held_by_a_disk
 		def back(*args, **kwargs):
 			monkeypatch.setattr(rv, 'held_by_a_disk', held)
-			time.sleep(0.05)	# past a tick of the coarse clock a ctime is taken from
 			disks.put('d1', {rel: 'new'})
 			return held(*args, **kwargs)
 		monkeypatch.setattr(rv, 'held_by_a_disk', back)
 		capsys.readouterr()
-		before = len(committed_versions(job))
 		backup.batch((False, 'full_scan', None))
-		assert said(capsys) == [] and len(committed_versions(job)) == before and rv.held_by_a_disk is held
+		assert said(capsys) == [] and rows(committed_versions(job)[-1]) == [('modify', rel)] and rv.held_by_a_disk is held
 		compared = []
 		delta = rv.delta_generate_backup_entries
 		def noted(*args, **kwargs):

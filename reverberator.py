@@ -17271,21 +17271,21 @@ def with_names_alike(manifest:VaultManifest, version_path:str, monitor_path:str,
 		if letters(last) in those and not manifest.tracks(name := os.path.join(folder, last))]
 	return scopes._replace(subtrees=[*scopes.subtrees, *(name + '/' for name in free)], paths=[*scopes.paths, *others, *free])
 
-def held_by_a_disk(deleted:list, monitor_path:str, tell, began:int, skip = None) -> tuple:
+def held_by_a_disk(deleted:list, monitor_path:str, tell, skip = None) -> tuple:
 	'''
-	(kept, errors): of deleted, the rels a comparison did not meet in monitor_path, those that a disk of a mergerfs pool there holds, or may hold as it cannot list the folder
-	they were in (tell, the batch's PoolGuard.tell), and for each such folder (its rel, that disk's error or what the pool did not show). Only the topmost name that is missing is asked and given: what lies
-	below it goes or stays with it. So the disks are asked for a folder once, whatever went from it, and for one that is gone itself not at all. One that skip leaves out is gone, whatever
-	a disk holds.
-	A name that a disk holds is asked of the pool once more, by one lstat, as the walk passed it long before the disks are asked: shown of the other kind, it was replaced, so it is gone; shown
-	of its own kind with a ctime from began on (ns: when the comparison began), it came back meanwhile, so it is kept with no error, as its own event brings it.
+	(kept, errors, shown): of deleted, the rels a comparison did not meet in monitor_path, those that a disk of a mergerfs pool there holds, or may hold as it cannot list the folder
+	they were in (tell, the batch's PoolGuard.tell); for each such folder (its rel, that disk's error or what the pool did not show); and those of kept that the pool shows when
+	asked, for compare_scopes() to compare by name. Only the topmost name that is missing is asked and given: what lies below it goes or stays with it. So the disks are asked for a
+	folder once, whatever went from it, and for one that is gone itself not at all. One that skip leaves out is gone, whatever a disk holds.
+	A name that a disk holds is asked of the pool once more, by one lstat, as the walk passed it long before the disks are asked, or a read that failed left it out of the listing:
+	shown of the other kind, it was replaced, so it is gone; shown of its own kind, it is in shown, with no error, as a pool can leave a name out of every listing and still find it.
 	'''
 	missing, topmost = set(deleted), {}
 	for rel in deleted:
 		above = scope_folders(rel)[:-1]
 		if missing.isdisjoint(above) and (skip is None or not skip(rel)):
 			topmost.setdefault(above[-1], {})[rel[len(above[-1]):]] = rel
-	kept, errors = set(), {}
+	kept, errors, asked, shown = set(), {}, set(), []
 	for folder, names in topmost.items():
 		for name, error in tell(os.path.join(monitor_path, folder)):
 			if name is None:
@@ -17294,8 +17294,10 @@ def held_by_a_disk(deleted:list, monitor_path:str, tell, began:int, skip = None)
 				errors[folder] = error
 				continue
 			rel = names.get(name)
-			if rel is None or rel in kept:
+			# one look for a name, however many disks hold it, and also where a disk that cannot list the folder had it kept already
+			if rel is None or rel in asked:
 				continue
+			asked.add(rel)
 			try:
 				st = os.lstat(os.path.join(monitor_path, rel).rstrip('/'))
 			except OSError:
@@ -17303,9 +17305,11 @@ def held_by_a_disk(deleted:list, monitor_path:str, tell, began:int, skip = None)
 			if st is not None and stat.S_ISDIR(st.st_mode) != rel.endswith('/'):
 				continue
 			kept.add(rel)
-			if st is None or st.st_ctime_ns < began:
+			if st is None:
 				errors.setdefault(folder, error)
-	return kept, list(errors.items())
+			else:
+				shown.append(rel)
+	return kept, list(errors.items()), shown
 
 def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str, monitor_path:str, scopes:TouchedScopes, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None, trusted = frozenset(), attributes:bool = True,
 		folder_times:bool = False, many_names = None, pool_guard:'PoolGuard' = None) -> int:
@@ -17313,7 +17317,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	Add to backup_entries what differs between scopes of monitor_path and the manifest rows describing version_path,
 	in the caller's transaction: nothing is begun, committed or rolled back here, so the rows can be the ones a backup
 	is still writing, and version_path the version it is writing. Returns the number of tracked entries compared.
-	What it adds shares one time, its start, and one record (BackupEntryValues) for each kind of change.
+	What a pass adds shares one time, its start, and one record (BackupEntryValues) for each kind of change.
 
 	The vault is read, at version_path only, for unverified rows and for copies an older release left unchecked, and what
 	is read is recorded, as delta_generate_backup_entries() describes. The trusted rels are rows this backup wrote from the
@@ -17331,20 +17335,21 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
 	their rels, so a folder comes before what lies under it.
-	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE, and so does one that a disk of a mergerfs pool cannot list, or shows by that disk alone, for what
-	the pass did not find in it and the pool does not now show (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked); when the monitored root itself
+	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE, and so does one that a disk of a mergerfs pool cannot list, or holds a name of that the pool does
+	not show, for what the pass did not find in it (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked). What the pass did not find that a disk holds and the pool
+	shows when asked for it by name is compared by that name before this returns, as scopes of its own, and counted in what it returns. When the monitored root itself
 	cannot be read, before the pass or at its end, JobFailure is raised before anything is found deleted. skip (a skip list's skips) and the paused
 	inner mounts leave entries out of the walks; the paused ones keep their tracked rows, and a scope that is skipped or
 	in a paused folder compares nothing. version_path is the tree, which holds no daemon link. On a vault that takes two names for one the scopes are widened first (with_names_alike()).
 	'''
-	start_time, began = time.monotonic(), time.time_ns()
+	start_time = time.monotonic()
 	# one time, and one record for each kind of change, for all this comparison finds: a batch of 600,000 entries holds four records, not 600,000
 	found_at = datetime.datetime.now().isoformat()
 	kinds = {event: BackupEntryValues(found_at,event,None) for event in ('create','modify','attrib','delete')}
 	xattrs_since = ctime_bound(scopes.changed_since, scopes.changed_since_wall)
 	if manifest.folds:
 		scopes = with_names_alike(manifest, version_path, monitor_path, scopes)
-	skip = skip_paused(skip, paused)
+	given_skip, skip = skip, skip_paused(skip, paused)
 	subtrees = []
 	covered = set()
 	# outermost first, as a folder's rel is shorter than any rel under it
@@ -17458,6 +17463,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	for rel in paused_here:
 		manifest.mark_seen_under(rel)
 	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported)
+	shown = ()
 	if GREEN_LIGHT.is_set():
 		# only a complete walk tells deleted entries from ones it did not reach
 		deleted = []
@@ -17466,7 +17472,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				deleted.append(rel[:-1])
 			deleted.extend(manifest.unseen_under(rel) if rel else manifest.unseen())
 		deleted.extend(gone)
-		kept, errors = held_by_a_disk(deleted, monitor_path, pool_guard.tell, began, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), ())
+		kept, errors, shown = held_by_a_disk(deleted, monitor_path, pool_guard.tell, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), (), ())
 		if kept:
 			log_unreadable(job_name, monitor_path, errors, reported)
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
@@ -17483,6 +17489,11 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	else:
 		compared_what = f' under {subtrees[0]}' if subtrees[0] else ''
 	backuperTeeLogToTl(path=monitor_path,message=f'Compared {compared} tracked entries{compared_what} in {time.monotonic() - start_time:.1f}s, {recorded} read from the vault, {len(backup_entries)} differences')
+	if shown:
+		# compared by name now: left for a later batch, a name that no listing of the pool ever gives would be looked for at every one. this ends, as a folder's walk meets the folder itself
+		# and so misses only what is deeper, and a name asked alone is missed again only where it went and came back between two looks
+		compared += compare_scopes(backup_entries, manifest, version_path, monitor_path, scopes._replace(subtrees=[rel for rel in shown if rel.endswith('/')], paths=[rel for rel in shown if not rel.endswith('/')]),
+			given_skip, paused, job_name, reported, trusted, attributes, folder_times, many_names, pool_guard)
 	return compared
 
 def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:TouchedScopes, writer:'TreeWriter' = None, before_removal = None) -> tuple:
