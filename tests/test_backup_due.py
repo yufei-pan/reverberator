@@ -8,7 +8,8 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import scripted_watch
+from tests.harness import run_backup, scripted_watch, seed_monitor, wait_until
+from tests.test_verify_replay import start_backuper, stop_backuper
 
 pytestmark = pytest.mark.unit
 
@@ -159,3 +160,34 @@ def test_a_watcher_with_nothing_to_wait_for_looks_no_more_often_for_a_short_inte
 	assert watched.signals == [3, 7]
 	# idle twice, then the event waits until the read at 3, the backup copies until it takes at 5, and is idle; the move-out waits until the read at 7
 	assert watched.timeouts == [poll, poll, short, poll, poll, poll, short, poll, poll]
+
+
+def test_a_signal_from_before_a_start_takes_nothing_that_changes_during_its_comparison(job, poll_fast, monkeypatch):
+	# the watcher signalled for what waited before the start's take, as during a failed attempt; a file is being written as the start compares the tree
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	event = lambda name: rv.ChangeEvent(time.monotonic(), False, 'modify', f'{job.monitor}/{name}', None)
+	queue, flags_seen = rv.ChangeEventQueue(job.monitor), []
+	real_scan, real_backup = rv.get_vault_info, rv.do_backup
+	def scan(*args, **kwargs):
+		with lock:
+			queue.append(event('a'))
+		flag.set()
+		return real_scan(*args, **kwargs)
+	def back_up(*args, **kwargs):
+		with lock:
+			queue.append(event('half'))
+		done = real_backup(*args, **kwargs)
+		flags_seen.append(flag.is_set())
+		return done
+	monkeypatch.setattr(rv, 'do_backup', back_up)
+	ready = threading.Event()
+	monkeypatch.setattr(rv, 'get_vault_info', lambda *args, **kwargs: (ready.wait(10), scan(*args, **kwargs))[1])
+	thread, lock, flag = start_backuper(job, queue)
+	ready.set()
+	try:
+		wait_until(lambda: flags_seen, message='the start compared nothing')
+		time.sleep(0.5)
+		assert flags_seen == [False] and [each.path for each in queue] == [f'{job.monitor}/half']
+	finally:
+		stop_backuper(thread)

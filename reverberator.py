@@ -7866,9 +7866,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if not running():
 			return
 		# every attempt's first batch compares the whole tree, which absorbs whatever the watcher queued meanwhile and what a
-		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take
+		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take. A signal given for what it took
+		# goes with it, or what changes during that comparison would be taken right after it, quiet or not
 		with to_process_lock:
 			to_process.take()
+		to_process_flag.clear()
 		full_comparison = True
 		# the start's scan: the first batch does not scan again
 		vaultInfo = scanned
