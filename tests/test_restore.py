@@ -767,7 +767,7 @@ def test_a_copy_gone_on_a_vault_missing_a_disk_holds_the_restore(job, tmp_path, 
 	write_rule(job)
 	os.remove(os.path.join(version_path(job, 1), 'proj/b.txt'))
 	out = destination(tmp_path)
-	monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: problem)
+	monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: problem)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and 'Traceback' not in err
 	lines = stdout.rstrip('\n').split('\n')

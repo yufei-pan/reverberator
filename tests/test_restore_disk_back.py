@@ -1446,7 +1446,7 @@ def test_a_disk_mounted_back_as_the_last_batch_goes_in_place_is_named(state, job
 			one_copy_fails(patched)
 			failed = '2 failed: run the same restore again to retry them'
 		elif state == 'the_vault_may_be_incomplete':
-			patched.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+			patched.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 			failed = f'1 failed. The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here'
 		patched.setattr(rv, 'finish_restore_copies', finishing)
 		code, stdout, err = restore(tmp_path, capsys, what, *argv)
@@ -1479,7 +1479,7 @@ def test_a_folder_found_moved_by_the_look_after_the_sync_is_to_be_back_before_th
 		one_copy_fails(monkeypatch)
 		says = f'1 failed: once {target} is on its own filesystem again, run the same restore again to retry them'
 	else:
-		monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 		says = (f'The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: once {target} is on its own filesystem again, '
 			'run the same restore again once that is fixed')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')

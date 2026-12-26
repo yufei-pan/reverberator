@@ -1904,7 +1904,7 @@ def test_a_recopy_of_a_vault_missing_a_disk_keeps_its_recopy_and_the_target_priv
 	handed = []
 	hand_over_folders = rv.hand_over_folders
 	with monkeypatch.context() as incomplete:
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 		incomplete.setattr(rv, 'iter_version_entries', without_a_txt)
 		incomplete.setattr(rv, 'hand_over_folders', lambda *args, **kwargs: handed.append(args) or hand_over_folders(*args, **kwargs))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
@@ -1931,7 +1931,7 @@ def test_a_first_restore_of_a_vault_missing_a_disk_is_held_for_it(job, tmp_path,
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
 	with monkeypatch.context() as incomplete:
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and 'FAILED' not in stdout
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
@@ -2027,7 +2027,7 @@ def test_a_failed_sync_on_a_vault_missing_a_disk_keeps_its_own_line_and_the_way_
 		target = killed_at_its_sync(job, tmp_path, capsys, monkeypatch)
 		out = os.path.dirname(target)
 	with monkeypatch.context() as incomplete:
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 		record(incomplete, fail=write_error)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and marker_of(target).get('recopy') == 'sync failed'
@@ -2044,7 +2044,7 @@ def test_a_stopped_recopy_on_a_vault_missing_a_disk_keeps_its_own_line(job, tmp_
 		rv.RESTORE_STOP.set()
 		return copy_command(source, dest)
 	with monkeypatch.context() as stopped:
-		stopped.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
+		stopped.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None, on_disks=None: VAULT_PROBLEM)
 		stopped.setattr(rv, 'copy_command', stopping)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
 	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '')
