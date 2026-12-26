@@ -275,6 +275,77 @@ def test_a_monitored_folder_on_no_disk_keeps_every_event_of_an_open_file(job, po
 		rv.GREEN_LIGHT.set()
 
 
+class _Bind:
+	'''
+	mount --bind data mnt, both in the monitored folder, stood in for where the watcher meets it: while it is there the walk finds data's content below mnt, and a watch
+	of a path there is the one of the same folder in data, as the kernel keeps one for each folder. The walk meets mnt and data in the order given.
+	'''
+	def __init__(self, monitor, monkeypatch, table, first):
+		self.data, self.mnt, self.there, self.table = os.path.join(monitor, 'data'), os.path.join(monitor, 'mnt'), False, table
+		real_walk, real_add = rv.iter_tree_entries, rv.inotify_simple.INotify.add_watch
+		def walk(path, *args, **kwargs):
+			entries = [(shown, rel, is_dir) for shown, rel, is_dir in real_walk(self.real(path), *args, **kwargs)]
+			if path.rstrip('/') == self.mnt:
+				entries = [(self.mnt + shown[len(self.data):] if self.there else shown, rel, is_dir) for shown, rel, is_dir in entries]
+			elif path.rstrip('/') == monitor.rstrip('/'):
+				if self.there:
+					entries += [(self.mnt + shown[len(self.data):], 'mnt' + rel[len('data'):], is_dir) for shown, rel, is_dir in entries if shown.startswith(self.data + '/') and rel != 'data/']
+				entries.sort(key=lambda entry: (entry[0].split('/')[len(monitor.rstrip('/').split('/'))] != first, entry[0]))
+			yield from entries
+		monkeypatch.setattr(rv, 'iter_tree_entries', walk)
+		monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', lambda inotify, path, mask: real_add(inotify, self.real(path), mask))
+
+	def real(self, path):
+		return self.data + path[len(self.mnt):] if self.there and (path.rstrip('/') + '/').startswith(self.mnt + '/') else path
+
+	def mount(self):
+		self.there = True
+		self.table.write(_mount_line(40, self.mnt))
+
+	def umount(self):
+		self.there = False
+		self.table.write()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('first', ['data', 'mnt'])
+@pytest.mark.parametrize('when', ['at the start', 'later'])
+def test_a_folder_bound_to_another_place_of_the_tree_stays_watched_once_that_goes(job, poll_fast, monkeypatch, fake_mount_table, when, first):
+	# the kernel has one watch for a folder, whatever names it has: moved to the bind mount's name, it went with the mount, and nothing made or changed in data was
+	# backed up until a restart, with no line
+	seed_monitor(job, {'data/sub/': None, 'mnt/': None})
+	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, first)
+	if when == 'at the start':
+		bind.mount()
+	thread, queue, lock = _start(job)
+	missed = []
+	def write(name):
+		path = os.path.join(job.monitor, 'data', name)
+		open(path, 'w').write('x')
+		try:
+			wait_until(lambda: any(event.path == path for event in _events(queue, lock)), timeout=4)
+		except AssertionError:
+			missed.append(name)
+	scans = lambda: sum(event.event == 'scan' for event in _events(queue, lock))
+	try:
+		if when == 'later':
+			bind.mount()
+			wait_until(lambda: scans() == 1, message='no scan on mount')
+		# what is made in data while it is bound is told under data, whose copy a person restores
+		write('bound')
+		write('sub/bound')
+		before = scans()
+		bind.umount()
+		wait_until(lambda: scans() == before + 1, message='no scan on unmount')
+		write('after')
+		write('sub/after')
+		assert not missed
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
 def _inotify_fds():
 	fds = set()
 	for fd in os.listdir('/proc/self/fd'):
