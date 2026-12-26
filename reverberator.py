@@ -11329,6 +11329,7 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	try:
 		entries = os.scandir(staging := staging_path(job_vault))
 	except FileNotFoundError:
+		gone_from_version(staging)
 		return False
 	name = os.path.basename(os.path.normpath(tree))
 	# {rel: whether a link with no text stands there}
@@ -11340,7 +11341,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			except FileNotFoundError:
 				# a link made here whose text a power cut on f2fs lost before its rename (a record's copy of a link, where hard links are refused):
 				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
-				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one
+				# batch with no tree, and the next scan removes it: empty_staging() keeps no link but a forward one. Its lstat finds it; where that finds nothing too, a disk may hide the link
+				kind_in_version(entry.path)
 				continue
 			except OSError as e:
 				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files

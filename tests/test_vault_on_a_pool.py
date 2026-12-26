@@ -1148,3 +1148,47 @@ def test_a_missed_look_at_the_name_of_a_cut_hand_over_is_the_vaults_refusal_or_t
 	assert vault.pool.missed is None
 	if disk == 'answers_again':
 		assert re.search(r'^cannot look at .*/V1--[^/]* in the version: the pool did not show .*/v1/job/V1--', failed.value.reason), failed.value.reason
+
+
+def a_link_left_in_staging(vault, job, monkeypatch):
+	'''A batch cut between the two renames that bring photos of V1 real, with the database lost: (V1's folder, staging, the link there, which alone says where photos stood).'''
+	previous = vault.newest()
+	cut_between_the_renames(job, monkeypatch, changes(job, 'made_real'), os.path.join(previous, 'photos'))
+	lose_the_rows(job)
+	staging = rv.staging_path(job.job_vault)
+	link, = (os.path.join(staging, name) for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name)))
+	return previous, staging, link
+
+
+@pytest.mark.parametrize('hidden', ['the_link_in_staging', 'the_staging_folder'])
+def test_a_link_in_staging_that_no_look_finds_fails_the_attempt(job, root_records, fake_pool, monkeypatch, hidden):
+	# FAILS: V0 and V1 lack photos for good and with no word: the listed link is taken for one with no text, or staging for none
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	_, staging, link = a_link_left_in_staging(vault, job, monkeypatch)
+	gone = link if hidden == 'the_link_in_staging' else staging
+	def not_found(real):
+		def call(path='.', *args, **kwargs):
+			if not isinstance(path, int) and os.fspath(path) == gone and vault.pool.asking('put_back_staged_links'):
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			return real(path, *args, **kwargs)
+		return call
+	with monkeypatch.context() as patched:
+		for name in ('lstat', 'readlink', 'scandir'):
+			patched.setattr(os, name, not_found(getattr(os, name)))
+		with pytest.raises(rv.JobFailure, match=r'the pool did not show .*/v1/job/\.reverberator_staging'):
+			run_backup(job)
+	view_truth.WRONG.clear()
+	vault.back_up()
+	view_truth.WRONG.clear()
+	vault.is_right()
+
+
+def test_a_link_in_staging_with_no_text_is_passed_over(job, root_records, fake_pool, monkeypatch):
+	# pin: a power cut left the link with no text: it names nothing, its lstat finds it, so no disk is asked and no attempt fails over it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	previous, _, link = a_link_left_in_staging(vault, job, monkeypatch)
+	guard = rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	answered = textless_at(monkeypatch, link)
+	assert rv.put_back_staged_links(previous, tree_of(job), job.job_vault, guard) is False
+	assert answered
+	view_truth.WRONG.clear()
