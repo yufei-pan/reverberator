@@ -14769,8 +14769,8 @@ class VaultNames:
 		self.pooled = pooled
 		self.job_name = job_name
 		self.reported = reported
-		self.disk = self.slashes = self.devices = self.short_path = None
-		self.reserved = self.short_listed = False
+		self.disk = self.slashes = self.devices = None
+		self.reserved = False
 		if mount_table:
 			root = real_path(job_vault)
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
@@ -14971,9 +14971,6 @@ class VaultNames:
 							if answer is not None:
 								# [Q60] a name it cannot store
 								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
-							if probe_name == 'CON' and self.short_listed:
-								# backed up all the same: the batch says it once, with one such path (say_second())
-								self.short_path = self.short_path or rel
 			else:
 				answer = errno.ENAMETOOLONG
 				if self.asks:
@@ -15032,7 +15029,6 @@ class VaultNames:
 		'''
 		The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses
 		a name. None for a name that the monitored folder does not list: it is gone, or a second spelling of one entry, as a monitored folder that takes the two for one too can name it.
-		And one WARNING, with one path, where the batch met a name of a device on a share whose server lists such a name under a short one (short_path): it is backed up, but older versions do not keep what it held.
 		'''
 		said, listings = {None}, {}
 		for name in sorted(self.second):
@@ -15042,8 +15038,6 @@ class VaultNames:
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
 				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
-		if self.short_path is not None:
-			backuperTeeLogToTl(self.job_name, f"{os.path.join(self.monitor_path, self.short_path)}: the vault's share lists a name that Windows reserves for a device under a short one, so older versions do not keep what such a file held once it changes or goes; mangled names = no for the share in the server's smb.conf ends it", warning=True)
 
 	def probe(self, name:bytes) -> 'int | None':
 		'''
@@ -15056,7 +15050,7 @@ class VaultNames:
 		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
 		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
 		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
-		a batch: answers keeps the answer. The folder holding the file of the device class's name (CON) is listed too, and short_listed tells whether the name is listed otherwise.
+		a batch: answers keeps the answer.
 		Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
@@ -15087,10 +15081,6 @@ class VaultNames:
 						refused = e.errno
 					else:
 						refused = None
-						if name == b'CON':
-							# a Samba server finds a device name as it was made and lists it under a short one: the folder holds this one file
-							with contextlib.suppress(OSError):
-								self.short_listed = os.listdir(folder_fd) != ['CON']
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:

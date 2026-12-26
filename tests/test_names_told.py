@@ -47,26 +47,6 @@ def test_a_name_that_the_server_lists_under_a_short_one_stays_at_each_start(job,
 		assert vault.newest() == held and len(vault.versions()) == 1
 
 
-@pytest.mark.parametrize('fstype,listed_as,said', [('cifs', SHORT['con'], 1), ('smb3', SHORT['con'], 1), ('cifs', 'CON', 0)], ids=['cifs', 'smb3', 'mangled_names_off'])
-def test_a_share_that_lists_a_device_name_under_a_short_one_says_once_a_backup_what_older_versions_lose(job, monkeypatch, fstype, listed_as, said):
-	# FAILS: no line said that older versions do not keep what such a file held. The vault is typed as the share; the folder that holds the probe's file lists it as such a server does (run on one)
-	table = _real_table() + [(os.path.realpath(job.vault), (b'99', b'0:99', b'/', b'//server/share', fstype.encode()))]
-	monkeypatch.setattr(rv, 'read_mount_table', lambda: list(table))
-	listdir = os.listdir
-	monkeypatch.setattr(os, 'listdir', lambda path='.': [listed_as if name == 'CON' else name for name in listdir(path)] if isinstance(path, int) else listdir(path))
-	vault = Vault(job, monkeypatch, 'serverino', {'src/aux.c': 'aux', 'src/CON/x': 'x', 'k': 'k'})
-	named = lambda: [line for line in vault.lines[vault.since:] if 'do not keep what such a file held' in line]
-	vault.since = 0
-	assert len(named()) == said and all(os.path.join(job.monitor, 'src') in line for line in named())
-	# a batch of such a name says it again, once; one with none says nothing; each backs the files up as they are
-	for rels, lines in ((('src/aux.c', 'src/CON/x'), said), (('k',), 0)):
-		vault.since = len(vault.lines)
-		vault.write({rel: 'newer' for rel in rels})
-		vault.backup(*(('modify', rel) for rel in rels))
-		assert len(named()) == lines
-	assert vault.newest() == {'src/aux.c': 'newer', 'src/CON/x': 'newer', 'k': 'newer'}
-
-
 @pytest.mark.parametrize('kind', ['a_folder', 'a_file'])
 def test_a_name_that_is_found_and_not_told_leaves_the_held_one(job, monkeypatch, mode, kind):
 	# FAILS where an entry found that neither its number nor its letters tell counts as the name's own: every version read the second one's text, and once it went the held folder was gone from all of them
