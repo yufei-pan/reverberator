@@ -209,6 +209,8 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 	'''
 	(available bytes, total bytes, stall percent): the tighter of the machine and the limits of this process's cgroups,
 	and the largest share of the last minute their tasks spent stalled waiting for memory. What cannot be read is None.
+	A limit counts the pages of files that were read or written once as used (inactive_file), which go before anything runs short: they count as available, as
+	the machine's own number has it, or what the backup's copies leave in the page cache would read as memory running out.
 
 	Examples:
 		>>> available, total, stall = read_memory_state()
@@ -249,8 +251,11 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 					if value.isdigit():
 						limits.append(int(value))
 				if limits:
+					idle = 0
+					with contextlib.suppress(FileNotFoundError), open(os.path.join(cgroup, 'memory.stat')) as f:
+						idle = next((int(line.split()[1]) for line in f if line.startswith('inactive_file ')), 0)
 					with open(os.path.join(cgroup, 'memory.current')) as f:
-						headroom = max(min(limits) - int(f.read()), 0)
+						headroom = max(min(limits) - int(f.read()) + idle, 0)
 					if available is None or headroom < available:
 						available, total = headroom, min(limits)
 			except (OSError, ValueError):
@@ -274,7 +279,8 @@ class ChangeEventQueue:
 
 	Events are kept zlib compressed in blocks of QUEUE_BLOCK_EVENTS. As the queue grows, it drops the modify and attrib
 	events the backup conversion would skip anyway, and once longer than QUEUE_KEEP_EVENTS it becomes one full scan
-	when memory runs short. A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
+	when memory runs short, or would with the batch made of it, which holds every event unpacked. An event counts as more than one there where its path is long
+	( _weight() ). A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
 	A 'scan' event (compare that one folder with the vault) is kept like any other event.
 	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
 	which take() moves along too: with the first event's monotonic time, the batch's verification tells which entries it
@@ -335,7 +341,8 @@ class ChangeEventQueue:
 		# the newest events, not packed yet
 		self._recent = []
 		self._count = 0
-		self._packed_bytes = 0
+		# the events once more, each by its _weight()
+		self._load = 0
 		self._full_scan = None
 		self._compact_at = QUEUE_COMPACT_EVENTS
 		self._next_memory_check = 0.0
@@ -349,10 +356,6 @@ class ChangeEventQueue:
 	@property
 	def full_scan_requested(self) -> bool:
 		return self._full_scan is not None
-
-	def nbytes(self) -> int:
-		'''Roughly how much memory the queued events take.'''
-		return self._packed_bytes + len(self._recent) * QUEUED_EVENT_BYTES
 
 	def __iter__(self):
 		if self._full_scan is not None:
@@ -371,6 +374,11 @@ class ChangeEventQueue:
 		for _, block in reversed(self._blocks):
 			for fields in reversed(marshal.loads(zlib.decompress(block))):
 				yield ChangeEvent(*fields)
+
+	@staticmethod
+	def _weight(event:ChangeEvent) -> int:
+		'''How many events of a usual path the batch made of this one takes the memory of.'''
+		return 1 + (len(event.path) + len(event.moved_from or '')) // EVENT_PATH_BYTES
 
 	@staticmethod
 	def _pack(events) -> tuple:
@@ -394,20 +402,16 @@ class ChangeEventQueue:
 			self.first_wall_ns = time.time_ns()
 		self._recent.append(event)
 		self._count += 1
+		self._load += self._weight(event)
 		if len(self._recent) >= QUEUE_BLOCK_EVENTS:
-			block = self._pack(self._recent)
-			self._blocks.append(block)
-			self._packed_bytes += len(block[1])
+			self._blocks.append(self._pack(self._recent))
 			self._recent = []
-		if self._count >= self._compact_at:
-			# compacting holds every distinct path it meets: check memory first, and wait while it would not fit
-			if self._count > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
+		if self._load >= self._compact_at:
+			# compacting holds every distinct path it meets: check memory first. where the batch fits, so does this, which takes half of it at most
+			if self._load > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
 				return
-			if self._count <= QUEUE_KEEP_EVENTS or self._compaction_fits():
-				self.compact()
-			else:
-				self._compact_at = 2 * self._count
-		if self._count > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
+			self.compact()
+		if self._load > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
 			self._give_up_if_memory_short()
 
 	def _give_up_if_memory_short(self) -> bool:
@@ -419,15 +423,11 @@ class ChangeEventQueue:
 			self.append(ChangeEvent(time.monotonic(),False,'full_scan',self.monitor_path,None))
 		return bool(reason)
 
-	def _compaction_fits(self) -> bool:
-		available, _, _ = read_memory_state()
-		return available is None or self._count * COMPACTION_EVENT_BYTES <= available * QUEUE_MEMORY_SHARE
-
 	def take(self) -> 'ChangeEventQueue':
 		'''Move every queued event into a new queue and empty this one, as the backuper takes its batch.'''
 		taken = ChangeEventQueue(self.monitor_path)
 		taken._blocks, taken._recent, taken._count = self._blocks, self._recent, self._count
-		taken._packed_bytes, taken._full_scan = self._packed_bytes, self._full_scan
+		taken._load, taken._full_scan = self._load, self._full_scan
 		taken.first_wall_ns = self.first_wall_ns
 		taken.read_wall_ns = self.read_wall_ns
 		taken.pending_move_outs = set(self.pending_move_outs)
@@ -450,6 +450,7 @@ class ChangeEventQueue:
 			path = os.path.abspath(event.path) + ('/' if event.is_dir else '')
 			if event.event in ('modify','attrib') and next_touch.get(path) == event.event and path not in later_move_sources:
 				drop[index] = 1
+				self._load -= self._weight(event)
 				continue
 			next_touch[path] = event.event if event.moved_from is None else 'move'
 			if event.moved_from is not None:
@@ -468,9 +469,8 @@ class ChangeEventQueue:
 						blocks.append(self._pack(batch))
 						batch = []
 			self._blocks, self._recent = blocks, batch
-			self._packed_bytes = sum(len(block) for _, block in blocks)
 			self._count -= dropped
-		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._count)
+		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._load)
 
 	def _memory_short(self) -> str:
 		'''Why memory is too short to keep queueing events, or '' when it is not.'''
@@ -480,9 +480,9 @@ class ChangeEventQueue:
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
 				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
-			held = self.nbytes()
-			if held > (available + held) * QUEUE_MEMORY_SHARE:
-				return f'they hold {format_bytes(held,use_1024_bytes=True,to_str=True)}B of {format_bytes(available + held,use_1024_bytes=True,to_str=True)}B available'
+			needs = self._load * BATCH_EVENT_BYTES
+			if needs > available * QUEUE_MEMORY_SHARE:
+				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
 		return ''
 
 def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.Lock, event:ChangeEvent):
@@ -1370,14 +1370,15 @@ POOL_CHECK_SECONDS = 1.0
 COOKIE_DICT_MAX_SIZE = 16384
 # queued change events are kept zlib compressed in blocks of this many, about 15 bytes an event instead of about 210
 QUEUE_BLOCK_EVENTS = 4096
-QUEUED_EVENT_BYTES = 210
-# compacting holds about this much per queued event at most
-COMPACTION_EVENT_BYTES = 250
+# what the batch made of the queue takes for each event: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
+# room for a longer one; and as each of those holds the path, one event more for each so many bytes of it (12,000 to 14,000 bytes at a path of 3,800; run on 15,000 events)
+BATCH_EVENT_BYTES = 900
+EVENT_PATH_BYTES = 300
 # a queue this long drops the events the backup conversion would skip, and again each time it doubles
 QUEUE_COMPACT_EVENTS = 16384
 # a queue longer than this becomes one full scan when memory runs short: tasks stall on memory for MEMORY_STALL_PERCENT
-# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or the queue
-# would hold more than QUEUE_MEMORY_SHARE of the memory available to it. it reads the memory state every MEMORY_CHECK_SECONDS
+# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or its batch
+# would take more than QUEUE_MEMORY_SHARE of what is available. it reads the memory state every MEMORY_CHECK_SECONDS
 QUEUE_KEEP_EVENTS = 65536
 MEMORY_STALL_PERCENT = 10.0
 MEMORY_LOW_FRACTION = 0.05
