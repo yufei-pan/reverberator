@@ -396,17 +396,19 @@ def test_a_row_keeps_its_number_of_cells_but_for_those_the_daemon_found(cells, w
 	assert rv.parse_rules(job.rule_path) == [first]
 
 
-@pytest.mark.parametrize('signature', ['N/A', '4b1c', 'auto'])
+@pytest.mark.parametrize('signature', ['N/A', 'none', '4b1c', 'auto'])
 def test_a_vault_path_the_defaults_row_gives_is_written_into_the_jobs_row(signature, job, monkeypatch, tmp_path):
 	# FAILS on a draft that wrote the Vault Path with a signature it had found, and with that alone: a later edit of the defaults row began the job anew in another vault. With [auto] the folder is
-	# not there yet, so no signature is found either. With [4b1c] the defaults row names the disk of that path: it goes into the row beside it, as the next edit of the defaults row names another disk
+	# not there yet, so no signature is found either. Else the defaults row names the disk of that path, or that none is asked for: it goes into the row beside it, as the next edit of the defaults row
+	# names another disk (with [N/A] and [none] FAILS on 0.56.7 as built: the path alone went into the row, and the job then waited for the new disk at the old path)
 	asked = _asking(monkeypatch)
 	vault = str(tmp_path / 'later' / 'vaults') if signature == 'auto' else job.vault
 	row = [job.job_name, job.monitor]
 	_rule_file(job, HEADER_12, ['#_defaults_#', '', vault, 'N/A', *[''] * 6, signature], row)
 	rule, = rv.parse_rules(job.rule_path)
-	assert (rule.vault_path, _row(job, 2), asked) == (vault, [*row, vault, *([*[''] * 7, '4b1c'] if signature == '4b1c' else [])], [])
-	_rule_file(job, HEADER_12, ['#_defaults_#', '', '/elsewhere', 'N/A', *[''] * 6, '5e2f' if signature == '4b1c' else signature], _row(job, 2))
+	written = {'N/A': 'N/A', 'none': 'N/A', '4b1c': '4b1c'}.get(signature)
+	assert (rule.vault_path, _row(job, 2), asked) == (vault, [*row, vault, *([*[''] * 7, written] if written else [])], [])
+	_rule_file(job, HEADER_12, ['#_defaults_#', '', '/elsewhere', 'N/A', *[''] * 6, '5e2f' if written else signature], _row(job, 2))
 	again, = rv.parse_rules(job.rule_path)
 	assert (again.vault_path, again.vault_fs_signature) == (vault, rule.vault_fs_signature)
 
