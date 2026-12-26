@@ -556,7 +556,8 @@ def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fail
 			raise OSError(code, os.strerror(code), path)
 		return real(text, path, *args, **kwargs)
 	monkeypatch.setattr(os, 'symlink', symlink)
-	assert not rv.link_refused_by_vault('t' * 100, job.job_vault)
+	# nor for a text of a class Windows reserves in a name: the line it would get says the text is not UTF-8
+	assert not rv.link_refused_by_vault('t' * 100, job.job_vault) and not rv.link_refused_by_vault('a:b', job.job_vault)
 	os.symlink('t' * 100, os.path.join(job.monitor, 'l'))
 	with pytest.raises(rv.JobFailure, match='into the vault failed: cp: cannot create symbolic link'):
 		backup(job, ('l', 'create'))

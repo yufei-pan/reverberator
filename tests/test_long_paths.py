@@ -4128,9 +4128,11 @@ def test_on_a_pool_with_an_ntfs_disk_a_file_renamed_to_a_name_that_is_not_utf8_a
 	assert rule_reads == []
 	os.rename(at(SHORT_NOT_UTF8), at('s'))
 	versions = shown_failure(watched, job, ('move', at('s'), at(SHORT_NOT_UTF8)))
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 's')) == 's' and name_lines(capsys, name_limited_vault) == {}
-	# the move's source, a name the version never held, is judged by the rule as before
-	assert rule_reads == []
+	out = capsys.readouterr()
+	assert len(versions) == 3 and read(os.path.join(versions[-1], 's')) == 's' and name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == {}
+	# the move's source, a name the version never held, is judged by the rule as before: left out, so the replay tries no rename from it (one
+	# from a name the version lacks logs that it is not renaming)
+	assert 'Not renaming' not in out.out + out.err and rule_reads == []
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
@@ -4182,7 +4184,10 @@ def test_on_a_pool_a_delete_or_a_move_of_a_name_the_version_holds_is_not_held_ba
 	os.rename(at(SHORT_NOT_UTF8), at('other'))
 	versions = shown_failure(watched, job, ('move', at('other'), at(SHORT_NOT_UTF8)))
 	assert len(versions) == 4 and version_names(job, 3) == ['a.txt', 'other', 'plain'] and read(os.path.join(versions[-1], 'other')) == 's2'
-	assert name_lines(capsys, name_limited_vault) == {} and rule_reads == []
+	# the source is left out, so no rename from it is tried, which would log that it is not renaming
+	out = capsys.readouterr()
+	assert 'Not renaming' not in out.out + out.err
+	assert name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == {} and rule_reads == []
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
