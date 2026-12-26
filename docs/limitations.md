@@ -1394,14 +1394,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A Samba share lists a few names that Windows reserves under short ones
 
 - **Kind:** deferred.
-- **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
-  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Such files are backed up, with their changes and deletes, and one restored by its own path comes back under its own name (restore says that the
-  version holds the short one). A restore of the folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino`, where nothing tells that the two names are one entry, a
-  restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its folder in place of it. There, too, no older version keeps what such a file held before a change, or the
-  file once it is deleted (run on a stand-in for such a share, not on a real one). Way out: `mangled names = no` for the share in the server's smb.conf, which ends all of it.
-  Run in the test VM on Samba 4.22, 2026-12-25, but for what says otherwise.
+- **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
+  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. The newest version holds such files, with their changes and deletes. **Older versions do not keep what such a file held:** once it is changed they show
+  its new contents, and once it is deleted they lack it; so does every file below a folder so named. A backup that meets such a name says so once, in a WARNING that names one such path (`the vault's share lists a name that
+  Windows reserves for a device under a short one ...`). A file whose old version is still there comes back under its own name when it is restored by its own path (restore says that the version holds the short one); a
+  restore of its folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` a restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its
+  folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, before the first backup, which ends all of it. Run in the test VM on Samba 4.22, 2026-12-25 and 2026-12-26; the WARNING on a
+  stand-in only.
 - **Why:** reverberator goes by the names that the vault's folders list.
-- **Revisit when:** a change and a delete of such a name were run on a real share mounted `noserverino`, which comes before the next release.
+- **Revisit when:** it is decided whether the older versions are mended or this stays as it is; until then a backup says so in its log, and no more.
 
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 
