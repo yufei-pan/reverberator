@@ -53,6 +53,13 @@ def test_the_intervals_reach_the_watcher_in_seconds(job, start):
 	assert watcher[6:8] == (3600, 43200)
 
 
+def test_a_blank_before_a_yes_in_only_sync_attributes_is_no_part_of_the_word(job, start):
+	# FAILS on 0.56.5 and on 0.56.7 as built: ' true' was read as no, with no line
+	write_rule(job, only_sync_attributes=' true')
+	_, backuper = start(job.rule_path)[job.job_name]
+	assert backuper[8] is True
+
+
 def _crossed(tmp_path, a_vault='b/vaults', b_vault='a/vaults', a_list='', b_list=''):
 	'''Two jobs, a and b, each with a folder of its name; the vault of each where its argument says. The rule file's path.'''
 	jobs = []

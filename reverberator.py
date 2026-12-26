@@ -1915,7 +1915,7 @@ def run_daemon():
 		vault_path = reverb_rule.vault_path
 		# the cell has no say on design R, but a False in it gets its line
 		read_keep_one_complete_backup(reverb_rule.keep_one_complete_backup, job_name)
-		only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
+		only_sync_attributes = reverb_rule.only_sync_attributes.strip().lower() in TRUE_CELLS
 		keep_n_versions = DEFAULT_KEEP_N_VERSIONS
 		try:
 			# below 0 is no limit, as 0 is
