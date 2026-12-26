@@ -10591,7 +10591,7 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 			if len(names) > 1:
 				led = set()
 				if number - 1 in numbered:
-					led = {leads for _, leads in version_entries(folders[numbered[number - 1]])}.intersection(names)
+					led = {leads for _, leads in version_entries(folders[numbered[number - 1]], tell=tell)}.intersection(names)
 					short = '; older versions can then read short where they led into what goes out'
 				stays = min(led or names, key=lambda name: (not led and not own[name], datetime.datetime.strptime(name.partition('--')[2], VAULT_TIMESTAMP_FORMAT)))
 				doubled[number] = ' and '.join(sorted(names))
@@ -10810,7 +10810,7 @@ def finish_previous_list(job_vault:str, manifest:'VaultManifest') -> bool:
 	os.rename(os.path.join(job_vault, names['from']), os.path.join(job_vault, names['to']))
 	return True
 
-def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListing, pool:bool = False) -> bool:
+def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListing, pool:bool = False, tell = None) -> bool:
 	'''
 	What a commit cut off after the vault database named its version has left to do, in the commit's own order (spec section 2.6):
 	current_version, the previous list's rename, the new list's placement. Whether anything changed, so the listing is old: the caller
@@ -10827,7 +10827,7 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	them, named first (refused_privates(), round 0.56.2: a look of it that fails raises VaultScanError, not OSError; with no version showing,
 	T-B's listless folders too, from fix round 1), changes nothing, and raises before the scan's removals. pool: job_vault is on a mergerfs pool,
 	whose texts ask every disk to be listed first, as one out of the pool's list since before the daemon's first look does not come back by
-	itself. Raises OSError when a look at a private folder or a step fails (read_job_vault_r() wraps it: cannot finish the last commit), or
+	itself. tell: whole_listing()'s, on a pool, for the walk that gives a list its name (VersionLookError). Raises OSError when a look at a private folder or a step fails (read_job_vault_r() wraps it: cannot finish the last commit), or
 	PoolNotReady, unwrapped, when the flush after current_version finds a problem of the pool (fsync_vault_folder()); the next scan does what
 	is left. The list's own flush only warns (place_change_list()).
 	'''
@@ -10853,7 +10853,7 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	# attempt's, which the private folders' removal takes once the scan reads. A database whose listing anew has not committed has no row
 	# for it (VaultManifest.rebuild()), where the sum would name a list of 0 bytes: the folder is walked, which counts each file it
 	# holds, one it shares with the next version (a file renamed unchanged) too, so that name can differ from the commit's
-	list_path = change_list_path(folder, *(tree_totals(manifest, folder) if manifest.describes(folder) else measure_version(folder, set())))
+	list_path = change_list_path(folder, *(tree_totals(manifest, folder) if manifest.describes(folder) else measure_version(folder, set(), tell)))
 	private = unplaced_change_list(listing.unfinished, os.path.basename(list_path))
 	if private is None:
 		# a commit cut on 0.56.2 or an older release, which names the list by lengths, while the rows it left alone keep the rooms this one
@@ -10903,19 +10903,19 @@ def staged_prune_folder(name:str) -> 'str | None':
 	match = STAGED_PRUNE_NAME.fullmatch(name)
 	return match[1] if match is not None and is_version_folder_name(match[1]) else None
 
-def cut_prune_named(job_vault:str, listing:VaultListing) -> 'str | None':
+def cut_prune_named(job_vault:str, listing:VaultListing, tell = None) -> 'str | None':
 	'''
 	The folder name of the oldest version listing lists where a name at staging's top holds it as a prune staged it (staged_prune_folder()):
 	a prune of it cut after its rename (prune_version()'s look found part of the folder left behind), which the scan finishes
-	(read_job_vault_r()); else None. One listing of staging; one that fails (any OSError) is None: staging not there holds no cut prune, and
+	(read_job_vault_r()); else None. One listing of staging, with tell (whole_listing()'s, on a pool) of each disk too; one that fails (any OSError, or a disk that cannot tell) is None: staging not there holds no cut prune, and
 	any other failure empty_staging()'s own line says right after (Cannot empty <staging> for now: ...), where its listing fails too.
 	'''
 	if not listing.versions:
 		return None
 	oldest = os.path.basename(os.path.normpath(listing.versions[min(listing.versions)].path))
 	try:
-		names = os.listdir(staging_path(job_vault))
-	except OSError:
+		names = listed_names(staging_path(job_vault), tell)
+	except (OSError, VersionLookError):
 		return None
 	return oldest if any(staged_prune_folder(name) == oldest for name in names) else None
 
@@ -12081,7 +12081,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				except (OSError, sqlite3.Error) as e:
 					raise VaultScanError(f'cannot forget the version the manifest of {job_vault} records, though the vault holds none: {e}')
 	try:
-		if finish_r_commit(job_vault, manifest, listing, pooled):
+		if finish_r_commit(job_vault, manifest, listing, pooled, guard.vault_tell):
 			listing = read_vault_whole(job_vault, guard)
 	except OSError as e:
 		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}{KEEP_CUT_FOLDER}')
@@ -12236,7 +12236,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	# version listed is never pruned (prune_tree_version()), and asking the lock for it would say a postponement of a prune that cannot
 	# happen: it is carried, and finished by the batch after the one that makes a newer version. The finish is said first, as the limits'
 	# reasons are (cut_prune_line()), so a version that goes whatever the limits now say goes with a line
-	carried = cut_prune_named(job_vault, listing)
+	carried = cut_prune_named(job_vault, listing, guard.vault_tell)
 	if carried is not None and len(listing.versions) > 1:
 		versions = OrderedDict(sorted(listing.versions.items()))
 		oldest = next(iter(versions))
@@ -12255,8 +12255,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if newest is not None:
 			try:
 				# True: no call of the cut batch reached an entry past PATH_LIMIT, so one in that version is passed over
-				give_back_folder_times(listing.versions[newest].path, manifest, True)
-			except OSError as e:
+				give_back_folder_times(listing.versions[newest].path, manifest, True, guard.vault_tell)
+			except (OSError, VersionLookError) as e:
 				raise VaultScanError(f'cannot give back the folder times of {listing.versions[newest].path}: {e}')
 		# the judgement above (no real entry shows) and the walk that gave the folder times back are views taken after the whole read: a disk
 		# gone meanwhile hides what the tree holds, which the removal would take for nothing (or the tree itself, when the disk is back before
@@ -19354,7 +19354,7 @@ def is_skeleton(path:str, tell = None) -> bool:
 				return False
 	return True
 
-def version_entries(version:str, errors:list = None):
+def version_entries(version:str, errors:list = None, tell = None):
 	'''
 	Yields (rel, leads) for each entry of the version folder at version, by one walk that opens no file, in the order of the stored paths (storable_name()), which
 	is that of the manifest's rows, so a folder comes before what is in it; it holds the names in each folder it is in, some 0.1 KB an entry. rel is as a row
@@ -19364,7 +19364,8 @@ def version_entries(version:str, errors:list = None):
 	(remove_shadowed_links()). The newest version holds such a link only after a hand-over gave its files to another folder (or in place of what such a
 	folder held, as releases before 0.56.4 could commit it on a mergerfs pool), but for a user's link of exactly that text. An entry past PATH_LIMIT, which no
 	call reaches, is left out, a folder with all under it. A folder that cannot be listed, or holds a link that cannot be read, or a file that cannot be asked, goes into errors, where given, as
-	(its rel, the error), what was listed of it before that yielded; for version itself or the folder it lies in, the job's own, and with no errors given, the OSError is raised.
+	(its rel, the error), what was listed of it before that yielded; for version itself or the folder it lies in, the job's own, and with no errors given, the OSError is raised. tell: whole_listing()'s, on a pool, for a
+	caller that decides by the walk (VersionLookError).
 	An SMB client lists the links it keeps in files (mfsymlinks) as files, and corrects itself at a stat alone. The job's folder tells: where current_version, a link that every commit
 	makes, is not listed as one there, each entry listed as a file is asked by a stat, where it is not there at all too, as then nothing tells.
 
@@ -19389,8 +19390,8 @@ def version_entries(version:str, errors:list = None):
 				continue
 		found = []
 		try:
-			with os.scandir(os.path.join(version, above).rstrip('/')) as entries:
-				for entry in entries:
+			with os.scandir(folder := os.path.join(version, above).rstrip('/')) as entries:
+				for entry in whole_listing(entries, folder, tell):
 					# past PATH_LIMIT no call reaches it
 					if len(os.fsencode(entry.path)) > PATH_LIMIT:
 						continue

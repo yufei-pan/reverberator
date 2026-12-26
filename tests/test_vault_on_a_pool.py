@@ -339,13 +339,13 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 
 
 def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
-	# pin: the cost. The job vault's staging folder and own folder at a scan, both '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
+	# pin: the cost. The job vault's staging folder, its own folder and its staging folder again at a scan, all '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
 	# job vault's folder again, where the commit looks for V1's change list
 	vault.pool.asked.clear()
 	vault.back_up(changes(vault.job, vault.state))
 	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
-	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', 'photos', FOLDER, ''], 'deleted_once_made_real': ['', '', '', 'other', 'photos', FOLDER, FOLDER, ''],
-		'handed_over': ['', '', '', 'other', '']}[vault.state]
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', '', 'photos', FOLDER, ''],
+		'deleted_once_made_real': ['', '', '', '', 'other', 'photos', FOLDER, FOLDER, ''], 'handed_over': ['', '', '', '', 'other', '']}[vault.state]
 
 
 @pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])
@@ -624,6 +624,67 @@ def test_a_version_or_a_list_that_the_jobs_folder_does_not_show_is_looked_up(job
 		vault.pool.never_lists(name)
 	vault.back_up(changes(job, 'made_real'))
 	vault.is_right()
+
+
+def test_the_folder_that_stays_of_two_of_a_number_is_the_one_the_version_before_leads_into(job, root_records, fake_pool, monkeypatch):
+	# FAILS: the walk of V0 misses its links, and the refusal names the folder that V0 leads into as the one to move out
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	name = os.path.basename(vault.newest())
+	stray = 'V1--2000-01-01_00-00-00_+0000'
+	os.mkdir(os.path.join(job.job_vault, stray))
+	listed, = (entry for entry in os.listdir(job.job_vault) if entry.startswith(name + '--'))
+	shutil.copy(os.path.join(job.job_vault, listed), os.path.join(job.job_vault, stray + listed[len(name):]))
+	vault.pool.never_lists('photos', 'x')
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.read_job_vault(job.job_vault, True, rv.PoolGuard([job.job_vault], vault=job.job_vault).vault_tell)
+	assert f'move {stray}, ' in refused.value.reason, refused.value.reason
+
+
+def test_the_list_of_a_commit_cut_before_its_placement_is_found_by_a_walk_of_the_whole_folder(job, root_records, fake_pool, monkeypatch):
+	# FAILS: with no rows for the version the folder is walked for its list's name; a name that no listing gives names another, and the start refuses
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'swap_current_version', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, changes(job, 'made_real'))
+	vault.pool.never_lists('a2')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'describes', lambda manifest, version_path: False)
+		rv.get_vault_info(job.job_vault)
+	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [0, 1, 2]
+
+
+@pytest.mark.parametrize('how', ['short_once', 'never_listed'])
+def test_a_cut_prune_that_staging_does_not_show_is_finished(job, root_records, fake_pool, monkeypatch, how):
+	# FAILS: the oldest version, part of which the cut prune moved, is kept short
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	staged = 'a' * 32 + '-' + os.path.basename(committed_versions(job)[0])
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), staged))
+	vault.pool.alone = {staged}
+	if how == 'short_once':
+		short_at(vault, rv.staging_path(job.job_vault), 'cut_prune_named')
+	else:
+		vault.pool.never_lists(staged)
+	vault.back_up()
+	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1]
+
+
+def test_the_folder_times_given_back_before_a_skeleton_goes_reach_what_no_listing_gives(job, root_records, fake_pool, monkeypatch):
+	# FAILS: a folder of the newest version keeps the time the cut backup left it, and the skeleton, which would have it given again, is gone
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	folder = vault.newest(FOLDER)
+	was = os.lstat(folder).st_mtime_ns
+	shutil.rmtree(os.path.join(job.monitor, 'photos'))
+	shutil.rmtree(os.path.join(job.monitor, 'other'))
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, OrderedDict([event_entry(job, 'photos/', 'delete'), event_entry(job, 'other/', 'delete')]))
+	os.utime(folder, ns=(was, was - 10 ** 9))
+	vault.pool.never_lists('2019')
+	assert rv.get_vault_info(job.job_vault).tree is None
+	vault.pool.is_well()
+	assert os.lstat(folder).st_mtime_ns == was
 
 
 @pytest.mark.parametrize('lacking', ['the_version_befores_folder', 'the_trees_folder'])
