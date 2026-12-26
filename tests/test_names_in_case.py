@@ -23,7 +23,7 @@ import reverberator as rv
 from tests import crash_batches, crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
-from tests.folding import MODES, by_case, by_case_and_accents, by_lower_case, Folding
+from tests.folding import MODES, SHARES, by_case, by_case_and_accents, by_lower_case, Folding
 from tests.test_inner_mounts import _fake_disk, _real_table
 from tests.test_job_path_changed import release_0564
 from tests.vaults import version_name
@@ -99,7 +99,9 @@ class Vault:
 		self.said.clear()
 		entries = OrderedDict()
 		info, manifest, whole = rv.compare_scanned_folders(entries, [os.path.join(self.job.monitor, folder) for folder in folders], self.job.job_name, self.job.monitor, self.job.vault)
-		assert not whole and run_do_backup(self.job, entries, self.options, vaultInfo=info, manifest=manifest) is True
+		# (its caller's to close, as the backuper does, where the attempt fails)
+		with contextlib.closing(manifest):
+			assert not whole and run_do_backup(self.job, entries, self.options, vaultInfo=info, manifest=manifest) is True
 		self.judged(out, None if callable(out) else ())
 
 	def judged(self, out, told) -> None:
@@ -304,8 +306,8 @@ def one_of(*groups):
 
 
 def by_number_alone(mode: str) -> None:
-	'''For names that differ in a character that shows nothing: ext4 and f2fs take them for one, and the number that a listing gives tells it. No share is known to, and its client gives each name a number.'''
-	if mode == 'share':
+	'''For names that differ in a character that shows nothing: ext4 and f2fs take them for one, and the number that a listing gives tells it. No share is known to, and its client gives each name a number, or takes the server's.'''
+	if mode in ('share', 'serverino'):
 		pytest.skip('no share takes such names for one')
 
 
@@ -998,7 +1000,20 @@ def found_by_scans(vault):
 	vault.move('d/In', 'd/in')
 	vault.scanned('d')
 	vault.write({'d/New': 'N', 'd/new': 'n', 'd/Sub/k': 'k', 'd/sub/l': 'l', 'd/old/p': 'p'})
-	vault.scanned('d', out=one_of(('d/New', 'd/new'), ('d/Sub', 'd/sub'), ('d/Old', 'd/old')))
+	pairs = ('d/New', 'd/new'), ('d/Sub', 'd/sub'), ('d/Old', 'd/old')
+	if vault.folding.answers is None:
+		vault.scanned('d', out=one_of(*pairs))
+	else:
+		# pins what stays on a share whose client goes on saying that nothing is at a name (tests/folding.py): it saw that no d/sub is there, d is listed for d/old beside d/Old once d/Sub is made, and so
+		# the second folder counts as free, and the server refuses to make it. The attempt fails, and so does each one after it, which asks and lists in the same order, until one of the two is renamed; no
+		# version lost anything
+		for attempt in (lambda: vault.scanned('d'), vault.attempt):
+			with pytest.raises(rv.JobFailure, match='making the folder .*/d/[sS]ub in the version failed'):
+				attempt()
+			assert {os.path.basename(path).lower() for path in vault.folding.denied} == {'sub'}
+			vault.folding.later()
+		vault.move('d/sub', 'd/sub2')
+		vault.backup(out=one_of(pairs[0], pairs[2]))
 	assert vault.out['d/old'] == 'd/Old'
 	# the monitored folder ahead of the scan
 	vault.write({'makefile': 'mm', 'e/x': 'x'})
@@ -1526,10 +1541,10 @@ def as_the_list_tells(rows: list, before: dict, after: dict) -> dict:
 
 @pytest.mark.parametrize('when', ['before_the_rename', 'after_it'])
 @pytest.mark.parametrize('change', WITHIN)
-@pytest.mark.parametrize('vault_of', ['casefold', 'share', 'ordinary'])
+@pytest.mark.parametrize('vault_of', ['casefold', *SHARES, 'ordinary'])
 def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed_in_case(job, monkeypatch, vault_of, change, when):
 	# FAILS: such a rename is a copy of what the folder holds by then, so what was deleted in it after the rename was in no row
-	vault = Vault(job, monkeypatch, 'share' if vault_of == 'share' else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
+	vault = Vault(job, monkeypatch, vault_of if vault_of in SHARES else 'casefold', {'Photos/a': 'a', 'Photos/x': 'x', 'Photos/s/b': 'b', 'f': 'f', 'g/h': 'h', 'k': 'k'}, one_name=by_case if vault_of != 'ordinary' else lambda name: name)
 	def happens(top):
 		events = [(event, *(rel.replace('@', top) for rel in rels)) for event, *rels in WITHIN[change]]
 		for event, rel, *source in events:
@@ -1549,7 +1564,7 @@ def test_the_change_list_tells_all_that_a_version_changed_as_a_folder_is_renamed
 
 
 @pytest.mark.parametrize('goes', ['its_folder', 'its_file'])
-@pytest.mark.parametrize('mode', ['casefold', 'share'])
+@pytest.mark.parametrize('mode', ['casefold', *SHARES])
 def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_one_that_went(job, monkeypatch, mode, goes):
 	# FAILS where the folder alone is compared: its copy brought the files in, and the list had no row of them, so its history counted none
 	held = {'Sub/k': 'k'} if goes == 'its_folder' else {'Sub': 'a file'}
@@ -1563,7 +1578,7 @@ def test_the_change_list_names_each_entry_of_a_folder_that_takes_the_place_of_on
 
 
 @pytest.mark.parametrize('comes', [None, 'ReadMe'], ids=['nothing', 'a_third_name'])
-@pytest.mark.parametrize('mode', ['casefold', 'share'])
+@pytest.mark.parametrize('mode', ['casefold', *SHARES])
 def test_the_change_list_tells_that_an_entry_renamed_in_case_is_gone(job, monkeypatch, mode, comes):
 	# pins the rows of a rename whose new name is gone by its batch, as on an ordinary vault, and that a third name in its place is told as itself: the monitored folder is ahead, the new name gone again, with nothing in its place or another file
 	vault = Vault(job, monkeypatch, mode, {'readme': 'r', 'other': 'o', 'k': 'k'})
@@ -2111,6 +2126,8 @@ def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_
 	for point in range(1, uncut.steps + 1):
 		subprocess.run(['rm', '-rf', job.vault], check=True)
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
+		# put back by another hand than the client's: its folders are new ones, of which a share's client knows nothing
+		vault.folding.gone = set()
 		assert cut(point).killed
 		if database == 'lost':
 			for file in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
@@ -2151,3 +2168,58 @@ def test_a_start_after_a_cut_does_not_count_a_name_left_out(job, tmp_path, monke
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
 	view_truth.WRONG.clear()
 	assert estimates and max(estimates) < 100000, estimates
+
+
+@pytest.mark.parametrize('share', SHARES)
+@pytest.mark.parametrize('second', ['a_folder', 'a_file', 'a_file_first'])
+def test_two_new_names_with_a_third_between_them_fail_each_attempt_where_a_client_says_that_nothing_is_there(job, monkeypatch, share, second):
+	# pins what stays (the second of two new names counts as free: the client saw that nothing was there, and holds the folder's listing, made for the third one, after the first was put), so that a later change
+	# is seen. The first is a folder or a file, the second a folder; each attempt fails, a start's too
+	names = {'a_folder': ('d/Sub/k', 'd/old/p', 'd/sub/l'), 'a_file': ('d/Sub', 'd/sub/l', 'd/zed/p'), 'a_file_first': ('d/sub/l', 'd/Sub', 'd/zed/p')}[second]
+	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/Old/o': 'o', 'd/Zed/z': 'z', 'k': 'k'})
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
+	vault.write({rel: rel for rel in names})
+	events = [('create', rel) for name in names for rel in (f'{os.path.dirname(name)}/', name) if rel != 'd/']
+	error = (rv.JobFailure, 'making the folder .*/d/[sS]ub in the version failed') if second == 'a_folder' else (FileExistsError, '[sS]ub')
+	for attempt in (lambda: vault.attempt(*events), vault.attempt, vault.attempt):
+		with pytest.raises(error[0], match=error[1]):
+			attempt()
+		vault.folding.later()
+
+
+@pytest.mark.parametrize('share', SHARES)
+def test_a_file_moved_onto_a_name_that_the_client_holds_to_be_free_replaces_the_other_names_file(job, monkeypatch, share):
+	# pins what stays, so that a later change is seen: the delete of d/BB left the client knowing of nothing there, d is listed for d/X beside d/x once d/bb came, and the move onto d/BB counts as free. The
+	# client's rename replaces, so the newest version holds under the one name the other one's text, with no line; the next start puts it right. The versions before are as they were
+	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/y': 'y', 'd/c': 'c', 'd/e': 'e', 'k': 'k'})
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
+	for source, target in (('d/e', 'd/bb'), ('d/y', 'd/X'), ('d/c', 'd/BB')):
+		vault.move(source, target)
+	vault.said.clear()
+	assert vault.attempt(('delete', 'd/BB'), ('move', 'd/bb', 'd/e'), ('move', 'd/X', 'd/y'), ('move', 'd/BB', 'd/c')) is True
+	vault.look()
+	assert vault.newest() == {'d/x': 'x', 'd/bb': 'c', 'k': 'k'} and set(vault.told()) == {'d/X'}
+	vault.folding.later()
+	vault.backup(out={'d/X': 'd/x', 'd/BB': 'd/bb'})
+	assert vault.newest() == {'d/x': 'x', 'd/bb': 'e', 'k': 'k'}
+	# (the books counted the file that was replaced, so that version's change list is named for one file more than the version holds)
+	assert view_truth.WRONG and all(': its list should be ' in line for line in view_truth.WRONG), view_truth.WRONG
+	view_truth.WRONG.clear()
+
+
+@pytest.mark.parametrize('share', SHARES)
+def test_a_share_says_that_nothing_is_where_a_queued_rm_removed_and_refuses_the_mkdir(tmp_path, monkeypatch, share):
+	# pins what the stand-in takes such a client to do (read in the kernel's source; a real share's File exists, 2026-12-26, fits it): once the folder is listed nothing is there for the client, though the server
+	# finds by that name what stands there in other letters, so a mkdir by it is refused, which has the client ask again
+	Folding(monkeypatch, os.path.realpath(tmp_path), share)
+	os.mkdir(tmp_path / 'Sub')
+	removal = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	removal.run_command(['rm', '-rf', str(tmp_path / 'Sub')])
+	removal.wait()
+	os.mkdir(tmp_path / 'sub')
+	assert os.listdir(tmp_path) == ['sub'] and not os.path.lexists(tmp_path / 'Sub')
+	with pytest.raises(FileExistsError):
+		os.mkdir(tmp_path / 'Sub')
+	assert os.path.lexists(tmp_path / 'Sub')

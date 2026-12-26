@@ -84,3 +84,21 @@ def test_room_is_made_for_a_new_name_below_a_folder_that_goes(job, monkeypatch, 
 	vault.move('proj', 'proj.bak')
 	vault.write({'proj/sub/big': 'c' * 800 * KB})
 	made_room(vault, job, before, 'proj/sub/big', ('move', 'proj.bak/', 'proj/'), ('create', 'proj/'), ('create', 'proj/sub/'), ('create', 'proj/sub/big'))
+
+
+def test_an_old_copy_that_the_version_lists_in_other_letters_is_copied_and_not_linked(job, monkeypatch, mode):
+	# FAILS where the copy step links such a file (share mounted with the server's numbers, and a casefold vault written by two renames): the books know each file by the name that its version lists, so
+	# each link counted as one of a file of its own, the change list of the version before was named below nothing, and no later attempt could read it. So the file is copied whole, though estimated at nothing
+	vault = Vault(job, monkeypatch, mode, {**{f'top/Photos/img{n}': f'{n}' * 5000 for n in range(8)}, 'k': 'k'})
+	for n in range(8):
+		vault.move(f'top/Photos/img{n}', f'top/Photos/IMG{n}')
+	os.mkdir(os.path.join(job.monitor, 'n'))
+	vault.move('top', 'n/top')
+	copied, copy = [], rv.TreeWriter.copy
+	monkeypatch.setattr(rv.TreeWriter, 'copy', lambda writer, source, rel, *args: copied.append(rel) or copy(writer, source, rel, *args))
+	vault.backup()
+	whole = sorted(copied)
+	# a later attempt reads the change lists
+	vault.write({'k': '2'})
+	vault.backup(('modify', 'k'))
+	assert whole == [f'n/top/Photos/IMG{n}' for n in range(8)]

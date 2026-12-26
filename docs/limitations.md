@@ -1337,16 +1337,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       cases apart is not asked about two names" (deferred).
     - On a mergerfs pool whose disk with the vault database tells upper case from lower while another disk does not, the newest version holds one file for both names, one of the two, with no line, and a restore of the name that the version does not list
       can place a broken link, exit 0, with no line (reasoned).
-    - A copy of such a vault without its dot files, on which no daemon has run: the vault database and the staging folder are what tell that it takes the two for one, so `history` and `restore` read it by the
-      letters typed. Typed in other letters than a version lists, a history shows too few versions and a restore can place a broken link, exit 0, with no line. To be mended in the round after 0.56.5.
     - A folder renamed and removed in one batch reads `deleted`, with nothing below it counted or named by `--files`, as on a vault that tells the two names apart: the change list holds the folder's row
       alone. The version before holds it all.
     - On a share, a look at a folder of the vault by its other spelling makes the kernel's client give up the server's file numbers on that mount until it is mounted anew, with three lines in the kernel's
       log (`Autodisabling the use of server inode numbers`). The versions stay right (run on a real share).
     - On a share, once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start (seen in one run of the tests on a real share, not run down;
       to be mended in the round after 0.56.5).
-    - On a share, for a while after a rename in case (over a minute in one run, until the share was mounted anew), `history` and `restore` of one name can say that a version does not hold it, where it holds the
-      other spelling; a restore of the whole job gives it. To be mended in the round after 0.56.5.
 
     (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. In the test VM, 2026-12-25, as root, on real folders with
     casefold, ext4's and f2fs's, and on a real share of Samba's: renames in case, second names and starts, each version read by hand and restored whole: right in each.)
@@ -1396,13 +1392,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A Samba share lists a few names that Windows reserves under short ones
 
 - **Kind:** deferred.
-- **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
-  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Such files are backed up, with their changes and deletes, and one restored by its own path comes back under its own name (restore says that the
-  version holds the short one). A restore of the folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` each start copies such a file again and lists the short name as deleted, and a
-  restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, which ends all of it.
-  Run in the test VM on Samba 4.22, 2026-12-25.
+- **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
+  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. The newest version holds such files, with their changes and deletes. **Older versions do not keep what such a file held:** once it is changed they show
+  its new contents, and once it is deleted they lack it; so does every file below a folder so named. A backup that meets such a name says so once, in a WARNING that names one such path (a `COM5` too, which loses nothing; `the vault's share
+  lists a name that Windows reserves for a device under a short one ...`). A file whose old version is still there comes back under its own name when it is restored by its own path (restore says that the version holds the short one); a
+  restore of its folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` a restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its
+  folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, before the first backup, which ends all of it. Run in the test VM on Samba 4.22, 2026-12-25 and 2026-12-26,
+  the WARNING too.
 - **Why:** reverberator goes by the names that the vault's folders list.
-- **Revisit when:** the release after 0.56.6, which asks a folder's listing for its names anyway.
+- **Revisit when:** it is decided whether the older versions are mended or this stays as it is; until then a backup says so in its log, and no more.
 
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 
