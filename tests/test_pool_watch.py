@@ -246,6 +246,18 @@ def test_a_start_asks_the_disks_of_a_pool_inside_the_monitored_folder(job, fake_
 
 
 @pytest.mark.inotify
+def test_a_monitored_folder_given_through_a_link_asks_the_disks_of_its_pool(job, pool, monkeypatch, tmp_path):
+	# pin: the disks are looked up by the resolved path of each folder. d1 cannot list the monitored folder, given through a link: said by the path as given
+	link = str(tmp_path / 'link')
+	os.symlink(job.monitor, link)
+	pool.failing[pool.at('d1')] = errno.EIO, False, False
+	lines = _watcher_lines(monkeypatch)
+	with _ready_watch(job._replace(monitor=link)) as (to_process, _, _):
+		assert to_process.read_wall_ns is None
+	assert [line for line, _ in lines if line.startswith(LINE)] == [f'{LINE}{link}: [Errno 5] Input/output error: {pool.at("d1")!r}; looked at again at each backup']
+
+
+@pytest.mark.inotify
 def test_off_a_pool_nothing_is_asked_nor_listed_twice(job, monkeypatch, poll_fast):
 	# pin: the watcher's thread lists each folder once at the start, and no disk is looked for
 	seed_monitor(job, {'a/b/f': 'f', 'c/g': 'g'})
