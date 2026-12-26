@@ -194,19 +194,21 @@ def test_a_disk_whose_every_read_fails_loses_nothing(job, disks, capsys):
 	assert _read(newest, 'only_here/z') == 'the only copy of z' and [_read(newest, f'{FOLDER}/{name}') for name in A] == [f'the only copy of {name}' for name in A]
 
 
-def test_a_listing_that_came_short_once_loses_nothing(job, disks, capsys):
+@pytest.mark.parametrize('rel', [FOLDER, ''], ids=['a_folder', 'the_monitored_folder'])
+def test_a_listing_that_came_short_once_loses_nothing(job, disks, capsys, rel):
 	# FAILS: a1 to a3 are deleted in V1. The disk hung and failed one read as the walk passed, and answers again by the time it is asked: the
 	# name is there. The batch says so and keeps the rows, and the next batch, whatever it is of, compares that folder again, whole: what
 	# changed in it meanwhile, with no event (a2), is found
 	backup = _Batches(job)
 	try:
-		disks.hide('d1', FOLDER)
+		disks.hide('d1', rel)
 		capsys.readouterr()
 		before = len(committed_versions(job))
-		backup.batch((True, 'scan', 'photos'))
+		backup.batch((True, 'scan', 'photos') if rel else (False, 'full_scan', None))
 		assert len(committed_versions(job)) == before
-		[line] = said(capsys)
+		*top, line = said(capsys)
 		assert line in [not_shown(os.path.join(job.monitor, FOLDER), disks.at('d1', f'{FOLDER}/{name}')) for name in A]
+		assert top == ([] if rel else [not_shown(job.monitor, disks.at('d1', 'only_here'))])
 		os.unlink(disks.at('d1', f'{FOLDER}/a2'))
 		disks.put('d1', {f'{FOLDER}/a2': 'a2, changed'})
 		disks.put('d2', {'other/keep2': 'x'})
@@ -216,7 +218,17 @@ def test_a_listing_that_came_short_once_loses_nothing(job, disks, capsys):
 	assert said(capsys) == []
 	newest = committed_versions(job)[-1]
 	assert sorted(rows(newest)) == [('create', 'other/keep2'), ('modify', f'{FOLDER}/a2')]
-	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == ['the only copy of a1', 'a2, changed', 'the only copy of a3']
+	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == ['the only copy of a1', 'a2, changed', 'the only copy of a3'] and _read(newest, 'only_here/z') == 'the only copy of z'
+
+
+def test_a_disks_own_error_is_said_before_a_name_the_pool_did_not_show(job, disks, capsys):
+	# FAILS: a1 to a3 and b1 to b3 are deleted. One line a folder: what d2 answers says more than what d1 holds
+	run_backup(job)
+	disks.hide('d1', FOLDER)
+	disks.fail('d2', FOLDER)
+	capsys.readouterr()
+	run_backup(job)
+	assert len(committed_versions(job)) == 1 and said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d2', FOLDER))]
 
 
 @pytest.mark.parametrize('of', ['a_folder', 'the_monitored_folder', 'the_monitored_folder_through_a_link'])
@@ -389,6 +401,15 @@ def test_a_folder_that_is_a_file_now(job, disks, told):
 	shutil.rmtree(disks.at('d1', 'only_here'))
 	run_backup(job)
 	assert _read(committed_versions(job)[-1], 'only_here') == 'a file now'
+
+
+def test_a_file_that_is_a_folder_now(job, disks):
+	# pin: the disk holds a folder of that name, which is not the file
+	run_backup(job)
+	disks.take('d2', 'other/keep')
+	disks.put('d2', {'other/keep/in': 'in'})
+	run_backup(job)
+	assert sorted(rows(committed_versions(job)[-1])) == [('create', 'other/keep/'), ('create', 'other/keep/in'), ('delete', 'other/keep')]
 
 
 def test_the_check_after_a_batch_asks_the_disks(job, disks, capsys):

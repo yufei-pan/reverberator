@@ -133,9 +133,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A disk that is dying but not yet failed
 
 - **Kind:** known limitation.
-- **What the operator sees:** jobs keep writing to a dying disk until its filesystem shuts down (XFS) or flags a
-  checkpoint error (f2fs); only then do they pause, as for a missing disk. On another filesystem (ext4, btrfs), off a mergerfs pool, they pause only once the disk's
-  mount point cannot be looked at any more: until then an attempt that meets an error fails and is tried again.
+- **What the operator sees:** jobs keep writing to a dying disk until its filesystem shuts down (XFS), flags a
+  checkpoint error (f2fs), or the kernel removes its device (from 0.56.6 on any filesystem but btrfs and ZFS, whose mounts name none); only then do they pause, as for a missing disk. On another filesystem
+  (ext4, btrfs), off a mergerfs pool, they pause else only once the disk's mount point cannot be looked at any more: until then an attempt that meets an error fails and is tried again. What a dying disk of
+  the monitored folder's pool cannot list stays in the new versions, with an `UNREADABLE` line that names the disk (from 0.56.6).
 - **Why:** catching it earlier needs SMART or I/O-error watching, which is a separate tool.
 - **Revisit when:** a disk fails without its filesystem noticing.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)".

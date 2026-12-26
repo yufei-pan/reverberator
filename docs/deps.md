@@ -167,8 +167,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - mergerfs counts a path as there on a disk only where its `lstat` of it there answers (2.42.0's source, `fs_exists.hpp`), and its listing of a folder answers as
-  soon as one disk's could be read (`fuse_readdir_cor.cpp`): a copy behind an error, as on a shut-down XFS that is still mounted, is passed over with no word. So from
-  round 0.56.3 a restore looks at its target's place on each disk itself, and says what it cannot tell (`warn_left_copies()`; run on the tests' stand-in pool).
+  soon as one disk's could be read (`fuse_readdir_cor.cpp`): a copy behind an error, as on a shut-down XFS that is
+  still mounted, is passed over with no word. So from round 0.56.3 a restore looks at its target's place on each disk itself, and says what it cannot tell (`warn_left_copies()`; run on the tests' stand-in pool).
+  Run in the test VM on 2.42.0 (2026-12-25), one disk of two with the folder's own blocks failing (ext4, XFS and f2fs) or every read of it failing (ext4): `ls` of the folder through the pool shows the other
+  disk's names alone, exit 0, with `func.readdir` `seq` (the default), and on ext4 with `cosr` and `cor` too; one failed read is enough, and the next listing is whole again. A disk that only hangs makes the listing wait, and it is whole.
+  So from round 0.56.6 what the pool does not show counts as gone only where each disk, listed itself, says so (`disks_tell()`): in a comparison, in a restore's walk of a version, and before a path was never backed up.
 - On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run), one that
   was out as a restore began and is mounted back while it copies too. A link (`fuse_link.cpp`) makes its name on the disks that hold the old one and removes nothing, so a
   restore onto a pool puts its copies in place by links from round 0.56.4 (`place_new_entry()`), by a rename only over what an earlier run of it left, or where the link fails.
