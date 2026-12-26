@@ -1,0 +1,91 @@
+import os
+import types
+
+import pytest
+import reverberator as rv
+from tests.harness import write_rule
+
+pytestmark = pytest.mark.unit
+
+HEADER = 'UUID LABEL PARTUUID PARTLABEL WWN SERIAL MODEL NAME KNAME PKNAME'
+
+
+@pytest.fixture
+def disk(tmp_path, monkeypatch):
+	'''Stand-ins for df and lsblk, and an empty mount table: disk.source is what df gives for every path, disk.line lsblk's line of it (None: it fails), disk.asked the commands run.'''
+	found = types.SimpleNamespace(source='/dev/sdb1', line='4b1c-aa backup sdb1 sdb1 sdb', asked=[], table=tmp_path / 'mountinfo')
+	found.table.write_text('22 1 8:1 / / rw - ext4 /dev/sda1 rw\n')
+	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(found.table))
+	def run_command(command, **kwargs):
+		found.asked.append(command)
+		answer = ['Filesystem', found.source] if command[0] == 'df' else None if found.line is None else [HEADER, found.line]
+		return types.SimpleNamespace(returncode=0 if answer else 32, stdout=answer or [])
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
+	return found
+
+
+def _cells(job):
+	row = open(job.rule_path).read().splitlines()[1].split('\t')
+	return row[3], row[10]
+
+
+def test_a_disk_answers_to_its_device_path_too_and_auto_takes_its_uuid(job, disk):
+	assert rv.get_fs_signatures(job.monitor) == ['4b1c-aa', 'backup', 'sdb1', 'sdb1', 'sdb', '/dev/sdb1']
+	assert disk.asked[-1][-2:] == ['--', '/dev/sdb1']
+	write_rule(job, mon_fs_signature='auto', vault_fs_signature='')
+	rv.parse_rules(job.rule_path)
+	assert _cells(job) == ('4b1c-aa', '4b1c-aa')
+	# a row that an older release filled with the device path, as lsblk had failed once, matches: FAILS on 0.56.5, where the job then waited for good
+	assert rv.check_fs_signature(job.monitor, '/dev/sdb1')
+
+
+def test_a_device_path_alone_is_never_written_into_the_row(job, disk):
+	# FAILS on 0.56.5: one failure of lsblk at a job's first start wrote /dev/sdb1 into its row, which matched nothing once lsblk worked again
+	disk.line = None
+	write_rule(job, mon_fs_signature='auto', vault_fs_signature='auto')
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.mon_fs_signature, _cells(job)) == ('/dev/sdb1', ('auto', 'auto'))
+	disk.line = '4b1c-aa backup sdb1 sdb1 sdb'
+	# the running job goes on once lsblk works, and the next start writes the UUID
+	assert rv.check_fs_signature(job.monitor, rule.mon_fs_signature)
+	rv.parse_rules(job.rule_path)
+	assert _cells(job) == ('4b1c-aa', '4b1c-aa')
+
+
+@pytest.mark.parametrize('source', ['server:/export', 'tank/data', 'tmpfs'])
+def test_a_source_that_is_no_device_is_written_as_before(source, job, disk):
+	disk.source, disk.line = source, None
+	write_rule(job, mon_fs_signature='auto', vault_fs_signature='auto')
+	rv.parse_rules(job.rule_path)
+	assert _cells(job) == (source, source)
+
+
+@pytest.mark.parametrize('line', [r'4b1c-aa M\xc3\xbcller\x20\x5c1 sdb1', '4b1c-aa M\u00fcller\\x20\\x5c1 sdb1'], ids=['escaped', 'its_letters_raw'])
+def test_a_label_that_is_not_ascii_matches_the_rules_cell(line, job, disk):
+	# FAILS on 0.56.5: lsblk's two escaped bytes of one letter came out as two letters, so a label typed into the row never matched
+	disk.line = line
+	assert rv.get_fs_signatures(job.monitor)[1] == 'M\u00fcller \\1'
+	assert rv.check_fs_signature(job.monitor, 'M\u00fcller \\1')
+
+
+def test_a_pool_named_by_the_list_of_its_disks_is_filled_in_as_mergerfs(job, fake_pool, monkeypatch):
+	# FAILS on 0.56.5: the row got the list, 1:2, and each job on the pool waited for good once a disk was added to it
+	fake_pool.add(job.vault, ['a', 'b'])
+	source = ['1:2']
+	run = rv.multiCMD.run_command
+	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', source[0]]) if command[0] == 'df' else run(command, **kwargs))
+	write_rule(job, vault_fs_signature='auto')
+	rv.parse_rules(job.rule_path)
+	assert _cells(job)[1] == 'mergerfs'
+	source[0] = '1:2:3'
+	assert rv.check_fs_signature(job.vault, 'mergerfs')
+	# a row an older release filled matches while the list stands
+	assert rv.check_fs_signature(job.vault, '1:2:3') and not rv.check_fs_signature(job.vault, '1:2')
+	# a pool with a name of its own keeps it, and answers to both
+	source[0] = 'pool'
+	assert rv.get_fs_signatures(job.vault) == ['pool', 'mergerfs']
+
+
+def test_a_mount_another_user_serves_is_known_by_its_source_alone(job, disk):
+	disk.table.write_text(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n40 22 0:40 / {os.path.realpath(job.monitor)} rw - fuse.sshfs {disk.source} rw,user_id=1234567,group_id=5,allow_other\n')
+	assert rv.get_fs_signatures(job.monitor) == ['/dev/sdb1'] and [command[0] for command in disk.asked] == ['df']

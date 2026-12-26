@@ -3000,7 +3000,10 @@ def parse_rules(rule_file:str, read_only:bool = False):
 				continue
 			signatures = get_fs_signatures(path)
 			if signatures and signatures[0]:
-				inRule[key] = written[key] = signatures[0]
+				inRule[key] = signatures[0]
+				# a device path, all there is where lsblk failed, holds for this start alone: the next one asks again
+				if not signatures[0].startswith('/dev/'):
+					written[key] = signatures[0]
 				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 			else:
 				tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
@@ -4902,13 +4905,14 @@ def check_fs_signature(path:str,signature:str):
 	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
 	if not signature or signature == 'N/A' or signature == 'auto':
 		return True
-	pathSignatures = get_fs_signatures(path)
-	if not pathSignatures:
-		return False
-	return signature in pathSignatures
+	return signature in get_fs_signatures(path)
 
 def get_fs_signatures(path:str) -> list:
-	global DEBUG
+	'''
+	What a rule's cell can name the filesystem that holds path by, what an auto cell gets first: of a disk what lsblk gives of it (its UUID, its label, ...), then its device path, which alone is no name to
+	write down, as another disk can have it after a restart (parse_rules()); of any other the source its mount names. A mergerfs pool answers to mergerfs too, first where its source is the list of its disks,
+	as mergerfs names a pool with no fsname= of its own: that changes with them. [] where df gives no source.
+	'''
 	# df --no-sync --output=source,ipcent,pcent,target for use percentage
 	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
 	rtnHost = multiCMD.run_command(['df','--no-sync','--output=source',path],timeout=60,quiet=True,return_object=True)
@@ -4917,13 +4921,20 @@ def get_fs_signatures(path:str) -> list:
 	if not rtnHost.stdout[1].split():
 		return []
 	deviceName = rtnHost.stdout[1].split()[0]
-	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname',deviceName],timeout=60,quiet=True,return_object=True)
+	mount_table = current_mount_table()
+	held = mount_holding(mount_table, real_path(path))
+	if held is not None and held[0] in other_users_mounts():
+		# whoever serves it wrote its source, which says nothing of a disk
+		return [deviceName]
+	if mergerfs_mount(mount_table, path) is not None:
+		return ['mergerfs', deviceName] if ':' in deviceName else [deviceName, 'mergerfs']
+	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname','--',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
 		return [deviceName]
-	fields = rtnHost.stdout[1].split()
-	# lsblk do \x escape for some characters, we need to unescape them
-	fields = [bytes(f, 'utf-8').decode('unicode_escape') for f in fields if f]
-	return fields
+	# lsblk writes a blank, a backslash and each byte that is not printable ASCII as \xNN: the bytes are the text's, UTF-8 as the rule file is
+	fields = [re.sub(rb'\\x([0-9a-fA-F]{2})', lambda m: bytes([int(m.group(1), 16)]), field.encode('utf-8', 'surrogateescape')).decode('utf-8', 'surrogateescape')
+		for field in rtnHost.stdout[1].split(' ') if field]
+	return fields + [deviceName]
 
 def unescape_octal(field:bytes) -> bytes:
 	r'''
