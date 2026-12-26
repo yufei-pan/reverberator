@@ -9158,6 +9158,28 @@ def test_a_name_the_filesystem_lists_otherwise_than_it_was_written_is_no_loss(tm
 	assert said == ([gone_from(str(tmp_path), f'V1--{STAMP}', 1, 'gone')] if loss else [])
 
 
+def test_an_ordinary_vault_tells_what_a_name_finds_under_another_spelling_by_its_ids(tmp_path, monkeypatch):
+	# FAILS where size and time tell it on every vault: an entry with no row that had the same two as the one found got none, so no comparison saw it
+	version = tmp_path / f'V1--{STAMP}'
+	version.mkdir()
+	for name in ('readme', 'other'):
+		(version / name).write_text('r')
+		os.utime(version / name, ns=(10**18, 10**18))
+	real = os.lstat
+	# (a stand-in for a filesystem that lists another spelling than it was given)
+	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: real(str(path).replace('README', 'readme'), *args, **kwargs))
+	monkeypatch.setattr(rv, 'LIBC_STATX', None)
+	manifest = rv.VaultManifest(str(tmp_path))
+	manifest.begin()
+	manifest.add('README')
+	manifest.commit(str(version))
+	manifest.begin()
+	manifest.hold_to_folder(str(version))
+	assert not manifest.folds and sorted(manifest.files) == ['README', 'other']
+	manifest.rollback()
+	manifest.close()
+
+
 def test_folders_that_cannot_be_read_keep_their_rows_and_are_one_line(tmp_path, monkeypatch):
 	# two folders of the version fail with EIO as they are listed (a stand-in, reached), as a dying disk's do: the rows under each stay, but for one whose name answers that nothing is
 	# there; what is gone elsewhere is told, and one line names the first of the two

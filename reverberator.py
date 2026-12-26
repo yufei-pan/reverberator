@@ -21764,7 +21764,7 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_command_layout() reads
 	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
 	Whether the vault takes names that differ in case alone for one is asked here too, as VaultManifest.folds is: by one lstat of the first name of the vault's own that it lists, in upper case. That is the
-	database's, else, as a vault can have lost it, the staging folder's, else, in a copy without its dot files, a version's change list's.
+	database's, else, as a vault can have lost it or be a copy without its dot files, a version's change list's.
 	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
 	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk
 	reads as missing. OSError where the listing or that lstat fails: it is no answer that the vault tells the two apart.
@@ -21775,7 +21775,7 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	asked = next((name for name in sorted(os.listdir(job_vault)) if name in (MANIFEST_FILE_NAME, STAGING_NAME) or parse_change_list_name(name)), None)
+	asked = next((name for name in sorted(os.listdir(job_vault)) if name == MANIFEST_FILE_NAME or parse_change_list_name(name)), None)
 	return VaultReading(job, state_dir, {} if asked is not None and kind_at(os.path.join(job_vault, asked.upper())) is not None else None, PoolGuard([job_vault]).tell)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
