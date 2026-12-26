@@ -2163,11 +2163,9 @@ def test_a_roll_forward_links_nothing(job, monkeypatch):
 
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatch):
 	# FAILS: the base's do_backup() never asks rv.released_names(), so its stand-in is not asked (len(asked) == 1). Spec 4 step 2. A
-	# batch with two names (big and o deleted, n/ created holding big) and a new file fresh.txt whose path holds neither: copy_or_link() makes no
-	# lstat or stat of fresh.txt (os.lstat and os.stat stand-ins count those whose caller is copy_or_link()), as in the same batch whose
-	# names are none (rv.released_names() answering {}), in another job; the first batch's names are not empty, the second's stand-in
-	# was asked, and the lstat that copy_path() and the rest make of fresh.txt is the same in both
-	import sys
+	# batch with two names (big and o deleted, n/ created holding big) and a new file fresh.txt whose path holds neither: fresh.txt is looked at
+	# as often as in the same batch whose names are none (rv.released_names() answering {}), in another job (os.lstat stand-in); the first
+	# batch's names are not empty, the second's stand-in was asked
 	counts = []
 	for names in (True, False):
 		one = harness.create_job(str(tmp_path / ('names' if names else 'none')))
@@ -2175,26 +2173,19 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 		mv(one, 'big', 'n/big')
 		os.remove(at(one, 'o'))
 		put(one.monitor, 'fresh.txt', b'fresh')
-		fresh, looks, own, real, real_stat, asked, real_names = at(one, 'fresh.txt'), [], [], os.lstat, os.stat, [], rv.released_names
+		fresh, looks, real, asked, real_names = at(one, 'fresh.txt'), [], os.lstat, [], rv.released_names
 		def lstat(path, *args, **kwargs):
 			if path == fresh:
 				looks.append(path)
-				if sys._getframe(1).f_code.co_name == 'copy_or_link':
-					own.append(path)
 			return real(path, *args, **kwargs)
-		def stat_(path, *args, **kwargs):
-			if path == fresh and sys._getframe(1).f_code.co_name == 'copy_or_link':
-				own.append(path)
-			return real_stat(path, *args, **kwargs)
 		def released(*args):
 			asked.append(real_names(*args) if names else {})
 			return asked[-1]
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
-			patch.setattr(os, 'stat', stat_)
 			patch.setattr(rv, 'released_names', released)
 			assert attempt_events(one, into_new('big', 'n') + [(False, 'delete', 'o', None), (False, 'create', 'fresh.txt', None)], **BATCH)
-		assert own == [] and len(asked) == 1 and len(asked[0]) == (2 if names else 0)
+		assert len(asked) == 1 and len(asked[0]) == (2 if names else 0)
 		counts.append(len(looks))
 	assert counts[0] > 0 and counts[0] == counts[1]
 

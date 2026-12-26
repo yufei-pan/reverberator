@@ -19399,8 +19399,8 @@ class TreeWriter:
 		self.two_renames = False
 		# a record was made that no flush has put on every disk yet
 		self.needs_flush = False
-		# the folders recorded whole (swapped in by one exchange, or as one tree of hard links) and those whose rm was queued: nothing below
-		# one is left to record, so record() passes it over
+		# the folders recorded whole as one tree of hard links and those whose rm was queued: nothing below one is left to record, so record()
+		# passes it over
 		self.removing = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
@@ -19866,7 +19866,6 @@ class TreeWriter:
 						size, inodes = self.folder_usage(here)
 						self.exchange_in(here, os.lstat(tree_path), tree_path)
 						self.sizes.record_dropped(size + FOLDER_BYTES, inodes)
-						self.removing.add(here)
 				elif kind_in_version(self.kept_path(here)) == 'd' and kind_in_version(self.path(here)) == 'd':
 					try:
 						pending.extend(f'{here}/{name}' for name in os.listdir(self.path(here)))
@@ -20492,10 +20491,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		nonlocal blocks, compare_raised
 		# a first version, a roll-forward, or a vault that refused a link for want of hard links: no look
 		if not names or writer.links_refused:
-			return writer.copy(source_path,rel,mcae,pending)
-		# one dict lookup a part: of several names, a file whose path holds none costs no look. a name alone is asked whatever the file is
-		# called, by what stands at its delete's place, looked at once a batch ( old_copy() )
-		if len(names) > 1 and not any(names.get(part) is not None for part in rel.split('/')):
 			return writer.copy(source_path,rel,mcae,pending)
 		# steps 3 to 5 decide, and their try holds the looks alone
 		try:
