@@ -9,27 +9,16 @@ import reverberator as rv
 pytestmark = pytest.mark.unit
 
 
-def test_apply_poll_wait_default_when_env_missing(monkeypatch):
-	monkeypatch.delenv('REVERB_POLL_WAIT_SECONDS', raising=False)
-	assert rv.apply_poll_wait_from_env() == 3.0
-	assert rv.POLL_WAIT_SECONDS == 3.0
-
-
-def test_apply_poll_wait_reads_env_float(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
-	assert rv.apply_poll_wait_from_env() == 0.05
-	assert rv.POLL_WAIT_SECONDS == 0.05
-
-
-def test_apply_poll_wait_invalid_env_uses_default(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', 'nope')
-	assert rv.apply_poll_wait_from_env() == 3.0
-	assert rv.POLL_WAIT_SECONDS == 3.0
-
-
-def test_apply_poll_wait_blank_env_uses_default(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '  ')
-	assert rv.apply_poll_wait_from_env() == 3.0
+@pytest.mark.parametrize('value, seconds', [(None, 3.0), ('0.05', 0.05), ('7', 7.0), ('nope', 3.0), ('  ', 3.0), ('0', 3.0), ('-1', 3.0), ('nan', 3.0), ('inf', 3.0)])
+def test_the_poll_wait_is_taken_from_the_environment(value, seconds, monkeypatch):
+	# 0.56.5, with a parser of its own for this one, took each from 0 on as it is, and time.sleep() raises on -1 and nan, and on inf
+	monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 5)
+	if value is None:
+		monkeypatch.delenv('REVERB_POLL_WAIT_SECONDS', raising=False)
+	else:
+		monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', value)
+	rv.apply_job_timing_from_env()
+	assert rv.POLL_WAIT_SECONDS == seconds
 
 
 from tests.harness import create_job, seed_monitor, write_rule, write_committed_version, write_incomplete_version, committed_versions
@@ -136,7 +125,7 @@ def test_signal_handler_first_clears_green_light_second_exits(monkeypatch):
 
 
 
-def test_get_args_fallback_reports_the_given_arguments(capsys):
+def test_get_args_names_an_argument_it_does_not_know(capsys):
 	with pytest.raises(SystemExit) as exc:
 		rv.get_args(['--no-such-flag', 'rule.tsv'])
 	assert exc.value.code == 2

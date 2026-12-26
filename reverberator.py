@@ -1293,21 +1293,6 @@ DURATION_UNITS = {unit:seconds for seconds, units in ((604800, 'w week weeks'), 
 DEFAULT_POLL_WAIT_SECONDS = 3.0
 POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
 
-def apply_poll_wait_from_env():
-	'''Set POLL_WAIT_SECONDS from REVERB_POLL_WAIT_SECONDS. Invalid/missing → 3.0.'''
-	global POLL_WAIT_SECONDS
-	raw = os.environ.get('REVERB_POLL_WAIT_SECONDS')
-	if raw is None or not str(raw).strip():
-		POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
-		return POLL_WAIT_SECONDS
-	try:
-		POLL_WAIT_SECONDS = float(raw)
-	except (TypeError, ValueError):
-		POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
-	return POLL_WAIT_SECONDS
-
-apply_poll_wait_from_env()
-
 MOVE_PAIR_TIMEOUT_SECONDS = 30
 
 # a failed job waits JOB_RETRY_FIRST_SECONDS before its next attempt, twice as long after each failure in a row up to
@@ -1342,12 +1327,14 @@ def env_seconds(name:str, default:float) -> float:
 
 def apply_job_timing_from_env():
 	'''
-	Set the job retry timing from REVERB_JOB_RETRY_FIRST_SECONDS and REVERB_JOB_RETRY_MAX_SECONDS, and the disk wait's
-	grace period before its first alert from REVERB_DISK_WAIT_GRACE_SECONDS. Invalid/missing → the defaults.
+	Set how long the daemon's loops sleep from REVERB_POLL_WAIT_SECONDS, the job retry timing from REVERB_JOB_RETRY_FIRST_SECONDS and
+	REVERB_JOB_RETRY_MAX_SECONDS, and the disk wait's grace period before its first alert from REVERB_DISK_WAIT_GRACE_SECONDS. Invalid/missing → the defaults.
 	'''
+	global POLL_WAIT_SECONDS
 	global JOB_RETRY_FIRST_SECONDS
 	global JOB_RETRY_MAX_SECONDS
 	global DISK_WAIT_GRACE_SECONDS
+	POLL_WAIT_SECONDS = env_seconds('REVERB_POLL_WAIT_SECONDS', DEFAULT_POLL_WAIT_SECONDS)
 	JOB_RETRY_FIRST_SECONDS = env_seconds('REVERB_JOB_RETRY_FIRST_SECONDS', DEFAULT_JOB_RETRY_FIRST_SECONDS)
 	JOB_RETRY_MAX_SECONDS = env_seconds('REVERB_JOB_RETRY_MAX_SECONDS', DEFAULT_JOB_RETRY_MAX_SECONDS)
 	DISK_WAIT_GRACE_SECONDS = env_seconds('REVERB_DISK_WAIT_GRACE_SECONDS', DEFAULT_DISK_WAIT_GRACE_SECONDS)
@@ -1840,7 +1827,6 @@ def run_daemon():
 	global GREEN_LIGHT
 	global DEBUG
 	global STATUS_BOARD
-	apply_poll_wait_from_env()
 	apply_job_timing_from_env()
 	signal.signal(signal.SIGINT, signal_handler)
 	signal.signal(signal.SIGTERM, signal_handler)
@@ -2061,17 +2047,7 @@ def get_args(args = None):
 	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
 	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default='reverb_rule.tsv', help='Path to the TSV rule-definition file.')
-	try:
-		args = parser.parse_intermixed_args(args)
-	except Exception as _:
-		#eprint(f"Error while parsing arguments: {e!r}")
-		# try to parse the arguments using parse_known_args
-		args, unknown = parser.parse_known_args(args)
-		# if there are unknown arguments, we will try to parse them again using parse_args
-		if unknown:
-			print(f"Error: Unrecognized arguments: {unknown!r}", file=sys.stderr)
-			sys.exit(2)
-	#print(f'Arguments: {vars(args)}')
+	args = parser.parse_intermixed_args(args)
 	default_args_dict = vars(parser.parse_args([]))
 	# format a long format argument of what the user supplied and echo it back
 	startArgs = [f'> {sys.argv[0]}']
