@@ -20,7 +20,9 @@ import pytest
 
 import reverberator as rv
 from tests.harness import change_list_of, committed_versions, event_entry, run_backup, seed_monitor, write_rule, write_tree
+from tests.test_crash_harness import lose_the_manifest
 from tests.test_io_errors import _Batches, _counting_looks, _read
+from tests.test_r_scan import link_on_a_disk
 from tests.test_restore_pool import command
 
 pytestmark = pytest.mark.unit
@@ -682,6 +684,40 @@ def test_the_folders_above_a_deleted_name_are_not_held_at_once():
 	finally:
 		tracemalloc.stop()
 	assert peak < 100_000
+
+
+def test_after_a_cut_that_lost_the_database_only_what_is_there_is_named_created(job, disks, fake_pool, monkeypatch, capsys):
+	# FAILS: new_on_d1, which the pool does not show, gets a "Not tracking" line, and x, a file when the cut backup took it and a folder since, is named
+	# as created, its folder under a file's row, with a warning at each start after. The vault is on a pool too, as the database is lost
+	vault_disk = fake_pool.add(job.vault, ['va', 'vb'])[0]
+	run_backup(job)
+	disks.put('d1', {f'{FOLDER}/new_on_d1': 'n1'})
+	disks.put('d2', {f'{FOLDER}/x': 'a file as the cut backup took it'})
+	def cut(*args, **kwargs):
+		raise rv.JobFailure('cut here')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut)
+		with pytest.raises(rv.JobFailure, match='cut here'):
+			run_backup(job)
+	lose_the_manifest(job)
+	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	link_on_a_disk(job, vault_disk)
+	disks.take('d2', f'{FOLDER}/x')
+	disks.put('d2', {f'{FOLDER}/x/inside': 'in the folder'})
+	disks.fail('d1', FOLDER)
+	capsys.readouterr()
+	run_backup(job)
+	out = capsys.readouterr()
+	assert 'Not tracking' not in out.out + out.err, out
+	newest = committed_versions(job)[-1]
+	assert rows(newest) == [] and _read(newest, f'{FOLDER}/x') == 'a file as the cut backup took it', rows(newest)
+	disks.back('d1', FOLDER)
+	run_backup(job)
+	out = capsys.readouterr()
+	assert 'WARNING' not in out.out + out.err, out
+	newest = committed_versions(job)[-1]
+	assert sorted(rows(newest)) == [('create', f'{FOLDER}/x/'), ('create', f'{FOLDER}/x/inside'), ('delete', f'{FOLDER}/x')]
 
 
 # ---- a vault on such a pool: a restore asks each disk for each folder of the version it lists, and history and restore before they say that a path was never backed up

@@ -11494,7 +11494,10 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		path = os.path.join(monitor_path, rel)
 		# what is gone from the monitored tree since was found deleted, and stays so
 		if not skipped_rel(walk_skip, rel) and (path not in found or found[path].event != 'delete'):
-			found[path] = new
+			there = monitored_stat(path.rstrip('/'))
+			# something there, of the rel's kind, or no answer: what a disk of a pool cannot tell of is not found deleted, though it is gone or of the other kind
+			if there is True or (there and stat.S_ISDIR(there.st_mode) == rel.endswith('/')):
+				found[path] = new
 	for path in again:
 		if path in found or path + '/' in found:
 			continue
