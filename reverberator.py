@@ -11203,7 +11203,7 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	copies it again. The records of a phase were on every disk before it began, so the previous version holds what was there; the walk leaves out what
 	that version forwards, as nothing changed there. The link is read through the pool, where a branch that is gone hides the links it holds: the read answers
 	"no such name", as for a name the previous version never had, and a name that version forwards would count as not forwarded, its copies on the other disks
-	version n's only ones; where a disk holds such a name or cannot tell, the scan fails instead (gone_from_version()). So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
+	version n's only ones; where a disk holds such a name or cannot tell, the scan fails instead (kind_in_version()). So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
 	with every copy as it was.
 	Each leaves the tree by one rename through the pool, from its pool path, to a once_only_name() in the job vault's staging folder, made first through the
 	pool (a staging folder removed by hand fails no scan): mergerfs renames each disk's part to that name on its disk, and a rename changes no mode or owner (it
@@ -11234,7 +11234,8 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 				if forwards_to_version(os.path.join(previous, rel), rel, number + 1):
 					continue
 			except FileNotFoundError:
-				gone_from_version(os.path.join(previous, rel))
+				# as TreeWriter.forwards(): a link with no text stands there
+				kind_in_version(os.path.join(previous, rel))
 			except NotADirectoryError:
 				pass
 			folders = sum(entry.is_dir(follow_symlinks=False) for entry in found)
@@ -19694,7 +19695,8 @@ class TreeWriter:
 			if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
 				raise VersionLookError(self.kept_path(rel), e) from e
 			if e.errno == errno.ENOENT:
-				gone_from_version(self.kept_path(rel))
+				# a link with no text (textless_link()) answers so too, and its lstat finds it: the disks are asked only where the name itself is not found
+				kind_in_version(self.kept_path(rel))
 			return None
 		if text == forward_text(rel, self.tree_name):
 			return rel

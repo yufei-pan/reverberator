@@ -23,6 +23,7 @@ from tests.harness import committed_versions, event_entry, run_backup, seed_moni
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_short_listing import A, B, FOLDER, Disks
 from tests.test_r_scan import root_records
+from tests.test_vault_units import textless_at
 from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = pytest.mark.unit
@@ -1078,3 +1079,21 @@ def test_a_pruned_versions_list_that_no_listing_gives_is_left_and_stops_nothing(
 	again = run_backup(job, keep_n_versions=2)
 	view_truth.WRONG.clear()
 	assert [version_number(os.path.basename(path)) for path in again] == [2, 3]
+
+
+# ---- a link with no text that the pool shows, and the looks of a start that goes on a name of the job's folder
+
+@pytest.mark.parametrize('step', ['forwards', 'remove_mixed_names'])
+def test_a_link_with_no_text_that_the_pool_shows_fails_no_attempt(job, root_records, fake_pool, monkeypatch, step):
+	# FAILS: a link that a power cut left with no text (readlink says "nothing there", lstat says link; textless_at() stands for it) is asked of the disks, which hold it, and every attempt fails over a link that the pool shows
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	previous, tree = committed_versions(job)
+	link = os.path.join(previous, 'photos')
+	assert os.path.islink(link)
+	guard = rv.PoolGuard([job.job_vault], vault=job.job_vault)
+	answered = textless_at(monkeypatch, link)
+	if step == 'forwards':
+		assert rv.TreeWriter(tree, previous, job.job_vault, tell=guard.vault_tell).forwards('photos') is None
+	else:
+		rv.remove_mixed_names(previous, tree, guard)
+	assert answered
