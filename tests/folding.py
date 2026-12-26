@@ -10,7 +10,7 @@ multiCMD.run_command() gets its paths as given), and what is made keeps the name
   actimeo). So under other letters than the entry that went had it is still there to a look, and to a mkdir, which answers that it exists, while the server knows of nothing below it. The same
   answer refuses an exclusive create, and a rename onto that name where one of the two is a folder and the other is none (read in the kernel's source, not run on a share). A listing
   is the server's own, and so is a look that is forced past what the client keeps (there_now()), which mends the answer too. Here an answer is kept until later() is called, and goes along where a folder above it is renamed. And from kernel 6.18 on (read in the source of 7.0; a real share answered so) it goes on saying that nothing is at a name, once a
-  look found nothing by it or the client removed what was there, for as long as it holds the listing of the folder, whatever stands there by another spelling since and however the look is made: a file or
+  look found nothing by it or the client removed what was there (by its own call, or by the rm that a backup queues), for as long as it holds the listing of the folder, whatever stands there by another spelling since and however the look is made: a file or
   a folder that the client makes, moves or removes in the folder ends that listing, and the next one begins it anew (unseen());
 - whether an entry keeps its one inode number under every name it is asked for. A share's default mount takes the server's numbers, and so it does (the 'serverino' mode); mounted noserverino the client
   numbers an entry anew by each name (the 'share' mode). A client can give the server's numbers up on a default mount too, after a look at a folder under another spelling (seen on a real share): that change is not stood in for.
@@ -94,6 +94,9 @@ class Folding:
 		def queued(executor, command, *args, **kwargs):
 			for word in command[1:]:
 				self.changed(os.path.dirname(word))
+				# what rm removes the client removed, as by a call of its own: it says from then on that nothing is at that name (unseen())
+				if command[0] == 'rm' and self.answers is not None and word.startswith(self.root + '/'):
+					self.gone.add(os.path.normpath(word))
 			return run_command(executor, [command[0], *(self.spelled(word) if word.startswith('/') else word for word in command[1:])], *args, **kwargs)
 		monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_command', queued)
 		# there_now() and links_now() ask by os.lstat() then

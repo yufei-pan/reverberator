@@ -265,6 +265,8 @@ def test_a_cut_at_any_step(job, tmp_path, monkeypatch, mode, change, database):
 	for point in range(1, uncut.steps + 1):
 		subprocess.run(['rm', '-rf', job.vault], check=True)
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
+		# put back by another hand than the client's: its folders are new ones, of which a share's client knows nothing
+		vault.folding.gone = set()
 		assert cut(point).killed
 		staging = rv.staging_path(job.job_vault)
 		tree = os.path.join(job.job_vault, vault.versions()[-1])

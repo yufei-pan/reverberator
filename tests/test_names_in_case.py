@@ -2126,6 +2126,8 @@ def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_
 	for point in range(1, uncut.steps + 1):
 		subprocess.run(['rm', '-rf', job.vault], check=True)
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
+		# put back by another hand than the client's: its folders are new ones, of which a share's client knows nothing
+		vault.folding.gone = set()
 		assert cut(point).killed
 		if database == 'lost':
 			for file in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
@@ -2206,3 +2208,18 @@ def test_a_file_moved_onto_a_name_that_the_client_holds_to_be_free_replaces_the_
 	assert view_truth.WRONG and all(': its list should be ' in line for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
 
+
+@pytest.mark.parametrize('share', SHARES)
+def test_a_share_says_that_nothing_is_where_a_queued_rm_removed_and_refuses_the_mkdir(tmp_path, monkeypatch, share):
+	# pins what the stand-in takes such a client to do (read in the kernel's source; a real share's File exists, 2026-12-26, fits it): once the folder is listed nothing is there for the client, though the server
+	# finds by that name what stands there in other letters, so a mkdir by it is refused, which has the client ask again
+	Folding(monkeypatch, os.path.realpath(tmp_path), share)
+	os.mkdir(tmp_path / 'Sub')
+	removal = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	removal.run_command(['rm', '-rf', str(tmp_path / 'Sub')])
+	removal.wait()
+	os.mkdir(tmp_path / 'sub')
+	assert os.listdir(tmp_path) == ['sub'] and not os.path.lexists(tmp_path / 'Sub')
+	with pytest.raises(FileExistsError):
+		os.mkdir(tmp_path / 'Sub')
+	assert os.path.lexists(tmp_path / 'Sub')
