@@ -54,15 +54,48 @@ def test_slugify_dirty_and_unicode():
 
 
 def test_get_args_defaults_and_flags():
-	args, _ = rv.get_args([])
-	assert args.rule_path == 'reverb_rule.tsv'
+	args, said = rv.get_args(['rule.tsv'])
+	assert args.rule_path == 'rule.tsv' and said.endswith("'rule.tsv'")
 	assert args.journal is False
-	assert rv.get_args(['--journal'])[0].journal is True
-	assert rv.get_args(['-t', '0'])[0].threads == 0
-	assert rv.get_args(['-t', '-2'])[0].threads == -2
-	assert rv.get_args(['-t', '4'])[0].threads == 4
+	assert rv.get_args(['--journal', 'rule.tsv'])[0].journal is True
+	assert rv.get_args(['-t', '0', 'rule.tsv'])[0].threads == 0
+	assert rv.get_args(['-t', '-2', 'rule.tsv'])[0].threads == -2
+	assert rv.get_args(['rule.tsv', '-t', '4'])[0].threads == 4
 	assert rv.get_args(['--drop_sample_reverb_rule_file', 'out.tsv'])[0].drop_sample_reverb_rule_file is True
-	assert rv.get_args(['--verbose'])[0].verbose is True
+	assert rv.get_args(['--verbose', 'rule.tsv'])[0].verbose is True
+
+
+@pytest.mark.parametrize('argv', [[], ['--verbose']], ids=['bare', 'with_an_option'])
+def test_with_no_rule_file_given_the_daemon_takes_the_units_own_or_says_what_it_wants(argv, tmp_path, monkeypatch, capsys):
+	# FAILS on 0.56.5: it took a reverb_rule.tsv of the folder it was typed in, and where there was none ended with exit 3 and that name
+	standard = tmp_path / 'etc' / 'reverb_rule.tsv'
+	monkeypatch.setattr(rv, 'DEFAULT_RULE_PATH', str(standard))
+	monkeypatch.chdir(tmp_path)
+	(tmp_path / 'reverb_rule.tsv').write_text('one of this folder')
+	with pytest.raises(SystemExit) as exc:
+		rv.get_args(argv)
+	assert exc.value.code == rv.EXIT_USAGE
+	assert f'give the rule file: RULE_PATH. {standard}, which is taken where none is given, is not there' in capsys.readouterr().err
+	standard.parent.mkdir()
+	standard.write_text('x')
+	args, said = rv.get_args(argv)
+	assert args.rule_path == str(standard) and said.endswith(f"'{standard}' (no RULE_PATH was given: taking the standard one)")
+
+
+def test_the_standard_rule_file_is_the_one_the_shipped_unit_names():
+	with open(os.path.join(os.path.dirname(rv.__file__), 'reverberator.service')) as f:
+		assert [line.split()[-1] for line in f if line.startswith('ExecStart=')] == [rv.DEFAULT_RULE_PATH]
+
+
+def test_the_sample_with_no_path_given_is_a_new_file_of_the_folder_as_before():
+	assert rv.get_args(['--drop-sample-rule'])[0].rule_path == 'reverb_rule.tsv'
+
+
+def test_the_help_names_the_standard_rule_file(capsys):
+	with pytest.raises(SystemExit) as exc:
+		rv.get_args(['--help'])
+	out = ' '.join(capsys.readouterr().out.split())
+	assert exc.value.code == 0 and f'Without it, {rv.DEFAULT_RULE_PATH} where that is there.' in out and 'SUPPRESS' not in out and 'default: None' not in out
 
 
 def test_hash_file_full_vs_partial(tmp_path):

@@ -1801,6 +1801,8 @@ def supervise_job(results:list, index:int, job:JobControl, start_attempt):
 		GREEN_LIGHT.clear()
 
 COMMANDS = ('status', 'history', 'restore')
+# the rule file the shipped unit names, which the daemon takes where it is given none
+DEFAULT_RULE_PATH = '/etc/reverberator/reverb_rule.tsv'
 
 def main(argv:list = None):
 	'''The console entry point: runs a command when argv starts with one, else the daemon, and exits 1 with a marker line when it fails.'''
@@ -2000,11 +2002,9 @@ def get_args(args = None):
 		Namespace(log_dir='/tmp', program_name='reverberator', log_delete_years=2, quiet=False, no_log=False, verbose=True, threads=4, compare_threads=32, journal=False, drop_sample_reverb_rule_file=False, rule_path='rule.tsv')
 		>>> get_args(['-ld','/tmp','-pn','reverb','--log_delete_years=3','--quiet','--verbose','--threads=4','rule.tsv'])[1].partition('--')[2]
 		"log_dir=\'/tmp\' --program_name=\'reverb\' --log_delete_years=\'3\' --quiet=\'True\' --verbose=\'True\' --threads=\'4\' \'rule.tsv\'"
-		>>> get_args([])[0].rule_path
-		'reverb_rule.tsv'
-		>>> get_args(['--journal'])[0].journal
+		>>> get_args(['--journal', 'rule.tsv'])[0].journal
 		True
-		>>> get_args(['-t','0'])[0].threads
+		>>> get_args(['-t','0','rule.tsv'])[0].threads
 		0
 	'''
 	global __version__
@@ -2018,7 +2018,7 @@ def get_args(args = None):
 		),
 		epilog=(
 			"Examples:\n"
-			"  reverberator reverb_rule.tsv\n"
+			"  reverberator /etc/reverberator/reverb_rule.tsv\n"
 			"  reverberator --verbose --threads 4 /etc/reverb/custom_rules.tsv\n\n"
 			"Commands (see each one's --help):\n"
 			"  reverberator status\n"
@@ -2046,21 +2046,29 @@ def get_args(args = None):
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
-	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default='reverb_rule.tsv', help='Path to the TSV rule-definition file.')
+	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there.')
 	args = parser.parse_intermixed_args(args)
+	note = ''
+	if not hasattr(args, 'rule_path'):
+		if args.drop_sample_reverb_rule_file:
+			# a new file, written over nothing
+			args.rule_path = 'reverb_rule.tsv'
+		elif os.path.exists(DEFAULT_RULE_PATH):
+			# never one of the folder it is typed in, as the commands take none from there
+			args.rule_path, note = DEFAULT_RULE_PATH, ' (no RULE_PATH was given: taking the standard one)'
+		else:
+			parser.error(f'give the rule file: RULE_PATH. {DEFAULT_RULE_PATH}, which is taken where none is given, is not there; --drop-sample-rule RULE_PATH writes a sample')
 	default_args_dict = vars(parser.parse_args([]))
 	# format a long format argument of what the user supplied and echo it back
 	startArgs = [f'> {sys.argv[0]}']
 	for argumentName, value in vars(args).items():
-		if value != default_args_dict[argumentName]:
-			if argumentName == 'rule_path':
-				continue
+		if argumentName != 'rule_path' and value != default_args_dict[argumentName]:
 			if isinstance(value, list):
 				for v in value:
 					startArgs.append(f'--{argumentName}=\'{v}\'')
 			else:
 				startArgs.append(f'--{argumentName}=\'{value}\'')
-	startArgs.append(f'\'{args.rule_path}\'')
+	startArgs.append(f'\'{args.rule_path}\'{note}')
 	return args, ' '.join(startArgs)
 
 def replace_file_text(path:str, text:str):
