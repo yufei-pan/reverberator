@@ -915,9 +915,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** the vault is on a mergerfs pool, a backup is cut while it copies (a kill or a power loss), the vault database is lost too, and the start goes on over the empty file made in its place
   ("A manifest lost after a cut, on a pool"). The version that this start finishes holds everything, and restores right. But its change list names no folder, symlink, FIFO, socket or device that the cut backup had
-  already made and no version before holds, and names each new file it had copied as modified. So the `history` of a folder above counts and lists none of the first, and says modified of the others; the `history` of
+  already made or renamed and the version before does not hold, and names each new file it had copied as modified, or not at all where that file cannot be read at that start or lies on an inner disk that is out. So the `history` of a folder above counts and lists none of the first, and says modified of the others; the `history` of
   such a folder or link itself says `created`, as it should, and that of such a file `modified`. A new entry that was removed again before that start is listed as deleted.
-  (Run in the container on the tests' stand-in pool, and folders in the test VM's cut sweep; 0.56.4 the same.)
+  (Run in the container on the tests' stand-in pool, but a socket and a device, and folders in the test VM's cut sweep; 0.56.4 the same.)
 - **Why:** over a lost database on a pool the start keeps what the cut backup made, as it cannot tell it from an entry of a version whose record is on another disk, and its comparison then finds nothing new there.
   The fix is to replay each such entry as created, as the start does off a pool.
 - **Revisit when:** the round after 0.56.5.

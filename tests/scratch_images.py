@@ -633,5 +633,7 @@ def nfs_mount(served: str, mount_point: str):
 			subprocess.run(['umount', mount_point], check=True)
 	finally:
 		subprocess.run(['exportfs', '-u', export], check=True)
-		# the server lets go of what it held open there, for the umount of its disk
+		# the server lets go of what it held open there, for the umount of its disk: of its export, and of the files and states of the client that is gone, which it kept for 10 to 16 s (run in the test VM)
 		subprocess.run(['exportfs', '-f'], check=True)
+		with open('/proc/fs/nfsd/unlock_filesystem', 'w') as f:
+			f.write(os.path.realpath(served) + '\n')

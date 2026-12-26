@@ -141,8 +141,7 @@ def write_minix3(path, size_mib=64, ninodes=16384):
 
 def take_off(*command):
 	"""
-	Run command, an unmount, again for up to 5 s where it fails: a mount can be busy for a moment after its last user is gone (each once in the test VM: an NFS server's disk after exportfs -f, and a
-	pool under a job's last look).
+	Run command, an unmount, again for up to 5 s where it fails: a mount can be busy for a moment after its last user is gone (a pool under a job's last look, once in the test VM).
 	"""
 	for left in range(50, -1, -1):
 		if subprocess.run(command, check=not left).returncode == 0:
