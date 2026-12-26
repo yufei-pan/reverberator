@@ -1,0 +1,110 @@
+'''
+When the watcher signals a backup: once the tree has been quiet for the Minimum snapshot interval, or, while it never is, once a change has waited for the
+Maximum one. The clock is the test's, so an interval of a day passes in no time: each read is a script's (scripted_watch()), with the seconds it takes.
+'''
+import threading
+import time
+
+import pytest
+
+import reverberator as rv
+from tests.harness import scripted_watch
+
+pytestmark = pytest.mark.unit
+
+DAY = 86400
+flags = rv.inotify_simple.flags
+
+
+class ScriptedClock:
+	'''The time module, with a monotonic clock that only the test moves.'''
+	def __init__(self):
+		self.now = 1000.0
+	def monotonic(self):
+		return self.now
+	def __getattr__(self, name):
+		return getattr(time, name)
+
+
+class Watched:
+	'''
+	The watcher on job's monitor through a script of reads, each (the seconds it takes, its events), the events a list of (mask, name, cookie) or a callable that
+	is given this and returns one. signals: the seconds from the start at which the watcher set the flag. waits: the seconds each read was given at most.
+	'''
+	def __init__(self, job, monkeypatch, reads, min_delay=60, max_delay=DAY, **kwargs):
+		self.clock = ScriptedClock()
+		monkeypatch.setattr(rv, 'time', self.clock)
+		watched, start, self.signals = self, self.clock.now, []
+		class Flag(threading.Event):
+			def set(self):
+				watched.signals.append(round(watched.clock.now - start))
+				super().set()
+		self.flag, self.queue = Flag(), rv.ChangeEventQueue(job.monitor)
+		def scripted(seconds, events):
+			def read(queue):
+				self.clock.now += seconds
+				return events(self) if callable(events) else events
+			return read
+		scripted_watch(monkeypatch, job.monitor, [scripted(*read) for read in reads], flag=self.flag, queue=self.queue,
+			min_snapshot_delay_seconds=min_delay, max_shapshot_delay_seconds=max_delay, **kwargs)
+
+	def take(self):
+		'''As the backuper takes its batch.'''
+		self.queue.take()
+		self.flag.clear()
+
+
+def test_a_change_after_a_long_quiet_time_waits_until_the_tree_is_quiet(job, monkeypatch):
+	# nothing for two days, then a copy of three files, a second between them: the version is made whole, a quiet minute after the last
+	reads = [(2 * DAY, [])] + [(1, [(flags.CREATE, name, 0)]) for name in 'abc'] + [(59, []), (3, [])]
+	watched = Watched(job, monkeypatch, reads)
+	assert watched.signals == [2 * DAY + 3 + 59 + 3]
+	assert [event.path for event in watched.queue] == [f'{job.monitor}/{name}' for name in 'abc']
+
+
+def test_the_maximum_delay_counts_from_the_first_change_that_waits(job, monkeypatch):
+	# a tree that is never quiet, a change each 40 s: the first came at 40, and the first after the take at 720
+	write = [(flags.MODIFY, 'log', 0)]
+	def take_and_write(watched):
+		watched.take()
+		return write
+	watched = Watched(job, monkeypatch, [(40, write)] * 17 + [(40, take_and_write)] + [(40, write)] * 17, max_delay=600)
+	assert watched.signals == [40 + 640, 720 + 640]
+
+
+def test_the_maximum_delay_is_asked_at_a_read_that_brings_nothing_too(job, monkeypatch):
+	# changes from the first second on, the last of them right before the maximum: the backup is due at the maximum, not a quiet minute after that change
+	write = [(flags.MODIFY, 'log', 0)]
+	watched = Watched(job, monkeypatch, [(1, write)] + [(40, write)] * 14 + [(30, write)] + [(3, [])] * 25, max_delay=600)
+	assert watched.signals == [603]
+
+
+def test_a_full_scan_waits_since_the_first_event_it_covers():
+	event = lambda at, kind: rv.ChangeEvent(at, False, kind, '/m/x', None)
+	queue = rv.ChangeEventQueue('/m')
+	assert queue.waiting_since is None
+	for each in (event(5.0, 'modify'), event(6.0, 'modify'), event(7.0, 'full_scan'), event(8.0, 'modify')):
+		queue.append(each)
+		assert queue.waiting_since == 5.0
+	queue.take()
+	assert queue.waiting_since is None
+	queue.append(event(9.0, 'full_scan'))
+	assert queue.waiting_since == 9.0
+
+
+def test_the_maximum_delay_counts_anew_at_a_start_and_once_a_lost_root_is_back(job, monkeypatch):
+	# what an attempt that failed left waiting, or a folder whose disk went, is older than any maximum soon: the folder watched now is compared whole, once it is quiet
+	queue, lock, ready = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
+	ready.set()
+	queue.append(rv.ChangeEvent(1.0, False, 'modify', f'{job.monitor}/x', None))
+	seen = []
+	def watch(**kwargs):
+		seen.append(queue.waiting_since)
+		queue.append(rv.ChangeEvent(10.0 * len(seen), True, 'self_destruct' if len(seen) == 1 else 'full_scan', job.monitor, None))
+		if len(seen) < 4:
+			return [rv.WATCH_RESULT_SELF_DESTRUCT, rv.WATCH_RESULT_OVERFLOW, rv.WATCH_RESULT_ROOT_REPLACED][len(seen) - 1]
+		rv.GREEN_LIGHT.clear()
+	monkeypatch.setattr(rv, 'watchFolder', watch)
+	rv.watcher(ready, job.monitor, queue, lock, threading.Event(), rv.inotify_resource_manager(), 60, DAY)
+	# at the start, and after the disk that went: none; after the overflow, whose full scan covers what waited before it: that; after the folder that was replaced: none
+	assert seen == [None, None, 20.0, None]

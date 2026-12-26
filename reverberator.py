@@ -279,6 +279,8 @@ class ChangeEventQueue:
 	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
 	which take() moves along too: with the first event's monotonic time, the batch's verification tells which entries it
 	changed even when the wall clock stepped between ( ctime_bound() ).
+	waiting_since is the monotonic time of the first event that waits (None while empty), which the maximum delay counts from
+	( watchFolder() ). A full scan that takes the events' place keeps it, so overflows that keep coming put no batch off for ever.
 	read_wall_ns is the wall clock time, in ns, at which the watcher began its latest read whose events are all queued
 	(None until the watcher sets it): every change made before it has its event in the queue or an earlier batch.
 	Only the watcher sets it, under the lock, and clear() and a full scan leave it: an older stamp is a safe claim. take()
@@ -327,7 +329,7 @@ class ChangeEventQueue:
 		self.clear()
 
 	def clear(self):
-		self.first_wall_ns = None
+		self.first_wall_ns = self.waiting_since = None
 		# (event count, zlib compressed marshal of the events' fields), oldest first
 		self._blocks = []
 		# the newest events, not packed yet
@@ -376,11 +378,15 @@ class ChangeEventQueue:
 		return len(events), zlib.compress(marshal.dumps([tuple(event) for event in events]), 1)
 
 	def append(self, event:ChangeEvent):
+		if self.waiting_since is None:
+			self.waiting_since = event.monotonic_time
 		if self._full_scan is not None:
 			# the backuper compares the whole tree for a full scan, which covers this event
 			return
 		if event.event == 'full_scan':
+			since = self.waiting_since
 			self.clear()
+			self.waiting_since = since
 			self._full_scan = event
 			self._count = 1
 			return
@@ -3463,10 +3469,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
 	# table) or an overflow starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
-	root_lost = False
-	# when the maximum delay counts from: a new watch after an overflow counts from the old watch's last take, or events
-	# that never pause, with overflows the sysctl cannot stop, would put the batch off for ever ( watchFolder() )
-	clock = [None]
+	root_lost, result = False, None
 	# the device and inode the last watch's root watch was set on: a new watch that finds another notes a lost root ( watchFolder() )
 	root_seen = [None]
 	while running():
@@ -3489,7 +3492,10 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		if not running():
 			watcherTeeLogToTl(monitor_path,f'Exiting watcher thread for {monitor_path}',ok=True)
 			return False
-		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,clock=clock,root_seen=root_seen)
+		if result != WATCH_RESULT_OVERFLOW:
+			# a start, or a root that is back, is compared whole: what an attempt or a folder before it left waiting puts no end to that folder's quiet time
+			to_process.waiting_since = None
+		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,root_seen=root_seen)
 		if result == WATCH_RESULT_INIT_FAILED or result is False:
 			if job is None:
 				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}; requesting shutdown',error=True)
@@ -3502,8 +3508,6 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		# folder now at the path for a root replaced. so after an overflow: the next watch is a new instance, which takes the
 		# raised queue limit, and walks the tree
 		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
-		if result != WATCH_RESULT_OVERFLOW:
-			clock[0] = None
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
 		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and job is not None:
@@ -3518,7 +3522,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			# the path is checked before it is watched
 			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
-def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,clock:list = None,root_seen:list = None):
+def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,root_seen:list = None):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
 	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
@@ -3530,11 +3534,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
 	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
 	folder then at the path and has it compared whole (root_returned).
-	clock is a one-item list holding the monotonic time the maximum delay counts from: None starts it now; it moves at
-	each take, so watcher() can hand it to the watch it starts after an overflow. root_seen is a one-item list holding the
-	device and inode the previous watch of watcher() recorded (None before the first): a record that differs notes a lost
-	root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after an overflow does when a link was pointed
-	elsewhere within one filesystem before any table's look met it; the record is left there.
+	root_seen is a one-item list holding the device and inode the previous watch of watcher() recorded (None before the
+	first): a record that differs notes a lost root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after
+	an overflow does when a link was pointed elsewhere within one filesystem before any table's look met it; the record is
+	left there.
 	'''
 	global COOKIE_DICT_MAX_SIZE
 	global DEBUG
@@ -3971,9 +3974,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# it meanwhile, so the backuper compares the whole tree with the vault, now that its changes are watched
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
 		lastReadTime = time.monotonic()
-		lastProcessTime = time.monotonic() if clock is None or clock[0] is None else clock[0]
-		if clock is not None:
-			clock[0] = lastProcessTime
 		# with a job, also stop once it failed, so its supervisor can join this thread
 		running = GREEN_LIGHT.is_set if job is None else job.should_run
 		while running():
@@ -3991,9 +3991,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# may come after the copy passed its entry, and is kept (a kept duplicate costs nothing)
 				newDirWDs.clear()
 				discardLoggedWDs.clear()
-				lastProcessTime = time.monotonic()
-				if clock is not None:
-					clock[0] = lastProcessTime
 			with mount_table_lock:
 				mount_table, latest_mount_table[0] = latest_mount_table[0], None
 			if mount_table is not None:
@@ -4021,6 +4018,11 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
 			for cookie in expired_move_cookies:
 				expire_move_out(cookie)
+			# asked at a read that brought nothing too, or a tree that goes quiet right before the maximum would wait a minimum more. read once, as a take empties it
+			since = to_process.waiting_since
+			if since is not None and not to_process_flag.is_set() and time.monotonic() - since > max_shapshot_delay_seconds:
+				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
+				to_process_flag.set()
 			if not events:
 				quiet = time.monotonic() - lastReadTime > min_snapshot_delay_seconds
 				if quiet:
@@ -4040,9 +4042,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
 					to_process_flag.set()
 				continue
-			if to_process and not to_process_flag.is_set() and time.monotonic() - lastProcessTime > max_shapshot_delay_seconds:
-				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
-				to_process_flag.set()
 			lastReadTime = time.monotonic()
 			if DEBUG:
 				decodedEvents = [[event.wd, flags.from_mask(event.mask),event.cookie, event.name] for event in events]

@@ -316,7 +316,7 @@ def test_a_big_move_out_fits_a_real_queue_of_64(session, job, tmp_path, monkeypa
 def test_the_maximum_delay_counts_on_across_overflows(job, monkeypatch, poll_fast):
 	'''
 	While events never pause only the maximum delay takes a batch: a watch started again after an overflow counts it from the
-	old watch's last take, so overflows that keep coming (a sysctl that cannot be raised) never put the batch off for ever.
+	first change that waits, so overflows that keep coming (a sysctl that cannot be raised) never put the batch off for ever.
 	'''
 	monitor = job.monitor
 	os.makedirs(os.path.join(monitor, 'd'), exist_ok=True)
