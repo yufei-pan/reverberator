@@ -1,7 +1,7 @@
 '''
 A look by name into a vault on a mergerfs pool never takes "nothing there" from the pool alone: mergerfs answers so for what a disk that cannot read the folder holds. The sweep: a batch, or the start
 after a cut before its i-th change of the vault, in which the k-th look by name (lstat, stat, readlink) at what v1 alone holds answers "nothing there": once, or with v1 failing that folder until the
-attempt ends. Every version must read as it was made, and the job must finish a backup.
+attempt ends. Every version must read as it was made, and the job must finish a backup. It fails on whatever look is written next, where tests/test_vault_reads.py has to be told of it.
 
 A part of the sweep runs by default. REVERB_LOOK_SWEEP=full runs every look, every cut, both ways for the monitored folder and the database, and each set of names that v1 alone holds.
 '''

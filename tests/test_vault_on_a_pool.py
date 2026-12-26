@@ -920,3 +920,26 @@ def test_rows_listed_anew_have_what_the_pool_does_not_list(job, root_records, fa
 	view_truth.WRONG.clear()
 	assert vault.pool.once is None
 	vault.is_right()
+
+
+def test_what_a_cut_backup_made_is_copied_again_where_a_listing_lacks_it(job, root_records, fake_pool, monkeypatch):
+	# FAILS: over a lost database a file that the cut backup made, which the listing that finds what it made lacks, is taken for copied as it is: a bad copy of it stays. The copy
+	# is wrong before its last bytes, which alone a comparison reads
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	seed_monitor(job, {f'{FOLDER}/new': 'made' * (rv.HASH_SIZE // 2)})
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut_here)
+		with pytest.raises(Cut):
+			run_backup(job, OrderedDict([event_entry(job, f'{FOLDER}/new', 'create')]))
+	lose_the_rows(job)
+	copy = os.path.join(tree_of(job), FOLDER, 'new')
+	st = os.lstat(copy)
+	with open(copy, 'r+') as written:
+		written.write('bad!')
+	os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+	vault.pool.alone = {'new'}
+	short_at(vault, os.path.dirname(copy), 'new_in_tree')
+	vault.back_up()
+	view_truth.WRONG.clear()
+	assert vault.pool.once is None
+	vault.is_right()

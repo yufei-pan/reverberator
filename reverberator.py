@@ -10506,7 +10506,7 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	entries = []
 	unfinished = []
 	try:
-		for entry in whole_listing(os.scandir(job_vault_path), job_vault_path, job_vault_tell(tell)):
+		for entry in vault_entries(job_vault_path, job_vault_tell(tell)):
 			name = entry.name
 			if name.startswith(CHANGE_LIST_FOLDER_PREFIX):
 				if entry.is_dir(follow_symlinks=False):
@@ -11499,8 +11499,9 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 			said = manifest.hold_to_folder(info.tree)
 		else:
 			backuperTeeLogToTl(path=monitor_path,message=f'Manifest does not describe the version before {info.tree}, listing the tree')
-			manifest.rebuild(previous,tree_path=info.tree,tell=pool_guard.vault_tell if pool_guard is not None else None)
-			made = new_in_tree(previous, info.tree, [''] + [rel.rstrip('/') for rel in info.recorded if rel.endswith('/')])
+			tell = pool_guard.vault_tell if pool_guard is not None else None
+			manifest.rebuild(previous,tree_path=info.tree,tell=tell)
+			made = new_in_tree(previous, info.tree, [''] + [rel.rstrip('/') for rel in info.recorded if rel.endswith('/')], tell)
 		read_rows_from_tree(manifest, info.tree)
 		walk_skip = skip_paused(skip, paused)
 		# a regular file of the monitored tree, through no link: one a link of the monitored tree leads to is not its entry
@@ -11557,7 +11558,7 @@ def skipped_rel(skip, rel:str) -> bool:
 	parent = rel.rpartition('/')[0]
 	return skip is not None and (skip(rel) or (bool(parent) and skips_folder_or_parent(skip, parent + '/')))
 
-def new_in_tree(previous:str, tree:str, folders:list) -> list:
+def new_in_tree(previous:str, tree:str, folders:list, tell = None) -> list:
 	'''
 	What the batch made in the tree of a cut batch, each folder ending with / and right before what is in it: each entry of a real folder of the previous version
 	(folders, rels with no trailing /, '' for its root) that the folder does not list beside its twin in the tree, and all
@@ -11567,6 +11568,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	twin there is neither a real folder nor a forward link: it holds no real folder to list beside, and all under it is new. What a
 	file or a link of the tree took the place of is a name the batch recorded (prepare_roll_forward()), not found here. A folder gone
 	from the tree, or not a real folder there (a link, as a cut exchange leaves one in a folder's place, is not followed), holds none.
+	tell: whole_listing()'s, on a pool, for each folder of both.
 	Raises OSError when a folder cannot be read, and VersionLookError when an entry, the text of a link or a folder above one cannot be looked at (spec 7).
 
 	Examples:
@@ -11589,9 +11591,8 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 		# a real folder of the tree only: a link there (a cut exchange leaves one, a user's may stand where a real folder was) leads out of it
 		if folder and (not real_folders_to(tree, folder + '/', strict=True) or kind_in_version(os.path.join(tree, folder)) != 'd'):
 			continue
-		with os.scandir(os.path.join(tree, folder)) as entries:
-			held = list(entries)
-		listed = set(os.listdir(os.path.join(previous, folder)))
+		held = list(vault_entries(os.path.join(tree, folder), tell))
+		listed = set(listed_names(os.path.join(previous, folder), tell))
 		for entry in held:
 			rel = os.path.join(folder, entry.name)
 			if entry.name in listed:
@@ -11606,7 +11607,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 					raise VersionLookError(twin, e) from e
 			if entry.is_dir(follow_symlinks=False):
 				made.append(rel + '/')
-				made.extend(below for _, below, _ in iter_tree_entries(entry.path, rel + '/', errors=errors))
+				made.extend(below for _, below, _ in iter_tree_entries(entry.path, rel + '/', errors=errors, tell=tell))
 			else:
 				made.append(rel)
 	if errors:
@@ -11634,15 +11635,14 @@ def measure_previous(previous:str, tree:str, tell = None) -> tuple:
 	shared = set()
 	pending = [tree]
 	while pending:
-		with os.scandir(folder := pending.pop()) as entries:
-			for entry in whole_listing(entries, folder, tell):
-				# past PATH_LIMIT no call reaches it
-				if len(os.fsencode(entry.path)) > PATH_LIMIT:
-					continue
-				if entry.is_dir(follow_symlinks=False):
-					pending.append(entry.path)
-				elif not entry.is_symlink() and links_now(entry.path) > 1:
-					shared.add(entry.stat(follow_symlinks=False).st_ino)
+		for entry in vault_entries(pending.pop(), tell):
+			# past PATH_LIMIT no call reaches it
+			if len(os.fsencode(entry.path)) > PATH_LIMIT:
+				continue
+			if entry.is_dir(follow_symlinks=False):
+				pending.append(entry.path)
+			elif not entry.is_symlink() and links_now(entry.path) > 1:
+				shared.add(entry.stat(follow_symlinks=False).st_ino)
 	return measure_version(previous, shared, tell)
 
 # [Q105] (a), Q113 (a): a whole change list of the one version folder with no list, in a private folder of the write's mark, placed by its
@@ -11746,24 +11746,23 @@ def measure_version(version:str, seen:set, tell = None) -> tuple:
 	size = inodes = 0
 	pending = [version]
 	while pending:
-		with os.scandir(folder := pending.pop()) as entries:
-			for entry in whole_listing(entries, folder, tell):
-				# past PATH_LIMIT no call reaches it
-				if len(os.fsencode(entry.path)) > PATH_LIMIT:
-					continue
-				if entry.is_dir(follow_symlinks=False):
-					size += FOLDER_BYTES
+		for entry in vault_entries(pending.pop(), tell):
+			# past PATH_LIMIT no call reaches it
+			if len(os.fsencode(entry.path)) > PATH_LIMIT:
+				continue
+			if entry.is_dir(follow_symlinks=False):
+				size += FOLDER_BYTES
+				inodes += 1
+				pending.append(entry.path)
+			elif entry.is_symlink():
+				inodes += 1
+			else:
+				st = entry.stat(follow_symlinks=False)
+				if st.st_ino not in seen:
+					# a file held twice here counts once
+					seen.add(st.st_ino)
+					size += vault_room(st)
 					inodes += 1
-					pending.append(entry.path)
-				elif entry.is_symlink():
-					inodes += 1
-				else:
-					st = entry.stat(follow_symlinks=False)
-					if st.st_ino not in seen:
-						# a file held twice here counts once
-						seen.add(st.st_ino)
-						size += vault_room(st)
-						inodes += 1
 	return size, inodes
 
 def version_without_folder(job_vault:str) -> 'str | None':
@@ -13520,8 +13519,7 @@ def listed_names(folder:str, tell) -> list:
 	'''The names in folder, of a vault: os.listdir() of it, and with tell those whole_listing() gives. Raises OSError or VersionLookError.'''
 	if tell is None:
 		return os.listdir(folder)
-	with os.scandir(folder) as entries:
-		return [entry.name for entry in whole_listing(entries, folder, tell)]
+	return [entry.name for entry in vault_entries(folder, tell)]
 
 def whole_listing(listing, folder:str, tell):
 	'''
@@ -13561,6 +13559,11 @@ def whole_listing(listing, folder:str, tell):
 			raise VersionLookError(folder, error) from error
 		given.add(entry.name)
 		yield entry
+
+def vault_entries(folder:str, tell = None):
+	'''The one way to list a folder of a vault: whole_listing() of an os.scandir() of it.'''
+	with os.scandir(folder) as listing:
+		yield from whole_listing(listing, folder, tell)
 
 def listed_in_version(version_path:str, rel:str, listings:dict = None, tell = None) -> bool:
 	'''
@@ -18574,8 +18577,7 @@ class BackupLocks:
 def version_change_list(job_vault:str, entry:VaultEntry, tell = None) -> 'str | None':
 	'''The path of the change list of the version entry, found by listing, as a scan reads its size off the name and rounding need not give that name again; None when it has none. Only a regular file is one, as read_job_vault() takes it: a folder or a link with a list's name is no list, and the prune leaves it where it is. Raises OSError, and with tell (whole_listing()'s, on a pool) VersionLookError.'''
 	folder_name = os.path.basename(os.path.normpath(entry.path))
-	with os.scandir(job_vault) as entries:
-		names = sorted(entry.name for entry in whole_listing(entries, job_vault, job_vault_tell(tell)) if change_list_names(entry.name, folder_name) and entry.is_file(follow_symlinks=False))
+	names = sorted(entry.name for entry in vault_entries(job_vault, job_vault_tell(tell)) if change_list_names(entry.name, folder_name) and entry.is_file(follow_symlinks=False))
 	return os.path.join(job_vault, names[0]) if names else None
 
 def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> None:
@@ -19366,23 +19368,22 @@ def is_skeleton(path:str, tell = None) -> bool:
 		(True, True, False)
 	'''
 	name = os.path.basename(os.path.normpath(path))
-	with os.scandir(path) as entries:
-		for entry in whole_listing(entries, path, tell):
-			try:
-				text = os.readlink(entry.path)
-			except FileNotFoundError:
-				# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT. A share whose server is just
-				# coming back says so of any entry: what is not listed as a link is none here, as a tree taken for a skeleton is removed
-				if not entry.is_symlink():
-					return False
-				continue
-			except OSError as e:
-				# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
-				if e.errno != errno.EINVAL:
-					raise
+	for entry in vault_entries(path, tell):
+		try:
+			text = os.readlink(entry.path)
+		except FileNotFoundError:
+			# f2fs can keep a link whose text missed the checkpoint, one falling inside symlink(2): lstat works, readlink says ENOENT. A share whose server is just
+			# coming back says so of any entry: what is not listed as a link is none here, as a tree taken for a skeleton is removed
+			if not entry.is_symlink():
 				return False
-			if text != forward_text(entry.name, name):
-				return False
+			continue
+		except OSError as e:
+			# EINVAL: no link. readlink says so, not the listing: an SMB client lists the links it keeps in files (mfsymlinks) as files
+			if e.errno != errno.EINVAL:
+				raise
+			return False
+		if text != forward_text(entry.name, name):
+			return False
 	return True
 
 def version_entries(version:str, errors:list = None, tell = None):
@@ -19421,24 +19422,23 @@ def version_entries(version:str, errors:list = None, tell = None):
 				continue
 		found = []
 		try:
-			with os.scandir(folder := os.path.join(version, above).rstrip('/')) as entries:
-				for entry in whole_listing(entries, folder, tell):
-					# past PATH_LIMIT no call reaches it
-					if len(os.fsencode(entry.path)) > PATH_LIMIT:
-						continue
-					rel = above + entry.name
-					if entry.is_dir(follow_symlinks=False):
-						rel += '/'
-					elif entry.is_symlink() or not links_listed and stat.S_ISLNK(entry.stat(follow_symlinks=False).st_mode):
-						try:
-							text = os.readlink(entry.path)
-						except FileNotFoundError:
-							links[rel] = ''
-						else:
-							name = text[3 * (rel.count('/') + 1):].partition('/')[0]
-							if is_version_folder_name(name) and text == forward_text(rel, name):
-								links[rel] = name
-					found.append(rel)
+			for entry in vault_entries(os.path.join(version, above).rstrip('/'), tell):
+				# past PATH_LIMIT no call reaches it
+				if len(os.fsencode(entry.path)) > PATH_LIMIT:
+					continue
+				rel = above + entry.name
+				if entry.is_dir(follow_symlinks=False):
+					rel += '/'
+				elif entry.is_symlink() or not links_listed and stat.S_ISLNK(entry.stat(follow_symlinks=False).st_mode):
+					try:
+						text = os.readlink(entry.path)
+					except FileNotFoundError:
+						links[rel] = ''
+					else:
+						name = text[3 * (rel.count('/') + 1):].partition('/')[0]
+						if is_version_folder_name(name) and text == forward_text(rel, name):
+							links[rel] = name
+				found.append(rel)
 		except OSError as e:
 			if errors is None or not above:
 				raise
@@ -19462,17 +19462,16 @@ def tree_usage(path:str, tell = None) -> tuple:
 	# a list, as a tree may be deeper than the interpreter's stack
 	pending = [path]
 	while pending:
-		with os.scandir(folder := pending.pop()) as entries:
-			for entry in whole_listing(entries, folder, tell):
-				# past PATH_LIMIT no call reaches it
-				if len(os.fsencode(entry.path)) > PATH_LIMIT:
-					continue
-				inodes += 1
-				if entry.is_dir(follow_symlinks=False):
-					size += FOLDER_BYTES
-					pending.append(entry.path)
-				elif not entry.is_symlink():
-					size += vault_room(entry.stat(follow_symlinks=False))
+		for entry in vault_entries(pending.pop(), tell):
+			# past PATH_LIMIT no call reaches it
+			if len(os.fsencode(entry.path)) > PATH_LIMIT:
+				continue
+			inodes += 1
+			if entry.is_dir(follow_symlinks=False):
+				size += FOLDER_BYTES
+				pending.append(entry.path)
+			elif not entry.is_symlink():
+				size += vault_room(entry.stat(follow_symlinks=False))
 	return size, inodes
 
 def tree_totals(manifest:'VaultManifest', tree:str, lengths:bool = False, unseen_ok:bool = False) -> tuple:
@@ -20031,13 +20030,12 @@ class TreeWriter:
 			self.make_staged_folder(to_folder, to_rel)
 			folders.append((from_folder, to_folder))
 			self.sizes.folder_made(0)
-			with os.scandir(from_folder) as entries:
-				for entry in whole_listing(entries, from_folder, self.tell):
-					entry_rel = f'{to_rel}/{entry.name}'
-					if entry.is_dir(follow_symlinks=False):
-						pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))
-					else:
-						self.keep_entry(entry.path, os.path.join(to_folder, entry.name), entry_rel)
+			for entry in vault_entries(from_folder, self.tell):
+				entry_rel = f'{to_rel}/{entry.name}'
+				if entry.is_dir(follow_symlinks=False):
+					pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))
+				else:
+					self.keep_entry(entry.path, os.path.join(to_folder, entry.name), entry_rel)
 			self.recorded.add(to_rel)
 		for from_folder, to_folder in reversed(folders):
 			self.copy_folder_meta_onto(from_folder, to_folder)
@@ -20111,8 +20109,7 @@ class TreeWriter:
 					# on a pool a walk of a folder recorded whole before is not waste: reading each folder after its rename gives the kernel the folders' new
 					# numbers, without which an rm through the pool stops (tests/test_pool_writer.py, test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool)
 					try:
-						with os.scandir(self.path(here)) as entries:
-							pending.extend(f'{here}/{entry.name}' for entry in whole_listing(entries, self.path(here), None if here in self.recorded else self.tell))
+						pending.extend(f'{here}/{entry.name}' for entry in vault_entries(self.path(here), None if here in self.recorded else self.tell))
 						self.recorded.add(here)
 					except (FileNotFoundError, NotADirectoryError):
 						# the rm of a removal queued before this one is at it (remove_queued()): its record ran, so nothing below needs one
@@ -20433,10 +20430,9 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	# before the listing, which can bump the atime
 	st = os.lstat(newest_path)
 	links = 0
-	with os.scandir(newest_path) as entries:
-		for entry in whole_listing(entries, newest_path, tell):
-			os.symlink(forward_text(entry.name, new_name), os.path.join(built, entry.name))
-			links += 1
+	for entry in vault_entries(newest_path, tell):
+		os.symlink(forward_text(entry.name, new_name), os.path.join(built, entry.name))
+		links += 1
 	try:
 		os.setxattr(built, ROOT_META_XATTR, os.getxattr(newest_path, ROOT_META_XATTR, follow_symlinks=False), follow_symlinks=False)
 	except OSError as e:
