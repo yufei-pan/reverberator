@@ -220,6 +220,11 @@ class Folding:
 			gone = name in ('mkdir', 'rmdir', 'unlink', 'remove')
 			try:
 				answer = call(self.spelled(path), *args, **kwargs)
+			except FileExistsError:
+				# a mkdir that the server refuses has the client let go of what it knew of the name (cifs_mkdir())
+				if name == 'mkdir':
+					self.gone.discard(place)
+				raise
 			except (FileNotFoundError, NotADirectoryError):
 				self.knows(place, False)
 				raise
@@ -243,10 +248,10 @@ class Folding:
 			if self.unseen(os.path.dirname(came)) or went is not None and self.unseen(went):
 				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source, None, target)
 			if name in ('rename', 'replace') and self.unseen(came) and self.spelled(source) != self.spelled(target) and self.outlived(asked) is None:
-				# the server puts nothing over what stands there, and the client, which knows of nothing there, does not remove it first
+				# the client sends every rename with its flag to replace (read in the kernel's source, smb2inode.c), so the server puts a file over a file that the client knows of nothing by; where one of the two is a folder it refuses
 				with contextlib.suppress(FileNotFoundError):
-					self.real['lstat'](self.spelled(target))
-					raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), source, None, target)
+					if any(stat.S_ISDIR(self.real['lstat'](self.spelled(path)).st_mode) for path in (target, source)):
+						raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), source, None, target)
 			kept = self.outlived(asked)
 			if kept is not None:
 				if name in ('link', 'symlink'):

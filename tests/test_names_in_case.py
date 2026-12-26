@@ -2166,3 +2166,39 @@ def test_a_start_after_a_cut_does_not_count_a_name_left_out(job, tmp_path, monke
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
 	view_truth.WRONG.clear()
 	assert estimates and max(estimates) < 100000, estimates
+
+
+@pytest.mark.parametrize('share', SHARES)
+@pytest.mark.parametrize('second', ['a_folder', 'a_file', 'a_file_first'])
+def test_two_new_names_with_a_third_between_them_fail_each_attempt_where_a_client_says_that_nothing_is_there(job, monkeypatch, share, second):
+	# pins what stays (the second of two new names counts as free: the client saw that nothing was there, and holds the folder's listing, made for the third one, after the first was put), so that a later change
+	# is seen. The first is a folder or a file, the second a folder; each attempt fails, a start's too
+	names = {'a_folder': ('d/Sub/k', 'd/old/p', 'd/sub/l'), 'a_file': ('d/Sub', 'd/sub/l', 'd/zed/p'), 'a_file_first': ('d/sub/l', 'd/Sub', 'd/zed/p')}[second]
+	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/Old/o': 'o', 'd/Zed/z': 'z', 'k': 'k'})
+	vault.write({rel: rel for rel in names})
+	events = [('create', rel) for name in names for rel in (f'{os.path.dirname(name)}/', name) if rel != 'd/']
+	error = (rv.JobFailure, 'making the folder .*/d/[sS]ub in the version failed') if second == 'a_folder' else (FileExistsError, '[sS]ub')
+	for attempt in (lambda: vault.attempt(*events), vault.attempt, vault.attempt):
+		with pytest.raises(error[0], match=error[1]):
+			attempt()
+		vault.folding.later()
+
+
+@pytest.mark.parametrize('share', SHARES)
+def test_a_file_moved_onto_a_name_that_the_client_holds_to_be_free_replaces_the_other_names_file(job, monkeypatch, share):
+	# pins what stays, so that a later change is seen: the delete of d/BB left the client knowing of nothing there, d is listed for d/X beside d/x once d/bb came, and the move onto d/BB counts as free. The
+	# client's rename replaces, so the newest version holds under the one name the other one's text, with no line; the next start puts it right. The versions before are as they were
+	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/y': 'y', 'd/c': 'c', 'd/e': 'e', 'k': 'k'})
+	for source, target in (('d/e', 'd/bb'), ('d/y', 'd/X'), ('d/c', 'd/BB')):
+		vault.move(source, target)
+	vault.said.clear()
+	assert vault.attempt(('delete', 'd/BB'), ('move', 'd/bb', 'd/e'), ('move', 'd/X', 'd/y'), ('move', 'd/BB', 'd/c')) is True
+	vault.look()
+	assert vault.newest() == {'d/x': 'x', 'd/bb': 'c', 'k': 'k'} and set(vault.told()) == {'d/X'}
+	vault.folding.later()
+	vault.backup(out={'d/X': 'd/x', 'd/BB': 'd/bb'})
+	assert vault.newest() == {'d/x': 'x', 'd/bb': 'e', 'k': 'k'}
+	# (the books counted the file that was replaced, so that version's change list is named for one file more than the version holds)
+	assert view_truth.WRONG and all(': its list should be ' in line for line in view_truth.WRONG), view_truth.WRONG
+	view_truth.WRONG.clear()
+
