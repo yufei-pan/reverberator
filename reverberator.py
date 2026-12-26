@@ -5162,16 +5162,22 @@ def disk_places(folder:str, mount_table:list, pools:list) -> list:
 	others = [other for other in pools if other.pool != pool.pool]
 	return [disk for place in pool_places(folder, pool) for disk in disk_places(place, mount_table, others) or [place]]
 
-def disks_tell(folder:str, mount_table:list, pools:list):
+def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 	'''
 	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
 	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
 	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so. Nothing for a folder on no pool.
-	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. mount_table and pools as disk_places() has them: PoolGuard.tell is this with both given.
+	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
+	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
+	PoolGuard.tell is this with both given.
 	'''
 	for place in disk_places(real_path(folder), mount_table, pools):
 		try:
+			if name is not None:
+				path = os.path.join(place, name)
+				yield name + '/' * stat.S_ISDIR(os.lstat(path).st_mode), OSError(f'the pool did not show {path}')
+				continue
 			with os.scandir(place) as entries:
 				for entry in entries:
 					yield entry.name + '/' * entry.is_dir(follow_symlinks=False), OSError(f'the pool did not show {entry.path}')
@@ -21527,7 +21533,8 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				if not last and not stat.S_ISDIR(st.st_mode):
 					return nowhere()
 		except (FileNotFoundError, NotADirectoryError):
-			untold = next((error for told, error in tell(os.path.dirname(path)) if told is None or told.rstrip('/') == os.path.basename(path)), None) if tell else None
+			# the first disk that holds the name, or cannot tell
+			untold = next((error for _, error in tell(os.path.dirname(path), name=os.path.basename(path))), None) if tell else None
 			return nowhere() if untold is None else Walked('unreadable', path, None, followed, str(untold))
 		except OSError as e:
 			if e.errno == errno.ENAMETOOLONG:

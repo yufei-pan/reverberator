@@ -54,7 +54,7 @@ class _EndsAsItIsRead:
 class Disks:
 	'''
 	A mergerfs pool of fake_pool's at folder over disks of these names, whose view this keeps. listed: each folder of a disk a listing was asked of,
-	in order. fail() has a disk's listings of a folder fail, and hides from the pool's view what that disk alone holds there; back() ends both.
+	in order. fail() has a disk's listings of a folder fail, and its looks at what is in it, and hides from the pool's view what that disk alone holds there; back() ends all.
 	Every folder has one mtime throughout, on the disks and in the view, so none is a change of its own.
 	'''
 	def __init__(self, fake_pool, folder, monkeypatch, *names):
@@ -75,6 +75,15 @@ class Disks:
 						raise error
 			return real_scandir(path)
 		monkeypatch.setattr(os, 'scandir', scandir)
+		real_lstat = os.lstat
+		def lstat(path, *args, **kwargs):
+			if not isinstance(path, int):
+				place = os.path.abspath(os.fsdecode(path))
+				for failing, (code, whole, _) in self.failing.items():
+					if os.path.dirname(place) == failing or (whole and place.startswith(failing + '/')):
+						raise OSError(code, os.strerror(code), place)
+			return real_lstat(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'lstat', lstat)
 
 	def at(self, disk, rel=''):
 		return os.path.join(self.disks[disk], rel) if rel else self.disks[disk]
@@ -591,7 +600,7 @@ def test_a_restore_from_a_whole_pool_asks_each_disk_once_a_folder(job, vault, tm
 def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, tmp_path, capsys, version):
 	# FAILS: history prints "a1 was never backed up" and exits 0, and the restore prints it and exits 2. V0 holds a link to V1's copy
 	vault.fail('v1', vault.rel)
-	why = f'[Errno 5] Input/output error: {vault.at("v1", vault.rel)!r}'
+	why = f'[Errno 5] Input/output error: {vault.at("v1", vault.rel + "/a1")!r}'
 	path = os.path.join(job.monitor, FOLDER, 'a1')
 	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
 	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split()[0] for line in stdout.splitlines()[1:]] == ['V1', 'V0']
@@ -604,6 +613,14 @@ def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, t
 		code, stdout, stderr = command(tmp_path, capsys, 'history', path)
 		assert (code, stdout.splitlines()[-1]) == (exits[0], f'{path} was never backed up')
 		assert restore(job, tmp_path, capsys, rel)[::2] == (exits[1], [f'{path} was never backed up'])
+
+
+def test_one_name_is_asked_by_a_look_at_it_on_each_disk(job, vault, tmp_path, capsys):
+	# FAILS: each disk lists the whole folder for one name, a listing for each version and disk, which grows with the folder
+	vault.listed.clear()
+	path = os.path.join(job.monitor, FOLDER, 'never')
+	assert command(tmp_path, capsys, 'history', path)[:2] == (0, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n')
+	assert not [place for place in vault.listed if place.endswith(FOLDER)]
 
 
 def test_an_older_copy_is_not_restored_in_place_of_one_a_disk_cannot_show(job, vault, tmp_path, capsys):
