@@ -5360,6 +5360,10 @@ def read_pool_branches(mount_point:str) -> list:
 	value = read_pool_attribute(mount_point, MERGERFS_BRANCHES_XATTR)
 	return [branch for branch in value.split(':') if branch]
 
+# what an ENOENT of a pool's list tells, and what no later look changes: a bind mount of a pool's folder has the pool's type in the mount table and no control file, which is at the
+# pool's root alone. each line that has it says what to do
+BIND_MOUNT_LISTS_NONE = "where that is a bind mount of a pool's folder, which lists no disks,"
+
 def parse_branch_modes(value:str) -> tuple:
 	'''
 	The branch paths whose mode is exactly RO in value, user.mergerfs.branches as mergerfs gives it (<path>=<mode>[,<minfreespace>] for each
@@ -5770,7 +5774,8 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 	(unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
 	read (fstab_mount_points()), is what that rule takes; with none, fstab is read here, on a pool only, after the branch list,
 	and a read that fails is a problem of the pool (fstab_unreadable()), as such a disk cannot be told. A branch list that
-	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it, and
+	cannot be read returns first, with that problem alone (and, for ENOENT, the way out of a bind mount of a pool's folder, on which a job would wait for good):
+	fstab is not read then, so its failure is not told with it, and
 	the record is neither fed nor asked. record is the record of the disks each pool mount has listed: None for POOL_BRANCHES,
 	the daemon's (None in a command, as only the daemon sets it), or a command's read-only copy of the daemon's file
 	(vault_pool_warning()). With a record and the pool's mount id, the resolved list goes to it (PoolBranches.look(), which a
@@ -5808,7 +5813,8 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 	try:
 		branches = read_pool_branches(pool)
 	except OSError as e:
-		return PoolState(pool, (), f'the disks of pool {pool} cannot be listed: {e.strerror or e}', pool_id)
+		way = f' ({BIND_MOUNT_LISTS_NONE} name the folder by its own path in the pool)' if e.errno == errno.ENOENT else ''
+		return PoolState(pool, (), f'the disks of pool {pool} cannot be listed: {e.strerror or e}{way}', pool_id)
 	if record is None:
 		record = POOL_BRANCHES
 	# a job vault's look: the branches read-only by their mode; path's place below the pool, worked out once, when a disk or the nested-fstab rule needs it
@@ -25260,9 +25266,7 @@ def unsafe_folder_on_disks(folder:str, target:str):
 		try:
 			branches = read_pool_branches(pool)
 		except OSError as e:
-			# a bind mount of a pool's folder has the pool's type in the table and no control file: ENOENT there, which nothing put right changes
-			way = ("where that is a bind mount of a pool's folder, which lists no disks, restore to the folder's own path in the pool" if e.errno == errno.ENOENT
-				else 'once they can be, run the restore again')
+			way = f"{BIND_MOUNT_LISTS_NONE} restore to the folder's own path in the pool" if e.errno == errno.ENOENT else 'once they can be, run the restore again'
 			raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e.strerror or e}), so whether another user can change '
 				f'the way there cannot be told. This run changed nothing: {way}, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
 		for branch in map(os.path.normpath, branches):

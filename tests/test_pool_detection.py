@@ -179,6 +179,16 @@ def test_an_unreadable_branch_list_names_the_pool(fake_pool, pool):
 
 
 @pytest.mark.unit
+def test_a_pool_with_no_control_file_names_the_way_out_of_a_bind_mount_of_its_folder(fake_pool, pool):
+	# FAILS: the line ends at the error. A bind mount of a pool's folder has the pool's type in the mount table and no control file, which is at the pool's root alone, so a job on one
+	# waits for good
+	vault, _, _ = pool
+	fake_pool.unreadable(vault, errno.ENOENT)
+	assert rv.pool_problem(vault) == (f"the disks of pool {vault} cannot be listed: No such file or directory (where that is a bind mount of a pool's folder, which lists no disks, name "
+		"the folder by its own path in the pool)")
+
+
+@pytest.mark.unit
 def test_a_disk_mounted_again_counts_against_the_ids_taken_before(fake_pool, pool):
 	vault, a, _ = pool
 	guard = rv.PoolGuard([vault])
