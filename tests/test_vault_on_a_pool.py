@@ -682,6 +682,8 @@ def test_the_list_of_a_commit_cut_before_its_placement_is_found_by_a_walk_of_the
 	vault.pool.never_lists('a2')
 	with monkeypatch.context() as patched:
 		patched.setattr(rv.VaultManifest, 'describes', lambda manifest, version_path: False)
+		# the name by lengths, which the rows give, would find the list whatever the walk counted
+		patched.setattr(rv, 'tree_totals', lambda *args, **kwargs: (0, 0))
 		rv.get_vault_info(job.job_vault)
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [0, 1, 2]
 
@@ -998,3 +1000,65 @@ def test_rms_own_line_stays_where_what_it_left_does_not_go_either(tmp_path):
 	finally:
 		os.chmod(path / 'kept', 0o755)
 	assert why.startswith('rm: '), why
+
+
+# ---- what a disk hides where a start decides what to remove, to rename in or to count
+
+def whole_list_waiting(vault):
+	'''V2 cut once its change list is whole in its private folder: (V2's folder, the private folder).'''
+	cut_once_the_list_is_whole(vault.job, vault.monkeypatch, changes(vault.job, 'made_real'))
+	private, = (os.path.join(vault.job.job_vault, name) for name in os.listdir(vault.job.job_vault) if name.startswith(rv.WHOLE_LIST_FOLDER_PREFIX))
+	return tree_of(vault.job), private
+
+
+def test_a_whole_list_whose_folder_does_not_show_is_kept_where_its_private_folder_lists_short(job, root_records, fake_pool, monkeypatch):
+	# FAILS: V2's folder is on a disk out of the pool's list and its whole list waits: the private folder, listed short once, shows none, and the folder is removed with it
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	tree, private = whole_list_waiting(vault)
+	shutil.move(tree, os.path.join(job.root, 'aside'))
+	held = os.listdir(private)
+	vault.pool.alone = set(held)
+	short_at(vault, private, 'private_change_lists')
+	with pytest.raises(rv.JobFailure, match='change list'):
+		run_backup(job)
+	view_truth.WRONG.clear()
+	assert vault.pool.once is None and os.listdir(private) == held
+
+
+@pytest.mark.parametrize('what', ['a_disk_that_cannot_list', 'a_name_no_look_finds'])
+@pytest.mark.parametrize('whose', ['the_tree', 'the_version_before'])
+def test_a_start_places_a_whole_list_past_a_folder_that_cannot_be_told(job, root_records, fake_pool, monkeypatch, what, whose):
+	# FAILS: the two walks that name the lists count alone: an error of a disk, or a name it holds and no look finds, stops them
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	tree, _ = whole_list_waiting(vault)
+	folder = os.path.join(tree, 'other') if whose == 'the_tree' else vault.newest(FOLDER)
+	vault.pool.alone = set()
+	if what == 'a_disk_that_cannot_list':
+		vault.pool.fails(folder)
+	else:
+		vault.pool.ghosts = {os.path.relpath(folder, vault.pool.top): ['ghost']}
+	assert sorted(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
+	view_truth.WRONG.clear()
+
+
+def test_a_stale_skeleton_is_not_renamed_in_where_the_newest_list_is_left_out(job, root_records, fake_pool, monkeypatch):
+	# FAILS: V0 is gone, a skeleton of it is left in staging, and V1's list is left out of the listing that says whether V1 is committed: the skeleton is renamed in under V0's name
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	older, newer = committed_versions(job)
+	for name in os.listdir(job.job_vault):
+		if name.startswith(os.path.basename(older)):
+			path = os.path.join(job.job_vault, name)
+			shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + os.path.basename(older)))
+	listed, = (entry for entry in os.listdir(job.job_vault) if entry.startswith(os.path.basename(newer) + '--'))
+	vault.pool.alone = {listed}
+	short_at(vault, job.job_vault, 'handed_over_to')
+	real, renamed = os.rename, []
+	def rename(src, dst, *args, **kwargs):
+		if vault.pool.disk_of(src) is not None:
+			renamed.append(os.path.basename(dst))
+		return real(src, dst, *args, **kwargs)
+	monkeypatch.setattr(os, 'rename', rename)
+	rv.repair_pool_vault(job.job_vault, rv.PoolGuard([job.job_vault], vault=job.job_vault))
+	view_truth.WRONG.clear()
+	assert vault.pool.once is None and renamed == []
