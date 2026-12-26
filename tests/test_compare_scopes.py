@@ -1,4 +1,5 @@
 import os
+import shutil
 from collections import OrderedDict
 import pytest
 import reverberator as rv
@@ -325,4 +326,41 @@ def test_a_root_gone_during_the_pass_raises_before_any_deletion(job, monkeypatch
 	with pytest.raises(rv.JobFailure):
 		rv.delta_generate_backup_entries(OrderedDict(), latest_version(job), job.monitor, manifest=manifest, scope_rel='B/', paused=frozenset())
 	assert not manifest.conn.in_transaction and rows(manifest) == before
+	manifest.close()
+
+
+@pytest.mark.parametrize('pulled', [True, False], ids=['its_device_goes', 'it_stays'])
+def test_a_plain_disk_whose_device_goes_during_the_pass_raises_before_any_deletion(job, fake_pool, monkeypatch, pulled):
+	# FAILS: B/ and c.txt are deleted. A FAT stick pulled while it stays mounted lists what it cannot read as empty, and a look at its root answers from
+	# memory. The disk is asked about only where something went
+	disk = fake_pool.add_mount(job.monitor, 'vfat', device='8:33')
+	v0, manifest = backed_up(job, {'A/x.txt': 'x', 'B/y.txt': 'y', 'c.txt': 'c'})
+	asked, problem = [], rv.plain_disk_problem
+	monkeypatch.setattr(rv, 'plain_disk_problem', lambda path, table: (asked.append(path), problem(path, table))[1])
+	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {} and asked == []
+	shutil.rmtree(os.path.join(job.monitor, 'B'))
+	os.unlink(os.path.join(job.monitor, 'c.txt'))
+	if pulled:
+		walk = rv.iter_tree_entries
+		def then_gone(path, *args, **kwargs):
+			fake_pool.unplug(disk)
+			yield from walk(path, *args, **kwargs)
+		monkeypatch.setattr(rv, 'iter_tree_entries', then_gone)
+		with pytest.raises(rv.JobFailure, match=f'cannot read {job.monitor}: disk {disk} cannot be read: its device 8:33 is gone'):
+			compare(job, manifest, rv.TouchedScopes([''], []), v0)
+	else:
+		assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {'B/': 'delete', 'B/y.txt': 'delete', 'c.txt': 'delete'}
+	assert asked == [job.monitor]
+	manifest.close()
+
+
+def test_a_mount_table_that_cannot_be_read_as_something_goes_raises_before_any_deletion(job, tmp_path, monkeypatch):
+	# FAILS: c.txt is deleted. Whether the monitored folder's disk is still there cannot be told then, and the next attempt reads the table again
+	v0, manifest = backed_up(job, {'A/x.txt': 'x', 'c.txt': 'c'})
+	os.unlink(os.path.join(job.monitor, 'c.txt'))
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'MOUNTINFO_PATH', str(tmp_path / 'absent'))
+		with pytest.raises(rv.JobFailure, match=f'cannot read {job.monitor}: the mount table cannot be read'):
+			compare(job, manifest, rv.TouchedScopes([''], []), v0)
+	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {'c.txt': 'delete'}
 	manifest.close()

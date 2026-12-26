@@ -17341,7 +17341,8 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE, and so does one that a disk of a mergerfs pool cannot list, or holds a name of that the pool does
 	not show, for what the pass did not find in it (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked). What the pass did not find that a disk holds and the pool
 	shows when asked for it by name is compared by that name before this returns, as scopes of its own, and counted in what it returns. When the monitored root itself
-	cannot be read, before the pass or at its end, JobFailure is raised before anything is found deleted. skip (a skip list's skips) and the paused
+	cannot be read, before the pass or at its end, JobFailure is raised before anything is found deleted, and so it is, with something to delete, when the mount table cannot be read, or the disk holding the root,
+	on no pool, has failed (plain_disk_problem()). skip (a skip list's skips) and the paused
 	inner mounts leave entries out of the walks; the paused ones keep their tracked rows, and a scope that is skipped or
 	in a paused folder compares nothing. version_path is the tree, which holds no daemon link. On a vault that takes two names for one the scopes are widened first (with_names_alike()).
 	'''
@@ -17475,6 +17476,14 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				deleted.append(rel[:-1])
 			deleted.extend(manifest.unseen_under(rel) if rel else manifest.unseen())
 		deleted.extend(gone)
+		# a disk whose device went under its mount (a FAT stick pulled) lists what it cannot read as empty, and a look at the root answers from memory
+		if deleted:
+			try:
+				problem = plain_disk_problem(monitor_path, read_mount_table())
+			except OSError as e:
+				problem = mount_table_unreadable(e)
+			if problem:
+				raise JobFailure(f'cannot read {monitor_path}: {problem}')
 		kept, errors, shown = held_by_a_disk(deleted, monitor_path, pool_guard.tell, skip) if deleted and pool_guard is not None and pool_guard.tell else ((), (), ())
 		if kept:
 			log_unreadable(job_name, monitor_path, errors, reported)
