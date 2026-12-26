@@ -1898,7 +1898,7 @@ def test_the_links_given_back_list_each_folder_of_the_tree_once(tmp_path, monkey
 	listed, real = [], os.listdir
 	monkeypatch.setattr(os, 'listdir', lambda path='.': listed.append(os.fspath(path)) or real(path))
 	manifest = SimpleNamespace(iter_folders=lambda: ['d/'], iter_files=lambda: rows)
-	assert rv.put_back_forward_links(str(previous), str(tree), manifest, SimpleNamespace(require=lambda: None))
+	assert rv.put_back_forward_links(str(previous), str(tree), manifest, SimpleNamespace(require=lambda: None, vault_tell=None))
 	assert listed == [str(tree), str(tree / 'd')]
 	assert [os.readlink(previous / rel) for rel in rows] == [rv.forward_text(rel, 'V2--new') for rel in rows]
 
