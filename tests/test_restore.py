@@ -1405,7 +1405,7 @@ def test_a_stop_during_the_metadata_pass_is_noticed(job, tmp_path, capsys, monke
 	monkeypatch.setattr(rv, 'restore_folder_meta', stopping)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED and 'stopped while giving its folders their owners' in err
+	assert code == rv.EXIT_COMMAND_FAILED and 'the restore was stopped; finish it by running the same restore again with --accept' in err
 	# the deepest folder only: the rest waited for the next check, and the marker stayed
 	assert handed == [os.path.join(out, 'proj/sub/deeper')]
 	assert os.path.isfile(os.path.join(out, 'proj', rv.RESTORE_MARKER_NAME))

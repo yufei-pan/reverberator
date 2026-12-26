@@ -26142,9 +26142,9 @@ def restore_command(args) -> int:
 					# a recopy not done, a sync on the way out that failed, or a marker that still says its copies are not known
 					# to be on disk: a run again copies everything again
 					raise CommandError(f'Interrupted: what {target} holds is not known to be on disk: run the same restore again, which copies everything again. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
-				if report.handing_over:
-					# the folders handed over are another user's now, which a run again refuses to write into
-					raise CommandError(f'Interrupted: the restore was stopped while giving its folders their owners; finish it by running the same restore again with --accept. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
+				if report.handing_over or report.accepted:
+					# the folders handed over, by this run or, before an --accept, by an earlier one, are another user's now, which a run again refuses to write into
+					raise CommandError(f'Interrupted: the restore was stopped; finish it by running the same restore again with --accept. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
 				# synced on its way out, or stopped after its own sync
 				raise CommandError(f'Interrupted: run the same restore again to pick it up, or again with --accept to keep what it restored as it is. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
 			finally:
