@@ -171,7 +171,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   still mounted, is passed over with no word. So from round 0.56.3 a restore looks at its target's place on each disk itself, and says what it cannot tell (`warn_left_copies()`; run on the tests' stand-in pool).
   Run in the test VM on 2.42.0 (2026-12-25), one disk of two with the folder's own blocks failing (ext4, XFS and f2fs) or every read of it failing (ext4): `ls` of the folder through the pool shows the other
   disk's names alone, exit 0, with `func.readdir` `seq` (the default), and on ext4 with `cosr` and `cor` too; one failed read is enough, and the next listing is whole again. A disk that only hangs makes the listing wait, and it is whole.
-  So from round 0.56.6 what the pool does not show counts as gone only where each disk, listed itself, says so (`disks_tell()`): in a comparison, in a restore's walk of a version, and before a path was never backed up.
+  So from round 0.56.6 what the pool does not show counts as gone only where each disk, listed itself, says so (`disks_tell()`): in a comparison, in a restore's walk of a version, and before a path was never backed up. From round 0.56.7 so are the folders of a
+  vault on a pool that a backup, or the scan that takes up a cut one, goes by a listing of (`whole_listing()`). An rmdir through the pool answers ENOTEMPTY where one disk still holds something in the folder, whatever the
+  others answered (2.42.0's source, `fuse_rmdir.cpp`), so an `rm -rf` fails on a folder with a name that its listing left out (`remove_entry()`).
   2.42.0 lists a folder as the user that serves the pool, whoever asks (run there too, 2026-12-25: a folder closed to a user on one disk is shown to them whole), releases up to 2.41.1 as the one that asks (their source).
   So a disk that refuses a command's user by permission is passed over where another user serves the pool.
 - On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run), one that

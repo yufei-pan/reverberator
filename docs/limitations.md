@@ -3447,17 +3447,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** SQLite finds that the file at its path is no longer the one it opened, and the attempt takes that error for one nobody expected. One plain line that names the cause would do.
 - **Revisit when:** the round after 0.56.5.
 
-### A vault on a mergerfs pool records a version short while one disk cannot list a folder
-
-- **Kind:** deferred.
-- **What the operator sees:** only where the vault itself is on a mergerfs pool. While one of its disks cannot read a folder of the newest version (a dying disk, or one failed read), a backup that changes or deletes
-  something in that folder can leave older versions without files they held there, with no line and for good: putting the disk right does not bring them back. Of a folder that was deleted, the copies left out can
-  be the last ones. A restore of such a version gives what is left of it and exits 0. Until this is mended, keep a vault on a disk of its own, and at a read error of a disk of the vault's pool stop reverberator
-  before anything else, and put the disk right before it runs again.
-- **Why:** mergerfs lists such a folder by its other disks alone, with no error. reverberator asks each disk of a pool about the monitored folder and about what history and restore read, not yet about the folders
-  of the vault that a backup rewrites. No vault in use here is on a pool (see "A manifest lost after a cut, on a pool").
-- **Revisit when:** the release after 0.56.6.
-
 ### A mergerfs pool that another user mounted is not asked disk by disk
 
 - **Kind:** known limitation.
@@ -3473,7 +3462,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** reverberator run as an ordinary user (README line 73 says to run it as root), a monitored folder on a pool that root mounted with a mergerfs up to 2.41.1, and a folder that is closed to that user on one of its
-  disks alone: what that disk holds there is recorded as deleted, with no line, as before round 0.56.6. Until this is mended, open the folder to that user on each disk, or run reverberator as root.
+  disks alone: what that disk holds there is recorded as deleted, with no line, as before round 0.56.6. Where the vault is on such a pool, a backup that changes or deletes something in such a folder of the newest version can
+  leave older versions without what that disk holds there, for good. Until this is mended, open the folder to that user on each disk, or run reverberator as root.
 - **Why:** a disk that refuses the user of `history` or `restore` is passed over, as the pool answers for it; a comparison goes by the same rule.
 - **Revisit when:** the release after 0.56.6.
 
@@ -3481,7 +3471,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** reverberator asks the disks of a pool, not the disks behind a pool that is itself one of its branches. Where a disk of that inner pool cannot read a folder, what only that disk holds
-  there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies; and a restore from a vault on such a pool ends with exit 0 without it.
+  there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies; and on a vault on such a pool a backup that changes or deletes something in
+  that folder can leave older versions without what that disk holds there, for good, and a restore ends with exit 0 without it.
   Until this is mended, list the disks themselves as the outer pool's branches.
 - **Why:** the disks to ask come from the pools that hold the job's folders or are mounted inside the monitored one, not from a branch of one.
 - **Revisit when:** the release after 0.56.6.
