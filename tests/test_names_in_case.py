@@ -2175,6 +2175,8 @@ def test_two_new_names_with_a_third_between_them_fail_each_attempt_where_a_clien
 	# is seen. The first is a folder or a file, the second a folder; each attempt fails, a start's too
 	names = {'a_folder': ('d/Sub/k', 'd/old/p', 'd/sub/l'), 'a_file': ('d/Sub', 'd/sub/l', 'd/zed/p'), 'a_file_first': ('d/sub/l', 'd/Sub', 'd/zed/p')}[second]
 	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/Old/o': 'o', 'd/Zed/z': 'z', 'k': 'k'})
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
 	vault.write({rel: rel for rel in names})
 	events = [('create', rel) for name in names for rel in (f'{os.path.dirname(name)}/', name) if rel != 'd/']
 	error = (rv.JobFailure, 'making the folder .*/d/[sS]ub in the version failed') if second == 'a_folder' else (FileExistsError, '[sS]ub')
@@ -2189,6 +2191,8 @@ def test_a_file_moved_onto_a_name_that_the_client_holds_to_be_free_replaces_the_
 	# pins what stays, so that a later change is seen: the delete of d/BB left the client knowing of nothing there, d is listed for d/X beside d/x once d/bb came, and the move onto d/BB counts as free. The
 	# client's rename replaces, so the newest version holds under the one name the other one's text, with no line; the next start puts it right. The versions before are as they were
 	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/y': 'y', 'd/c': 'c', 'd/e': 'e', 'k': 'k'})
+	if vault.folding.answers is None:
+		pytest.skip('a real share answers as it does')
 	for source, target in (('d/e', 'd/bb'), ('d/y', 'd/X'), ('d/c', 'd/BB')):
 		vault.move(source, target)
 	vault.said.clear()
