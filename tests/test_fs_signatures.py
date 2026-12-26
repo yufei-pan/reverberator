@@ -91,3 +91,10 @@ def test_a_pool_named_by_the_list_of_its_disks_is_filled_in_as_mergerfs(job, fak
 def test_a_mount_another_user_serves_is_known_by_its_source_alone(job, disk):
 	disk.table.write_text(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n40 22 0:40 / {os.path.realpath(job.monitor)} rw - fuse.sshfs {disk.source} rw,user_id=1234567,group_id=5,allow_other\n')
 	assert rv.get_fs_signatures(job.monitor) == ['/dev/sdb1'] and [command[0] for command in disk.asked] == ['df']
+
+
+def test_the_mount_table_is_read_once_for_a_signature(job, disk, monkeypatch):
+	# FAILS on 0.56.7 as built: read for the mount that holds the path, and again for the mounts other users serve
+	reads, read = [], rv.read_mount_table
+	monkeypatch.setattr(rv, 'read_mount_table', lambda: reads.append(1) or read())
+	assert rv.get_fs_signatures(job.monitor)[0] == '4b1c-aa' and len(reads) == 1

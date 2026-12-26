@@ -4952,7 +4952,7 @@ def get_fs_signatures(path:str) -> list:
 	deviceName = rtnHost.stdout[1].split()[0]
 	mount_table = current_mount_table()
 	held = mount_holding(mount_table, real_path(path))
-	if held is not None and held[0] in other_users_mounts():
+	if held is not None and held[0] in other_users_mounts(mount_table):
 		# whoever serves it wrote its source, which says nothing of a disk
 		return [deviceName]
 	if mergerfs_mount(mount_table, path) is not None:
