@@ -11869,8 +11869,8 @@ def repair_pool_vault(job_vault:str, guard:PoolGuard) -> None:
 	A list with no folder there is a prune's. Anything else in staging goes as usual, a skeleton among it whose new version is not there
 	or has its list (a hand-over cut before its tree's rename; a stale skeleton beside a committed version, whose version's name may be
 	free: it is not renamed in, which would make an orphan version folder beside the committed one). Then, when anything was renamed,
-	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as
-	a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
+	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_in_version(), which on a pool
+	believes "nothing there" only once no disk holds the name): it raises, as a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
 	Staging and the job vault are listed with each disk of a pool asked (whole_listing(), VersionLookError). Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.
@@ -11886,7 +11886,7 @@ def repair_pool_vault(job_vault:str, guard:PoolGuard) -> None:
 		if not name.startswith(SKELETON_PREFIX):
 			continue
 		version = name.removeprefix(SKELETON_PREFIX)
-		if kind_at(os.path.join(job_vault, version)) is not None and finish_tree_rename(job_vault, version, guard):
+		if kind_in_version(os.path.join(job_vault, version)) is not None and finish_tree_rename(job_vault, version, guard):
 			flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
 		# on each disk, a free name and an empty folder alike: no rename through the pool lands on a name a disk's rename vacated
 		if finish_skeleton_rename(job_vault, version, guard):

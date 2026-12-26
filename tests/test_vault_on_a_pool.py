@@ -21,6 +21,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, write_rule
 from tests.test_crash_harness import lose_the_manifest
+from tests.test_pool_cut import V1, V2, flushes, on_disk, skeleton_part, split_vault  # noqa: F401
 from tests.test_pool_short_listing import A, B, FOLDER, Disks
 from tests.test_r_scan import root_records
 from tests.test_vault_units import textless_at
@@ -1097,3 +1098,53 @@ def test_a_link_with_no_text_that_the_pool_shows_fails_no_attempt(job, root_reco
 	else:
 		rv.remove_mixed_names(previous, tree, guard)
 	assert answered
+
+
+def test_a_cut_hand_over_whose_name_no_look_finds_is_finished_whole(root_records, split_vault, flushes, monkeypatch):  # noqa: F811
+	# FAILS: the version's name is taken for free while the tree under it is renamed on one disk alone: the skeleton goes in beside it, and the version reads without what the other disk held in a folder that both have
+	job_vault, newest, a, b = split_vault
+	# the tree renamed on a and not on b; the pool lists V1 (b's folder of it), and V2 (a's) with no list; the skeleton's one link is a's
+	os.mkdir(os.path.join(job_vault, V2))
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	on_disk(a, f'{V2}/there/y')
+	# one folder of the tree spread over both disks, as mergerfs keeps them
+	on_disk(b, f'{V1}/there/x')
+	skeleton_part(a, 'there')
+	real = os.lstat
+	def not_found(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fspath(path) == os.path.join(job_vault, V1):
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real(path, *args, **kwargs)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		with monkeypatch.context() as patched:
+			patched.setattr(os, 'lstat', not_found)
+			with pytest.raises(rv.VersionLookError, match=r'the pool did not show .*/b/V1'):
+				rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault], vault=job_vault))
+		assert os.path.isfile(os.path.join(b, V1, 'there/x')) and not os.path.lexists(os.path.join(a, V1))
+		# the next attempt, every disk well; the skeleton in the view goes as the pool shows it once a disk has its own part no longer
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault], vault=job_vault))
+	finally:
+		manifest.close()
+	assert os.path.isfile(os.path.join(a, V2, 'there/y')) and os.path.isfile(os.path.join(b, V2, 'there/x'))
+	assert os.readlink(os.path.join(a, V1, 'there')) == rv.forward_text('there', V2)
+
+
+@pytest.mark.parametrize('disk', ['answers_again', 'has_left'])
+def test_a_missed_look_at_the_name_of_a_cut_hand_over_is_the_vaults_refusal_or_the_pools_wait(job, root_records, fake_pool, monkeypatch, disk):
+	# FAILS: the look for the version's name by the pool alone: the start takes the name for free and goes on, where it cannot tell
+	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
+	os.makedirs(os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + os.path.basename(vault.newest())))
+	vault.pool.misses(vault.newest(), 'repair_pool_vault')
+	if disk == 'has_left':
+		real = rv.VersionLookError.__init__
+		def then_left(error, *args):
+			real(error, *args)
+			monkeypatch.setattr(rv.PoolGuard, 'problem', lambda guard: 'disk v1 of the pool cannot be read: Input/output error')
+		monkeypatch.setattr(rv.VersionLookError, '__init__', then_left)
+	with pytest.raises(rv.PoolNotReady if disk == 'has_left' else rv.VaultScanError) as failed:
+		rv.get_vault_info(job.job_vault)
+	view_truth.WRONG.clear()
+	assert vault.pool.missed is None
+	if disk == 'answers_again':
+		assert re.search(r'^cannot look at .*/V1--[^/]* in the version: the pool did not show .*/v1/job/V1--', failed.value.reason), failed.value.reason
