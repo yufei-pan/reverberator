@@ -1874,11 +1874,10 @@ def test_a_pool_branch_gone_while_the_put_back_lists_a_folder_fails_the_scan_and
 	real_scandir, dropped = os.scandir, []
 	def scandir(path='.'):
 		if isinstance(path, str) and path.rstrip(os.sep) == hidden and not dropped:
-			# the branch holding the link goes while it is listed
+			# the branch holding the link goes while it is listed: the pool neither lists the link nor finds it
 			dropped.append(path)
 			fake_pool.drop(branches[1])
-			with real_scandir(path) as entries:
-				return contextlib.nullcontext([entry for entry in entries if entry.name != 'other.txt'])
+			os.unlink(os.path.join(hidden, 'other.txt'))
 		return real_scandir(path)
 	monkeypatch.setattr(rv.os, 'scandir', scandir)
 	with pytest.raises(rv.PoolNotReady):
@@ -1957,7 +1956,7 @@ def test_a_pool_branch_gone_as_the_orphan_is_judged_fails_the_scan_and_removes_n
 			os.makedirs(os.path.dirname(on_c), exist_ok=True)
 			os.rename(tree, on_c)
 			os.mkdir(tree)
-		return real_is_skeleton(path, *args)
+		return real_is_skeleton(path)
 	with monkeypatch.context() as hooked:
 		hooked.setattr(rv, 'is_skeleton', is_skeleton)
 		with pytest.raises(rv.PoolNotReady):
