@@ -3776,7 +3776,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if not held_at_or_above(place, walked):
 				walked.add(place)
 				# into newDirWDs: the batch holds a create that copies it (this one, or the one whose walk noted it)
-				initializeFolderWatchers(inotify_obj,place,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False)
+				initializeFolderWatchers(inotify_obj,place,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks)
 			if copy and not held_at_or_above(place, copied):
 				copied.add(place)
 				watcherTeeLogToTl(monitor_path,f'Copying {place}: its changes came at another path until the event queue ran empty')
@@ -4153,7 +4153,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					if isDir and not skipped and event.mask & (flags.CREATE | flags.MOVED_TO):
 						# the recursive copy holds this folder, but it still needs watches for later changes. a watch the walk
 						# finds held at another path stays where the events put it until they bring it, or settle() does
-						initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False)
+						initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks if event.mask & flags.MOVED_TO else None)
 						# a take since this read: its copy may have passed this folder before the watch above, so the next batch compares it
 						with to_process_lock:
 							if to_process.takes != seen_takes:
@@ -4251,7 +4251,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 								# every watch at or under the old path goes with it, as the events say, and it lets them go
 								move_watches(cookie_value.path, eventPath)
 								notes.release(cookie_value.wds)
-								forget_unwatched_under(unwatched,cookie_value.path)
+								carried = forget_unwatched_under(unwatched,cookie_value.path) and disks is not None
 								if skip_list is not None and skip_list.location_dependent:
 									remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,irm,skip_list,notes.forget)
 								# the folder can move before its watches are all in place: renamed before its create was handled
@@ -4259,13 +4259,16 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 								# the old path. this walk watches the rest; a watch it finds held at another path stays there
 								# until the events bring it, or settle() does
 								initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,new_folders=newDirWDs,follow_root=False)
+								if carried:
+									# what one disk of the pool could not list is unwatched still, and this walk, with the queue held, asks no disk: a take's look does
+									unwatched.add(eventPath)
 					else:
 						if DEBUG:
 							watcherTeeLogToTl(monitor_path,f'Cookie not found for {event.cookie}')
 							watcherTeeLogToTl(monitor_path,f'Treating move as create event for {eventPath}')
 						queue_pending_move_from_at(eventPath,monTime)
 						if isDir:
-							initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False)
+							initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks)
 						append_change_event(to_process, to_process_lock, ChangeEvent(monTime,isDir,'create',eventPath,None))
 				elif event.mask & flags.MODIFY:
 					if DEBUG:
@@ -4336,9 +4339,10 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	failure (a list), from a retry, gets the errno of each failed add_watch of the walk, monitor_path's own and those below it (None for an
 	error without one): by it the retry tells the watch limit (ENOSPC) or the kernel short of memory (ENOMEM) from a refusal for good
 	( watchFolder()'s retry_unwatched() ).
-	disks ( disks_to_ask() ), from every walk of what was there already, each of which has a comparison after it (a start's, a retry's, one at a new mount table): on a
+	disks ( disks_to_ask() ), from every walk of what was there already, each of which has a comparison or a copy after it (a start's, a retry's, one at a new mount table, a folder moved in): on a
 	mergerfs pool the walk asks each disk, once it ended, for the folders it did not meet ( folders_missed() ). One that the pool shows by then (one read failed as the walk passed, or it was made
-	since) is walked now; one it does not show, or a disk that cannot list a folder, leaves the folder it is in unwatched, with a line. Not from the walk of an event's folder.
+	since) is walked now; one it does not show, or a disk that cannot list a folder, leaves the folder it is in unwatched, with a line. Not from the walk of a folder just made, nor from the one a
+	rename in the tree makes with the queue held, whose folders have their watches.
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -4484,25 +4488,30 @@ def remove_watches_under(inotify_obj:inotify_simple.INotify,wdDic:dict,irm:inoti
 	'''Remove the watch on folder_path and every watch below it; returns how many were removed.'''
 	return remove_watches(inotify_obj,wdDic,irm,watches_under(wdDic,folder_path),forget)
 
-def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> None:
+def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> bool:
 	'''
-	Drop folder_path and every folder below it from unwatched (a set of normalized folder paths, or None). among, when given,
+	Drop folder_path and every folder below it from unwatched (a set of normalized folder paths, or None); returns whether it held one. among, when given,
 	holds every folder unwatched holds there (what a retry took at its take, initializeFolderWatchers()'s quiet), and is
 	looked through in unwatched's place, so a take that walks many folders makes no pass over the whole set for each.
 
 	Examples:
 		>>> unwatched = {'/m/a', '/m/a/b', '/m/ab', '/m/c'}
-		>>> forget_unwatched_under(unwatched, '/m/a/')
+		>>> forget_unwatched_under(unwatched, '/m/a/'), forget_unwatched_under(unwatched, '/m/a/')
+		(True, False)
 		>>> sorted(unwatched)
 		['/m/ab', '/m/c']
 		>>> forget_unwatched_under(unwatched, '/')
+		True
 		>>> unwatched
 		set()
 	'''
+	held = []
 	if unwatched:
 		folder_norm = folder_path.rstrip('/') or '/'
 		prefix = folder_norm.rstrip('/') + '/'
-		unwatched.difference_update([folder for folder in (unwatched if among is None else among) if folder == folder_norm or folder.startswith(prefix)])
+		held = [folder for folder in (unwatched if among is None else among) if folder == folder_norm or folder.startswith(prefix)]
+		unwatched.difference_update(held)
+	return bool(held)
 
 def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None) -> int:
 	'''

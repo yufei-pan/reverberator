@@ -17,7 +17,7 @@ import reverberator as rv
 from tests import test_pool_short_listing as short_listing
 from tests.harness import committed_versions, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_inner_mounts import _AnInnerPoolsWatcher, _InnerWatches
-from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _ready_watch, _wait_watch_ready, _walks, _watcher_lines
+from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _in_one_read, _ready_watch, _wait_watch_ready, _walks, _watcher_lines
 from tests.test_io_errors import _read
 
 LINE = 'Not watching every folder in '
@@ -200,7 +200,8 @@ def test_a_folder_the_pool_lists_and_cannot_open_is_said_once(job, pool, monkeyp
 
 @pytest.mark.inotify
 def test_what_a_start_asks_of_each_disk(job, pool, monkeypatch):
-	# FAILS: nothing is asked. Each disk is asked once for each folder it holds, and for no other; what is made, renamed or removed after it asks nothing
+	# FAILS: nothing is asked. Each disk is asked once for each folder it holds, and for no other; what is made, renamed or removed after it asks nothing; and a folder
+	# moved in from outside asks each disk for itself, and for what it holds in it
 	pool.listed.clear()
 	with _ready_watch(job) as (to_process, lock, flag):
 		assert sorted(pool.listed) == sorted([pool.at('d1', rel) for rel in ('', 'only_here', 'only_here/deep', 'photos')] + [pool.at('d2', rel) for rel in ('', 'other', 'photos')])
@@ -214,6 +215,11 @@ def test_what_a_start_asks_of_each_disk(job, pool, monkeypatch):
 		_consume_batch(to_process, lock, flag)
 		_wait_watch_ready(job, to_process, lock)
 		assert pool.listed == []
+		os.makedirs(pool.at('d1', 'came/in'))
+		os.makedirs(os.path.join(job.root, 'came/in'))
+		os.rename(os.path.join(job.root, 'came'), os.path.join(job.monitor, 'came'))
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(pool.listed) == sorted([pool.at('d1', 'came'), pool.at('d1', 'came/in'), pool.at('d2', 'came')])
 
 
 @pytest.mark.inotify
@@ -355,6 +361,59 @@ def test_a_disk_that_the_pool_lists_later_is_asked_at_the_takes(job, pool, fake_
 		wait_until(lambda: compared() == 2, message='the tree is not compared once the disk lists')
 		write(job, 'only_here/deep/late', 'late')
 		wait_until(lambda: ('create', os.path.join(job.monitor, 'only_here/deep/late')) in appended, message='only_here is not watched')
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('move', ['to_another_name', 'into_a_folder_made_before', 'into_a_folder_made_in_the_same_read', 'out_and_back', 'in_from_outside'])
+def test_a_folder_that_moves_while_the_disk_fails_is_still_looked_at(job, pool, monkeypatch, move):
+	# FAILS: photos/deep has no watch, before the move or after, and at the new place nothing holds it. A folder that moves in the tree takes along that it was unwatched; each
+	# other move walks a folder that was there already, and asks the disks
+	to = 'made/photos' if move.startswith('into') else 'photos' if move == 'out_and_back' else 'albums'
+	os.makedirs(pool.at('d1', 'photos/deep'))
+	os.makedirs(os.path.join(job.monitor, 'photos/deep'))
+	appended = _appended(monkeypatch)
+	tops = {pool.at('d1'): 'outside-d1', pool.at('d2'): 'outside-d2', job.monitor: 'outside'}
+	def moved(at, new):
+		for top in tops:
+			os.makedirs(os.path.dirname(os.path.join(top, new)), exist_ok=True)
+			os.rename(os.path.join(top, at), os.path.join(top, new))
+	def out():
+		for top, outside in tops.items():
+			os.rename(os.path.join(top, 'photos'), os.path.join(job.root, outside))
+	def back():
+		for top, outside in tops.items():
+			os.rename(os.path.join(job.root, outside), os.path.join(top, to))
+	if move == 'in_from_outside':
+		out()
+	else:
+		pool.miss('d1', 'photos', 'deep')
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		pool.miss('d1', to, 'deep')
+		if move == 'into_a_folder_made_before':
+			for top in tops:
+				os.mkdir(os.path.join(top, 'made'))
+			_wait_watch_ready(job, to_process, lock)
+		if move == 'into_a_folder_made_in_the_same_read':
+			_in_one_read(monkeypatch, lambda: moved('photos', to))
+		elif move == 'out_and_back':
+			out()
+			_wait_watch_ready(job, to_process, lock)
+			_consume_batch(to_process, lock, flag)
+			back()
+		elif move == 'in_from_outside':
+			back()
+		else:
+			moved('photos', to)
+		_wait_watch_ready(job, to_process, lock)
+		_consume_batch(to_process, lock, flag)
+		_wait_watch_ready(job, to_process, lock)
+		pool.well()
+		write(job, 'other/keep', 'one')
+		_consume_batch(to_process, lock, flag)
+		wait_until(lambda: ('scan', os.path.join(job.monitor, to)) in appended, message='the moved folder is not compared')
+		write(job, f'{to}/deep/late', 'late')
+		wait_until(lambda: ('create', os.path.join(job.monitor, to, 'deep/late')) in appended, message='the folder in the moved one is not watched')
 
 
 @pytest.mark.unit
