@@ -21542,8 +21542,9 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 				# left past PATH_LIMIT can be, which the reason says
 				past = f', but its path in the vault is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a shorter path of the vault shows whether it is there'
 				return nowhere(f'{"/".join(parts)} is not in {name}{past if len(os.fsencode(path)) > PATH_LIMIT else ""}')
-			# a name the vault's filesystem cannot store is at no path of it: a share answers a look at one EINVAL, where no copy of it was ever made
-			if name_unstored(e, prefix):
+			# a name the vault's filesystem cannot store is at no path of it: a share answers a look at one EINVAL, where no copy of it was ever made. but
+			# one that its folder lists is there: ntfs3 answers EINVAL too for a damaged record
+			if name_unstored(e, prefix) and folder_gone(path):
 				return nowhere()
 			return Walked('unreadable', path, None, followed, str(e))
 		except ValueError as e:

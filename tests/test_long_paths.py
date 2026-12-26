@@ -4732,6 +4732,29 @@ def test_history_and_restore_of_a_name_a_share_left_out_say_it_was_never_backed_
 	assert os.listdir(out) == []
 
 
+@pytest.mark.parametrize('rel', ['Trip: Rome/a.jpg', '10:30.jpg', 'plain/a.jpg'], ids=['below_a_reserved_name', 'a_reserved_name', 'a_plain_name'])
+def test_an_entry_its_folder_lists_is_unreadable_though_its_look_answers_einval(job, tmp_path, monkeypatch, capsys, rel):
+	# FAILS on the two reserved names: ntfs3 answers EINVAL for a damaged record, of any name, and the walk took it for a name the vault cannot
+	# store, so history said that V1 deleted the file and --at restored V0's older copy, exit 0
+	seed_monitor(job, {rel: 'old', 'ok': 'ok'})
+	run_backup(job)
+	write(os.path.join(job.monitor, rel), 'newer')
+	versions = run_backup(job)
+	bad, real = os.path.join(os.path.realpath(versions[1]), rel), os.lstat
+	def lstat(path, *args, **kwargs):
+		if isinstance(path, (str, os.PathLike)) and os.path.join(os.path.realpath(os.path.dirname(os.fspath(path))), os.path.basename(os.fspath(path))) == bad:
+			raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	path, = in_monitor(job, rel)
+	code, lines, err = history_command(job, capsys, path)
+	assert not [line for line in lines if 'deleted' in line], (code, lines, err)
+	code, stdout, err = restore_command(job, capsys, path, out, '--at', '2100-01-01')
+	assert code == 1 and 'unreadable in the vault' in stdout + err and os.listdir(out) == [], (code, stdout, err)
+
+
 # ---- round 0.56, spec section 4 [Q66 (d), the user's answer of 2026-12-09, "A plain line and the stop"]: a name a version holds that the vault's
 # filesystem now refuses (one whose bytes are not UTF-8 on a pool with an NTFS disk, a reserved one off a pool on an NTFS-typed vault, one past a
 # pool's fallen limit) still stops each attempt that writes it anew, as on 0.55.9, but the attempt fails with one plain line naming the entry
