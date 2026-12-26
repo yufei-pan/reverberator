@@ -14444,7 +14444,8 @@ class VaultNames:
 	real path, on a pool the first disk of such a type at the job vault's place (pool_places() of the guard's state of the
 	pool, as the step took it: nothing is read from the disks), by one unstoring_disk() call either way; None where it is no such type, and where
 	no table is given (the doctests' and the tests' constructions), the table is empty (unreadable), or on a pool no guard or no state of the
-	job vault is given or no disk is listed (the step's own pool check fails such a batch before a write). Decided once, here, from the batch's
+	job vault is given or no disk is listed (the daemon hands on no such guard, as a batch whose guard cannot list the disks goes back to
+	its waits, so nothing is asked of one here). Decided once, here, from the batch's
 	table, with no read of its own. Where it is set, refused() leaves out a name holding a backslash with a cause of its own (NAME_BACKSLASH),
 	once every other rule of the part that holds the backslash let that name through (the step runs per part, in rel's order, as refused()
 	says), judged by the type with no write: off a pool after the class probes, so windows_names keeps its "(Invalid argument)".

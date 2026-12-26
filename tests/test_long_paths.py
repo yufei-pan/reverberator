@@ -4359,8 +4359,9 @@ def test_on_a_pool_a_disk_mounted_above_the_job_vaults_place_below_the_branch_co
 @pytest.mark.parametrize('unread', ['the table', "the batch's table", "the pool's list"])
 def test_on_a_pool_a_mount_table_that_cannot_be_read_fails_the_attempt(job, fake_pool, name_limited_vault, rule_reads, capsys, unread):
 	# FAILS on 125bf1b at the last batch, whose rule reads the table of its own (once); the failed attempts are a pin of what stops them, which is not the rule: it
-	# goes by the batch's table, and with none, or with no disk listed, by the pool's limit, which takes the name. On a pool of an xfs disk and an ntfs3 one, the vault
-	# scanned and its database opened while all could be read, as the daemon holds them: [the table] no read of it answers (EACCES): the step's check of the pool fails the attempt with that;
+	# goes by the batch's table and the guard's disks, which the daemon reads before the batch and hands on, so it leaves the name out. On a pool of an xfs disk and an
+	# ntfs3 one, the vault scanned, its database opened and the table, the guard and the monitored root's mount taken while all could be read, as the daemon holds them:
+	# [the table] no read of it answers (EACCES): the step's check of the pool fails the attempt with that;
 	# [the batch's table] its one read found nothing, the guard having taken the pool before it, as in the daemon: the look at the monitored root's mount does; [the
 	# pool's list] the disks cannot be listed (ENOTSUP): the pool's check does. Not as permanent, nothing committed, nothing of the name in the vault or on a disk. Once all
 	# is read, the next attempt, a full comparison, leaves the name out with its line and makes no version, as it changes
@@ -4374,12 +4375,14 @@ def test_on_a_pool_a_mount_table_that_cannot_be_read_fails_the_attempt(job, fake
 	root = os.stat(job.monitor)
 	write(short, 's')
 	os.utime(job.monitor, ns=(root.st_atime_ns, root.st_mtime_ns))
-	held = {'vaultInfo': rv.get_vault_info(job_vault_path=job.job_vault), 'manifest': rv.VaultManifest(job.job_vault)}
+	table = rv.read_mount_table()
+	held = {'vaultInfo': rv.get_vault_info(job_vault_path=job.job_vault), 'manifest': rv.VaultManifest(job.job_vault), 'mount_table': table,
+		'root_mount': rv.mount_fingerprint(table, os.path.realpath(job.monitor)), 'pool_guard': rv.PoolGuard([job.job_vault, job.monitor], mount_table=table, vault=job.job_vault)}
 	if unread == 'the table':
 		rule_reads.raising = OSError(errno.EACCES, os.strerror(errno.EACCES), rv.MOUNTINFO_PATH)
 		reason = f'the mount table cannot be read: {os.strerror(errno.EACCES)}'
 	elif unread == "the batch's table":
-		held.update(mount_table=[], root_mount=rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(job.monitor)))
+		held.update(mount_table=[])
 		reason = f'the monitored filesystem changed under {job.monitor}'
 	else:
 		fake_pool.unreadable(job.vault)
