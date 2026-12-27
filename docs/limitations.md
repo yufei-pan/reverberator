@@ -3329,11 +3329,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** someone has such a job.
 - **Approved:** chief's decision, 2026-12-24 (Q169 (a)); undo words: "let such a job through when its skip list covers the place".
 
+### A vault copied without its times shows its oldest kept version by the time of the copy
+
+- **Kind:** known limitation.
+- **What the operator sees:** of a vault that was copied without its times (`cp -r`), once the versions older than the newest one at the copy are pruned, or where the vault had one version alone, `history` shows that version with the time of the
+  copy and `(begun <time>)` with the right one, and `--at` with a time between the two is refused or takes nothing of it. Way out: `--version N`; copy a vault with its times (`cp -a`, `rsync -a`). It goes with that version.
+- **Why:** a version's time is its change list's, believed only where it lies between the version's own folder and the next one's, and where the same is so of the version before. Beside the oldest one kept nothing is left that says the copy's time is wrong.
+- **Revisit when:** someone meets it.
+- **Approved:** chief's decision, 2026-12-26; undo words: "the folder's name says the time of a vault's one version", "the oldest version always reads by its folder's name".
+
 ### A version made before 0.56.5, while its job went by another path, is read by the path of today
 
 - **Kind:** known limitation.
 - **What the operator sees:** the path in a job's row was edited, say from `/srv` to `/srv/data`, or back. Of a version that 0.56.4 or an older release made before that, `history` of a folder says that what changed cannot be told, or, where every name in its change list lies inside today's path, leaves the version out or lists it with another folder's changes. It can leave out every version but the oldest, which
-  a restore with no `--version` then takes without asking (`Restoring the one version that differs: ...`). A restore from such a version can give another folder's files: `/srv/data/sub` of it is what was `/srv/sub`. It says that they may be another folder's (`V1 was made while the job went by another path: ...`), but only where a name in the version's change list lies
+  a restore with no `--version` then takes without asking (`The one version that differs: ...`). A restore from such a version can give another folder's files: `/srv/data/sub` of it is what was `/srv/sub`. It says that they may be another folder's (`V1 was made while the job went by another path: ...`), but only where a name in the version's change list lies
   outside today's path: so never after a change to a folder above the old one, and never of a job's first version. The files of the path typed are at their place below the old one, which `--job` reaches: `--job NAME data/sub` after a change from `/srv` to `/srv/data`, `--job NAME sub` after the reverse. Versions made by 0.56.5 or a later release are told right, whatever the path is changed to, but one whose change list is damaged, or is an empty file made by hand as a refusal's step has it: history reads it by today's path, and a restore from it says that the list does not tell under which path it was made. So does a restore of one whose list cannot be read, of which history says that.
 - **Why:** a version holds places below its job's path, its change list names whole paths, and an older release wrote nowhere which path that was. Telling it from the files and the list together was built and dropped: on random jobs it was wrong for 7 of 5,615 such versions, but for 106 of 1,051 where two versions were kept and 105 of 561 where one was, each a line that names a wrong folder or none (run). Such versions go by themselves as the job's are pruned.
 - **Revisit when:** somebody meets it.
