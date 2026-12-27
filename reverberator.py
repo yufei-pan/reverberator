@@ -13762,14 +13762,11 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 
 def replace_entry(temp_path:str, dest_path:str, vacant:bool = False, tell = None):
 	'''
-	Put temp_path in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first, as is anything a
-	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made. tell: remove_entry()'s.
+	Put temp_path, which is no folder, in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first.
+	A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made. tell: remove_entry()'s.
 	'''
-	kind = None if vacant else kind_in_version(dest_path)
-	if kind == 'd':
+	if not vacant and kind_in_version(dest_path) == 'd':
 		shutil.rmtree(dest_path) if tell is None else remove_entry(dest_path, tell)
-	elif kind is not None and kind_in_version(temp_path) == 'd':
-		os.remove(dest_path)
 	os.replace(temp_path, dest_path)
 
 def source_readable(path:str) -> bool:
@@ -15394,7 +15391,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
 	a copy that succeeded of a source that was a link, or whose look failed (its PendingCopy's link) has the source's text read (one readlink), and where that
-	holds a backslash the copy's (one more), and every copy placed has its own text read besides (TreeWriter.keep_link_text(): one readlink, a file's copy too); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
+	holds a backslash the copy's (one more), and every copy placed that is a link has its own text read besides (TreeWriter.keep_link_text(): one readlink); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
 	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
@@ -15447,7 +15444,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				# made in ( a missing one took it along, and fails the copy as before )
 				manifest.discard(rel)
 				backuperTeeLogToTl(path=copy.source_path,error=True,message=f'Not putting the copy of {copy.source_path} in place at {copy.dest_path}: a folder above it in the version is not a real folder; not tracking it')
-			elif succeeded and kind_in_version(copy.temp_path) == 'd':
+			elif succeeded and (made := kind_in_version(copy.temp_path)) == 'd':
 				# a folder that took the file's place while it was about to be copied: cp took all in it, by none of the batch's rules. it goes as the copy of a source that is gone does, and the next
 				# backup takes the folder as one. what the version holds at the place stays, with its row
 				writer.discard_temp(copy.temp_path)
@@ -15455,7 +15452,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					manifest.discard(rel)
 			elif succeeded:
 				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
-				# such a text ( keep_link_text() below reads every copy's own text once more ). the text the copy took is the source's now, read after the copy
+				# such a text ( keep_link_text() below reads the copy's own text once more ). the text the copy took is the source's now, read after the copy
 				text = back = None
 				if copy.link:
 					try:
@@ -15476,7 +15473,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if e.errno != errno.EINVAL:
 							raise VersionLookError(copy.temp_path, e) from e
 				refused = LINK_READ_BACK if back is not None and back == text.replace('\\', '/') else None
-				if refused is None and not writer.keep_link_text(copy.temp_path):
+				if refused is None and made == 'l' and not writer.keep_link_text(copy.temp_path):
 					refused = LINK_TOO_LONG
 				if refused is not None:
 					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash), or takes none so long: left out as a refused link is,

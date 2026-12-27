@@ -591,3 +591,19 @@ def test_a_restore_onto_a_disk_that_has_no_entries_of_a_kind_ends(job, tmp_path,
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) is again
 	assert ('run the same restore again' in stdout + err) is again, stdout + err
 	assert {rel for rel in tree(target) if rel != rv.RESTORE_MARKER_NAME} == {'a', 's/', 's/b'}
+
+
+def test_a_finished_copy_is_looked_at_once(job, monkeypatch):
+	# its kind says all that is asked of it: a folder, a link, or neither. a file's copy has no text to read
+	seed_monitor(job, {'x': 'x', 'y': 'y'})
+	run_backup(job)
+	write_tree(job.monitor, {'x': 'x2'})
+	looked = []
+	for name in ('lstat', 'stat', 'readlink'):
+		def looking(path, *args, _name=name, _real=getattr(os, name), **kwargs):
+			if not isinstance(path, int) and os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+				looked.append(_name)
+			return _real(path, *args, **kwargs)
+		monkeypatch.setattr(os, name, looking)
+	backup_events(job, [(False, 'modify', 'x', None)], only_sync_attributes=True)
+	assert looked == ['lstat'] and held(job, 'x') == 'x2'

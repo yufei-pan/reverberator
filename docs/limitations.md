@@ -993,7 +993,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     filesystem can't hold is left out" says; its restore is in this entry, above.
   - A symlink whose text the vault's filesystem reads back otherwise (round 0.56.1): the copy of a symlink whose text holds a
     backslash is read back, on any vault (one readlink of the source for each link copied, one more of the copy where its text
-    holds a backslash, and from 0.56.7 one readlink and one lstat more of every copy, a file's too), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
+    holds a backslash, and from 0.56.7 one lstat more of every copy, a file's too, and one readlink more of a link's), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
     2026-12-15, with and without `windows_names`, the two measured: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`,
     `../V1--x/a/b` and `x//y/z`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
     whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version`, its partial

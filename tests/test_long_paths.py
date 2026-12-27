@@ -7288,7 +7288,7 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	# its reads answered slashed: the stand-in's) counts two, l's copy's read-back and m's copy's, asked whether its text has the form of the vault's own; then a full
 	# comparison makes no version (the drop-out probe reads its probe link back, answered slashed, and unlinks it: no .link-probe- name is left in
 	# staging), l's line again. The cost, Task 11b's review (Haiku): every os.readlink at or under the monitored folder and the job vault in V0's
-	# walk is of the sources of l and m, of every copy (l's read back; ok's and m's asked whether their text has the form of the vault's own) and
+	# walk is of the sources of l and m, of their copies (l's read back; m's asked whether its text has the form of the vault's own) and
 	# the daemon's read of the text of m's copy in the version (a row's, read_vault_record()); none is of the source of ok, a regular file (a read
 	# of every copy's source would read EINVAL, which finish_copies() takes as a change of the source, so no other assertion sees it)
 	fake_pool.add_mount(job.vault, typed)
@@ -7306,7 +7306,7 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
 	assert partial_files(versions[0]) == []
 	assert reads == [('copy', 'x/y')] * 2
-	assert walked == sorted(['l', 'm', *['partial'] * 3, f'vault/{os.path.basename(versions[0])}/m']), walked
+	assert walked == sorted(['l', 'm', *['partial'] * 2, f'vault/{os.path.basename(versions[0])}/m']), walked
 	reads.clear()
 	assert shown_failure(run_backup, job) == versions
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
