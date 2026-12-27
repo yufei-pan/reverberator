@@ -209,7 +209,8 @@ def test_a_command_run_from_main_keeps_the_plain_streams(monkeypatch):
 	with pytest.raises(SystemExit) as exc:
 		rv.main(['status'])
 	assert exc.value.code == 0
-	assert sys.stdout is stdout and sys.stderr is stderr
+	# none of the daemon's streams. stderr goes under what lets a line go that it cannot take (LetGoStream), and stays so for Python's own last flush
+	assert sys.stdout is stdout and type(sys.stderr) is rv.LetGoStream and sys.stderr.stream is stderr
 
 
 def test_a_part_written_by_a_reentrant_write_follows_the_part_held_before_it():

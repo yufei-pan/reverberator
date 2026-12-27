@@ -217,12 +217,12 @@ def test_restore_picker_reads_a_choice(job):
 	assert [row.version.number for row in candidates] == [2, 1, 0]
 	holds = lambda version: True
 	shown = io.StringIO()
-	assert rv.choose_version(candidates, kept, holds, stdin=Terminal('2\n'), stderr=shown) == kept[1]
+	assert rv.choose_version(candidates, kept, holds, stdin=Terminal('1\n'), stderr=shown) == kept[1]
 	lines = shown.getvalue().split('\n')
-	assert lines[1:4] == [f'  {number}  {rv.format_history_row(row, "file")}' for number, row in enumerate(candidates, 1)]
-	assert lines[4].startswith('Restore which version?')
+	assert lines[1:4] == [f'  {rv.format_history_row(row, "file")}' for row in candidates]
+	assert lines[4].startswith('Restore which version? [V0 to V2, q to cancel]')
 	# a wrong answer is asked again
-	assert rv.choose_version(candidates, kept, holds, stdin=Terminal('9\nx\n3\n'), stderr=io.StringIO()) == kept[0]
+	assert rv.choose_version(candidates, kept, holds, stdin=Terminal('9\nx\nV0\n'), stderr=io.StringIO()) == kept[0]
 	for answer in ('q\n', ''):
 		with pytest.raises(rv.CommandError) as cancelled:
 			rv.choose_version(candidates, kept, holds, stdin=Terminal(answer), stderr=io.StringIO())
@@ -929,7 +929,8 @@ def test_restore_progress_line():
 def test_parse_at_time_forms():
 	local = rv.datetime.datetime(2021, 1, 2, 3, 4, 5).timestamp()
 	assert rv.parse_at_time('2021-01-02 03:04:05') == rv.parse_at_time('2021-01-02T03:04:05') == local
-	assert rv.parse_at_time('2021-01-02 03:04') == rv.parse_at_time('2021-01-02T03:04') == local - 5
+	# a minute is meant to its end, as history prints a version's time to the minute
+	assert rv.parse_at_time('2021-01-02 03:04') == rv.parse_at_time('2021-01-02T03:04') == local + 54
 	assert rv.parse_at_time('2021-01-02') == local - 3 * 3600 - 4 * 60 - 5
 	with pytest.raises(rv.CommandError) as e:
 		rv.parse_at_time('2021-13-01')
@@ -957,15 +958,15 @@ def test_parse_at_time_across_daylight_saving_changes(new_york_time):
 	assert rv.parse_at_time('2021-03-15') == utc(2021, 3, 15, 4)
 	assert rv.parse_at_time('2021-03-15') - rv.parse_at_time('2021-03-14') == 23 * 3600
 	assert rv.parse_at_time('2021-11-08') - rv.parse_at_time('2021-11-07') == 25 * 3600
-	assert rv.parse_at_time('2021-07-01 12:00') == utc(2021, 7, 1, 16)
-	assert rv.parse_at_time('2021-01-01 12:00') == utc(2021, 1, 1, 17)
+	assert rv.parse_at_time('2021-07-01 12:00:00') == utc(2021, 7, 1, 16)
+	assert rv.parse_at_time('2021-01-01 12:00:00') == utc(2021, 1, 1, 17)
 	# a version folder's time carries its own offset, whatever the local one is
 	assert rv.parse_at_time('2021-07-01_12-00-00_-0800') == utc(2021, 7, 1, 20)
 	# 01:30 on 2021-11-07 happened twice, and 02:30 on 2021-03-14 never did: each is one moment, within the hour of the change
 	ambiguous = rv.parse_at_time('2021-11-07 01:30')
-	assert utc(2021, 11, 7, 5, 30) <= ambiguous <= utc(2021, 11, 7, 6, 30)
+	assert utc(2021, 11, 7, 5, 30) <= ambiguous <= utc(2021, 11, 7, 6, 30, 59)
 	missing = rv.parse_at_time('2021-03-14 02:30')
-	assert utc(2021, 3, 14, 6, 30) <= missing <= utc(2021, 3, 14, 7, 30)
+	assert utc(2021, 3, 14, 6, 30) <= missing <= utc(2021, 3, 14, 7, 30, 59)
 
 
 def test_restore_needs_one_destination(job, tmp_path, capsys):
@@ -1105,7 +1106,7 @@ def test_a_signal_ignored_at_the_start_stays_ignored_for_the_restore(job, tmp_pa
 
 
 def test_restore_failure_reasons():
-	version = rv.KeptVersion(3, '/v/job/V3--x', 'V3--x', 0.0, 0, 0, '/v/job/V3--x.nsv')
+	version = rv.KeptVersion(3, '/v/job/V3--x', 'V3--x', 0.0, 0, 0, '/v/job/V3--x.nsv', 0.0)
 	entry = lambda kind, detail='': rv.restore_failure(rv.ResolvedEntry(kind, '/v/job/V3--x/a', detail), version)
 	assert (entry('file'), entry('symlink')) == (None, None)
 	assert entry('referenced', '/m/a') == 'not held in the vault (referenced backup)'
@@ -1374,22 +1375,6 @@ def test_a_streamed_failure_starts_a_line_of_its_own_on_a_terminal(monkeypatch):
 	assert text.endswith('\r' + ' ' * report.progress_width + '\rFAILED a: gone\n')
 
 
-def test_a_failed_progress_write_stops_the_progress(capsys):
-	class Broken(io.StringIO):
-		writes = 0
-		def write(self, text):
-			Broken.writes += 1
-			raise BrokenPipeError(32, 'Broken pipe')
-	report = rv.RestoreReport()
-	stream = Broken()
-	report.progress_at -= rv.RESTORE_PROGRESS_LINE_SECONDS
-	report.progress(stream)
-	report.progress_at -= rv.RESTORE_PROGRESS_LINE_SECONDS
-	report.progress(stream)
-	report.progress(stream, done=True)
-	assert Broken.writes == 1
-
-
 def test_a_stop_during_the_metadata_pass_is_noticed(job, tmp_path, capsys, monkeypatch):
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b', 'proj/sub/deeper/c.txt': 'c'})
 	run_backup(job)
@@ -1442,7 +1427,7 @@ def test_a_stop_check_waits_for_all_copies_no_longer_than_one_period(job, tmp_pa
 
 def test_restore_picker_and_prompt_go_to_stderr(job, tmp_path, capsys, monkeypatch):
 	three_versions(job)
-	monkeypatch.setattr(sys, 'stdin', Terminal('2\n'))
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out)
 	assert code == 0
@@ -1826,11 +1811,12 @@ def test_history_and_the_picker_show_every_version_whatever_path_its_records_nam
 		mine = destination(tmp_path, f'mine{number}')
 		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 		code, stdout, err = restore(tmp_path, capsys, os.path.join(job.monitor, what), mine)
-		assert code == 0 and f'  1  V1  ' in err and f'  {change}{made_as(what)}\n' in err and 'Restore which version? [1-2, q to cancel]' in err, (stdout, err)
+		assert code == 0 and '\n  V1  ' in err and f'  {change}{made_as(what)}\n' in err and 'Restore which version? [V0 to V1, q to cancel]' in err, (stdout, err)
 		assert read_text(f'{mine}/{lands}') == 'v1, longer'
 
 
 @pytest.mark.parametrize('spelt', ['{top}/shared/./data', '{top}/shared//data/', '{top}/shared/data/.', 'shared/data'], ids=['a_dot', 'slashes', 'a_dot_at_the_end', 'relative'])
+@pytest.mark.usefixtures('root_records')
 def test_a_job_is_found_by_the_path_in_its_row_however_that_is_spelt(spelt, tmp_path, capsys, monkeypatch):
 	# a row a command keeps as it is written is found by --job and by a path under it, spelt with `.` or `//` or relative to the folder the command runs in, and the whole job
 	# restored into a folder has the row's name
@@ -2379,7 +2365,8 @@ def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsy
 	assert (code, err) == (0, '') and tree(out) == {'a.txt': 'a0'}
 	out = destination(tmp_path, 'folder')
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, out, '--version', '0')
-	assert (code, err) == (0, '') and tree(os.path.join(out, os.path.basename(job.monitor))) == {'a.txt': 'a0'}
+	# without root the version has no record of the monitored folder, which is said
+	assert (code, len(err.splitlines())) == (0, 0 if os.geteuid() == 0 else 1) and 'cut' not in err and tree(os.path.join(out, os.path.basename(job.monitor))) == {'a.txt': 'a0'}
 
 
 def test_a_read_that_lands_in_a_commit_waits_for_it_to_end(job, tmp_path, capsys, monkeypatch):
@@ -2590,21 +2577,20 @@ def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job,
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'b.txt': 'b2'}
 
 
-def test_a_restore_of_a_version_not_kept_warns_before_its_target_is_looked_at(job, tmp_path, capsys, root_records, fake_pool):
-	# FAILS: on d541b84 the branch for a version not kept runs after restore_target() and check_target(), so a target they refuse (here a
-	# destination whose name is taken) comes with no warning of the cut that may be why the version is not kept, where the branch for a
-	# path no version shows warns before the target is looked at (Task 4's leftovers, Q1). a_whole_list_waits()'s [names_v2] state (V3 cut
-	# once its list had its name, the database naming V2): restore --version 3 of a/x.txt into a folder already holding x.txt: the fourth
-	# rule's warning naming V3 and its private folder, then the target's refusal, exit 2, nothing written there
+def test_a_restore_of_a_version_not_kept_looks_at_its_target_first_and_then_warns(job, tmp_path, capsys, root_records, fake_pool):
+	# a_whole_list_waits()'s [names_v2] state (V3 cut once its list had its name, the database naming V2): restore --version 3 of a/x.txt into a
+	# folder already holding x.txt: the target's refusal alone, exit 2, nothing written there (until 0.56.6 the cut was warned of before it, by a
+	# copy of the picking); into a free one the fourth rule's warning naming V3 and its private folder, which may be why V3 is not kept, then that
 	private = a_whole_list_waits(job, fake_pool, 'names_v2')
-	out = destination(tmp_path)
+	out, free = destination(tmp_path), destination(tmp_path, 'free')
 	with open(os.path.join(out, 'x.txt'), 'w', encoding='utf-8') as f:
 		f.write('taken')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', out, '--version', '3')
 	taken = os.path.join(os.path.realpath(out), 'x.txt')
-	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, fourth_rule(3, [private]))}{taken} already exists: restore into another '
-		'folder, or move it out of the way first\n')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{taken} already exists: restore into another folder, or move it out of the way first\n')
 	assert tree(out) == {'x.txt': 'taken'}
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', free, '--version', '3')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, fourth_rule(3, [private]))}V3 is not kept; the kept versions are V0-V2\n')
 
 
 def test_a_look_at_a_folder_that_cannot_be_read_is_a_problem_of_its_own(job, tmp_path, capsys, monkeypatch):

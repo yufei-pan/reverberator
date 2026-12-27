@@ -15,6 +15,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_rule
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 from tests.test_user_links import add_user_link, bump, command, fresh_job, latest, record_of
 from tests.vault_oracle import forward_text, read_view, rows_match_vault, snapshot_tree
 
@@ -51,12 +52,16 @@ def links_of(top):
 		for at, folders, files in os.walk(top) for name in folders + files if os.path.islink(os.path.join(at, name))}
 
 
-def restored(tmp_path, capsys, path, number):
-	'''The links that a restore of path from the version numbered number gives, asserted to say nothing and to exit 0.'''
+def restored(tmp_path, capsys, path, number, no_record=False):
+	'''
+	The links that a restore of path from the version numbered number gives, asserted to exit 0 and to say nothing, or with no_record the one line of a whole job whose version has no record of the
+	monitored folder to read: the stand-in pool's disks hold nothing of the version, and the record is read on the disks alone.
+	'''
 	dest = tmp_path / f'out-{number}-{len(os.listdir(tmp_path))}'
 	dest.mkdir()
 	code, _, err = command(tmp_path, capsys, 'restore', str(path), str(dest), '--version', str(number))
-	assert (code, err) == (0, ''), (number, err)
+	said = 'WARNING .: its version has no record of the monitored folder that this user can read'
+	assert code == 0 and (err.startswith(said) and err.count('\n') == 1 if no_record else not err), (number, err)
 	return links_of(os.path.join(dest, os.path.basename(path)))
 
 
@@ -73,7 +78,7 @@ def on_a_pool(job, fake_pool):
 # --- each version as it was made ---
 
 
-def test_an_old_version_copied_into_a_backed_up_folder_restores_as_it_was(tmp_path, capsys):
+def test_an_old_version_copied_into_a_backed_up_folder_restores_as_it_was(tmp_path, capsys, root_records):
 	# cp -a keeps the links of an older version as links (README, "Restoring by hand"), and the folder is backed up then
 	(tmp_path / 'one').mkdir()
 	(tmp_path / 'two').mkdir()
@@ -93,7 +98,7 @@ def test_an_old_version_copied_into_a_backed_up_folder_restores_as_it_was(tmp_pa
 		assert restored(tmp_path / 'two', capsys, second.monitor, number) == held
 
 
-def test_every_version_restores_link_for_link_and_its_history_is_told(tmp_path, one_time, capsys):
+def test_every_version_restores_link_for_link_and_its_history_is_told(tmp_path, one_time, capsys, root_records):
 	job = fresh_job(tmp_path)
 	os.makedirs(os.path.join(job.monitor, 'copy/deep'))
 	for number in range(1, 9):
@@ -203,7 +208,7 @@ def test_a_file_that_is_a_link_by_the_time_cp_reads_it(tmp_path, one_time, monke
 
 
 @pytest.mark.parametrize('case', ['first', 'new', 'held', 'held, by events', 'held, on a pool'])
-def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fake_pool, monkeypatch, capsys, case):
+def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fake_pool, monkeypatch, capsys, root_records, case):
 	# the folder is left to the next backup, which takes it as a folder: cp took all in it, by none of the rules for names, lengths and links
 	job = create_job(str(tmp_path)) if case == 'first' else fresh_job(tmp_path)
 	path = os.path.join(job.monitor, 'swap')
@@ -242,7 +247,7 @@ def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fak
 	assert latest(job).number == made + 1 and links_of(latest(job).path) == {'swap/l': './' + text} and rows_match_vault(job.job_vault) == []
 	write_rule(job)
 	for number in range(made + 2):
-		assert restored(tmp_path, capsys, job.monitor, number) == ({'swap/l': text} if number == made + 1 else {})
+		assert restored(tmp_path, capsys, job.monitor, number, no_record=case.endswith('pool')) == ({'swap/l': text} if number == made + 1 else {})
 
 
 # --- what stands in a batch's way ---

@@ -906,8 +906,9 @@ def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, t
 	why = f'[Errno 5] Input/output error: {vault.at("v1", vault.rel + "/a1")!r}'
 	path = os.path.join(job.monitor, FOLDER, 'a1')
 	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
-	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split()[0] for line in stdout.splitlines()[1:]] == ['V1', 'V0']
-	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why}\n'
+	# one entry for both: V1 is no change of it
+	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split('  ')[::2] for line in stdout.splitlines()[1:]] == [['V0', f'cannot be read in the vault: {why}']]
+	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why} (and 1 more)\n'
 	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/a1', '--version', version)
 	assert (code, back) == (1, []) and f'FAILED {FOLDER}/a1: unreadable in the vault: {why}' in lines
 	# no disk that is asked has it: each that is asked for the name finds nothing there, and past b1, a file, no disk is asked
@@ -988,7 +989,12 @@ def test_a_version_the_vaults_folder_was_listed_without_is_said(job, vault, tmp_
 	unlisted(monkeypatch, job.job_vault, name)
 	why = f'the pool did not show {vault.at("v1", os.path.join(job.job_name, name))}'
 	code, stdout, stderr = command(tmp_path, capsys, 'history', os.path.join(job.monitor, FOLDER, 'b1'))
-	assert code == 1 and why in stderr and 'deleted' not in stdout, (stdout, stderr)
+	assert 'deleted' not in stdout, (stdout, stderr)
+	if hidden == 'its_change_list':
+		assert code == 1 and why in stderr
+	else:
+		# its change list names the folder, and a look at that name finds it: nothing is left out
+		assert (code, stderr) == (0, '') and '\nV2  ' in stdout
 	code, _, lines = restore(job, tmp_path, capsys, f'{FOLDER}/b1', '--at', '2100-01-01')
 	assert code == 1 and any(why in line for line in lines), lines
 
@@ -1006,7 +1012,7 @@ def test_history_waits_for_a_batch_that_writes_before_it_believes_a_disk(job, va
 		vault.show('v1')
 		return False
 	monkeypatch.setattr(rv, 'backup_is_running', writes)
-	assert rv.read_walked(job.job_vault, 1, f'{FOLDER}/a1', rv.vault_reading(job.job_vault, job.job_name)).kind == 'file'
+	assert rv.read_walked(job.job_vault, rv.list_versions(job.job_vault)[1].name, f'{FOLDER}/a1', rv.vault_reading(job.job_vault, job.job_name)).kind == 'file'
 
 
 def test_history_off_a_pool_does_not_wait_for_a_batch_at_what_it_cannot_read(job, monkeypatch):
@@ -1024,7 +1030,7 @@ def test_history_off_a_pool_does_not_wait_for_a_batch_at_what_it_cannot_read(job
 	waits = []
 	monkeypatch.setattr(rv, 'backup_is_running', lambda *args, **kwargs: not waits)
 	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: waits.append(1))
-	assert rv.read_walked(job.job_vault, 0, 'd/f', rv.vault_reading(job.job_vault, job.job_name)).kind == 'unreadable' and waits == []
+	assert rv.read_walked(job.job_vault, os.path.basename(committed_versions(job)[0]), 'd/f', rv.vault_reading(job.job_vault, job.job_name)).kind == 'unreadable' and waits == []
 
 
 # ---- a disk of the pool whose filesystem cannot store a name: what holds that name is not on it, unless the folder above lists it
@@ -1112,7 +1118,7 @@ def test_a_disk_that_fails_beside_one_closed_to_the_user_of_a_command_is_said(jo
 
 
 def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_it_was_given(job, vault, tmp_path, capsys):
-	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over
+	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over; 0.56.6 says it in a warning, exit 0
 	assert restore(job, tmp_path, capsys, 'photos')[0] == 0
 	target = str(tmp_path / 'out' / 'photos')
 	os.chmod(target, 0o700)
@@ -1120,6 +1126,6 @@ def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_i
 	rv.write_restore_marker(target, job.job_name, 'photos', version, made=True, new=True)
 	vault.fail('v1', os.path.join(vault.versions[1], 'photos'))
 	code, _, lines = restore(job, tmp_path, capsys, 'photos', '--version', '1', '--accept')
-	warned = [line for line in lines if 'unreadable in the vault: ' in line]
-	assert code == 0 and warned and all(line.endswith('; what could not be read there keeps what the restore gave it') for line in warned), lines
+	said = [line for line in lines if 'unreadable in the vault: ' in line]
+	assert code == 1 and said and all(line.startswith('FAILED ') and line.endswith('; what could not be read there keeps what the restore gave it') for line in said), lines
 

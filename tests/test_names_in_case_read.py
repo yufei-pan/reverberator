@@ -110,29 +110,29 @@ def test_a_version_that_did_not_change_a_file_is_no_version_of_it_whatever_the_c
 		number, held = (2, 'makefile') if renamed and typed != 'makefile' else (1, 'Makefile')
 		assert asked(typed) == (out, '' if typed == held else whose(number, held, typed)), typed
 	for typed in ('Makefile', 'makefile', 'MAKEFILE'):
-		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		monkeypatch.setattr(sys, 'stdin', Terminal(f'{numbers[0]}\n'))
 		files, err = restored(typed)
 		assert files == {typed: 'M'}
 		if renamed:
-			assert re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '2'), ('2', '0')]
+			assert re.findall(r'^  V(\d)  ', err, re.M) == ['2', '0']
 		else:
-			assert err.startswith('Restoring the one version that differs: V0  ')
+			assert err.startswith('The one version that differs: V0  ')
 
 
 @pytest.mark.parametrize('typed', ['Photos', 'photos', 'PHOTOS'])
 def test_a_restore_with_no_version_named_offers_every_version_whatever_the_case_typed(job, monkeypatch, tmp_path, capsys, restored, mode, typed):
 	# FAILS: V0, the oldest contents, was taken for the one version that differs, and restored without asking. With no terminal it is an error all the same
 	changed(job, monkeypatch, mode)
-	for answer, number, text in ((1, 2, '333'), (2, 1, '22'), (3, 0, '1')):
-		monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+	for number, text in ((2, '333'), (1, '22'), (0, '1')):
+		monkeypatch.setattr(sys, 'stdin', Terminal(f'{number}\n'))
 		files, err = restored(typed)
 		assert files == {f'{typed}/a': text, f'{typed}/s/B': 'b'}
-		assert re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '2'), ('2', '1'), ('3', '0')]
+		assert re.findall(r'^  V(\d)  ', err, re.M) == ['2', '1', '0']
 		# of the version picked, once
 		assert notes(err) == ([] if typed == 'Photos' else [whose(number, 'Photos', typed)])
 	monkeypatch.setattr(sys, 'stdin', Terminal(''))
 	files, err = restored(f'{typed}/s')
-	assert files == {'s/B': 'b'} and err.startswith('Restoring the one version that differs: V0  ')
+	assert files == {'s/B': 'b'} and err.startswith('The one version that differs: V0  ')
 	monkeypatch.setattr(sys, 'stdin', None)
 	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, typed), destination(tmp_path))
 	assert (code, os.listdir(tmp_path / 'out')) == (rv.EXIT_USAGE, []) and 'there is no terminal to ask on' in err
@@ -174,9 +174,10 @@ def test_a_history_goes_on_through_every_rename_in_case_alone(job, monkeypatch, 
 		assert asked(typed, '--files') == (out, whose(5, third, typed))
 	if not below.endswith('b'):
 		# each is offered, and the one picked is the one restored
-		for answer, number in enumerate(versions, 1):
-			monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+		for number in versions:
+			monkeypatch.setattr(sys, 'stdin', Terminal(f'{number}\n'))
 			files, err = restored(first)
+			assert [int(listed) for listed in re.findall(r'^  V(\d+)  ', err, re.M)] == versions
 			text = '1' * {4: 4, 3: 4, 2: 2, 1: 2, 0: 1}[number]
 			assert files[os.path.basename(first) + ('' if below or spelled[0] == 'readme' else '/a')] == text
 			held = {4: third, 3: second, 2: second}.get(number, first)
@@ -221,7 +222,7 @@ def test_a_folder_below_the_twin_that_takes_the_held_ones_place_has_its_row(job,
 	# the picker offers both, so none is taken without asking
 	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 	files, err = restored('Photos/sub')
-	assert files == {'sub/f': 'the other'} and re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '1'), ('2', '0')]
+	assert files == {'sub/f': 'the other'} and re.findall(r'^  V(\d)  ', err, re.M) == ['1', '0']
 
 
 @pytest.mark.parametrize('way', ['into_the_other', 'as_a_file_of_it_changes'])
@@ -908,7 +909,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_
 	# and a restore walks no version once more for the name that it lists
 	monkeypatch.setattr(rv, 'as_listed', lambda *args: pytest.fail('asked'))
 	walks, real = [], rv.read_walked
-	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walks.append(number) or real(job_vault, number, *args))
+	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, name, *args: walks.append(rv.vault_version_number(name)) or real(job_vault, name, *args))
 	found = listings()
 	for rel, extra in (('d', ()), ('d/Link1', ()), ('k', ()), ('k', ('--files',))):
 		assert asked(rel, *extra)[1] == '' and found == {None: 1}, rel
@@ -916,8 +917,8 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_
 	walks.clear()
 	got, _ = restored('d/Link1', '--version', '0')
 	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 1}
-	# what the path is, asked of the newest version, and whether V0 holds it, asked twice
-	assert walks == [2, 0, 0]
+	# what the path is, asked of the newest version, and whether V0 holds it
+	assert walks == [2, 0]
 	found.clear()
 	got, _ = restored('d', '--version', '0')
 	# the folder is listed by the walk alone
@@ -946,8 +947,8 @@ def test_the_links_of_the_monitored_folder_cost_a_vault_that_folds_one_listing_a
 
 
 @pytest.mark.parametrize('share', SHARES)
-def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, asked, share):
-	# what is found by the name typed is shown and restored by it, with no line; a history can then call a version changed that did not change the path, as for an entry that cannot be read
+def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, share):
+	# what is found by the name typed is shown and restored by it, with no line; a history says of each version whose folder it could not list that it could not be read
 	renamed_and_left_out(job, monkeypatch, share)
 	failed, real = [], os.scandir
 	def scandir(path='.'):
@@ -959,9 +960,9 @@ def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypa
 		patched.setattr(os, 'scandir', scandir)
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '3')
 		assert failed and code == 0 and notes(err) == [] and (tmp_path / 'out' / 'makefile').read_text() == 'M'
-		out, err = asked('makefile')
-		# V2 made it, V3 did not change it, and V1 and V0 lack it, which a listing that fails cannot tell: what a client says of a name is no answer by itself
-		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed', 1: 'changed', 0: 'oldest'} and err == ''
+		code, out, err = history(tmp_path, capsys, os.path.join(job.monitor, 'makefile'))
+		# V2 made it, V3 did not change it, and V1 and V0 lack it, which a listing that fails cannot tell: what a client says of a name is no answer by itself. V3 holds it well, above one that cannot be read
+		assert (code, {number: line.partition(':')[0] for number, (line, _) in told(out).items()}) == (1, {3: 'held; what the version before it holds cannot be read  1 B'} | {number: 'cannot be read in the vault' for number in (2, 1, 0)}) and 'cannot be read: [Errno 5]' in err
 		# but where the entry found is a link of the vault's for another name, no more than that is known: it is told, and no link is restored for it
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'README'), destination(tmp_path, 'link'), '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and os.strerror(errno.EIO) in err and os.listdir(tmp_path / 'link') == []
