@@ -23002,10 +23002,13 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 		newest, oldest = versions[-1], versions[0]
 		view.update(last_backup=newest.timestamp, last_version=newest.number, oldest_backup=oldest.timestamp, oldest_version=oldest.number)
 	elif view['state'] == 'running' and not view['last_known']:
-		# by the folder it is being made in, named with the time it began: the record's own times move with each wait
+		# by the folder it is being made in, named with the time it began: the record's own times move with each wait. one begun before the daemon started (in whole seconds, as the name has them)
+		# is what a cut left, which goes before the new one is made
 		for folder in glob.glob(os.path.join(glob.escape(job_vault_path(rule)), 'V0--*')):
 			if is_version_folder_name(os.path.basename(folder)):
-				view['first_backup_since'] = datetime.datetime.strptime(folder.rpartition('V0--')[2], VAULT_TIMESTAMP_FORMAT).timestamp()
+				since = datetime.datetime.strptime(folder.rpartition('V0--')[2], VAULT_TIMESTAMP_FORMAT).timestamp()
+				if since >= int(record_number(status.record, 'started_at') or 0):
+					view['first_backup_since'] = since
 	if mounted and numbers.present:
 		vault.update(size=numbers.size, size_limit=numbers.size_limit, inodes=numbers.inodes, inode_limit=numbers.inode_limit)
 	return view
