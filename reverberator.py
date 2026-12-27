@@ -22134,8 +22134,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 		(True, False)
 		>>> get_command_args(['history', '/a/b', '--files']).files
 		True
-		>>> get_command_args(['restore', '/a/b', '--version', '3', '--yes']).version
-		3
+		>>> [get_command_args(['restore', '/a/b', '--version', text, '--yes']).version for text in ('3', 'V3')]
+		[3, 3]
 	'''
 	common = argparse.ArgumentParser(add_help=False)
 	common.add_argument('--rule', metavar='PATH', default=None, help='The rule file; by default the one the running (or last run) daemon recorded')
@@ -22151,8 +22151,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	history.add_argument('--files', action='store_true', help='For a folder, list each changed file')
 	restore = commands.add_parser('restore', parents=[common, where], help='Copy a path back from a version')
 	restore.add_argument('dest', nargs='?', default=None, help='Where to restore to')
-	restore.add_argument('--version', type=int, default=None, help='The version number to restore from')
-	restore.add_argument('--at', default=None, help='Restore the newest version at or before this time')
+	restore.add_argument('--version', type=version_number, default=None, help='The version to restore from, by its number: 7 or V7')
+	restore.add_argument('--at', default=None, help='Restore the newest version whose backup had ended by this time, YYYY-MM-DD [HH:MM[:SS]] in local time: a date alone is the start of that day, a minute its end')
 	restore.add_argument('--in-place', dest='in_place', action='store_true', help='Restore at the original path, moving what is there aside first')
 	restore.add_argument('--threads', type=int, default=DEFAULT_RESTORE_THREADS, help=f'Copies to run at once (default {DEFAULT_RESTORE_THREADS})')
 	restore.add_argument('--yes', action='store_true', help='Do not ask for confirmation')
@@ -23426,7 +23426,8 @@ PARTIAL_COPY_NAME = re.compile(r'\.[0-9a-f]{32}' + re.escape(PARTIAL_COPY_SUFFIX
 def parse_at_time(text:str) -> float:
 	'''
 	The time --at names, as an epoch: YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (a T in place of the space too)
-	in local time, or a version folder's time with its offset. Anything else is a CommandError.
+	in local time, or a version folder's time with its offset. A date alone is the start of that day; a minute is the last second of it, as history prints a version's time to the minute.
+	Anything else is a CommandError.
 	>>> parse_at_time('2021-01-01_00-00-00_-0800')
 	1609488000.0
 	'''
@@ -23434,10 +23435,21 @@ def parse_at_time(text:str) -> float:
 	for time_format in (VAULT_TIMESTAMP_FORMAT,) + AT_TIME_FORMATS:
 		try:
 			# a time without an offset is a naive one, which timestamp() takes as local
-			return datetime.datetime.strptime(text, time_format).timestamp()
+			return datetime.datetime.strptime(text, time_format).timestamp() + (59 if time_format.endswith('%M') else 0)
 		except ValueError:
 			continue
 	raise CommandError(f"Cannot read the time {text}: give YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS in local time, or a version folder's time such as 2021-01-01_00-00-00_-0800")
+
+def version_number(text:str) -> int:
+	'''
+	The number of a version as it is typed: by itself, or as history prints it, or by the name of the version's folder.
+	>>> [version_number(text) for text in ('7', 'V7', ' v7\\n', 'V7--2021-01-01_00-00-00_-0800')]
+	[7, 7, 7, 7]
+	'''
+	number = re.fullmatch('V?([0-9]+)(--.*)?', text.strip(), re.IGNORECASE)
+	if number is None:
+		raise argparse.ArgumentTypeError(f'{text.strip()} is no version: give its number as history has it, 7 or V7')
+	return int(number[1])
 
 def version_ranges(numbers) -> str:
 	'''
@@ -23507,6 +23519,10 @@ def say_held_as(version:KeptVersion, held:str, rel:str) -> None:
 	'''One line on stderr of a history or a restore of rel: version holds the entry there under another name, held (name_held()), as the vault's filesystem takes the two for one. So it says whose entry is shown or restored.'''
 	print(shown(f"V{version.number} holds {held} there, not {rel}: the vault's filesystem takes both names for one"), file=sys.stderr)
 
+def say_picked(version:KeptVersion) -> None:
+	'''One line on stderr of a restore before its first copy: the version it takes and of what time, whichever way it was picked, as a number or a time typed from habit can be another's than the one meant.'''
+	print(f'Restoring V{version.number} of {show_version_time(version)}', file=sys.stderr)
+
 def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
 	'''
 	One line on stderr of a restore of rel from version where the job went by another path as it was made (today's is none of those its list names), as rel was another folder's place then: whose files are restored and,
@@ -23537,30 +23553,44 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
 	path: number version; else the newest from at or before the time at, or the one whose folder has that time in its name; else the only one of candidates (as
-	restore_candidates() gives them), named on stderr; else the one the user picks from a numbered list of them, asked
+	restore_candidates() gives them), named on stderr; else the one the user picks from a list of them by its own number, any kept version that holds the path, asked
 	on stdin, which must be a terminal. The list and the question go to stderr, which stays on the terminal when the
-	restore's own output is redirected. A version not kept or not holding the path, no version at or before at and no
+	restore's own output is redirected. With at, stderr also says where a newer version from that time or before does not hold the path, as an older one is then taken, and where the
+	time of the one taken is before that of an older one: no rule tells then which clock was wrong. A version not kept or not holding the path, no version at or before at and no
 	terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
 	stdin and stderr are sys.stdin and sys.stderr unless given.
 	'''
 	stdin = sys.stdin if stdin is None else stdin
 	stderr = sys.stderr if stderr is None else stderr
 	holding = lambda: version_ranges(kept.number for kept in versions if holds(kept))
+	named = lambda kept: f'V{kept.number} of {show_version_time(kept)}'
+	def numbered(number:int) -> KeptVersion:
+		chosen = next((kept for kept in versions if kept.number == number), None)
+		if chosen is None:
+			raise CommandError(f'V{number} is not kept; the kept versions are {version_ranges(kept.number for kept in versions)}')
+		if not holds(chosen):
+			raise CommandError(f'V{number} does not hold that path; the kept versions holding it are {holding()}')
+		return chosen
 	# the three refusals of a version asked for below, restated by pick_refused(), which restore_command() asks first: change both places
 	if version is not None and at is not None:
 		raise CommandError('Give --version or --at, not both')
 	if version is not None:
-		chosen = next((kept for kept in versions if kept.number == version), None)
-		if chosen is None:
-			raise CommandError(f'V{version} is not kept; the kept versions are {version_ranges(kept.number for kept in versions)}')
-		if not holds(chosen):
-			raise CommandError(f'V{version} does not hold that path; the kept versions holding it are {holding()}')
-		return chosen
+		return numbered(version)
 	if at is not None:
-		limit = parse_at_time(at)
-		for kept in reversed(versions):
-			if (kept.timestamp <= limit or kept.name.endswith(f'--{at.strip()}')) and holds(kept):
-				return kept
+		limit, without = parse_at_time(at), None
+		for index in range(len(versions) - 1, -1, -1):
+			kept = versions[index]
+			if kept.timestamp > limit and not kept.name.endswith(f'--{at.strip()}'):
+				continue
+			if not holds(kept):
+				without = without or kept
+				continue
+			if without is not None:
+				print(f'{named(without)} does not hold that path: {named(kept)} is the newest from {shown(at)} or before that does', file=stderr)
+			later = next((older for older in reversed(versions[:index]) if older.timestamp > kept.timestamp), None)
+			if later is not None:
+				print(f"{named(kept)} was made after {named(later)}, so the clock was wrong when one of them was made: pick by --version where the other is meant", file=stderr)
+			return kept
 		raise CommandError(f'No kept version holding that path is from {at} or before; the kept versions holding it are {holding()}')
 	if stdin is None or not stdin.isatty():
 		raise CommandError('Choose the version to restore with --version N or --at TIME (the history command lists them): there is no terminal to ask on')
@@ -23569,25 +23599,21 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	# a folder's rows count what changed under it
 	kind = 'file' if candidates[0].counts is None else 'folder'
 	if len(candidates) == 1:
-		print(f'Restoring the one version that differs: {format_history_row(candidates[0], kind)}', file=stderr)
+		print(f'The one version that differs: {format_history_row(candidates[0], kind)}', file=stderr)
 		return candidates[0].version
-	width = len(str(len(candidates)))
 	print('The versions that differ, newest first:', file=stderr)
-	for number, row in enumerate(candidates, 1):
-		print(f'  {number:>{width}}  {format_history_row(row, kind)}', file=stderr)
+	for row in candidates:
+		print(f'  {format_history_row(row, kind)}', file=stderr)
 	while True:
-		print(f'Restore which version? [1-{len(candidates)}, q to cancel] ', end='', file=stderr, flush=True)
+		print(f'Restore which version? [V{candidates[-1].version.number} to V{candidates[0].version.number}, q to cancel] ', end='', file=stderr, flush=True)
 		answer = stdin.readline()
 		# nothing at all is the end of stdin, unlike an empty line
 		if not answer or answer.strip().lower() == 'q':
 			raise CommandError('Cancelled', EXIT_COMMAND_FAILED)
 		try:
-			number = int(answer.strip())
-		except ValueError:
-			number = 0
-		if 1 <= number <= len(candidates):
-			return candidates[number - 1].version
-		print(f'Enter a number from 1 to {len(candidates)}, or q to cancel', file=stderr)
+			return numbered(version_number(answer))
+		except (CommandError, argparse.ArgumentTypeError, ValueError) as e:
+			print(shown(e), file=stderr)
 
 def unfinished_note(target:str) -> str:
 	'''
@@ -26594,6 +26620,7 @@ def restore_command(args) -> int:
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
 			if not args.accept:
+				say_picked(version)
 				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
 				if reading.listed is not None and (held := name_held(job_vault, read_walked(job_vault, version.number, rel, reading), rel, reading)) != rel:
 					say_held_as(version, held, rel)

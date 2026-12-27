@@ -20,7 +20,7 @@ import reverberator as rv
 from tests import harness
 from tests.conftest import REAL_LIBC_SYNCFS, syncfs_stand_in, with_the_real_syncfs
 from tests.crash_batches import attempt_events
-from tests.harness import as_an_older_release_wrote, CHANGE_LIST_COLUMNS as COLUMNS, relist, run_backup, seed_monitor, write_committed_version, write_rule
+from tests.harness import dated_by_their_folders, as_an_older_release_wrote, CHANGE_LIST_COLUMNS as COLUMNS, relist, run_backup, seed_monitor, write_committed_version, write_rule
 from tests.test_history import history, versions, write
 from tests.test_restore import destination, restore, Terminal, tree
 from tests.vault_oracle import check_vault, snapshot_tree
@@ -339,11 +339,11 @@ def test_the_lines_are_safe_to_print(job, tmp_path, capsys):
 def test_the_picker_and_a_whole_job_say_it_too_and_accept_does_not(job, tmp_path, capsys, monkeypatch):
 	# FAILS on 0.56.4: no line. The whole job in place is asked about after it, and --accept copies nothing
 	old, new = by_two_paths(job, 'down')
-	monkeypatch.setattr(sys, 'stdin', Terminal('3\n'))
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 	mine = destination(tmp_path, 'one')
 	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub/a', mine)
 	assert code == 0 and tree(mine) == {'a': 'old 1, longer'}, out + err
-	assert re.search(r'^  3  V1  .*  \(as ' + re.escape(f'{old.monitor}/sub/a') + r'\)$', err, re.MULTILINE)
+	assert re.search(r'^  V1  .*  \(as ' + re.escape(f'{old.monitor}/sub/a') + r'\)$', err, re.MULTILINE)
 	assert err.endswith(whose_files(1, old, new, f'--job {job.job_name} data/sub/a', 'sub/a'))
 	whole = f'V1 was made while the job went by {old.monitor}: restoring its {old.monitor}; its {new.monitor} is --job {job.job_name} data'
 	mine = destination(tmp_path, 'whole')
@@ -575,10 +575,10 @@ def test_history_reads_the_lists_of_an_older_release_as_that_release_did(change,
 	paths = [os.path.join(new.monitor, rel) for rel in ('', 'sub', 'sub/a', 'sub/of_old', 'sub/of_new', 'data')]
 	theirs = lambda: [said_by(release_0564, new, tmp_path, capsys, 'history', path, '--files') for path in paths]
 	ours = lambda: [said_by(rv, new, tmp_path, capsys, 'history', path, '--files') for path in paths]
-	as_an_older_release_wrote(*versions(job)[:2])
-	assert ours() == theirs()
-	as_an_older_release_wrote(*versions(job))
-	assert ours() == theirs()
+	for older in (versions(job)[:2], versions(job)):
+		as_an_older_release_wrote(*older)
+		dated_by_their_folders(*versions(job))
+		assert ours() == theirs()
 	if change == 'beside':
 		assert told(ours()[1][1]) == {3: ('0 created, 1 modified, 0 deleted', ['modify a']), 2: ('attributes changed; 1 created, 1 modified, 1 deleted', ['create of_new', 'delete of_old', 'modify a']),
 			1: (UNTOLD, []), 0: ('oldest kept copy', [])}
@@ -698,6 +698,7 @@ def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, rel
 	kept = versions(job)
 	assert len(kept) > 5
 	as_an_older_release_wrote(*{'new': (), 'both': kept[:len(kept) // 2], 'old': kept}[lists])
+	dated_by_their_folders(*kept)
 	write_rule(job)
 	held = sorted({rel for version in kept for rel, _ in rv.iter_version_entries(job.job_vault, version.number, '')})
 	for rel in held:
@@ -707,11 +708,15 @@ def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, rel
 		rel = draw.choice([rel for rel, _ in rv.iter_version_entries(job.job_vault, version.number, '')])
 		argv = (os.path.join(job.monitor, rel), '--version', str(version.number))
 		assert restored_by(rv, job, tmp_path, capsys, *argv) == restored_by(release_0564, job, tmp_path, capsys, *argv), rel
+	# the second of the versions that differ, which 0.56.4 takes by its row and this release by its number
+	second = rv.restore_candidates(job.job_vault, kept, job.monitor, '', 'folder')[1].version.number
 	picked = []
-	for module in (rv, release_0564):
-		monkeypatch.setattr(sys, 'stdin', Terminal('2\n'))
-		picked.append(restored_by(module, job, tmp_path, capsys, job.monitor))
-	assert picked[0] == picked[1] and picked[0][0][0] == 0
+	for module, typed in ((rv, second), (release_0564, 2)):
+		monkeypatch.setattr(sys, 'stdin', Terminal(f'{typed}\n'))
+		(code, out, err), left = restored_by(module, job, tmp_path, capsys, job.monitor)
+		rows = [re.sub(r'^ +\d+  V', '  V', line) for line in err.splitlines() if not line.startswith('Restore which version?')]
+		picked.append((code, out, rows, left))
+	assert picked[0] == picked[1] and picked[0][0] == 0
 
 
 @pytest.mark.parametrize('by', ['its_folder', 'a_link_to_it'])
@@ -754,6 +759,7 @@ def test_an_older_release_reads_these_lists_and_goes_on(by, release_0564, job, t
 	# the record of the top folder's attributes is read as root alone
 	assert [line for line in check_vault(job.job_vault, {number: states[number] for number in numbers}, set()) if ":'': " not in line] == []
 	assert paths_named(job) == [names if number < 2 else [] for number in numbers]
+	dated_by_their_folders(*versions(job))
 	*ours, (code, out, err) = ask(rv)[0]
 	view = json.loads(out)
 	# two keys that the older release does not have
@@ -858,7 +864,7 @@ def test_a_list_renamed_while_a_version_is_picked_is_found(lists, job, tmp_path,
 		def readline(self):
 			os.rename(version.change_list, rv.change_list_path(version.path, 1 << 30, 7))
 			return super().readline()
-	monkeypatch.setattr(sys, 'stdin', Slow('3\n'))
+	monkeypatch.setattr(sys, 'stdin', Slow('1\n'))
 	mine = destination(tmp_path)
 	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine)
 	assert code == 0 and tree(f'{mine}/sub')['a'] == 'old 1, longer' and not os.path.exists(version.change_list), out + err

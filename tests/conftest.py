@@ -17,6 +17,8 @@ pytest_plugins = ['tests.version_view_ground_truth']
 # syncfs only ever on a scratch image's own mount (tests/scratch_images.py)
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
+# a restore's first line, for the tests of it (None on a release before 0.56.7): isolated_runtime() leaves it out for every other
+REAL_SAY_PICKED = getattr(rv, 'say_picked', None)
 # the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
 REAL_ROOM_SETTLED_SECONDS = getattr(rv, 'ROOM_SETTLED_SECONDS', None)
 
@@ -122,6 +124,9 @@ def isolated_runtime(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'LIBC_SYNCFS', syncfs_stand_in)
 	# a second load of the program has the real one until whoever loads it sets the stand-in too: no test runs beside one that does not have it
 	assert not with_the_real_syncfs()
+	# a restore's first line names the version and the minute its backup ended: the tests hold what else a restore says word for word, and tests/test_history_and_picking.py this
+	if REAL_SAY_PICKED is not None:
+		monkeypatch.setattr(rv, 'say_picked', lambda version: None)
 	# and never reads the host's fstab: a missing file, which a test writes with write_fstab() when it means to
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
 	# a large copy's room is stored only once the copy has been at rest a minute: 0 here, as a test's copies are made moments before the look

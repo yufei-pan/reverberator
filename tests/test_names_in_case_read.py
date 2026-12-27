@@ -110,29 +110,29 @@ def test_a_version_that_did_not_change_a_file_is_no_version_of_it_whatever_the_c
 		number, held = (2, 'makefile') if renamed and typed != 'makefile' else (1, 'Makefile')
 		assert asked(typed) == (out, '' if typed == held else whose(number, held, typed)), typed
 	for typed in ('Makefile', 'makefile', 'MAKEFILE'):
-		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		monkeypatch.setattr(sys, 'stdin', Terminal(f'{numbers[0]}\n'))
 		files, err = restored(typed)
 		assert files == {typed: 'M'}
 		if renamed:
-			assert re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '2'), ('2', '0')]
+			assert re.findall(r'^  V(\d)  ', err, re.M) == ['2', '0']
 		else:
-			assert err.startswith('Restoring the one version that differs: V0  ')
+			assert err.startswith('The one version that differs: V0  ')
 
 
 @pytest.mark.parametrize('typed', ['Photos', 'photos', 'PHOTOS'])
 def test_a_restore_with_no_version_named_offers_every_version_whatever_the_case_typed(job, monkeypatch, tmp_path, capsys, restored, mode, typed):
 	# FAILS: V0, the oldest contents, was taken for the one version that differs, and restored without asking. With no terminal it is an error all the same
 	changed(job, monkeypatch, mode)
-	for answer, number, text in ((1, 2, '333'), (2, 1, '22'), (3, 0, '1')):
-		monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+	for number, text in ((2, '333'), (1, '22'), (0, '1')):
+		monkeypatch.setattr(sys, 'stdin', Terminal(f'{number}\n'))
 		files, err = restored(typed)
 		assert files == {f'{typed}/a': text, f'{typed}/s/B': 'b'}
-		assert re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '2'), ('2', '1'), ('3', '0')]
+		assert re.findall(r'^  V(\d)  ', err, re.M) == ['2', '1', '0']
 		# of the version picked, once
 		assert notes(err) == ([] if typed == 'Photos' else [whose(number, 'Photos', typed)])
 	monkeypatch.setattr(sys, 'stdin', Terminal(''))
 	files, err = restored(f'{typed}/s')
-	assert files == {'s/B': 'b'} and err.startswith('Restoring the one version that differs: V0  ')
+	assert files == {'s/B': 'b'} and err.startswith('The one version that differs: V0  ')
 	monkeypatch.setattr(sys, 'stdin', None)
 	code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, typed), destination(tmp_path))
 	assert (code, os.listdir(tmp_path / 'out')) == (rv.EXIT_USAGE, []) and 'there is no terminal to ask on' in err
@@ -174,8 +174,8 @@ def test_a_history_goes_on_through_every_rename_in_case_alone(job, monkeypatch, 
 		assert asked(typed, '--files') == (out, whose(5, third, typed))
 	if not below.endswith('b'):
 		# each is offered, and the one picked is the one restored
-		for answer, number in enumerate(versions, 1):
-			monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+		for number in versions:
+			monkeypatch.setattr(sys, 'stdin', Terminal(f'{number}\n'))
 			files, err = restored(first)
 			text = '1' * {4: 4, 3: 4, 2: 2, 1: 2, 0: 1}[number]
 			assert files[os.path.basename(first) + ('' if below or spelled[0] == 'readme' else '/a')] == text
@@ -221,7 +221,7 @@ def test_a_folder_below_the_twin_that_takes_the_held_ones_place_has_its_row(job,
 	# the picker offers both, so none is taken without asking
 	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
 	files, err = restored('Photos/sub')
-	assert files == {'sub/f': 'the other'} and re.findall(r'^  (\d)  V(\d)  ', err, re.M) == [('1', '1'), ('2', '0')]
+	assert files == {'sub/f': 'the other'} and re.findall(r'^  V(\d)  ', err, re.M) == ['1', '0']
 
 
 @pytest.mark.parametrize('way', ['into_the_other', 'as_a_file_of_it_changes'])

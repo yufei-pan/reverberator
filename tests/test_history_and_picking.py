@@ -1,20 +1,26 @@
 '''
 Round 0.56.7: a person finds the version they mean by the time they remember, picks it by its own number, and is told the truth where something cannot be read or was never there.
 '''
+import io
 import json
 import os
+import sys
 from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
+from tests.conftest import REAL_SAY_PICKED
 from tests.harness import event_entry, run_backup, seed_monitor, write_committed_version, write_rule
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def _fast(poll_fast):
+def _fast(poll_fast, monkeypatch):
+	# conftest.py leaves this line out of what every other test's restores say
+	if REAL_SAY_PICKED is not None:
+		monkeypatch.setattr(rv, 'say_picked', REAL_SAY_PICKED)
 	return poll_fast
 
 
@@ -147,3 +153,115 @@ def test_a_commit_leaves_the_list_of_the_version_before_its_time(job):
 	assert one.change_list != before.change_list and one.timestamp == one.begun
 	assert zero.begun <= zero.timestamp <= one.begun and two.timestamp >= two.begun
 	assert two.timestamp == int(os.lstat(two.change_list).st_mtime)
+
+
+class Terminal(io.StringIO):
+	'''A stream that says it is a terminal.'''
+	def isatty(self):
+		return True
+
+
+def picked(capsys, tmp_path, monkeypatch, path, typed):
+	'''(the text restored, or None, and what stderr said) of a restore of path that asks for the version and is answered typed.'''
+	out = tmp_path / f'out{len(os.listdir(tmp_path))}'
+	out.mkdir()
+	monkeypatch.setattr(sys, 'stdin', Terminal(typed))
+	code, _, err = command(capsys, tmp_path, 'restore', path, str(out))
+	return (out / os.path.basename(path)).read_text() if code == 0 else None, err
+
+
+def test_a_time_as_history_prints_it_takes_the_version_it_stands_beside(job, tmp_path, capsys):
+	for number, begun in ((6, MONDAY), (7, FRIDAY)):
+		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
+	six, seven = versions(job)
+	dated(six, MONDAY, 20)
+	# 37 seconds past the minute that history prints
+	dated(seven, FRIDAY, 37)
+	write_rule(job)
+	path = f'{job.monitor}/a.txt'
+	printed = command(capsys, tmp_path, 'history', path)[1].splitlines()[1].split('  ')
+	assert printed[0] == 'V7'
+	assert restored(capsys, tmp_path, path, '--at', printed[1]) == 'v7'
+	assert restored(capsys, tmp_path, path, '--at', f'{printed[1]}:36') == 'v6'
+	assert rv.parse_at_time('2021-01-02 03:04') == rv.parse_at_time('2021-01-02T03:04') == rv.parse_at_time('2021-01-02 03:04:59')
+	assert rv.parse_at_time('2021-01-02') == rv.parse_at_time('2021-01-02 00:00:00')
+
+
+def five_versions(job):
+	'''V3 to V7, a day apart: a.txt is changed in V5 and V7, b.txt is in V3 and V4 alone.'''
+	seed_monitor(job, {'a.txt': 'as in V3', 'b.txt': 'b', 'tick': ''})
+	run_backup(job)
+	for number in range(1, 8):
+		if number in (5, 7):
+			write(job, 'a.txt', f'as in V{number}')
+		if number == 5:
+			os.remove(f'{job.monitor}/b.txt')
+		write(job, 'tick', str(number))
+		backup(job, ('tick', 'modify'), *([('a.txt', 'modify')] if number in (5, 7) else []), *([('b.txt', 'delete')] if number == 5 else []), keep_n_versions=5)
+	write_rule(job)
+	assert [version.number for version in versions(job)] == [3, 4, 5, 6, 7]
+	return f'{job.monitor}/a.txt'
+
+
+@pytest.mark.parametrize('typed, text, said', [
+	# a row number typed from habit is a version's number
+	('5\n', 'as in V5', 'Restoring V5 of '), ('V5\n', 'as in V5', 'Restoring V5 of '), (' v7 \n', 'as in V7', 'Restoring V7 of '),
+	# one that no row names holds the path all the same
+	('4\n', 'as in V3', 'Restoring V4 of '),
+	('1\n3\n', 'as in V3', 'V1 is not kept; the kept versions are V3-V7\n'), ('x\x1b\n3\n', 'as in V3', 'x\\x1b is no version: give its number as history has it, 7 or V7\n'),
+	('q\n', None, 'Cancelled\n'), ('', None, 'Cancelled\n')])
+def test_the_picker_takes_a_versions_own_number(typed, text, said, job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	found, err = picked(capsys, tmp_path, monkeypatch, path, typed)
+	assert found == text and said in err
+	lines = err.splitlines()
+	assert [line[:5] for line in lines[1:4]] == ['  V7 ', '  V5 ', '  V3 ']
+	assert 'Restore which version? [V3 to V7, q to cancel] ' in err
+
+
+def test_the_version_and_its_time_are_said_before_the_copy_whichever_way_it_is_picked(job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	kept = {version.number: version for version in versions(job)}
+	line = lambda number: f'Restoring V{number} of {rv.show_version_time(kept[number])}\n'
+	real, copied = rv.restore_entry, []
+	monkeypatch.setattr(rv, 'restore_entry', lambda *args, **kwargs: copied.append(capsys.readouterr().err) or real(*args, **kwargs))
+	for how, number in ((('--version', 'V6'), 6), (('--version', '3'), 3), (('--at', '2100-01-01'), 7)):
+		restored(capsys, tmp_path, path, *how)
+		assert copied.pop() == line(number)
+	picked(capsys, tmp_path, monkeypatch, path, '5\n')
+	assert copied.pop().endswith(line(5))
+	# one version that differs is taken with no question
+	picked(capsys, tmp_path, monkeypatch, f'{job.monitor}/b.txt', '')
+	assert copied.pop() == f'The one version that differs: V3  {rv.show_version_time(kept[3])}  oldest kept copy  1 B\n' + line(3)
+
+
+def test_a_time_at_which_the_path_was_gone_says_so(job, tmp_path, capsys, monkeypatch):
+	five_versions(job)
+	four, five, six, seven = versions(job)[1:]
+	said = []
+	monkeypatch.setattr(rv, 'print', lambda *args, **kwargs: said.append(args[0]) if 'does not hold' in args[0] else print(*args, **kwargs), raising=False)
+	path = f'{job.monitor}/b.txt'
+	assert restored(capsys, tmp_path, path, '--at', '2100-01-01') == 'b'
+	assert said == [f'V7 of {rv.show_version_time(seven)} does not hold that path: V4 of {rv.show_version_time(four)} is the newest from 2100-01-01 or before that does']
+	# the versions after the time asked for have no say, nor has a version picked by its number
+	said.clear()
+	assert restored(capsys, tmp_path, path, '--version', '4') == 'b' and said == []
+
+
+def test_a_version_whose_time_is_before_an_older_ones_is_named(job, tmp_path, capsys):
+	# the clock said 2020 as V6 was made, days after V5
+	for number, begun in ((5, SUNDAY), (6, '2020-01-01_00-03-00_+0000'), (7, FRIDAY)):
+		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
+		dated(versions(job)[-1], begun, 20)
+	write_rule(job)
+	path = f'{job.monitor}/a.txt'
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, _, err = command(capsys, tmp_path, 'restore', path, str(out), '--at', TUESDAY)
+	assert code == 0 and (out / 'a.txt').read_text() == 'v6'
+	five, six, _ = versions(job)
+	assert err.splitlines()[0] == (f'V6 of {rv.show_version_time(six)} was made after V5 of {rv.show_version_time(five)}, so the clock was wrong when one of them was made: '
+		'pick by --version where the other is meant')
+	for how in (('--version', '6'), ('--at', FRIDAY + ' ')):
+		(out / 'a.txt').unlink()
+		assert 'clock' not in command(capsys, tmp_path, 'restore', path, str(out), *how)[2]
