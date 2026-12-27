@@ -256,6 +256,14 @@ def test_an_error_at_one_jobs_path_ends_no_look_at_the_others(manual_monitor, co
 		waiting.join(timeout=10)
 	monitor.check_changed()
 	assert [flag.is_set() for flag in flags] == [True, True] and flags[0].look_error is None
+	if at == 'pool_state':
+		# it raises and then works with nothing mounted meanwhile, so the signature is not asked again: the error still goes from the flag
+		failing.append(True)
+		passes()
+		assert flags[0].look_error == error and said() == [error]
+		failing.clear()
+		passes()
+		assert flags[0].look_error is None
 	# a mount at the path, so it is looked at again, and the look raises
 	failing.append(True)
 	write_mountinfo(mountinfo, f'30 22 0:30 / {bad} rw - tmpfs t rw\n')

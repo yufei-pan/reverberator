@@ -55,6 +55,48 @@ def _unreadable(capsys) -> list:
 	return [line[line.index('UNREADABLE'):] for line in (out.out + out.err).splitlines() if 'UNREADABLE' in line]
 
 
+def test_a_mount_that_the_pool_shows_a_file_at_is_passed_over(tmp_path, fake_pool, monkeypatch):
+	# fails with the line and the folder unwatched: the monitored folder is a pool of d1 and d2, a disk is mounted under d2 at sub, and d1 holds a file of that name, which is what the pool shows there. No line, nothing
+	# unwatched, nothing queued
+	monitor = os.path.realpath(tmp_path / 'm')
+	d1, d2 = fake_pool.add(monitor, ['d1', 'd2'])
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	for folder in (d1, monitor):
+		open(os.path.join(folder, 'sub'), 'x').close()
+	fake_pool.add_mount(os.path.join(d2, 'sub'))
+	for _ in range(2):
+		assert watcher.follow() == 0 and watcher.queued() == [] and watcher.unwatched == set() and watcher.lines == []
+
+
+@pytest.mark.parametrize('ended', ['a file in its folder', 'its folder removed'])
+def test_a_users_mount_that_an_earlier_version_remembered_is_paused_until_its_folder_has_a_file_or_goes(job, fake_mount_table, theirs, capsys, monkeypatch, poll_fast, ended):
+	# fails with such a mount counted as mounted (no line that it is paused, and an UNREADABLE line): the job's record names ann/remote/, as 0.56.6 kept a mount of another user's there. It is paused while it is mounted, with no
+	# UNREADABLE line, and stays paused once it is unmounted and its folder empty, until the folder holds a file or goes
+	seed_monitor(job, {'bob.txt': 'b', 'ann/notes.txt': 'n', 'ann/remote/': None})
+	folder = os.path.realpath(os.path.join(job.monitor, 'ann', 'remote'))
+	# a mount that was one of the job's disks, so that it is remembered
+	fake_mount_table.write(_mount_line(60, folder))
+	run_backup(job)
+	assert _recorded(job)[1] == ['ann/remote/']
+	unmount = theirs(fake_mount_table, folder)
+	lines = _lines(monkeypatch)
+	def paused(text):
+		lines.clear()
+		capsys.readouterr()
+		seed_monitor(job, {'bob.txt': text})
+		run_backup(job)
+		return [line for line in lines if line.startswith('Inner mounts not mounted')], _unreadable(capsys)
+	said = ['Inner mounts not mounted, keeping their last backed-up contents: ann/remote/']
+	assert paused('1') == (said, []) and _recorded(job)[1] == ['ann/remote/']
+	unmount()
+	assert paused('2') == (said, []) and _recorded(job)[1] == ['ann/remote/']
+	if ended == 'its folder removed':
+		os.rmdir(folder)
+	else:
+		seed_monitor(job, {'ann/remote/own.txt': 'o'})
+	assert paused('3') == ([], []) and _recorded(job)[1] == []
+
+
 @pytest.mark.parametrize('kind', ['sshfs', 'mergerfs'])
 def test_a_users_mount_is_not_remembered_as_a_disk_of_the_job(job, fake_mount_table, theirs, capsys, monkeypatch, poll_fast, kind):
 	# fails on 0.56.6 (ann/remote/ is remembered; once it is unmounted, its empty folder is paused in each backup from then on, with its line, and the matched time stays held for good):
