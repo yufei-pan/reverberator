@@ -3542,17 +3542,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.
 - **Revisit when:** the release after 0.56.7.
 
-### What is written beside a pool's inner disk that /etc/fstab does not name, while it is out, waits for the next full comparison
+### What was written beside a pool's inner disk that /etc/fstab does not name waits for the next full comparison once the disk is retired
 
 - **Kind:** known limitation.
 - **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted at a folder below one of the pool's disks by hand, by a mount unit or by zfs, with no line for it in /etc/fstab. It is
-  out for a while, and a program writes into its folder: the pool puts the file on another disk. The backup says `NOT BACKED UP` for that folder. Once the disk is mounted again, the file is in no version until the whole
-  tree is compared: at the next start, or by the job's Full Comparison Interval. So it was in 0.56.6. Way out: restart reverberator; a line for the disk in /etc/fstab ends it, as such a folder is compared by itself
-  once its disk is back.
+  out, and a program writes into its folder: the pool puts the file on another disk. The backup says `NOT BACKED UP` for that folder. Once the disk is mounted again, the next backup takes the file. But where the disk stays away and is
+  retired, its empty folder removed or given files of its own, as that line says, the file is in no version, and the disk's own files stay in the new ones, until the whole tree is compared: at the next start, or by the job's Full
+  Comparison Interval (all run in the container on the tests' stand-in pool, 2026-12-27). Way out: restart reverberator once the disk is retired; a line for the disk in /etc/fstab ends it, as such a folder is compared by itself, right after
+  the backup that finds the line gone.
 - **Why:** nothing but fstab tells a disk that is only out from one that a person took away for good. With the folder compared by itself for every disk, one file written into the bare folder had the disk's own files
   recorded as deleted while it was out (run).
 - **Revisit when:** somebody meets it.
-- **Approved:** chief's decision, 2026-12-26; undo words: "a full comparison of the job once such a disk is back".
+- **Approved:** chief's decision, 2026-12-26; undo words: "a full comparison of the job once such a disk is back". What was asked then said that the file waits once the disk is mounted again too, which does not happen: narrowed on 2026-12-27.
 
 ### An idle job does not wait for a failed disk that holds its own folder in the vault alone
 
