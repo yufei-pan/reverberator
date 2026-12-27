@@ -4407,7 +4407,7 @@ def test_on_a_pool_that_lists_no_disks_a_name_that_is_not_utf8_is_judged_by_the_
 	# it, lists no disks, the batch's table read: no disk of it is one that cannot store the name, so the pool's limit decides. The attempt goes no further where the
 	# pool has a problem (the test above); with none, a pool of no disks has no job vault to write in
 	state = rv.PoolState('/srv/pool', (), problem, '9')
-	names = rv.VaultNames(str(tmp_path), True, SimpleNamespace(state_of=lambda path: state), mount_table=rv.current_mount_table())
+	names = rv.VaultNames(str(tmp_path), True, SimpleNamespace(state_of=lambda path: state, tell=None), mount_table=rv.current_mount_table())
 	assert names.refused('café/文字') is None and names.refused('d/' + SHORT_NOT_UTF8) is None and names.disk is None
 	names.limit = names.threshold = 3
 	assert names.refused('d/' + SHORT_NOT_UTF8) == "a name in its path is longer than the limit of 3 the vault's filesystem reports"

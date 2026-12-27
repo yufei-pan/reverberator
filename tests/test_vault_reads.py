@@ -31,8 +31,9 @@ LISTERS = {
 
 # every call of a function with a `tell`, the question to a pool's disks, that leaves it out: {the caller: the functions it calls so}
 NOT_ASKED = {
-	# the monitored folder's walks, and the first version's writer, with no version before it
-	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter'}, 'do_reverb_backup': {'iter_tree_entries'},
+	# the monitored folder's walks, and the first version's writer, with no version before it; a backup's copies read the monitored folder, and have its question in the names they are given
+	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter', 'cp_af_copy_path'}, 'do_reverb_backup': {'iter_tree_entries'},
+	'TreeWriter.copy': {'cp_af_copy_path'},
 	'iter_scope_entries': {'iter_tree_entries'}, 'compare_scopes': {'iter_tree_entries'}, 'get_unskipped_size_inodes': {'iter_tree_entries'},
 	# the private folders named in a refusal's step, which the refusal makes anyway
 	'layout_refusal': {'private_change_lists'}, 'refused_privates': {'private_change_lists'}, 'read_job_vault': {'private_change_lists'},
@@ -56,7 +57,7 @@ LOOKERS = {
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
 	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over staged_name remove_entry',
-	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
+	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('same_file put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
 		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder'),
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '
 		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault do_backup VaultManifest._open VaultUnit.holding command_to_close backuper read_command_version'),

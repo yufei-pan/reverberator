@@ -444,3 +444,121 @@ def test_what_cp_said_is_told_where_a_version_cannot_keep_an_old_file(job, monke
 
 
 
+
+
+def on_a_disk_of_a_pool(job, fake_pool, monkeypatch, top, rel):
+	'''
+	The folder top is on a pool of two disks, the second of which holds the file at rel there, as mergerfs answers when it is asked for the file: its path there, and the disk's own folder.
+	The list holds what was asked.
+	'''
+	_, disk = fake_pool.add(top, ['a', 'b'])
+	top = os.path.realpath(top)
+	place = os.path.join(disk, rel)
+	os.makedirs(os.path.dirname(place), exist_ok=True)
+	os.link(os.path.join(top, rel), place)
+	asked, getxattr = [], os.getxattr
+	def answering(path, name, *args, **kwargs):
+		if name == 'user.mergerfs.fullpath':
+			asked.append(os.path.relpath(path, top))
+			return os.fsencode(os.path.join(disk, os.path.relpath(path, top)))
+		return getxattr(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'getxattr', answering)
+	return place, asked
+
+
+def with_holes(path, length, text='some data'):
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	with open(path, 'w') as f:
+		f.write(text)
+	os.truncate(path, length)
+	st = os.lstat(path)
+	if st.st_blocks * 512 >= st.st_size:
+		pytest.skip('the filesystem of the test folder keeps no holes')
+
+
+def sources_of(monkeypatch):
+	'''The path that cp is given to read, of each copy from here on.'''
+	given, copy_command = [], rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: given.append(source) or copy_command(source, dest))
+	return given
+
+
+def test_a_file_with_holes_on_a_pool_is_read_on_its_disk(job, fake_pool, monkeypatch):
+	# mergerfs answers no question for holes, so cp read 20 GiB of nothing through the pool
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	path, small = (os.path.join(job.monitor, 'd', name) for name in ('image', 'small'))
+	with_holes(path, 1 << 24)
+	with_holes(small, rv.COMPARE_BLOCK_BYTES)
+	place, asked = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	given = sources_of(monkeypatch)
+	write_tree(job.monitor, {'a': 'a2'})
+	backup_events(job, [(True, 'create', 'd', None), (False, 'modify', 'a', None)], only_sync_attributes=True)
+	assert sorted(given) == sorted([place, small, os.path.join(job.monitor, 'a')]) and asked == ['d/image']
+	copy = os.lstat(os.path.join(versions(job)[-1].path, 'd', 'image'))
+	assert (copy.st_size, copy.st_blocks * 512 < 1 << 20) == (1 << 24, True) and held(job, 'd/image').startswith('some data\0')
+
+
+@pytest.mark.parametrize('where', ['off a pool', 'on another filesystem in the pool', 'another path than its own'])
+def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool, monkeypatch, where):
+	# only mergerfs's own answer, for a file of the pool, tells where the file is
+	path = os.path.join(job.monitor, 'd', 'image')
+	seed_monitor(job, {'a': 'a', 'd/x': 'x'})
+	run_backup(job)
+	with_holes(path, 1 << 24)
+	other = tmp_path / 'other'
+	other.write_text('of another place')
+	if where != 'off a pool':
+		fake_pool.add(job.monitor, ['a', 'b'])
+	if where == 'on another filesystem in the pool':
+		fake_pool.add_mount(os.path.join(job.monitor, 'd'))
+	getxattr = os.getxattr
+	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(str(other)) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
+	given = sources_of(monkeypatch)
+	backup_events(job, [(False, 'create', 'd/image', None)], only_sync_attributes=True)
+	assert given == [path] and held(job, 'd/image').startswith('some data\0')
+
+
+def test_a_file_moved_to_another_disk_while_it_is_copied_is_read_again_at_the_next_batch(job, fake_pool, monkeypatch, capsys):
+	# the pool shows it still: it is not gone
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'image')
+	with_holes(path, 1 << 24)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'image')
+	os.unlink(place)
+	reported = set()
+	run_backup(job, reported=reported)
+	assert ('unread once', path) in reported and f'UNREADABLE: {path}: cp: cannot stat ' in ''.join(capsys.readouterr())
+
+
+def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job, tmp_path, fake_pool, monkeypatch, capsys):
+	with_holes(os.path.join(job.monitor, 'image'), 1 << 24)
+	run_backup(job)
+	write_rule(job)
+	rel = os.path.relpath(os.path.join(versions(job)[0].path, 'image'), job.vault)
+	place, asked = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.vault, rel)
+	given = sources_of(monkeypatch)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/image', out, '--version', '0')
+	assert (given, asked) == ([place], [rel]), err
+	assert os.lstat(os.path.join(out, 'image')).st_size == 1 << 24
+
+
+@pytest.mark.parametrize('side', ['the monitored folder', 'the vault'])
+def test_a_moved_file_with_holes_is_compared_on_its_disk(job, tmp_path, fake_pool, monkeypatch, side):
+	# through the pool the compare read all of its holes too
+	source, kept = str(tmp_path / 'source' / 'image'), str(tmp_path / 'kept' / 'image')
+	for path in (source, kept):
+		with_holes(path, 1 << 24)
+		os.utime(path, (1, 1))
+	top = os.path.dirname(source if side == 'the monitored folder' else kept)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, top, 'image')
+	tell = rv.PoolGuard([top]).tell
+	opened, no_follow_opener = [], rv.no_follow_opener
+	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
+	blocks = (bytearray(rv.COMPARE_BLOCK_BYTES), bytearray(rv.COMPARE_BLOCK_BYTES))
+	st = os.lstat(kept)
+	tells = (tell, None) if side == 'the monitored folder' else (None, tell)
+	assert rv.same_file(source, kept, blocks, tells=tells) == (st.st_dev, st.st_ino)
+	assert opened == ([place, kept] if side == 'the monitored folder' else [source, place])

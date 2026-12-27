@@ -939,10 +939,10 @@ def compares(monkeypatch) -> list:
 	'''A spy on rv.same_file() that calls it: the (source, kept) of each call from now on; .blocks, the buffers each was given.'''
 	seen, real = [], rv.same_file
 	seen = SimpleNamespace(calls=seen, blocks=[])
-	def spy(source, kept, blocks, unit=1):
+	def spy(source, kept, blocks, unit=1, **more):
 		seen.calls.append((source, kept))
 		seen.blocks.append(blocks)
-		return real(source, kept, blocks, unit)
+		return real(source, kept, blocks, unit, **more)
 	monkeypatch.setattr(rv, 'same_file', spy)
 	return seen
 
@@ -1885,8 +1885,8 @@ def test_a_pool_disk_gone_during_a_compare_fails_before_the_link(job, fake_pool,
 	before = os.lstat(os.path.join(committed_versions(job)[-1], 'f.bin')).st_nlink
 	mv(job, 'f.bin', 'n/f.bin')
 	real, dropped = rv.same_file, []
-	def comparing(source, kept, blocks, unit=1):
-		answer = real(source, kept, blocks, unit)
+	def comparing(source, kept, blocks, unit=1, **more):
+		answer = real(source, kept, blocks, unit, **more)
 		fake_pool.drop(b)
 		dropped.append(kept)
 		return answer

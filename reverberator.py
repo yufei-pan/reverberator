@@ -1267,7 +1267,8 @@ META_RETRY_MODE = -1
 # it, or the look failed (EIO: the copy was tried, and the read-back finds out what it was), so finish_copies() reads back the copy of one
 # whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard links, already made, and by default
 # new: whether nothing stood at dest_path as the copy was queued, or nobody looked
-PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new'], defaults=(False, True))
+# read: where cp reads source_path, another path where that is a file with holes on a pool (read_where()), None for the same
+PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read'], defaults=(False, True, None))
 
 # by defualt, set the max backup threads to 2* the number of cores
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
@@ -1361,6 +1362,8 @@ MERGERFS_FSTYPE = b'fuse.mergerfs'
 MERGERFS_CONTROL_FILE = '.mergerfs'
 MERGERFS_BRANCHES_XATTR = 'user.mergerfs.srcmounts'
 MERGERFS_FORGET_XATTR = 'user.mergerfs.cmd.invalidate-all-nodes'
+# and answers for each file with its path on the disk it is read from
+MERGERFS_FULLPATH_XATTR = 'user.mergerfs.fullpath'
 # [Q118] mergerfs's branch marker: a folder that is a pool's branch, not the bare mount point a disk leaves when it is out, carries the file
 # .mergerfs.branch, or the attribute user.mergerfs.branch whatever its value. mergerfs's docs (branches-mount-timeout): "These files and
 # xattrs are used to help mergerfs know whether or not a directory happens to be a branch or is the underlying directory mount point";
@@ -14725,6 +14728,8 @@ class VaultNames:
 		self.pooled = pooled
 		self.job_name = job_name
 		self.reported = reported
+		# read_where() asks the monitored folder's pool by it
+		self.tell = None if guard is None else guard.tell
 		self.disk = self.slashes = self.devices = self.short_path = None
 		self.reserved = self.short_listed = False
 		if mount_table:
@@ -15074,7 +15079,27 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None):
+def read_where(path:str, st:os.stat_result, tell) -> str:
+	'''
+	Where path, whose lstat is st, is read: path itself, but for a regular file with holes on a mergerfs pool, which is read at its place on the disk that holds it. mergerfs answers no question for holes
+	(SEEK_DATA), so through the pool cp and same_file() read such a file at its whole length, however little it holds (20 GiB of nothing: 28 s, and 0.01 s on its disk; the test VM, mergerfs 2.42.0).
+	tell: PoolGuard.tell or vault_tell, of the side path is on, None where no pool is asked: then nothing is. mergerfs names the place, which counts only where it is one of path's own on the disks
+	(disk_places()), as an answer from another filesystem mounted in the pool's folder says nothing. A file that one read takes whole (COMPARE_BLOCK_BYTES, cp's too) is not asked about: small ones that a
+	disk keeps compressed or in their inode have fewer blocks than their length too.
+
+	Examples:
+		>>> read_where(__file__, os.lstat(__file__), None) == __file__
+		True
+	'''
+	if tell is not None and stat.S_ISREG(st.st_mode) and st.st_size > COMPARE_BLOCK_BYTES and st.st_blocks * 512 < st.st_size:
+		with contextlib.suppress(OSError):
+			place = os.fsdecode(os.getxattr(path, MERGERFS_FULLPATH_XATTR, follow_symlinks=False))
+			folder, name = os.path.split(path)
+			if place in [os.path.join(disk, name) for disk in disk_places(real_path(folder), **tell.keywords)]:
+				return place
+	return path
+
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None,tell = None):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
 	the copy succeeded, so a failed copy never loses what the version held there. Its folder is there: a version's walk or TreeWriter.copy() has just made it or looked at it, and so has a
@@ -15095,6 +15120,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pe
 	batch with its NOT BACKED UP line
 	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
 	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)).
+	tell: a restore's, PoolGuard.tell of the vault, which cp reads (read_where()); a backup's is in names.
 	'''
 	# a source that cannot be looked at ( EACCES, EIO ) is tried: its failure is the copy's to say
 	seen = monitored_stat(source_path)
@@ -15119,8 +15145,9 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pe
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
 	new = names is None or not names.folds or kind_in_version(dest_path) is None
 	temp_path = partial_copy_path(dest_path)
-	task = mcae.run_command(copy_command(source_path,temp_path))
-	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new))
+	read = source_path if seen is True else read_where(source_path, seen, tell if names is None else names.tell)
+	task = mcae.run_command(copy_command(read,temp_path))
+	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new, None if read == source_path else read))
 	return task
 
 def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = None):
@@ -15203,7 +15230,7 @@ def cp_shown_prefix(path:str) -> str:
 			return path[:index]
 	return path
 
-def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
+def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = None) -> str:
 	'''
 	Where a failed copy of source_path into temp_path failed, from the lines cp wrote: 'vanished' when the source is
 	gone (or was replaced under the copy) or is a folder by now, whatever cp met in it, 'source' when it could not be read, and 'vault' when writing the copy failed.
@@ -15212,6 +15239,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
 	the source is tried, and what cannot be told apart is the vault's. A source that cannot be looked at (EACCES, EIO:
 	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
+	read: the path that cp was given and names, where it is another (PendingCopy.read): gone there and not from the pool, the file was moved to another disk, so it could not be read this time.
 
 	Examples:
 		>>> temp, there = '/v/.0f.reverberator-partial', os.path.abspath(__file__)
@@ -15225,13 +15253,15 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 		'vault'
 		>>> copy_failure_side('/', temp, [f"cp: cannot create directory '{temp}/a': File name too long"])
 		'vanished'
+		>>> copy_failure_side(there, temp, ["cp: cannot stat '/mnt/a/x': No such file or directory"], '/mnt/a/x')
+		'source'
 	'''
 	seen = monitored_stat(source_path)
 	if not isinstance(seen, bool) and stat.S_ISDIR(seen.st_mode):
 		return 'vanished'
 	vault = source = vanished = False
 	temp_name = os.path.basename(temp_path)
-	shown_source = cp_shown_prefix(source_path)
+	shown_source = cp_shown_prefix(read or source_path)
 	for line in lines:
 		if copy_metadata_failure(line, temp_name):
 			continue
@@ -15248,7 +15278,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
 	if seen is False:
 		return 'vanished'
-	if source:
+	if source or vanished and read:
 		return 'source'
 	if vanished:
 		return 'vanished'
@@ -15493,7 +15523,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					report_link_refused(job_name, copy.source_path, cause, reported)
 					done += 1
 					continue
-				side = copy_failure_side(copy.source_path, copy.temp_path, lines)
+				side = copy_failure_side(copy.source_path, copy.temp_path, lines, copy.read)
 				if side == 'vault':
 					if failure is None:
 						cause = error or f'cp exited with {copy.task.returncode}'
@@ -17952,7 +17982,7 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None':
+def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None)) -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
 	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
@@ -17965,7 +17995,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 	after the open is one after the take, and a file replaced at its path after the open is not read. One BACKUP_SEMAPHORE
 	permit is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
 	copies, and it is given back before this returns. Where both files are sparse, a range that is a hole in both is skipped,
-	as cp --sparse=always copies by data.
+	as cp --sparse=always copies by data. tells: PoolGuard.tell and vault_tell, for a file with holes on a pool to be read on its disk (read_where()), where one more look at each finds
+	what the pool shows: kept's number is the pool's then.
 	'''
 	permit = BACKUP_SEMAPHORE
 	if not GREEN_LIGHT.is_set():
@@ -17976,6 +18007,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 		if not GREEN_LIGHT.is_set():
 			return None
 	try:
+		shown = [None if tell is None else os.lstat(path) for path, tell in zip((source, kept), tells)]
+		source, kept = (path if st is None else read_where(path, st, tell) for path, st, tell in zip((source, kept), shown, tells))
 		with open(source, 'rb', buffering=0, opener=no_follow_opener) as a, open(kept, 'rb', buffering=0, opener=no_follow_opener) as b:
 			stats = []
 			for f in (a, b):
@@ -18004,7 +18037,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 				if read_block(b, kept_block) != n:
 					return None
 				if n == 0:
-					return stats[1].st_dev, stats[1].st_ino
+					held = shown[1] or stats[1]
+					return held.st_dev, held.st_ino
 				# == of two bytearrays is a memcmp; a memoryview's goes item by item, about 70 times slower in a probe
 				if not (source_block == kept_block if n == len(source_block) else source_block[:n] == kept_block[:n]):
 					return None
@@ -20797,7 +20831,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
 		try:
 			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
-			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit)
+			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell))
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -25184,6 +25218,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	'''
 	report.version, report.rel, report.target, report.aside = version, rel, target, aside
 	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(max(1, threads)), quiet=True)
+	vault_tell = PoolGuard([job_vault]).tell
 	pending = []
 	# (vault folder, restored folder, rel) in walk order: each folder before what is in it
 	folders = []
@@ -25273,7 +25308,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		# no look at a name in the target's folder before its copy: a run's own folder is new, and a run again has looked (below). On an SMB share it is worse than wasted: its client takes a name it
 		# was once told is missing for missing as long as it holds a listing of the folder (another program lists it), also where a name that differs in case alone
 		# came meanwhile, and so the look that place_new_entry() makes as the copy goes in place (run on Samba in the test VM)
-		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending) is False:
+		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending, tell=vault_tell) is False:
 			reason = f'{resolved.path} is gone from the vault'
 		if reason is not None:
 			# on a vault missing a disk a run again may find it
