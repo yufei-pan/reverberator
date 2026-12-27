@@ -264,3 +264,86 @@ def test_a_disk_mounted_again_before_a_table_showed_it_out_is_watched_again(job,
 		went()
 		unwatched.add(disk)
 		assert follow() == 0
+
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+@pytest.mark.parametrize('out', ["within a first version's walk", "within a scan's walk", 'as the replay copies'])
+def test_a_disk_out_and_back_is_seen_by_the_look_that_follows(request, job, poll_fast, monkeypatch, venue, out):
+	# holds each look after a walk or a replay to what left since the batch's waits (drop_unmounted_entries()): disk/, an inner disk, goes as a first version's walk or a scan's opens its folder, or as the replay
+	# copies from it, and is back, with a file changed on it, before the look that follows, which finds it mounted. Without that the version lacks the disk's file, with no line, or nothing compares the disk again
+	from tests.test_jobs import BATCH_THREAD
+	first = out == "within a first version's walk"
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		disk.mount()
+		# whether each table the monitor handed the job showed disk/
+		handed, went = [], []
+		real_note = rv.JobControl.note_inner_mounts
+		def note(control, rels):
+			real_note(control, rels)
+			handed.append('disk/' in rels)
+		monkeypatch.setattr(rv.JobControl, 'note_inner_mounts', note)
+		def handed_over(shown):
+			wait_until(lambda: handed and handed[-1] == shown, message=f'the monitor never handed over a table that shows disk/: {shown}')
+		def go():
+			# the first version's walk runs as the job starts, the others in the batch asked for
+			if not went and threading.current_thread().name == BATCH_THREAD and (first or (threads is not None and threads.armed)):
+				went.append(True)
+				disk.unmount()
+				handed_over(False)
+		def back():
+			if went and not disk.mounted:
+				disk.mount()
+				_write(disk.folder, 'f.txt', 'changed on the disk')
+				handed_over(True)
+		real_look = rv.drop_unmounted_entries
+		def look(*args, **kwargs):
+			back()
+			return real_look(*args, **kwargs)
+		monkeypatch.setattr(rv, 'drop_unmounted_entries', look)
+		if out == "within a scan's walk":
+			# back once the scan has walked it, before the backup of what the scan found begins
+			real_compare = rv.compare_scanned_folders
+			def compare(*args, **kwargs):
+				try:
+					return real_compare(*args, **kwargs)
+				finally:
+					back()
+			monkeypatch.setattr(rv, 'compare_scanned_folders', compare)
+		if out == 'as the replay copies':
+			real_replay = rv.do_reverb_backup
+			def replay(*args, **kwargs):
+				go()
+				return real_replay(*args, **kwargs)
+			monkeypatch.setattr(rv, 'do_reverb_backup', replay)
+		else:
+			on_folder_open(monkeypatch, disk.folder, go)
+		lines = _lines(monkeypatch)
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		if out == "within a scan's walk":
+			threads.batch(_modify(job, 'a.txt', 'changed'), rv.ChangeEvent(time.monotonic(), True, 'scan', os.path.join(job.monitor, 'disk'), None))
+		elif out == 'as the replay copies':
+			_write(disk.folder, 'f.txt', 'saved')
+			threads.batch(_modify(job, 'a.txt', 'changed'), rv.ChangeEvent(time.monotonic(), False, 'modify', os.path.join(disk.folder, 'f.txt'), None))
+		assert went and disk.mounted
+		newest = committed_versions(job)[-1]
+		if first:
+			assert not os.path.lexists(os.path.join(newest, 'disk', 'f.txt'))
+			said = "Inner mounts unmounted during the first version's walk, which left out what it had not reached under them: disk/"
+		else:
+			assert _read(os.path.join(newest, 'disk', 'f.txt')) == 'f' and _rows_under(newest, os.path.join(job.monitor, 'disk')) == [], 'the disk that went and came back reads as changed'
+			said = f"Inner mounts unmounted during the {'verification' if out == 'as the replay copies' else 'wait for the locks'}, keeping their last backed-up contents: disk/; dropped "
+		assert any(line.startswith(said) for line in lines), lines
+		with threads.lock:
+			queued = [(event.event, event.path) for event in threads.queue]
+		assert queued == [('scan', os.path.join(job.monitor, 'disk'))]
+		threads.batch(_modify(job, 'a.txt', 'again'))
+		assert _read(os.path.join(committed_versions(job)[-1], 'disk', 'f.txt')) == 'changed on the disk'
+	finally:
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()

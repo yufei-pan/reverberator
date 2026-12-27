@@ -545,17 +545,17 @@ def _held(folder) -> list:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('out', ['vault', 'monitored'])
-@pytest.mark.parametrize('waiting', ['a batch', 'an idle job'])
+# an idle job does not wait for a disk the job's own folder is on alone: it looks at it at its next batch
+@pytest.mark.parametrize('waiting, out', [('a batch', 'vault'), ('an idle job', 'vault'), ('a batch', 'monitored'), ('an idle job', 'monitored'), ('a batch', 'job folder')])
 def test_a_job_that_waits_holds_no_file_on_its_vaults_disk_and_then_compares_the_whole_tree(job, fake_pool, poll_fast, monkeypatch, waiting, out):
-	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk, or the monitored folder's, fails and stays mounted, as an XFS that shut down does. The job waits, with a batch taken or
-	# idle, and holds nothing on the vault's disk, so that one can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned anew and the whole tree compared: the
-	# next version has b.txt too, made while the job waited, whose event is lost here
+	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk, the one the job's folder in it is on, or the monitored folder's, fails and stays mounted, as an XFS that shut down does.
+	# The job waits, with a batch taken or idle, and holds nothing on the vault's disk, so that one can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned
+	# anew and the whole tree compared: the next version has b.txt too, made while the job waited, whose event is lost here
 	from tests.test_jobs import IdleFlag
 	from tests.test_pool_pause import _control, _run_backuper, _stop
 	from tests.test_restore_lock import _logged_lines
 	lines = _logged_lines(monkeypatch)
-	disk = {'vault': job.vault, 'monitored': job.monitor}[out]
+	disk = {'vault': job.vault, 'job folder': job.job_vault, 'monitored': job.monitor}[out]
 	write_fstab(disk)
 	fake_pool.add_mount(disk)
 	vault = os.path.realpath(job.vault)
@@ -585,10 +585,10 @@ def test_a_job_that_waits_holds_no_file_on_its_vaults_disk_and_then_compares_the
 		seed_monitor(job, {'b.txt': 'b'})
 		time.sleep(0.2)
 		assert len(committed_versions(job)) == 1
-		if out == 'vault':
+		if out != 'monitored':
 			fake_pool.drop(disk)
 		fake_pool.recover(disk)
-		if out == 'vault':
+		if out != 'monitored':
 			fake_pool.mount(disk)
 		if waiting == 'an idle job':
 			wait_until(lambda: not waits(), message='the wait never ended')
