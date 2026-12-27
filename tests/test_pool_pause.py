@@ -1342,7 +1342,7 @@ def test_the_batchs_start_names_the_place_that_pauses_a_folder_the_pool_shows_en
 	assert _recorded(job) == ((os.path.basename(v1), since), ['sub/'])
 	if place == 'empty':
 		told = (f"{disk} is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire "
-			f"the inner disk instead, whose files then leave the new versions, give {disk} files of its own or remove it)")
+			f"the inner disk instead, whose files then leave the new versions, give {disk} files of its own or remove it, and restart reverberator)")
 	else:
 		told = f'{disk} cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again'
 	assert said == [f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(monitor, 'sub')}: an inner disk's folder, paused while {told}"]
@@ -1359,7 +1359,7 @@ def _pause_line(job, rel, place):
 	'''The NOT BACKED UP line of the folder rel (no trailing /) of job's monitored path, paused while place, its folder on a disk, is empty.'''
 	return (f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(job.monitor, rel)}: an inner disk's folder, paused while {place} is empty, "
 		"shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose "
-		f"files then leave the new versions, give {place} files of its own or remove it)")
+		f"files then leave the new versions, give {place} files of its own or remove it, and restart reverberator)")
 
 
 def _an_inner_disk_under_disk_1_paused_while_disk_2_shows_a_file(job, tmp_path, fake_pool, monkeypatch):

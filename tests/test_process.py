@@ -29,8 +29,7 @@ def test_drop_sample_writes_file_and_exits(job, run_reverberator):
 	proc = run_reverberator(job.rule_path, extra_args=('--drop_sample_reverb_rule_file',))
 	assert proc.wait(timeout=10) == 0
 	text = open(job.rule_path, encoding='utf-8').read()
-	assert 'Job Name (Unique Key)' in text
-	assert 'Incomplete V*' in text
+	assert text == rv.SAMPLE_REVERB_RULE_FILE.strip() + '\n' and text.startswith('Job Name (Unique Key)\t')
 
 
 @pytest.mark.parametrize('what', ['rules', 'a_link_to_rules', 'a_link_to_nothing'])

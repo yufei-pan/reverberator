@@ -1701,18 +1701,8 @@ DEBUG = False
 
 SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
-# The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID, else the label, of the disk that holds the monitoring path (of a share or a pool what its mount names)	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The same of the disk that holds the vault	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
+# The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID, else the label, of the disk that holds the monitoring path (of a share what its mount names; of a mergerfs pool its fsname=, or mergerfs where it has none)	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The same of the disk that holds the vault	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
 # need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity. 1 keeps two, as the last one is never removed before the next is made	Maybe inaccurate on CoW File systems. Use 0 for infinity, a % is of the size of the disk that holds the job's folder in the vault, use leading i to represent inodes. On ZFS give a size, not a %, and on XFS and ZFS no i%, as both move with the other data there	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
-# Incomplete V* directories (no .modified_contents.nsv): where a private .reverberator-change-list-w-* folder of the vault holds, at its
-# name, a whole change list of the one that can be a cut backup's (the one after the newest version, or a lone V0), that list is placed first
-# at startup and the directory kept as the cut backup made it, whatever the records say, unless the layout check (at an attempt's first look at
-# the vault) or the scan refuses before it with a line of its own: on a pool, a lone V0 over a vault database removed outright (off a pool its
-# whole list is placed), and any missing database, are refused by the layout check, and a vault database that names a version whose folder does not show, above the newest listed
-# one or with none listed, by the scan. Otherwise such a directory is acted on
-# at startup only where the vault's own records say a backup was cut: then one that is empty, or holds nothing but links to themselves or with no text, or the one that is
-# V0 of a vault with no other version and no current_version (a first backup's cut, which goes whatever it holds), is removed, and any other is
-# the tree the cut backup was writing, which the job's next attempt finishes. Where the records do not say so, the job refuses each attempt
-# with a FAILED line that says what to do about it, until the vault is put right by hand (docs/reference.md, "The vault scan never deletes on a guess").
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -7052,11 +7042,11 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	place, the folders in order. Those entries were written into the bare folder of a disk that is out, or landed on another disk
 	of the pool, and the pause keeps them out of every new version while it lasts. A place ends with how to retire the
 	inner disk instead: one that FSTAB_PATH names, its line taken out with files of its own in the folder, or the folder removed; an empty one, given files of its own or removed (the copy
-	of the folder another disk keeps empty is one). A place that cannot be looked at names its error, with no such ending.
+	of the folder another disk keeps empty is one), and a restart, as the folder of a disk that FSTAB_PATH does not name is compared only with the whole tree. A place that cannot be looked at names its error, with no such ending.
 
 	Examples:
 		>>> report_paused_places('job', '/srv/pool/data', {'sub/': [('/mnt/disk1/data/sub', None), ('/mnt/disk2/data/sub', OSError(errno.EIO, 'Input/output error'))]})  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk1/data/sub is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/sub files of its own or remove it)
+		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk1/data/sub is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/sub files of its own or remove it, and restart reverberator)
 		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk2/data/sub cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again
 		>>> report_paused_places('job', '/srv/data', {'usb/': [('/srv/data/usb', '/etc/fstab names it')]})  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb is not mounted (/etc/fstab names it), holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of /... and give /srv/data/usb files of its own if it has none, or remove /srv/data/usb)
@@ -7064,7 +7054,7 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	for rel in sorted(alerts):
 		folder = os.path.join(monitor_path, rel.rstrip('/'))
 		for place, error in alerts[rel]:
-			why, retire = f'{place} is empty', f'give {place} files of its own or remove it'
+			why, retire = f'{place} is empty', f'give {place} files of its own or remove it, and restart reverberator'
 			if isinstance(error, str):
 				# both steps at once: with the line out, an empty folder here still pauses it, as one that no line names
 				why, retire = f'{place} is not mounted ({error})', f'take its line out of {FSTAB_PATH} and give {place} files of its own if it has none, or remove {place}'
