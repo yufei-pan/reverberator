@@ -463,6 +463,11 @@ def test_a_link_of_the_monitored_folder_that_shares_a_first_letter_is_restored_a
 	vault.foreign = vault.two = True
 	vault.write({rel: (text,) for rel, text in links.items()})
 	vault.backup(('create', 'old~/'))
+	# as a release before 0.56.7 left such a link in a version: with no ./ before its text, which now keeps it out of the vault's form
+	for rel, text in links.items():
+		kept = os.path.join(job.job_vault, vault.versions()[-1], rel)
+		os.remove(kept)
+		os.symlink(text, kept)
 	with vault.folding.afterwards():
 		assert {rel: rv.walk_version(job.job_vault, 1, rel, {}).kind for rel in links} == {rel: 'symlink' for rel in links}
 
