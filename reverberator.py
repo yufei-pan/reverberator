@@ -209,8 +209,9 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 	'''
 	(available bytes, total bytes, stall percent): the tighter of the machine and the limits of this process's cgroups,
 	and the largest share of the last minute their tasks spent stalled waiting for memory. What cannot be read is None.
-	A limit counts the pages of files that were read or written once as used (inactive_file), which go before anything runs short: they count as available, as
-	the machine's own number has it, or what the backup's copies leave in the page cache would read as memory running out.
+	A limit counts as used the pages of files that were read or written once (inactive_file) and what the kernel keeps of the files and folders it looked up
+	(slab_reclaimable), which go before anything runs short: they count as available, as the machine's own number has them, or what the backup's copies and walks
+	leave behind would read as memory running out.
 
 	Examples:
 		>>> available, total, stall = read_memory_state()
@@ -253,7 +254,7 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 				if limits:
 					idle = 0
 					with contextlib.suppress(FileNotFoundError), open(os.path.join(cgroup, 'memory.stat')) as f:
-						idle = next((int(line.split()[1]) for line in f if line.startswith('inactive_file ')), 0)
+						idle = sum(int(line.split()[1]) for line in f if line.startswith(('inactive_file ', 'slab_reclaimable ')))
 					with open(os.path.join(cgroup, 'memory.current')) as f:
 						headroom = max(min(limits) - int(f.read()) + idle, 0)
 					if available is None or headroom < available:

@@ -130,6 +130,9 @@ def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	# what the copies left in the page cache is given back before anything runs short: 2 of the 3 GiB in use
 	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 30}\nfile {2 << 30}\ninactive_anon 0\ninactive_file {2 << 30}\nactive_file 0\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == (3 << 30, 4 << 30, 12.0)
+	# and so is what the kernel keeps of the files and folders that were looked up, a walk of the whole tree's
+	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 29}\nfile {2 << 30}\ninactive_file {2 << 30}\nslab {1 << 29}\nslab_reclaimable {1 << 29}\n')
+	assert rv.read_memory_state(str(proc), str(cgroup)) == ((3 << 30) + (1 << 29), 4 << 30, 12.0)
 	assert rv.read_memory_state(str(tmp_path / 'missing'), str(tmp_path / 'missing')) == (None, None, None)
 
 
