@@ -4619,7 +4619,11 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			if new or watched(mount_point):
 				continue
 		if fingerprint is not None and not os.path.isdir(mount_point):
-			# a file mounted over a file, or a disk that does not answer: nothing to watch, looked at again with the next table
+			# a disk that does not answer, or a user's mount that no other user can look into ( private_mount() ): nothing to watch, looked at again with the next table. No event tells what is there, so it is unwatched, which holds the
+			# matched time and has retry_unwatched() look at each take, once the mount is gone too
+			if unwatched is not None and mount_point not in unwatched:
+				watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} cannot be looked into, so nothing on it is backed up; the vault keeps what it holds of that folder',warning=True)
+				unwatched.add(mount_point)
 			continue
 		change = 'mounted' if mount_point not in inner_mounts else 'unmounted' if fingerprint is None else 'replaced'
 		watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} {change}, watching what is there now and comparing it with the vault')

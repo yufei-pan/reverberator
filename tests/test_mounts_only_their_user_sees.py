@@ -146,3 +146,27 @@ def test_a_mount_only_its_user_sees_is_told_by_the_mount_table_alone(tmp_path, m
 	table = rv.parse_mount_table(('\n'.join(lines) + '\n').encode())
 	assert rv.inner_mount_rels(table, monitor, pool=None) == {'open/', 'mine/', 'disk/'}
 	assert rv.batch_inner_pools(table, monitor) == [points['mine'], points['open']]
+
+
+@pytest.mark.parametrize('error', [errno.EACCES, errno.EIO], ids=errno.errorcode.get)
+def test_a_mount_that_appears_and_cannot_be_looked_into_is_said_once_and_unwatched(tmp_path, fake_mount_table, theirs, monkeypatch, error):
+	# fails on 0.56.6 (no line, and nothing unwatched, so each batch claims that the vault matches the whole tree): a mount comes that root may not look into (EACCES), or whose disk does not answer (EIO). One line says
+	# so; its folder is unwatched, so a take looks at it again; at the next table nothing more. Once it can be looked into, its folder is watched and compared, as that of any mount that comes
+	monitor = os.path.realpath(tmp_path / 'm')
+	folder = os.path.join(monitor, 'ann')
+	os.makedirs(folder)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	if error == errno.EACCES:
+		unmount = theirs(fake_mount_table, folder)
+	else:
+		refusal = _refused(folder, error)
+		fake_mount_table.write(_mount_line(60, folder))
+		unmount = refusal.undo
+	try:
+		assert watcher.follow() == 0 and watcher.queued() == [] and watcher.unwatched == {folder}
+		assert [line for line, _ in watcher.lines] == [f'Inner mount {folder} cannot be looked into, so nothing on it is backed up; the vault keeps what it holds of that folder']
+		assert watcher.follow() == 0 and len(watcher.lines) == 1
+	finally:
+		unmount()
+	if error == errno.EIO:
+		assert watcher.follow() == 1 and watcher.queued() == [('scan', folder)] and watcher.unwatched == set()
