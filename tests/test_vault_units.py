@@ -834,7 +834,7 @@ def test_the_restore_markers_flush_asks_no_pool_look(tmp_path, fake_pool, monkey
 	real_look = rv.pool_look
 	monkeypatch.setattr(rv, 'pool_look', lambda *args, **kwargs: looks.append(args) or real_look(*args, **kwargs))
 	folders = recording_folder_fsyncs(monkeypatch)
-	version = rv.KeptVersion(0, '/v/V0', 'V0', 0.0, 1, 1, '/v/V0.nsv')
+	version = rv.KeptVersion(0, '/v/V0', 'V0', 0.0, 1, 1, '/v/V0.nsv', 0.0)
 	fake_pool.leave(pool, b)
 	marker = rv.write_restore_marker(target, 'job', 'd', version, new=True)
 	assert os.path.isfile(marker) and looks == []

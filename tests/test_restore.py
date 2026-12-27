@@ -1106,7 +1106,7 @@ def test_a_signal_ignored_at_the_start_stays_ignored_for_the_restore(job, tmp_pa
 
 
 def test_restore_failure_reasons():
-	version = rv.KeptVersion(3, '/v/job/V3--x', 'V3--x', 0.0, 0, 0, '/v/job/V3--x.nsv')
+	version = rv.KeptVersion(3, '/v/job/V3--x', 'V3--x', 0.0, 0, 0, '/v/job/V3--x.nsv', 0.0)
 	entry = lambda kind, detail='': rv.restore_failure(rv.ResolvedEntry(kind, '/v/job/V3--x/a', detail), version)
 	assert (entry('file'), entry('symlink')) == (None, None)
 	assert entry('referenced', '/m/a') == 'not held in the vault (referenced backup)'

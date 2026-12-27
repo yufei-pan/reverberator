@@ -21938,7 +21938,7 @@ def job_words(rule:ReverbRule, rel:str) -> str:
 	return f'--job {rule.job_name} {shell_word("./" + rel if rel.startswith("-") else rel)}'
 
 # timestamp: when its backup ended, as far as that can be told (list_versions()); begun: when that began, the time in the folder's name
-KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'], defaults=[None])
+KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'])
 
 def parse_change_list_name(name:str):
 	'''
@@ -22560,13 +22560,13 @@ def show_time(epoch:float, clock_only:bool = False) -> str:
 def show_version_time(version:KeptVersion) -> str:
 	'''
 	A version's time for people: when its backup ended, and where it began more than a minute before, when that was too, as the version folder is named by it.
-	>>> version = KeptVersion(1, '/v/V1', 'V1', 1000.0, 0, 0, '/v/V1.nsv')
-	>>> [show_version_time(version._replace(begun=begun)).replace(show_time(1000), 'ENDED') for begun in (None, 1000.0, 940.0)]
-	['ENDED', 'ENDED', 'ENDED']
+	>>> version = KeptVersion(1, '/v/V1', 'V1', 1000.0, 0, 0, '/v/V1.nsv', 1000.0)
+	>>> [show_version_time(version._replace(begun=begun)).replace(show_time(1000), 'ENDED') for begun in (1000.0, 940.0)]
+	['ENDED', 'ENDED']
 	>>> show_version_time(version._replace(begun=939.0)) == f'{show_time(1000)} (begun {show_time(939)})'
 	True
 	'''
-	return show_time(version.timestamp) + (f' (begun {show_time(version.begun)})' if version.begun is not None and version.timestamp - version.begun > 60 else '')
+	return show_time(version.timestamp) + (f' (begun {show_time(version.begun)})' if version.timestamp - version.begun > 60 else '')
 
 def log_text(text) -> str:
 	'''
@@ -23123,7 +23123,7 @@ HISTORY_LABELS = {'create': 'created', 'modify': 'modified', 'attrib': 'attribut
 def history_label(row:HistoryRow) -> str:
 	'''
 	What happened to the path in a row's version, for people.
-	>>> version = KeptVersion(1, '/v/V1', 'V1', 0.0, 0, 0, '/v/V1.nsv')
+	>>> version = KeptVersion(1, '/v/V1', 'V1', 0.0, 0, 0, '/v/V1.nsv', 0.0)
 	>>> [history_label(HistoryRow(version, event, None, source, None, None)) for event, source in (
 	...     ('modify', None), ('move', '/m/a'), ('moved_away', '/m/b'), ('oldest', None))]
 	['modified', 'moved from /m/a', 'moved to /m/b', 'oldest kept copy']

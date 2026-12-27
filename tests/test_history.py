@@ -643,7 +643,7 @@ def test_history_command_output(job, tmp_path, capsys):
 
 
 def test_history_labels():
-	version = rv.KeptVersion(7, '/v/V7', 'V7', 0.0, 0, 0, '/v/V7.nsv')
+	version = rv.KeptVersion(7, '/v/V7', 'V7', 0.0, 0, 0, '/v/V7.nsv', 0.0)
 	labels = [rv.history_label(rv.HistoryRow(version, event, None, source, None, None)) for event, source in (
 		('create', None), ('modify', None), ('attrib', None), ('move', '/m/old'), ('moved_away', '/m/new'),
 		('delete', None), ('changed', None), ('oldest', None))]

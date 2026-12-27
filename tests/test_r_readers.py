@@ -338,7 +338,7 @@ def test_accept_reads_the_walk(r_job, tmp_path):
 
 
 def size_of(number, size):
-	return rv.KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, size, 1, f'/v/V{number}.nsv')
+	return rv.KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, size, 1, f'/v/V{number}.nsv', 0.0)
 
 
 @pytest.mark.parametrize('free, chosen, outcome', [

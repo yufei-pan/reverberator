@@ -3631,7 +3631,7 @@ def test_in_place_root_counts_the_newest_versions_files_through_its_forward_link
 		f.write(os.urandom(2 << 20))
 	os.symlink(f'../../{names[1]}/d/big', vault / names[0] / 'd' / 'big')
 	# the newest kept version, the hand-over's links in its folder, its name counting more than the free space
-	kept = [rv.KeptVersion(1, str(vault / names[0]), names[0], 0.0, 4 << 20, 1, '')]
+	kept = [rv.KeptVersion(1, str(vault / names[0]), names[0], 0.0, 4 << 20, 1, '', 0.0)]
 	monkeypatch.setattr(os, 'statvfs', lambda path: os.statvfs_result((4096, 1, 1 << 20, 1 << 20, 1 << 20, 100, 50, 50, 0, 255)))
 	status = types.SimpleNamespace(alive=False, jobs={})
 	with pytest.raises(rv.CommandError) as refused:
@@ -3659,7 +3659,7 @@ def test_in_place_root_counts_folders_and_goes_by_the_recorded_size_where_the_wa
 			yield from walk(*args, **kwargs)
 			yield 'x', rv.Walked('unreadable', str(top / 'x'), None, [], 'Input/output error')
 		monkeypatch.setattr(rv, 'iter_version_entries', walking)
-	kept = [rv.KeptVersion(1, str(top), name, 0.0, 4 << 20, 1, '')]
+	kept = [rv.KeptVersion(1, str(top), name, 0.0, 4 << 20, 1, '', 0.0)]
 	monkeypatch.setattr(os, 'statvfs', lambda path: os.statvfs_result((4096, 4096, 1 << 20, 2, 2, 100, 50, 50, 0, 255)))
 	status = types.SimpleNamespace(alive=False, jobs={})
 	with pytest.raises(rv.CommandError) as refused:
