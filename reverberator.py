@@ -24073,7 +24073,7 @@ class RestoreReport:
 			accept = '' if self.walk_stopped else ', or again with --accept to keep the result as it is'
 			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: {back}run the same restore again once that is fixed, which goes on from here{accept}. {unfinished_note(self.target)}. {held_way_out(self.target, self.made, self.version.number)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
-			# a full disk, or, at a look, its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at: a run
+			# at a look, its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at: a run
 			# again goes on from there, where --accept would keep a part as the whole
 			lines.append(f'The restore stopped before it finished: run the same restore again to go on. {unfinished_note(self.target)}')
 		elif self.failed > self.final and self.marker is not None:
