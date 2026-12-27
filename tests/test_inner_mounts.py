@@ -360,6 +360,55 @@ def test_a_folder_made_and_moved_to_a_place_the_table_has_as_a_mount_stays_watch
 		rv.GREEN_LIGHT.set()
 
 
+@pytest.mark.inotify
+@pytest.mark.parametrize('bound', [False, True], ids=['into a mount', 'inside a bound folder'])
+def test_a_folder_renamed_while_the_first_walk_runs_is_heard_at_its_new_name(job, poll_fast, monkeypatch, fake_mount_table, bound):
+	# on a mergerfs pool a disk mounted below one of its disks is an inner mount, and a rename from a folder the walk has passed into it works, by another disk: the walk
+	# meets the folder again there, and the name its watch holds is gone, so it is no second name of a folder a bind mount shows twice. A rename inside a bound folder moves
+	# both names
+	seed_monitor(job, {'a/x/sub/': None, 'disk/': None, 'zz/': None})
+	root = job.monitor.rstrip('/')
+	if bound:
+		bind = _Bind(job.monitor, monkeypatch, fake_mount_table, 'a', 'a', 'zz')
+		bind.mount()
+	else:
+		fake_mount_table.write(_mount_line(40, os.path.join(root, 'disk')))
+	second, new = ('zz', 'a/y') if bound else ('disk', 'disk/x')
+	walk = rv.iter_tree_entries
+	def renamed_behind_it(path, rel='', **kwargs):
+		if path.rstrip('/') != root:
+			yield from walk(path, rel, **kwargs)
+			return
+		for name in ('a', second):
+			if name == second:
+				os.rename(os.path.join(root, 'a', 'x'), os.path.join(root, new))
+			yield os.path.join(root, name, ''), name + '/', True
+			yield from walk(os.path.join(root, name, ''), name + '/', **kwargs)
+	monkeypatch.setattr(rv, 'iter_tree_entries', renamed_behind_it)
+	thread, queue, lock = _start(job)
+	def heard(name):
+		# as the backuper takes its batch, which ends the discarding of what a new folder's copy holds
+		with lock:
+			queue.take()
+		written = [os.path.join(root, new, name), os.path.join(root, new, 'sub', name)]
+		for path in written:
+			open(path, 'w').write('x')
+		wait_until(lambda: set(written) <= {event.path for event in _events(queue, lock)}, timeout=4, message='nothing is heard of the folder')
+	try:
+		# a read stamps its time once the watcher has settled what the events said before it
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+		heard('one')
+		if bound:
+			bind.umount()
+			wait_until(lambda: any(event.event == 'scan' for event in _events(queue, lock)), message='no scan on unmount')
+			heard('two')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
 def _inotify_fds():
 	fds = set()
 	for fd in os.listdir('/proc/self/fd'):

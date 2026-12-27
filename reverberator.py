@@ -4284,7 +4284,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	it, and found gets that path: the walk sees the tree ahead of the events still queued, which may bring it there yet.
 	The watcher settles it once the kernel holds no event ( watchFolder()'s settle() ). Without found, as at the first
 	walk, the walk puts each watch it finds where it finds it, but for a folder that one of mounts (the inner mounts, by path)
-	shows a second time ( shown_from() ).
+	shows a second time ( shown_from() ) while the name its watch holds is still there.
 	newDirWds gets every watch the walk holds at its path, monitor_path's too: the walk's folders are new. new_folders (the
 	watcher's newDirWDs, for a walk not given it as newDirWds) gets each watch the walk adds in a folder whose watch is in it.
 	Each folder below monitor_path is watched at its path without the trailing /, with IN_ONLYDIR and IN_DONT_FOLLOW, and
@@ -4343,7 +4343,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 				# yet, so it stays where they put it, and the watcher settles it once they are read
 				found[wd] = folder
 				return wd
-			if mounts and shown_from(folder, mounts) > shown_from(wdDic[wd], mounts):
+			if mounts and shown_from(folder, mounts) > shown_from(wdDic[wd], mounts) and os.path.isdir(wdDic[wd]):
 				return wd
 		else:
 			added.add(wd)
