@@ -7483,8 +7483,6 @@ class fs_signature_monitor:
 		self.states = {}
 		# (path, signature) -> bumped by invalidate(), so a check that started before it does not store its stale result
 		self.generations = {}
-		# (path, signature) -> what its last look raised, None where it raised nothing ( note_look() )
-		self.errors = {}
 		# token -> callback(mount_table), told each time the mount table is read
 		self.subscribers = {}
 		self.thread = None
@@ -7502,7 +7500,7 @@ class fs_signature_monitor:
 		with self.lock:
 			if self.states.get(key):
 				fs_event.set()
-			fs_event.look_error = self.errors.get(key)
+			fs_event.look_error = None
 			self.flags.setdefault(key, []).append(fs_event)
 		self.start()
 		return fs_event
@@ -7526,7 +7524,6 @@ class fs_signature_monitor:
 				self.flags.pop(key, None)
 				self.fingerprints.pop(key, None)
 				self.states.pop(key, None)
-				self.errors.pop(key, None)
 
 	def note_look(self, key:tuple, error:'str | None') -> bool:
 		'''
@@ -7535,8 +7532,8 @@ class fs_signature_monitor:
 		'''
 		if key not in self.flags:
 			return False
-		new = error is not None and error != self.errors.get(key)
-		self.errors[key] = error
+		# asked of the pair's oldest flag: a later one may not have been through a pass yet
+		new = error is not None and error != self.flags[key][0].look_error
 		for fs_event in self.flags[key]:
 			fs_event.look_error = error
 		return new
