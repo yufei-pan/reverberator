@@ -618,3 +618,31 @@ def test_a_vaults_disk_that_goes_right_after_its_wait_gets_no_backup_on_the_disk
 		thread.join(timeout=10)
 	assert os.listdir(job.vault) == [], 'a backup on the disk below the mount point'
 	assert control.failure.reason == f'{job.job_vault} went after the wait for its disk' and not control.failure.permanent
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('side, column', [('vault', 'Vault File System Signature'), ('monitored', 'Monitoring File System Signature')])
+def test_a_wait_for_another_disk_than_the_row_names_says_which_cell_to_change(job, fake_pool, poll_fast, capsys, monkeypatch, side, column):
+	# fails on 0.56.6 (the marker ends at "not ready", and the job waits for good): the folder was moved to another disk, or the disks of its pool were changed, so the signature that the
+	# row holds is no longer that of the disk there. The marker names the cell and the way out
+	from tests.test_pool_pause import _control, _stop
+	moved = {'vault': job.vault, 'monitored': job.monitor}[side]
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: path != moved)
+	seed_monitor(job, {'a.txt': 'a'})
+	control = _control(job)
+	ready = rv.FS_SIGNATURE_MONITOR.register(job.monitor, 'the-old-disk')
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'the-old-disk', threading.Event(), ready),
+		kwargs=dict(job=control), daemon=True)
+	thread.start()
+	printed = []
+	def marked() -> list:
+		out = capsys.readouterr()
+		printed.extend((out.out + out.err).splitlines())
+		return [line for line in printed if 'FAILED: waiting' in line]
+	try:
+		wait_until(marked, message='no waiting marker')
+	finally:
+		_stop(control, thread)
+	assert marked()[0].endswith(f"reverberator job {job.job_name} FAILED: waiting 0 min for {moved}: {side} filesystem not ready: not there yet, or another disk than the row's {column} names: "
+		'if it was moved to another disk, or the disks of its pool were changed, set that cell to auto and restart reverberator'), marked()

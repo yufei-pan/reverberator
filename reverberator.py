@@ -1393,6 +1393,13 @@ COOKIE_VALUE = namedtuple('COOKIE_VALUE',['wd','path','isDir','wds'],defaults=((
 GREEN_LIGHT = threading.Event()
 GREEN_LIGHT.set()
 
+# what a wait says while its disk's flag is down and nothing else is wrong. A disk that is there and is not the one the row's cell names never ends the wait, so the line gives the way out. A mergerfs
+# pool with no fsname= is named by the list of its disks, so by another name once that list changes
+NOT_READY = ("{} filesystem not ready: not there yet, or another disk than the row's {} names: if it was moved to another disk, or the disks of its pool were changed, "
+	'set that cell to auto and restart reverberator')
+VAULT_NOT_READY = NOT_READY.format('vault', 'Vault File System Signature')
+MONITORED_NOT_READY = NOT_READY.format('monitored', 'Monitoring File System Signature')
+
 def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 	'''
 	Why a job waits where path, its monitored path, leads into its own vault, worded to follow the path; None where it does not. A lost folder with a link to its backups in its place would be
@@ -3485,7 +3492,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	root_seen = [None]
 	while running():
 		# the backuper can wait for the same path (at its start, with a batch pending, or idle): the older wait alerts
-		if not wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready'):
+		if not wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY):
 			return False
 		skip_list = watching = None
 		if startup is not None:
@@ -7837,7 +7844,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# change of a mode, an owner, times or extended attributes can take one disk's part alone and answer done (round 0.56.1, spec §9;
 			# the acts as round 0.56.2's spec §16 names them): at each attempt's start, before its scan, before every batch's first write, and
 			# in the idle wait while the vault's flag is down
-			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table, waits=let_go_of_the_vault)
+			wait_for_path(job, flag, vault_path, VAULT_NOT_READY, table=table, waits=let_go_of_the_vault)
 			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True, waits=let_go_of_the_vault)
 		# made once its disk is there, never under a bare mount point (a bare folder there is not the disk's, so this
 		# runs even for a path that shows); registered after, so the signature monitor checks the new folder at once
@@ -7884,7 +7891,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		pool_guard = PoolGuard([job_vault], vault=job_vault)
 		vault_waited = False
 		scanned = scan() if running() else None
-		wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
+		wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY)
 		# batches are compared with the vault only while the monitored path shows the filesystem it shows now
 		root_mount = mount_fingerprint(current_mount_table(),real_path(monitor_path))
 		if startup is not None and running():
@@ -7932,7 +7939,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if not running():
 				break
 			# an unmounted fstab mount at or above the monitored path, or a disk of its pool out, would show its files as deleted: the batch waits for it too
-			wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready', table=table)
+			wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY, table=table)
 			if not running():
 				break
 			# and so would a disk out of a mergerfs pool mounted inside the monitored path, or under a disk of its pool where that pool shows it
@@ -7941,7 +7948,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# last shows: a pool mounted after it is the first look's case, as its list was never seen
 			inner_pools = batch_inner_pools(table[0].mount_table, monitor_path, skip_list)
 			for point in inner_pools:
-				wait_for_path(job, monitor_fs_flag, point, 'monitored filesystem not ready', table=table, inner=True)
+				wait_for_path(job, monitor_fs_flag, point, MONITORED_NOT_READY, table=table, inner=True)
 				if not running():
 					break
 			if not running():
@@ -8085,7 +8092,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					if not vault_fs_flag.is_set():
 						wait_for_vault(vault_fs_flag)
 					elif not monitor_fs_flag.is_set():
-						wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
+						wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY)
 					else:
 						to_process_flag.wait(POLL_WAIT_SECONDS)
 				if not running():
