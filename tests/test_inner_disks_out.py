@@ -45,7 +45,7 @@ def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds
 	assert _recorded(job) == ((os.path.basename(v1), since), ['disk/'])
 	assert said == [f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(job.monitor, 'disk')}: an inner disk's folder, paused while {folder} is not mounted ({rv.FSTAB_PATH} names it), "
 		'holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, '
-		f'take its line out of {rv.FSTAB_PATH}, or remove {folder})']
+		f'take its line out of {rv.FSTAB_PATH} and give {folder} files of its own if it has none, or remove {folder})']
 	shutil.rmtree(folder)
 	os.rename(aside, folder)
 	_fake_mounts(monkeypatch, job, ['disk/'])
@@ -131,6 +131,28 @@ def test_an_inner_disk_on_a_pool_that_fstab_names_is_paused_while_its_place_hold
 	if named == 'on its disk':
 		shutil.rmtree(point)
 		assert _at_the_start(monitor, pool) == (set(), {})
+
+
+@pytest.mark.unit
+def test_an_empty_place_that_fstab_names_says_every_step_that_retires_it(tmp_path, monkeypatch):
+	# fails where the line says to take the fstab line out alone: with the line out, d1's empty folder still pauses sub/, which the pool shows d2's files in, and the line says another thing then. Both
+	# steps are said at once, and once followed the folder is one as others
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	for folder in (place2, monitor):
+		_write(folder, 'sub/f.txt')
+	point = os.path.join(place1, 'sub')
+	os.makedirs(point)
+	write_fstab(point)
+	paused, alerts = _at_the_start(monitor, pool)
+	assert paused == {'sub/'}
+	said = _told(monkeypatch)
+	rv.report_paused_places('job', monitor, alerts)
+	assert said == [f"reverberator job job NOT BACKED UP: {os.path.join(monitor, 'sub')}: an inner disk's folder, paused while {point} is not mounted ({rv.FSTAB_PATH} names it), shows entries through the pool that are not "
+		f'backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of {rv.FSTAB_PATH} and give {point} files of its own if it has none, or remove {point})']
+	write_fstab()
+	assert _at_the_start(monitor, pool)[0] == {'sub/'}
+	_write(point, 'own.txt')
+	assert _at_the_start(monitor, pool) == (set(), {})
 
 
 @pytest.mark.unit

@@ -6964,7 +6964,7 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	The NOT BACKED UP line of each folder paused_inner_mounts() paused while it shows entries (its alerts): one per folder and pausing
 	place, the folders in order. Those entries were written into the bare folder of a disk that is out, or landed on another disk
 	of the pool, and the pause keeps them out of every new version while it lasts. A place ends with how to retire the
-	inner disk instead: one that FSTAB_PATH names, its line taken out or the folder removed; an empty one, given files of its own or removed (the copy
+	inner disk instead: one that FSTAB_PATH names, its line taken out with files of its own in the folder, or the folder removed; an empty one, given files of its own or removed (the copy
 	of the folder another disk keeps empty is one). A place that cannot be looked at names its error, with no such ending.
 
 	Examples:
@@ -6972,14 +6972,15 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk1/data/sub is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/sub files of its own or remove it)
 		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk2/data/sub cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again
 		>>> report_paused_places('job', '/srv/data', {'usb/': [('/srv/data/usb', '/etc/fstab names it')]})  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb is not mounted (/etc/fstab names it), holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of /..., or remove /srv/data/usb)
+		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb is not mounted (/etc/fstab names it), holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of /... and give /srv/data/usb files of its own if it has none, or remove /srv/data/usb)
 	'''
 	for rel in sorted(alerts):
 		folder = os.path.join(monitor_path, rel.rstrip('/'))
 		for place, error in alerts[rel]:
 			why, retire = f'{place} is empty', f'give {place} files of its own or remove it'
 			if isinstance(error, str):
-				why, retire = f'{place} is not mounted ({error})', f'take its line out of {FSTAB_PATH}, or remove {place}'
+				# both steps at once: with the line out, an empty folder here still pauses it, as one that no line names
+				why, retire = f'{place} is not mounted ({error})', f'take its line out of {FSTAB_PATH} and give {place} files of its own if it has none, or remove {place}'
 			elif error is not None:
 				why, retire = f'{place} cannot be looked at ({error.strerror or error})', None
 			shows = 'holds entries' if place == real_path(folder) else 'shows entries through the pool'
