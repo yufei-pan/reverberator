@@ -1286,7 +1286,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     pool no class is asked (a probe would land where the create policy puts it), so such a name is judged by the pool's
     limit as any name, and a backup that writes it where the create policy puts it on an NTFS disk of the pool mounted with
     the option (`windows_names` with ntfs3, `-o windows_names` with ntfs-3g) fails the attempt, as does every attempt that
-    puts it there again, until the name is renamed or removed in the monitored tree (reasoned, not run). (ii) Off a pool, a
+    puts it there again, until the name is renamed or removed in the monitored tree, or that disk is listed `NC` in the pool's list (`user.mergerfs.branches`, `<disk>=NC`: mergerfs makes nothing new on
+    such a disk, and what it holds is read, changed and deleted as before): the job then goes on by itself at its next retry, the name on another disk, and a later backup and a restore of it work (run in the test VM on ntfs3, 2026-12-25). (ii) Off a pool, a
     vault of a type the rule does not count is not asked, and where it refuses such a name its write fails the attempt the
     same way; none that does is known. (iii) Off a pool, a
     name of such a class that a version holds from before the option was set (backed up while the vault took it) stops the
@@ -1345,8 +1346,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       alone. The version before holds it all.
     - On a share, a look at a folder of the vault by its other spelling makes the kernel's client give up the server's file numbers on that mount until it is mounted anew, with three lines in the kernel's
       log (`Autodisabling the use of server inode numbers`). The versions stay right (run on a real share).
-    - On a share, once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start (seen in one run of the tests on a real share, not run down;
-      to be mended in the round after 0.56.5).
+    - Once the one held is renamed away, the next version can still lack the other, with its line, until its next change or a start: "Two names that differ in case alone, on a vault that takes them for one: two states at the
+      edge".
 
     (Run in the container on a stand-in for a share and for a folder with casefold, with a cut at each step of a batch, but what says reasoned. In the test VM, 2026-12-25, as root, on real folders with
     casefold, ext4's and f2fs's, and on a real share of Samba's: renames in case, second names and starts, each version read by hand and restored whole: right in each.)
@@ -1480,7 +1481,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     backing such names up as 0.55.8 does. Run in the container with a fake pool (each disk a folder with its type in
     a fake mount table), and in the test VM (above).
   - A name of a class NTFS refuses with `windows_names` is not asked on a pool: its write on an NTFS disk mounted with the
-    option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out"), but for one holding a backslash where a disk of the pool is ntfs3: it is left out with its line, as above.
+    option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out", with its way out, that disk listed `NC`, which serves the disk of another type above too: reasoned there), but for one holding a backslash where a disk of the pool is ntfs3: it is left out with its line, as above.
 - **Why:** On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone, but for a backslash and an ntfs3 disk (a try's create
   would land on the disk the create policy picks, not always where a name is held, so its answer would not be exact); and
   for a name whose bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes
@@ -1641,7 +1642,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     batch commits (read from the code and run in the container with a stand-in that refuses the name by its length, for a
     file; a link takes the same call, not run, and a real pool's landing is not run). And off a pool, on a vault on NTFS mounted with windows_names, a name of a class it reserves (a reserved
     or control character, a last space or dot, a device name) that a version holds from before the option fails alike, at
-    the hand-over's link and at a hard link of it. The way out: put a disk that stores the name first in the pool's list
+    the hand-over's link and at a hard link of it. The way out: on a pool where a disk that takes the name holds it, list the disk that refuses it `NC` (`<disk>=NC` in `user.mergerfs.branches`): mergerfs makes nothing new on that disk, so
+    the name is written on another at the next retry, with nothing to put back (run for a name no version held, 2026-12-25; reasoned for a held one). Or put a disk that stores the name first in the pool's list
     (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a name the vault takes, in
     the monitored tree, then put the order back; under a create policy other than ff the order may not decide where a write
     lands (ff takes the first disk in the list with room; epff the first one that holds the path, so the order decides
@@ -1776,7 +1778,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   write that meets it, as before 0.55.9 (`Job failed: cannot look at <path> in the version: File name too long; a name in it
   is longer than the vault's filesystem takes, ...`, or another error ending in File name too long). Every attempt starts
   with a full comparison that meets the name again, so each attempt fails where the pool's create policy puts the name on
-  that disk again, and the job's backups can stop until the name is renamed or removed in the monitored tree. exFAT and vfat
+  that disk again, and the job's backups can stop until the name is renamed or removed in the monitored tree, or that disk is listed `NC` in the pool's list, where nothing new is made on it (reasoned). exFAT and vfat
   report 1,530 bytes (255 × 6) and take 255 UTF-16 units, but hold no symlinks, so a vault on them fails at its first
   forward link whatever the names (read in the code, not run). Off a pool the vault is asked by doing, so a name it refuses
   is left out with its line and the job goes on, but for a name of valid UTF-8 within the threshold, which is not asked:
@@ -1924,7 +1926,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   unpacked again at its own place (each file copied over its old copy, as any change); every file of the move when its
   old place leaves the version after the copy (a batch the maximum delay takes while the move-out still waits for its
   pair, a move landing in the instant a batch is taken, or a folder moved into a new folder after a move out of it in
-  the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before its commit and finished at the next start;
+  the same batch, `mv d/g y; mkdir n; mv d n/d`, or one moved out of a folder that was renamed into a new one at its old name, `mv d d.old; mkdir d; mv d.old/data d/data`: run, 2026-12-27), or in a batch cut before its commit and finished at the next start;
   the second of two new files that match one removed file; and, on a vault that refuses hard links or whose filesystem
   keeps other metadata than the monitored file has (an extended attribute it refuses or sets itself, an owner it cannot
   keep), every such file. Such a copy costs its size (a 100 MB file 100.11 MB), and with a size limit it can prune older
@@ -3155,7 +3157,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `c 0:0` after the vault's next mount and restore so with no line; left out, the line says so. The rule holds on every kernel: a vault
   written under a fixed kernel may be read under one without it, and a gate on the running kernel would judge the writer, not the reader.
   A monitored tree's nodes read 0:0 at the source, before any reader, so leaving them out would lose the node too.
-- **Revisit when:** the kernels that read such a vault carry that fix (Linux 7.1 and later, or a backport).
+- **Revisit when:** Linux 7.1 or later, which carries that fix, is the common kernel.
 - **Approved:** chief's decision, 2026-12-20 (Q126 (a)), for the vault side, a node at 0:0 kept (chief's note: an overlayfs whiteout is a
   real `c 0:0`, which reads back right); the monitored half (no rule, a monitored ntfs3 tree's nodes backed up as they read): chief's
   decision left it to the main session, left out only where its own filesystem is ntfs3 by the mount table "or that half is dropped and
