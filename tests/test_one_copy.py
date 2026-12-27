@@ -921,3 +921,18 @@ def test_an_attribute_that_the_verification_syncs_with_other_contents_is_listed_
 	monkeypatch.setattr(rv, 'copy_command', command)
 	backup_events(job, [(True, 'move', 'E', 'D')], only_sync_attributes=False)
 	assert rows(job) == {'E/': 'move', 'E/a': 'modify'}
+
+
+def test_each_kind_of_entry_is_asked_of_the_vault_for_itself(job, monkeypatch):
+	# a share may take FIFOs and refuse sockets and device nodes: one answer for a kind, none for all of them
+	os.makedirs(job.job_vault, exist_ok=True)
+	asked = []
+	def mknod(path, mode=0o600, device=0):
+		asked.append(stat.filemode(mode)[0])
+		if not stat.S_ISFIFO(mode):
+			raise OSError(errno.EPERM, os.strerror(errno.EPERM), path)
+	monkeypatch.setattr(os, 'mknod', mknod)
+	names = rv.VaultNames(job.job_vault, False)
+	entries = [os.stat_result((kind | 0o600, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': 0}) for kind in (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFCHR, stat.S_IFBLK)]
+	assert [names.refusal(entry) for entry in entries * 2] == [None, errno.EPERM, errno.EPERM, errno.EPERM] * 2
+	assert asked == ['p', 's', 'c', 'b']
