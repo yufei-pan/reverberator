@@ -3558,7 +3558,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A disk on a pool's disk inside the monitored folder, mounted again with its old mount id, can have folders with no watch
 
 - **Kind:** deferred.
-- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted under one of the pool's disks below it. It is unmounted and mounted again before the daemon reads the mount table, and the
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted under one of the pool's disks below it. It is unmounted and mounted again before the watcher takes the table, and the
   kernel gives the new mount the id the old one had: folders below the disk's top can have no watch until the next start, so a change in them is in no version until then, or until the next comparison of the whole tree (a
   Full Comparison Interval makes one). A backup that ran meanwhile compares the disk once. Way out: restart reverberator. (Read from the code, not run.)
 - **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.

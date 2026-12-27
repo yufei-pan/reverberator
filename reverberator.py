@@ -1473,7 +1473,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	'''
 	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
 	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
-	wait's reason is its problem while there is one, else what. Every wait, a monitored path's as well as the vault's,
+	wait's reason is its problem while there is one, else what the signature monitor's last look at path raised (flag.look_error), else what, cut before its words about the row's cell once flag is set. Every wait, a monitored path's as well as the vault's,
 	needs the disk holding path there (vault_disk_problem()): no fstab mount at or above path unmounted, fstab read (only
 	its absence names nothing), no disk of a mergerfs pool holding it missing, and, in the daemon, no disk that pool's mount
 	listed and lists no more (POOL_BRANCHES, the daemon's record, which pool_state() feeds and asks; a command reads the
