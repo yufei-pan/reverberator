@@ -954,6 +954,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a vault goes on such a filesystem.
 - **Approved:** 2026-11-06, "Accept (Recommended)".
 
+### f2fs can keep a symlink with no text
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool of f2fs disks, a power cut while a start of a release before 0.56.7 mended a cut backup could leave one link of the version before with no text:
+  lstat says link, readlink answers ENOENT, and fsck.f2fs does not see it (docs/deps.md). Each start of this release then fails, with `cannot make the tree <folder> ready for its roll-forward: [Errno 2] No such
+  file or directory: '<link>'; ...`. Removing that link by hand, and nothing else, is enough: the next start gives it back. No start of this release leaves one, as each link a start gives back is made in staging
+  and hard linked in. Until the link is removed, a restore or history reads the entry there, and all under it, as not in that version, nor in an older one that forwards to it.
+- **Why:** the fault is the kernel's, and the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21. A start could write such a link again only with code that replaces what stands at a
+  link's place, for a state that no start of this release leaves.
+- **Revisit when:** a kernel carries the fix: then what only takes a link with no text for what it is can go (docs/deps.md).
+
 ### A symlink the vault can't hold is left out
 
 - **Kind:** known limitation.
