@@ -322,6 +322,22 @@ def test_a_restore_names_an_attribute_that_its_target_refuses(job, tmp_path, mon
 	assert err.count('WARNING d/a: copied without all of its metadata: cp: setting attribute') == 1 and 'WARNING d/b' not in err
 
 
+@pytest.mark.parametrize('line, warned', [("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.", 0), ("cp: getting attribute 'user.a' of '{source}': Input/output error", 1)],
+	ids=['the loader', 'an attribute of the source'])
+def test_a_copy_that_ended_well_is_warned_of_for_cps_word_on_an_attribute_alone(job, tmp_path, monkeypatch, capsys, line, warned):
+	# a library that LD_PRELOAD names and that is gone has the loader say so on each program's stderr
+	seed_monitor(job, {'a': 'a'})
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, temp: ['sh', '-c', 'line=$1; shift; echo "$line" >&2; exec "$@"', 'sh', line.format(source=source), *copy_command(source, temp)])
+	capsys.readouterr()
+	run_backup(job)
+	assert ''.join(capsys.readouterr()).count(' without all of its metadata: ') == warned
+	write_rule(job)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a', out, '--version', '0')
+	assert (code, err.count(' without all of its metadata: ')) == (0, warned), err
+
+
 BATCHES = {
 	'a mode': (lambda monitor: os.chmod(os.path.join(monitor, 'f'), 0o600), [(False, 'attrib', 'f', None)]),
 	'a delete': (lambda monitor: os.remove(os.path.join(monitor, 'f')), [(False, 'delete', 'f', None)]),

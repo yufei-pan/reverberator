@@ -15371,7 +15371,7 @@ def cp_error(line:str) -> str:
 def copy_metadata_failure(line:str, temp_name:str) -> bool:
 	'''
 	Whether a line cp wrote only says some metadata of the copy written to the partial file named temp_name (a base
-	name) could not be kept: it names that file, and cp's message says so.
+	name) could not be kept: it names that file, and cp's message says so. With temp_name '' the file it names is not asked: a copy that ended with 0 is warned of where any line says so, one that names the source too.
 
 	Examples:
 		>>> name = '.0f.reverberator-partial'
@@ -15379,6 +15379,9 @@ def copy_metadata_failure(line:str, temp_name:str) -> bool:
 		True
 		>>> copy_metadata_failure(f"cp: error writing '/v/failed to preserve ownership/{name}': No space left on device", name)
 		False
+		>>> # with exit 0: cp's line on an attribute of the source counts, another program's line (the loader's) does not
+		>>> [copy_metadata_failure(line, '') for line in ("cp: getting attribute 'user.a' of '/m/a': Input/output error", "ERROR: ld.so: object '/gone.so' cannot be preloaded: ignored.")]
+		[True, False]
 		>>> # cp's --parents lines, which the daemon's command never prints, are no metadata failure of ours
 		>>> copy_metadata_failure(f"cp: failed to preserve times for '/v/{name}': Operation not permitted", name)
 		False
@@ -15600,7 +15603,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				lines = [line.strip() for line in copy.task.stderr if line.strip()]
 				error, succeeded = '; '.join(lines), copy.task.returncode == 0
 				again = succeeded
-			if lines and (succeeded or all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None):
+			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None):
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
 				# an extended attribute that the vault refuses alone (exit 0) is refused again: said, not tried again
 				if unsynced is not None and not succeeded:
@@ -24309,7 +24312,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 			# the OSError that put the finished copy in place and failed, when one did; and whether a run again would meet the same failure
 			raised, refused_again = None, False
 			temp_name = os.path.basename(copy.temp_path)
-			if lines and (succeeded or all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path)):
+			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path)):
 				report.warn(rel, f'copied without all of its metadata: {error}')
 				report.note_unset(rel)
 				succeeded = True
