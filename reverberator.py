@@ -208,6 +208,9 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 	'''
 	(available bytes, total bytes, stall percent): the tighter of the machine and the limits of this process's cgroups,
 	and the largest share of the last minute their tasks spent stalled waiting for memory. What cannot be read is None.
+	A limit counts as used the pages of files that were read or written once (inactive_file) and what the kernel keeps of the files and folders it looked up
+	(slab_reclaimable), which go before anything runs short: they count as available, as the machine's own number has them, or what the backup's copies and walks
+	leave behind would read as memory running out.
 
 	Examples:
 		>>> available, total, stall = read_memory_state()
@@ -248,8 +251,11 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 					if value.isdigit():
 						limits.append(int(value))
 				if limits:
+					idle = 0
+					with contextlib.suppress(FileNotFoundError), open(os.path.join(cgroup, 'memory.stat')) as f:
+						idle = sum(int(line.split()[1]) for line in f if line.startswith(('inactive_file ', 'slab_reclaimable ')))
 					with open(os.path.join(cgroup, 'memory.current')) as f:
-						headroom = max(min(limits) - int(f.read()), 0)
+						headroom = max(min(limits) - int(f.read()) + idle, 0)
 					if available is None or headroom < available:
 						available, total = headroom, min(limits)
 			except (OSError, ValueError):
@@ -273,11 +279,14 @@ class ChangeEventQueue:
 
 	Events are kept zlib compressed in blocks of QUEUE_BLOCK_EVENTS. As the queue grows, it drops the modify and attrib
 	events the backup conversion would skip anyway, and once longer than QUEUE_KEEP_EVENTS it becomes one full scan
-	when memory runs short. A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
+	when memory runs short, or would with the batch made of it, which holds each path once ( compact() ). An event counts as more than one there where its path is long
+	( _weight() ). A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
 	A 'scan' event (compare that one folder with the vault) is kept like any other event.
 	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
 	which take() moves along too: with the first event's monotonic time, the batch's verification tells which entries it
 	changed even when the wall clock stepped between ( ctime_bound() ).
+	waiting_since is the monotonic time of the first event that waits (None while empty), which the maximum delay counts from
+	( watchFolder() ). A full scan that takes the events' place keeps it, so overflows that keep coming put no batch off for ever.
 	read_wall_ns is the wall clock time, in ns, at which the watcher began its latest read whose events are all queued
 	(None until the watcher sets it): every change made before it has its event in the queue or an earlier batch.
 	Only the watcher sets it, under the lock, and clear() and a full scan leave it: an older stamp is a safe claim. take()
@@ -297,6 +306,7 @@ class ChangeEventQueue:
 		>>> queue.append(ChangeEvent(3.0, False, 'create', '/m/new', None))
 		>>> queue.append(ChangeEvent(3.5, True, 'scan', '/m/disk', None))
 		>>> queue.compact()
+		3
 		>>> [(event.monotonic_time, event.event) for event in queue]
 		[(2.0, 'modify'), (3.0, 'create'), (3.5, 'scan')]
 		>>> taken = queue.take()
@@ -326,13 +336,14 @@ class ChangeEventQueue:
 		self.clear()
 
 	def clear(self):
-		self.first_wall_ns = None
+		self.first_wall_ns = self.waiting_since = None
 		# (event count, zlib compressed marshal of the events' fields), oldest first
 		self._blocks = []
 		# the newest events, not packed yet
 		self._recent = []
 		self._count = 0
-		self._packed_bytes = 0
+		# the events once more, each by its _weight()
+		self._load = 0
 		self._full_scan = None
 		self._compact_at = QUEUE_COMPACT_EVENTS
 		self._next_memory_check = 0.0
@@ -346,10 +357,6 @@ class ChangeEventQueue:
 	@property
 	def full_scan_requested(self) -> bool:
 		return self._full_scan is not None
-
-	def nbytes(self) -> int:
-		'''Roughly how much memory the queued events take.'''
-		return self._packed_bytes + len(self._recent) * QUEUED_EVENT_BYTES
 
 	def __iter__(self):
 		if self._full_scan is not None:
@@ -370,16 +377,25 @@ class ChangeEventQueue:
 				yield ChangeEvent(*fields)
 
 	@staticmethod
+	def _weight(event:ChangeEvent) -> int:
+		'''How many events of a usual path the batch made of this one takes the memory of.'''
+		return 1 + (sys.getsizeof(event.path) + (0 if event.moved_from is None else sys.getsizeof(event.moved_from))) // EVENT_PATH_BYTES
+
+	@staticmethod
 	def _pack(events) -> tuple:
 		# marshal only ever reads back blocks this queue packed in memory, never data from a file or another process
 		return len(events), zlib.compress(marshal.dumps([tuple(event) for event in events]), 1)
 
 	def append(self, event:ChangeEvent):
+		if self.waiting_since is None or event.monotonic_time < self.waiting_since:
+			self.waiting_since = event.monotonic_time
 		if self._full_scan is not None:
 			# the backuper compares the whole tree for a full scan, which covers this event
 			return
 		if event.event == 'full_scan':
+			since = self.waiting_since
 			self.clear()
+			self.waiting_since = since
 			self._full_scan = event
 			self._count = 1
 			return
@@ -387,20 +403,16 @@ class ChangeEventQueue:
 			self.first_wall_ns = time.time_ns()
 		self._recent.append(event)
 		self._count += 1
+		self._load += self._weight(event)
 		if len(self._recent) >= QUEUE_BLOCK_EVENTS:
-			block = self._pack(self._recent)
-			self._blocks.append(block)
-			self._packed_bytes += len(block[1])
+			self._blocks.append(self._pack(self._recent))
 			self._recent = []
-		if self._count >= self._compact_at:
-			# compacting holds every distinct path it meets: check memory first, and wait while it would not fit
-			if self._count > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
+		if self._load >= self._compact_at:
+			# compacting holds every distinct path it meets: check memory first. it takes half of what the batch does at most
+			if self._load > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
 				return
-			if self._count <= QUEUE_KEEP_EVENTS or self._compaction_fits():
-				self.compact()
-			else:
-				self._compact_at = 2 * self._count
-		if self._count > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
+			self.compact()
+		if self._load > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
 			self._give_up_if_memory_short()
 
 	def _give_up_if_memory_short(self) -> bool:
@@ -412,15 +424,11 @@ class ChangeEventQueue:
 			self.append(ChangeEvent(time.monotonic(),False,'full_scan',self.monitor_path,None))
 		return bool(reason)
 
-	def _compaction_fits(self) -> bool:
-		available, _, _ = read_memory_state()
-		return available is None or self._count * COMPACTION_EVENT_BYTES <= available * QUEUE_MEMORY_SHARE
-
 	def take(self) -> 'ChangeEventQueue':
 		'''Move every queued event into a new queue and empty this one, as the backuper takes its batch.'''
 		taken = ChangeEventQueue(self.monitor_path)
 		taken._blocks, taken._recent, taken._count = self._blocks, self._recent, self._count
-		taken._packed_bytes, taken._full_scan = self._packed_bytes, self._full_scan
+		taken._load, taken._full_scan = self._load, self._full_scan
 		taken.first_wall_ns = self.first_wall_ns
 		taken.read_wall_ns = self.read_wall_ns
 		taken.pending_move_outs = set(self.pending_move_outs)
@@ -428,10 +436,11 @@ class ChangeEventQueue:
 		self.takes += 1
 		return taken
 
-	def compact(self):
+	def compact(self) -> int:
 		'''
 		Drop each modify or attrib event whose path's next event is the same kind, unless a later move takes the path
 		as its source: the backup conversion keeps only the last of such a run, so the batch converts the same.
+		Returns what the batch counts for: each path of the events once, by its length, or the events where those count less.
 		'''
 		drop = bytearray(self._count)
 		next_touch = {}
@@ -443,6 +452,7 @@ class ChangeEventQueue:
 			path = os.path.abspath(event.path) + ('/' if event.is_dir else '')
 			if event.event in ('modify','attrib') and next_touch.get(path) == event.event and path not in later_move_sources:
 				drop[index] = 1
+				self._load -= self._weight(event)
 				continue
 			next_touch[path] = event.event if event.moved_from is None else 'move'
 			if event.moved_from is not None:
@@ -461,21 +471,26 @@ class ChangeEventQueue:
 						blocks.append(self._pack(batch))
 						batch = []
 			self._blocks, self._recent = blocks, batch
-			self._packed_bytes = sum(len(block) for _, block in blocks)
 			self._count -= dropped
-		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._count)
+		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._load)
+		# the batch holds a path once, however many events it had: a file written and then given its times ( cp -p, rsync ) is one, and a database's journal made and removed around each write
+		return min(self._load, sum(1 + sys.getsizeof(path) // EVENT_PATH_BYTES for path in next_touch))
 
 	def _memory_short(self) -> str:
-		'''Why memory is too short to keep queueing events, or '' when it is not.'''
+		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and the batch asked by its paths.'''
 		available, total, stall = read_memory_state()
 		if stall is not None and stall >= MEMORY_STALL_PERCENT:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
 				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
-			held = self.nbytes()
-			if held > (available + held) * QUEUE_MEMORY_SHARE:
-				return f'they hold {format_bytes(held,use_1024_bytes=True,to_str=True)}B of {format_bytes(available + held,use_1024_bytes=True,to_str=True)}B available'
+			load = self._load
+			if load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
+				# what compacting drops, and a path's further events, are no part of the batch: without that, the same files written over and over are given up though their batch fits
+				load = self.compact()
+			needs = load * BATCH_EVENT_BYTES
+			if needs > available * QUEUE_MEMORY_SHARE:
+				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
 		return ''
 
 def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.Lock, event:ChangeEvent):
@@ -1396,14 +1411,16 @@ POOL_CHECK_SECONDS = 1.0
 COOKIE_DICT_MAX_SIZE = 16384
 # queued change events are kept zlib compressed in blocks of this many, about 15 bytes an event instead of about 210
 QUEUE_BLOCK_EVENTS = 4096
-QUEUED_EVENT_BYTES = 210
-# compacting holds about this much per queued event at most
-COMPACTION_EVENT_BYTES = 250
+# what the batch made of the queue takes for each path of its events: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
+# room for a longer one; and as each of those holds the path, one event more for each so many bytes of it as Python holds it (sys.getsizeof(): 1, 2 or 4 bytes a character;
+# 12,000 to 14,000 bytes an event at a path of 3,800 of 1 byte each; run on 15,000 events)
+BATCH_EVENT_BYTES = 900
+EVENT_PATH_BYTES = 300
 # a queue this long drops the events the backup conversion would skip, and again each time it doubles
 QUEUE_COMPACT_EVENTS = 16384
 # a queue longer than this becomes one full scan when memory runs short: tasks stall on memory for MEMORY_STALL_PERCENT
-# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or the queue
-# would hold more than QUEUE_MEMORY_SHARE of the memory available to it. it reads the memory state every MEMORY_CHECK_SECONDS
+# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or its batch
+# would take more than QUEUE_MEMORY_SHARE of what is available. it reads the memory state every MEMORY_CHECK_SECONDS
 QUEUE_KEEP_EVENTS = 65536
 MEMORY_STALL_PERCENT = 10.0
 MEMORY_LOW_FRACTION = 0.05
@@ -3448,10 +3465,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
 	# table) or an overflow starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
-	root_lost = False
-	# when the maximum delay counts from: a new watch after an overflow counts from the old watch's last take, or events
-	# that never pause, with overflows the sysctl cannot stop, would put the batch off for ever ( watchFolder() )
-	clock = [None]
+	root_lost, result = False, None
 	# the device and inode the last watch's root watch was set on: a new watch that finds another notes a lost root ( watchFolder() )
 	root_seen = [None]
 	while running():
@@ -3474,7 +3488,10 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		if not running():
 			watcherTeeLogToTl(monitor_path,f'Exiting watcher thread for {monitor_path}',ok=True)
 			return False
-		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,clock=clock,root_seen=root_seen)
+		if result != WATCH_RESULT_OVERFLOW:
+			# a start, or a root that is back, is compared whole: what an attempt or a folder before it left waiting puts no end to that folder's quiet time
+			to_process.waiting_since = None
+		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,root_seen=root_seen)
 		if result == WATCH_RESULT_INIT_FAILED or result is False:
 			if job is None:
 				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}; requesting shutdown',error=True)
@@ -3487,8 +3504,6 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		# folder now at the path for a root replaced. so after an overflow: the next watch is a new instance, which takes the
 		# raised queue limit, and walks the tree
 		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
-		if result != WATCH_RESULT_OVERFLOW:
-			clock[0] = None
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
 		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and job is not None:
@@ -3503,7 +3518,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			# the path is checked before it is watched
 			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
-def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,clock:list = None,root_seen:list = None):
+def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,root_seen:list = None):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
 	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
@@ -3515,11 +3530,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
 	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
 	folder then at the path and has it compared whole (root_returned).
-	clock is a one-item list holding the monotonic time the maximum delay counts from: None starts it now; it moves at
-	each take, so watcher() can hand it to the watch it starts after an overflow. root_seen is a one-item list holding the
-	device and inode the previous watch of watcher() recorded (None before the first): a record that differs notes a lost
-	root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after an overflow does when a link was pointed
-	elsewhere within one filesystem before any table's look met it; the record is left there.
+	root_seen is a one-item list holding the device and inode the previous watch of watcher() recorded (None before the
+	first): a record that differs notes a lost root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after
+	an overflow does when a link was pointed elsewhere within one filesystem before any table's look met it; the record is
+	left there.
 	'''
 	global COOKIE_DICT_MAX_SIZE
 	global DEBUG
@@ -3671,6 +3685,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if got is blind:
 				kept[wd] = place
 			elif got == wd:
+				if shown_from(path, inner_mounts) <= shown_from(place, inner_mounts) and probe(path) == wd:
+					continue
 				wdDic[wd] = place
 				# into newDirWDs now, as step 5's walk would put it: its folder can leave from a new folder before that walk
 				newDirWDs.add(wd)
@@ -3897,6 +3913,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the takes this watcher knows of: one made before it started says nothing of the folders it creates
 	with to_process_lock:
 		seen_takes = to_process.takes
+	# the takes at which the quiet tree's signal was last said
+	said_takes = None
 	move_pair_timeout = max(min_snapshot_delay_seconds, MOVE_PAIR_TIMEOUT_SECONDS)
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
@@ -3945,7 +3963,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if job is not None and root_seen[0] not in (None, root_id):
 				job.note_lost_root()
 			root_seen[0] = root_id
-		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks)
+		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks,mounts=inner_mounts)
 		if mainWatchDescriptor == -1:
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
 			return WATCH_RESULT_INIT_FAILED
@@ -3956,13 +3974,13 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# it meanwhile, so the backuper compares the whole tree with the vault, now that its changes are watched
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
 		lastReadTime = time.monotonic()
-		lastProcessTime = time.monotonic() if clock is None or clock[0] is None else clock[0]
-		if clock is not None:
-			clock[0] = lastProcessTime
 		# with a job, also stop once it failed, so its supervisor can join this thread
 		running = GREEN_LIGHT.is_set if job is None else job.should_run
 		while running():
-			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001)
+			# only an event or a move-out that waits, with the backup not signalled yet, is due once the tree is quiet: with none, a short interval, or none at all,
+			# is no reason to look more often, and the read returns at the first event anyway
+			waits = pendingMoveFromEvents or (to_process and not to_process_flag.is_set())
+			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001) if waits else POLL_WAIT_SECONDS
 			# every change made before this moment is in this read or an earlier one
 			read_began = time.time_ns()
 			events =  inotify_obj.read(timeout=read_delay * 1000)
@@ -3976,9 +3994,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# may come after the copy passed its entry, and is kept (a kept duplicate costs nothing)
 				newDirWDs.clear()
 				discardLoggedWDs.clear()
-				lastProcessTime = time.monotonic()
-				if clock is not None:
-					clock[0] = lastProcessTime
 			with mount_table_lock:
 				mount_table, latest_mount_table[0] = latest_mount_table[0], None
 			if mount_table is not None:
@@ -4006,6 +4021,15 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
 			for cookie in expired_move_cookies:
 				expire_move_out(cookie)
+			if skip_list and all(event.name and event.wd in wdDic and event.cookie not in cookieDic and skip_list.skips_path(os.path.join(wdDic[event.wd],event.name),bool(event.mask & flags.ISDIR)) for event in events):
+				# the skip list leaves out the path of every event, and no move-out held here ends at one of them: nothing is to be done for this read, which counts as
+				# one that brought nothing, or a skipped log that is written all the time would hold every other change back until the maximum
+				events = []
+			# asked at a read that brought nothing too, or a tree that goes quiet right before the maximum would wait a minimum more. read once, as a take empties it
+			since = to_process.waiting_since
+			if since is not None and not to_process_flag.is_set() and time.monotonic() - since > max_shapshot_delay_seconds:
+				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
+				to_process_flag.set()
 			if not events:
 				quiet = time.monotonic() - lastReadTime > min_snapshot_delay_seconds
 				if quiet:
@@ -4022,13 +4046,16 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					to_process.read_wall_ns = None if unwatched else read_began
 					to_process.pending_move_outs = set(pendingMoveFromPaths)
 				if quiet and to_process and not to_process_flag.is_set():
-					watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
+					# said once until the backuper takes: under a long backup each quiet time gives the signal anew
+					if said_takes != seen_takes:
+						said_takes = seen_takes
+						watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
 					to_process_flag.set()
 				continue
-			if to_process and not to_process_flag.is_set() and time.monotonic() - lastProcessTime > max_shapshot_delay_seconds:
-				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
-				to_process_flag.set()
 			lastReadTime = time.monotonic()
+			if since is None or lastReadTime - since <= max_shapshot_delay_seconds:
+				# a signal that a running backup has not met yet: the tree is not quiet any more
+				to_process_flag.clear()
 			if DEBUG:
 				decodedEvents = [[event.wd, flags.from_mask(event.mask),event.cookie, event.name] for event in events]
 				watcherTeeLogToTl(monitor_path,'\n'+multiCMD.pretty_format_table(decodedEvents,header=['wd', 'mask','cookie','name']))
@@ -4290,7 +4317,7 @@ def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False,warning=
 	else:
 		tl.info(message,callerStackDepth=4)
 
-def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None):
+def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None,mounts:dict = None):
 	'''
 	Watch monitor_path and every folder under it that the skip list keeps; returns monitor_path's watch, or -1 without one.
 	Each folder's watch is added as the walk reaches it, before the walk reads the folder: a folder made in it afterwards
@@ -4304,7 +4331,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	With found (a dict), a watch held at another path than the one the walk finds its folder at stays where the events put
 	it, and found gets that path: the walk sees the tree ahead of the events still queued, which may bring it there yet.
 	The watcher settles it once the kernel holds no event ( watchFolder()'s settle() ). Without found, as at the first
-	walk, the walk puts each watch it finds where it finds it.
+	walk, the walk puts each watch it finds where it finds it, but for a folder that one of mounts (the inner mounts, by path)
+	shows a second time ( shown_from() ) while the name its watch holds is still there.
 	newDirWds gets every watch the walk holds at its path, monitor_path's too: the walk's folders are new. new_folders (the
 	watcher's newDirWDs, for a walk not given it as newDirWds) gets each watch the walk adds in a folder whose watch is in it.
 	Each folder below monitor_path is watched at its path without the trailing /, with IN_ONLYDIR and IN_DONT_FOLLOW, and
@@ -4362,6 +4390,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 				# held at another path: the walk sees the tree ahead of the events still queued, which may bring it here
 				# yet, so it stays where they put it, and the watcher settles it once they are read
 				found[wd] = folder
+				return wd
+			if mounts and shown_from(folder, mounts) > shown_from(wdDic[wd], mounts) and os.path.isdir(wdDic[wd]):
 				return wd
 		else:
 			added.add(wd)
@@ -4434,6 +4464,17 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 		unwatched.add(folder)
 	watcherTeeLogToTl(monitor_path,f'Watching {len(watched)} sub folders')
 	return parentWatchDescriptor
+
+def shown_from(path:str, mounts:dict) -> int:
+	'''
+	How far down its filesystem the innermost of mounts (path -> fingerprint) that holds path begins, as the length of its root's path: 0 under none. Of two names of
+	one folder ( mount --bind data mnt ), the lower number's is its own: settle() and the first walk keep the one watch the kernel gives it there.
+
+	Examples:
+		>>> [shown_from(path, {'/m/d': (b'2', b'8:17', b'/'), '/m/www': (b'3', b'8:17', b'/data')}) for path in ('/m/a', '/m/d/data/', '/m/www')]
+		[0, 1, 5]
+	'''
+	return len(max(((mount, fingerprint[2]) for mount, fingerprint in mounts.items() if (path.rstrip('/') + '/').startswith(mount + '/')), default=('', b''))[1])
 
 def queued_events(inotify_obj) -> int:
 	'''How many bytes of events the kernel holds for inotify_obj that are not read yet (FIONREAD).'''
@@ -7945,9 +7986,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if not running():
 			return
 		# every attempt's first batch compares the whole tree, which absorbs whatever the watcher queued meanwhile and what a
-		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take
+		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take. A signal given for what it took
+		# goes with it, or what changes during that comparison would be taken right after it, quiet or not
 		with to_process_lock:
 			to_process.take()
+		to_process_flag.clear()
 		full_comparison = True
 		# the start's scan: the first batch does not scan again
 		vaultInfo = scanned
