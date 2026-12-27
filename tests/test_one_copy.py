@@ -936,3 +936,29 @@ def test_each_kind_of_entry_is_asked_of_the_vault_for_itself(job, monkeypatch):
 	entries = [os.stat_result((kind | 0o600, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': 0}) for kind in (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFCHR, stat.S_IFBLK)]
 	assert [names.refusal(entry) for entry in entries * 2] == [None, errno.EPERM, errno.EPERM, errno.EPERM] * 2
 	assert asked == ['p', 's', 'c', 'b']
+
+
+def test_a_copy_whose_access_list_could_not_be_looked_at_is_made_once_more(job, monkeypatch):
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'d/a': 'a'})
+	at = os.path.join(job.monitor, 'd')
+	try:
+		os.setxattr(at, 'system.posix_acl_default', DEFAULT_LIST)
+	except OSError as e:
+		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
+	run_backup(job)
+	path = os.path.join(at, 'new')
+	write_tree(job.monitor, {'d/new': 'n'})
+	os.removexattr(path, 'system.posix_acl_access')
+	os.chmod(path, 0o640)
+	getxattr = os.getxattr
+	def failing(where, name, *args, **kwargs):
+		if where == path and name == 'system.posix_acl_access':
+			raise OSError(errno.EIO, os.strerror(errno.EIO), where)
+		return getxattr(where, name, *args, **kwargs)
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'getxattr', failing)
+		backup_events(job, [(False, 'create', 'd/new', None)], only_sync_attributes=False)
+	assert 'system.posix_acl_access' in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
+	run_backup(job, matched_since=time.time_ns())
+	assert len(versions(job)) == 3 and 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
