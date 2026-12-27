@@ -21977,7 +21977,7 @@ def list_versions(job_vault:str) -> list:
 	other, such as an unfinished backup, is left out and left alone. One whose folder cannot be looked at is kept: each look into it says why.
 	A version's timestamp, the one time that every command goes by, is when its backup ended: a backup cut on Monday and finished on Thursday holds Thursday's files in a folder with Monday's
 	name. That is the time of its change list, which is written last and only renamed after, where the list is not empty and that time lies after the folder's and not after the next version's folder's, and where the same
-	is so of the version before it; else the folder's. So a vault copied without its times reads by its folders, the lists of its older versions being all later than the next one's folder, but the oldest one kept, which can
+	is so of the newest one before it whose list is not empty; else the folder's. So a vault copied without its times reads by its folders, the lists of its older versions being all later than the next one's folder, but the oldest one kept whose list is not empty, which can
 	show the time of the copy where it was the newest at the copy or the only one (docs/limitations.md).
 	'''
 	versions = []
@@ -22001,9 +22001,12 @@ def list_versions(job_vault:str) -> list:
 		ended = 0.0
 		# a list renamed since the listing, or one that cannot be looked at, tells nothing
 		with contextlib.suppress(OSError):
-			# in whole seconds, as the folder's name has them. an empty list is no backup's: one made by hand, as a refusal's step says to, or left by an older release's failed write
 			st = os.lstat(version.change_list)
-			ended = float(int(st.st_mtime)) if st.st_size else 0.0
+			# an empty list is no backup's: one made by hand, as a refusal's step says to, or left by an older release's failed write. it has no say, about the version after it either
+			if not st.st_size:
+				continue
+			# in whole seconds, as the folder's name has them
+			ended = float(int(st.st_mtime))
 		told = version.begun <= ended and (index + 1 == len(versions) or ended <= versions[index + 1].begun)
 		if told and told_before:
 			versions[index] = version._replace(timestamp=ended)

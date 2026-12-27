@@ -152,6 +152,22 @@ def test_an_empty_list_tells_no_time(job):
 	assert times(job) == [epoch(SUNDAY) + 20, epoch(THURSDAY), epoch(FRIDAY)]
 
 
+def test_an_empty_list_has_no_say_about_the_version_after_it(job, tmp_path, capsys):
+	a_backup_cut_on_monday_and_finished_on_thursday(job)
+	five, six, seven = versions(job)
+	# V5's list made by hand: V6, the first backup after it, was read by its folder's time, and Tuesday gave it out
+	open(five.change_list, 'w').close()
+	assert times(job) == [epoch(SUNDAY), epoch(THURSDAY), epoch(FRIDAY) + 20]
+	assert restored(capsys, tmp_path, f'{job.monitor}/a.txt', '--at', TUESDAY) == 'v5'
+	# nor does it vouch for one: in a vault copied without its times, the version after it still reads by its folder's
+	with open(five.change_list, 'w', encoding='utf-8') as f:
+		f.write('rows')
+	dated(five, FRIDAY, 9 * MINUTE)
+	open(six.change_list, 'w').close()
+	dated(seven, FRIDAY, 9 * MINUTE)
+	assert times(job) == [epoch(SUNDAY), epoch(MONDAY), epoch(FRIDAY)]
+
+
 def test_a_commit_leaves_the_list_of_the_version_before_its_time(job):
 	# it renames that list where its version's size changes, and writes none anew: the times of a real job's versions are told
 	seed_monitor(job, {'a.txt': 'a', 'big.txt': 'b' * 100_000})
