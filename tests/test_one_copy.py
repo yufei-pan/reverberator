@@ -234,36 +234,17 @@ def failing_reads(monkeypatch, path, *said):
 	return tries
 
 
-READS = {
-	'a read error that passed': (['Input/output error'], 2, 'f2'),
-	'one that stays, read once more and then left': (['Input/output error'] * 9, 2, 'f'),
-	'closed to the daemon: a chmod is its own event': (['Permission denied'] * 9, 1, 'f'),
-	'closed to it by the other word': (['Operation not permitted'] * 9, 1, 'f'),
-}
-
-
-@pytest.mark.parametrize('case', READS)
-def test_a_file_whose_read_failed_is_read_once_more_at_once(job, monkeypatch, capsys, case):
-	said, tried, ends = READS[case]
+def test_a_file_whose_read_failed_keeps_its_last_copy_and_gets_its_line(job, monkeypatch, capsys):
+	# cp is started once for it: it waits for its next change ( docs/limitations.md )
 	path = os.path.join(job.monitor, 'f')
 	seed_monitor(job, {'f': 'f'})
 	run_backup(job)
-	tries = failing_reads(monkeypatch, path, *said)
+	tries = failing_reads(monkeypatch, path, 'Input/output error')
 	write_tree(job.monitor, {'f': 'f2'})
 	capsys.readouterr()
 	backup_events(job, [(False, 'modify', 'f', None)])
-	assert (len(tries), held(job, 'f')) == (tried, ends)
-	assert ''.join(capsys.readouterr()).count(f'UNREADABLE: {path}: ') == (ends == 'f')
-
-
-def test_once_a_second_read_fails_no_other_is_made_in_that_batch(job, monkeypatch):
-	# a failing disk can take its timeouts at each
-	seed_monitor(job, {'f': 'f', 'g': 'g'})
-	run_backup(job)
-	tries = [failing_reads(monkeypatch, os.path.join(job.monitor, name), *['Input/output error'] * 9) for name in ('f', 'g')]
-	write_tree(job.monitor, {'f': 'f2', 'g': 'g2'})
-	backup_events(job, [(False, 'modify', 'f', None), (False, 'modify', 'g', None)])
-	assert sorted(map(len, tries)) == [1, 2]
+	assert (len(tries), held(job, 'f')) == (1, 'f')
+	assert ''.join(capsys.readouterr()).count(f'UNREADABLE: {path}: ') == 1
 
 
 @pytest.mark.parametrize('error, taken', [(errno.EPERM, False), (errno.EOPNOTSUPP, False), (errno.EINVAL, False), (errno.ENOSYS, False), (errno.ENOSPC, None), (errno.EIO, None)])
@@ -555,23 +536,86 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
 
 
-def test_a_file_moved_to_another_disk_before_cp_starts_is_read_by_the_pool(job, fake_pool, monkeypatch, capsys):
-	# the pool shows it still: it is not gone
-	seed_monitor(job, {'a': 'a'})
-	run_backup(job)
-	path = os.path.join(job.monitor, 'image')
-	with_holes(path, 1 << 24)
-	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'image')
+def moved_as_cp_starts(monkeypatch, path, place, then):
+	'''
+	The paths, 'disk' or 'pool', that cp is given from here on for the file that the pool shows at path and holds at place. Before the first of them starts, the file becomes what then says.
+	'''
 	given, copy_command = [], rv.copy_command
+	def failing(line):
+		return ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', line]
 	def command(source, temp):
-		given.append(source)
-		if source == place:
+		if source not in (path, place):
+			return copy_command(source, temp)
+		given.append('disk' if source == place else 'pool')
+		if len(given) == 1:
+			if then.startswith('saved anew'):
+				return failing(f"cp: skipping file '{source}', as it was replaced while being copied")
+			if then.startswith('still there'):
+				return failing(f"cp: error reading '{source}': Input/output error")
 			os.unlink(place)
+			if then.startswith('removed'):
+				os.unlink(path)
+			if then.endswith('a folder made in its place'):
+				os.mkdir(path)
+		elif then.endswith("not read by the pool's path"):
+			return failing(f"cp: error reading '{source}': Input/output error")
 		return copy_command(source, temp)
 	monkeypatch.setattr(rv, 'copy_command', command)
+	return given
+
+
+# what has become of a file that cp was given at its place on a disk of a pool, as cp starts: the paths cp is given, what the newest version holds of it, and the lines that say it was not read
+MOVED = {
+	'taken to another disk': (['disk', 'pool'], 'new', 0),
+	"taken to another disk, and not read by the pool's path": (['disk', 'pool'], 'old', 1),
+	'removed': (['disk', 'pool'], 'old', 0),
+	'removed, and a folder made in its place': (['disk', 'pool'], 'old', 0),
+	'saved anew by a rename on its disk': (['disk'], 'old', 0),
+	'still there and not read': (['disk'], 'old', 1),
+}
+
+
+@pytest.mark.parametrize('then', MOVED)
+def test_a_copy_whose_file_is_gone_from_its_disk_is_made_once_more_by_the_pool(job, fake_pool, monkeypatch, capsys, then):
+	seed_monitor(job, {'a': 'a'})
+	path = os.path.join(job.monitor, 'image')
+	with_holes(path, 1 << 24, 'old')
+	run_backup(job)
+	with_holes(path, 1 << 24, 'new')
+	write_tree(job.monitor, {'a': 'a2'})
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'image')
+	given = moved_as_cp_starts(monkeypatch, path, place, then)
 	capsys.readouterr()
 	run_backup(job)
-	assert given == [place, path] and held(job, 'image').startswith('some data\0') and 'UNREADABLE' not in ''.join(capsys.readouterr())
+	assert (given, held(job, 'image')[:3], held(job, 'a')) == (MOVED[then][0], MOVED[then][1], 'a2')
+	assert ''.join(capsys.readouterr()).count('UNREADABLE') == MOVED[then][2]
+
+
+def test_a_read_that_failed_keeps_no_moved_file_of_the_batch_from_being_copied(job, fake_pool, monkeypatch):
+	bad, path = (os.path.join(job.monitor, name) for name in ('bad', 'image'))
+	seed_monitor(job, {'bad': 'old'})
+	with_holes(path, 1 << 24, 'old')
+	run_backup(job)
+	write_tree(job.monitor, {'bad': 'new'})
+	with_holes(path, 1 << 24, 'new')
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'image')
+	moved_as_cp_starts(monkeypatch, path, place, 'taken to another disk')
+	failing_reads(monkeypatch, bad, *['Input/output error'] * 9)
+	backup_events(job, [(False, 'modify', 'bad', None), (False, 'modify', 'image', None)], only_sync_attributes=True)
+	assert (held(job, 'bad'), held(job, 'image')[:3]) == ('old', 'new')
+
+
+@pytest.mark.parametrize('then, given_to_cp, code', [('taken to another disk', ['disk', 'pool'], 0), ("taken to another disk, and not read by the pool's path", ['disk', 'pool'], 1), ('still there and not read', ['disk'], 1)])
+def test_a_restore_whose_file_is_gone_from_its_disk_copies_it_once_more_by_the_pool(job, tmp_path, fake_pool, monkeypatch, capsys, then, given_to_cp, code):
+	with_holes(os.path.join(job.monitor, 'image'), 1 << 24)
+	run_backup(job)
+	write_rule(job)
+	rel = os.path.relpath(os.path.join(versions(job)[0].path, 'image'), job.vault)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.vault, rel)
+	given = moved_as_cp_starts(monkeypatch, os.path.join(job.vault, rel), place, then)
+	out = destination(tmp_path)
+	ended, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/image', out, '--version', '0')
+	assert (ended, given, os.listdir(out), 'FAILED' in err) == (code, given_to_cp, ['image'] if not code else [], bool(code)), err
 
 
 @pytest.mark.parametrize('closed', [False, True])
@@ -963,20 +1007,3 @@ def test_a_copy_whose_access_list_could_not_be_looked_at_is_made_once_more(job, 
 	assert 'system.posix_acl_access' in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
 	run_backup(job, matched_since=time.time_ns())
 	assert len(versions(job)) == 3 and 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
-
-
-def test_what_cp_says_of_its_own_copy_closes_no_source(job, monkeypatch, capsys):
-	# a read error, and beside it cp's word that it could not give the partial file its owner: the source is not closed to the daemon, and is read once more
-	path = os.path.join(job.monitor, 'f')
-	seed_monitor(job, {'f': 'f'})
-	run_backup(job)
-	tries, copy_command = [], rv.copy_command
-	def command(source, temp):
-		tries.append(source)
-		if len(tries) > 1:
-			return copy_command(source, temp)
-		return ['sh', '-c', 'printf "%s\\n" "$@" >&2; exit 1', 'sh', f"cp: error reading '{source}': Input/output error", f"cp: failed to preserve ownership for '{temp}': Operation not permitted"]
-	monkeypatch.setattr(rv, 'copy_command', command)
-	write_tree(job.monitor, {'f': 'f2'})
-	backup_events(job, [(False, 'modify', 'f', None)])
-	assert (len(tries), held(job, 'f')) == (2, 'f2')

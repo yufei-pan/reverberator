@@ -15417,7 +15417,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = Non
 	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
 	the source is tried, and what cannot be told apart is the vault's. A source that cannot be looked at (EACCES, EIO:
 	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
-	read: the path that cp was given and names, where it is another (PendingCopy.read): gone there and not from the pool, the file was moved to another disk, so it could not be read this time.
+	read: the path that cp was given and names, where it is another (PendingCopy.read).
 
 	Examples:
 		>>> temp, there = '/v/.0f.reverberator-partial', os.path.abspath(__file__)
@@ -15431,8 +15431,6 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = Non
 		'vault'
 		>>> copy_failure_side('/', temp, [f"cp: cannot create directory '{temp}/a': File name too long"])
 		'vanished'
-		>>> copy_failure_side(there, temp, ["cp: cannot stat '/mnt/a/x': No such file or directory"], '/mnt/a/x')
-		'source'
 	'''
 	seen = monitored_stat(source_path)
 	if not isinstance(seen, bool) and stat.S_ISDIR(seen.st_mode):
@@ -15456,7 +15454,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = Non
 	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
 	if seen is False:
 		return 'vanished'
-	if source or vanished and read:
+	if source:
 		return 'source'
 	if vanished:
 		return 'vanished'
@@ -15549,12 +15547,16 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 			return LINK_UNSTORED
 	return None
 
+def by_the_pool(copy:PendingCopy) -> PendingCopy:
+	'''copy, which has ended; one that failed as its file is gone from the disk of the pool that it was read on (PendingCopy.read), where a mover took it to another since, made once more by the path the pool shows it at.'''
+	if copy.read is None or copy.task.returncode == 0 or os.path.lexists(copy.read):
+		return copy
+	return copy._replace(task=multiCMD.run_command(copy_command(copy.source_path, copy.temp_path), quiet=True, return_object=True), read=None)
+
 def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_name:str, reported:set = None, unsynced:list = None, writer:'TreeWriter' = None) -> list:
 	'''
 	Put the copies of pending in place once the executor has finished them, and empty pending. An entry with no task is a link already
 	made (TreeWriter.link_kept()): it has no lines and succeeded, and is put in place, or left, as a finished copy is.
-
-	A copy whose source could not be read, but for one closed to the daemon (EACCES, EPERM), is first made once more, at once, by source_path; once a second read fails too, no other is made in this call.
 
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
 	file it could not keep (a warning says so, with cp's exit 0 too: an extended attribute the vault refuses): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
@@ -15588,9 +15590,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	failure = None
 	done = 0
 	copied = []
-	again = True
 	try:
 		for copy in pending:
+			rel = os.path.relpath(copy.dest_path, version_path)
+			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
+			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
+			if real:
+				copy = by_the_pool(copy)
 			if copy.task is None:
 				# a link already made (TreeWriter.link_kept()): placed, or left, as a finished copy is
 				lines, error, succeeded = [], '', True
@@ -15599,16 +15605,6 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				error = '; '.join(lines)
 				succeeded = copy.task.returncode == 0
 			temp_name = os.path.basename(copy.temp_path)
-			rel = os.path.relpath(copy.dest_path, version_path)
-			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
-			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
-			if again and real and not succeeded and copy_failure_side(copy.source_path, copy.temp_path, lines, copy.read) == 'source' and not any(cp_error(line).endswith((os.strerror(errno.EACCES), os.strerror(errno.EPERM))) for line in lines if temp_name not in line):
-				# a read that failed is made once more, now, by the path the pool shows the file at: an error that passed, or a file that went to another disk of the pool, costs no version its contents. one closed
-				# to the daemon reads no better, and where the second read fails too no other is made in this call, as each can take a failing disk's timeouts
-				copy = copy._replace(task=multiCMD.run_command(copy_command(copy.source_path, copy.temp_path), quiet=True, return_object=True), read=None)
-				lines = [line.strip() for line in copy.task.stderr if line.strip()]
-				error, succeeded = '; '.join(lines), copy.task.returncode == 0
-				again = succeeded
 			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None):
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
 				# an extended attribute that the vault refuses alone (exit 0) is refused again: said, not tried again
@@ -24308,6 +24304,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	try:
 		for copy in pending:
 			rel = report.entry_rel(copy.dest_path)
+			copy = by_the_pool(copy)
 			lines = [line.strip() for line in copy.task.stderr if line.strip()]
 			error = '; '.join(lines)
 			succeeded = copy.task.returncode == 0
