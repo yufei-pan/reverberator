@@ -15276,7 +15276,7 @@ def read_where(path:str, st:os.stat_result, tell) -> str:
 
 def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None,tell = None):
 	'''
-	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
+	Copy source_path to dest_path with copy_command(), written under partial_copy_path(dest_path): dest_path stays as it is until
 	the copy succeeded, so a failed copy never loses what the version held there. Its folder is there: a version's walk or TreeWriter.copy() has just made it or looked at it, and so has a
 	restore. Nothing on the destination's side is looked at, as the copy is a new name (a uuid4) and takes its place by a rename, but dest_path where names says that the vault takes two names for
 	one (finish_copies() asks then whether something stands there since).
