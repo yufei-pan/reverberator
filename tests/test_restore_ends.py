@@ -710,12 +710,12 @@ def access_list(owner, user, group, mask, other):
 	return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
 
 
-@pytest.mark.parametrize('user, group, other, narrowed, listing', [(7, 0, 0, 0o700, 'lists'), (7, 5, 0, 0o750, 'lists'), (0, 5, 5, 0o750, 'lists'), (7, 0, 0, 0o700, 'lists_none')],
-	ids=['closed_to_the_group', 'readable_by_the_group', 'a_named_user_with_less', 'a_target_that_lists_no_attributes'])
+@pytest.mark.parametrize('user, group, other, narrowed, listing', [(7, 0, 0, 0o700, 'lists'), (7, 5, 0, 0o750, 'lists'), (0, 5, 5, 0o700, 'lists'), (4, 5, 0, 0o740, 'lists'), (7, 0, 0, 0o700, 'lists_none')],
+	ids=['closed_to_the_group', 'readable_by_the_group', 'a_named_user_with_nothing', 'a_named_user_with_less_than_the_group', 'a_target_that_lists_no_attributes'])
 def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_gave_it(user, group, other, narrowed, listing, job, tmp_path, capsys, monkeypatch):
 	# FAILS: mode 0770, exit 0, and for the folder no line: with a list the group's bits are its mask, so they came out as rights of the group. Without its list an entry is given no more than each of
-	# the list's entries had, and on a target that lists no attributes (sshfs, say) a file is narrowed too. The refusal is stood in for, both the restore's own call and cp's; what the list gave stays on an
-	# entry whose list was taken
+	# the list's entries had, and on a target that lists no attributes (sshfs, say) a file is
+	# narrowed too. The refusal is stood in for, both the restore's own call and cp's; what the list gave stays on an entry whose list was taken
 	seed_monitor(job, {'proj/sub/a.txt': 'a', 'proj/plain.txt': 'p'})
 	value = access_list(7, user, group, 7, other)
 	for rel in ('proj/sub', 'proj/sub/a.txt'):

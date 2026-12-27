@@ -24337,7 +24337,7 @@ ACCESS_LIST = 'system.posix_acl_access'
 def mode_without_list(mode:int, value:bytes) -> int:
 	'''
 	The mode an entry gets where its access list, value, is not taken: the group's bits no wider than what the list gives the owning group itself, as without the list they are that group's alone,
-	and the others' no wider than what it gives each named user and group: without its list an entry is given no more than each of those had.
+	nor than what it gives each named user, and the others' no wider than what it gives each named user and group: without its list an entry is given no more than each of those had.
 
 	Examples:
 		>>> acl = lambda *entries: bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 255, 255, 255, 255)) for tag, rights in entries)
@@ -24345,12 +24345,17 @@ def mode_without_list(mode:int, value:bytes) -> int:
 		>>> oct(mode_without_list(0o770, value)), oct(mode_without_list(0o710, value)), oct(mode_without_list(0o770, b''))
 		('0o750', '0o710', '0o700')
 		>>> oct(mode_without_list(0o775, acl((1, 7), (2, 0), (4, 5), (8, 7), (16, 7), (32, 5)))), oct(mode_without_list(0o755, acl((1, 7), (8, 7), (4, 5), (16, 5), (32, 5))))
-		('0o750', '0o755')
+		('0o700', '0o755')
+		>>> # what a named entry gets is bounded by the mask, a named group's and a named user's alike
+		>>> [oct(mode_without_list(0o747, acl((1, 7), (tag, 7), (4, 5), (16, 4), (32, 7)))) for tag in (2, 8)]
+		['0o744', '0o744']
 	'''
 	# entries of 8 bytes after a header of 4: the kind in two bytes (2 a named user, 4 the owning group, 8 a named group, 16 the mask, which bounds what each of those gets), then its rights in two (linux/posix_acl_xattr.h)
 	entries = [(value[at], value[at + 2]) for at in range(4, len(value) - 7, 8)]
 	rights = dict(entries)
-	return mode & (~0o077 | rights.get(4, 0) << 3 | functools.reduce(int.__and__, (given & rights.get(16, 7) for tag, given in entries if tag in (2, 8)), 7))
+	def least(*tags):
+		return functools.reduce(int.__and__, (given & rights.get(16, 7) for tag, given in entries if tag in tags), 7)
+	return mode & (~0o077 | (rights.get(4, 0) & least(2)) << 3 | least(2, 8))
 
 def narrow_a_copy(source:str, copy:str) -> None:
 	'''mode_without_list() for copy, cp's copy of the vault file source that could not be given all of its metadata, not followed: where source has an access list and copy ends without one.'''
