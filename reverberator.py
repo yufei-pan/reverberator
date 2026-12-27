@@ -26488,16 +26488,14 @@ def keep_n_warning(rule:ReverbRule, version:KeptVersion, versions:list, status:D
 		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, 0, 0, None) for number in range(4)]
 		>>> said = lambda number, keep, alive=True: keep_n_warning(rule(keep), kept[number], kept, DaemonStatus({}, alive, {}))
 		>>> said(2, '3')
-		'V2 goes with the backup after the next, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it'
-		>>> said(1, '3').split(',')[0], said(0, '3').split(',')[0], said(3, '3'), said(1, '0'), said(1, '3', False)
-		('V1 goes with the next backup', 'V0 goes with the next backup', None, None, None)
+		'V2 goes within the next two backups, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it'
+		>>> said(0, '3').split(',')[0], said(3, '1').split(',')[0], said(3, '3'), said(1, '0'), said(1, '3', False)
+		('V0 goes within the next two backups', 'V3 goes within the next two backups', None, None, None)
 	'''
 	keep = rule_keep_n(rule)
-	left = keep - sum(kept.number > version.number for kept in versions)
-	if not keep or left > 2 or not backs_up(status, rule.job_name):
+	if not keep or keep - sum(kept.number > version.number for kept in versions) > 2 or not backs_up(status, rule.job_name):
 		return None
-	return (f'V{version.number} goes with {"the backup after the next" if left == 2 else "the next backup"}, and what a restore in place changes is backed up (Keep N Versions {keep}): '
-		'to restore more of it, stop reverberator until you have it')
+	return f'V{version.number} goes within the next two backups, and what a restore in place changes is backed up (Keep N Versions {keep}): to restore more of it, stop reverberator until you have it'
 
 def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list, root:str, status:DaemonStatus, yes:bool, resuming:bool, stdin = None, stderr = None):
 	'''

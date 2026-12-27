@@ -452,7 +452,7 @@ def test_a_name_with_a_line_end_is_judged_as_git_judges_it(tmp_path):
 # ---- a version that Keep N Versions takes
 
 @pytest.mark.parametrize('form', ['in_place', 'accept', 'into_a_folder', 'a_stopped_job'])
-@pytest.mark.parametrize('version, says', [(3, None), (2, 'the backup after the next'), (1, 'the next backup')])
+@pytest.mark.parametrize('version, says', [(3, False), (2, True), (1, True)])
 def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, form, job, tmp_path, capsys):
 	# FAILS: no line. A tree brought back piece by piece makes a version a piece, and the one it comes from went before the last piece
 	for number in range(4):
@@ -468,7 +468,7 @@ def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, fo
 		rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[version], made=True)
 		argv.append('--accept')
 	code, stdout, err = restore(tmp_path, capsys, target, *argv, '--version', str(version))
-	line = (f'Warning: V{version} goes with {says}, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it\n'
+	line = (f'Warning: V{version} goes within the next two backups, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it\n'
 		if says and form == 'in_place' else '')
 	assert (code, err) == (0, line), stdout
 
