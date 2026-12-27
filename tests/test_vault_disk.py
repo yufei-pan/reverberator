@@ -596,3 +596,25 @@ def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compa
 	finally:
 		_stop(control, thread)
 	assert lines.count(f'{job.job_vault} was waited for: scanning the vault again, and comparing the whole tree') == 1
+
+
+@pytest.mark.unit
+def test_a_vaults_disk_that_goes_right_after_its_wait_gets_no_backup_on_the_disk_below(job, poll_fast, monkeypatch):
+	# fails on 0.56.6 (the job's folder and V0, the whole tree, are made in the bare mount point): the disk of the Vault Path is unmounted lazily between a first batch's waits and its
+	# backup. The attempt fails, and nothing is made; the next one's wait looks for the disk
+	from tests.conftest import REAL_DO_BACKUP
+	from tests.test_pool_pause import _control, _run_backuper
+	seed_monitor(job, {'a.txt': 'a'})
+	def do_backup(*args, **kwargs):
+		os.rename(job.job_vault, os.path.join(job.root, 'on-the-disk'))
+		return REAL_DO_BACKUP(*args, **kwargs)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_until(lambda: control.failure is not None or os.listdir(job.vault) not in ([], [job.job_name]) or committed_versions(job), message='the attempt neither failed nor made a version')
+	finally:
+		control.fail('test done')
+		thread.join(timeout=10)
+	assert os.listdir(job.vault) == [], 'a backup on the disk below the mount point'
+	assert control.failure.reason == f'{job.job_vault} went after the wait for its disk' and not control.failure.permanent

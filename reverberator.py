@@ -8856,14 +8856,9 @@ def do_backup(backup_entries:dict,
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
 	# path's place are inner mounts too ( inner_mount_points() ), its disks the guard's, with no read of their own
 	pool = pool_guard.state_of(monitor_path)
-	if not os.path.lexists(job_vault):
-		try:
-			os.makedirs(job_vault,0o700,exist_ok=True)
-		except Exception as _:
-			backuperTeeLogToTl(job_name,f'Warning: Vault path {job_vault} does not exist and failed to create it. Backuper Stopped!',error=True)
-			if vaultInfo is None:
-				vaultInfo = VaultInfo({}, 0, 0)
-			return vaultInfo, manifest, False
+	if not os.path.isdir(job_vault):
+		# the job's wait makes it, once its disk is there ( backuper() ). One made here would lie on the bare mount point of a disk that went since, and the whole tree in it
+		raise JobFailure(f'{job_vault} went after the wait for its disk')
 	# a manifest opened here is closed here if the backup raises, as the caller never gets it back
 	if reported is None:
 		reported = set()
