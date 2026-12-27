@@ -238,6 +238,7 @@ READS = {
 	'a read error that passed': (['Input/output error'], 2, 'f2'),
 	'one that stays, read once more and then left': (['Input/output error'] * 9, 2, 'f'),
 	'closed to the daemon: a chmod is its own event': (['Permission denied'] * 9, 1, 'f'),
+	'closed to it by the other word': (['Operation not permitted'] * 9, 1, 'f'),
 }
 
 
@@ -962,3 +963,20 @@ def test_a_copy_whose_access_list_could_not_be_looked_at_is_made_once_more(job, 
 	assert 'system.posix_acl_access' in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
 	run_backup(job, matched_since=time.time_ns())
 	assert len(versions(job)) == 3 and 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
+
+
+def test_what_cp_says_of_its_own_copy_closes_no_source(job, monkeypatch, capsys):
+	# a read error, and beside it cp's word that it could not give the partial file its owner: the source is not closed to the daemon, and is read once more
+	path = os.path.join(job.monitor, 'f')
+	seed_monitor(job, {'f': 'f'})
+	run_backup(job)
+	tries, copy_command = [], rv.copy_command
+	def command(source, temp):
+		tries.append(source)
+		if len(tries) > 1:
+			return copy_command(source, temp)
+		return ['sh', '-c', 'printf "%s\\n" "$@" >&2; exit 1', 'sh', f"cp: error reading '{source}': Input/output error", f"cp: failed to preserve ownership for '{temp}': Operation not permitted"]
+	monkeypatch.setattr(rv, 'copy_command', command)
+	write_tree(job.monitor, {'f': 'f2'})
+	backup_events(job, [(False, 'modify', 'f', None)])
+	assert (len(tries), held(job, 'f')) == (2, 'f2')

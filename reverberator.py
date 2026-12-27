@@ -15602,7 +15602,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 			rel = os.path.relpath(copy.dest_path, version_path)
 			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
 			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
-			if again and real and not succeeded and copy_failure_side(copy.source_path, copy.temp_path, lines, copy.read) == 'source' and not any(cp_error(line).endswith((os.strerror(errno.EACCES), os.strerror(errno.EPERM))) for line in lines):
+			if again and real and not succeeded and copy_failure_side(copy.source_path, copy.temp_path, lines, copy.read) == 'source' and not any(cp_error(line).endswith((os.strerror(errno.EACCES), os.strerror(errno.EPERM))) for line in lines if temp_name not in line):
 				# a read that failed is made once more, now, by the path the pool shows the file at: an error that passed, or a file that went to another disk of the pool, costs no version its contents. one closed
 				# to the daemon reads no better, and where the second read fails too no other is made in this call, as each can take a failing disk's timeouts
 				copy = copy._replace(task=multiCMD.run_command(copy_command(copy.source_path, copy.temp_path), quiet=True, return_object=True), read=None)
