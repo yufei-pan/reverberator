@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 
 import pytest
@@ -115,6 +116,16 @@ def test_a_record_of_this_very_process_keeps_no_start_from_running(job, start):
 	# the record a start left names this process and this rule file: it is no other daemon
 	write_rule(job)
 	assert list(start(job.rule_path)) == list(start(job.rule_path)) == [job.job_name]
+
+
+def test_a_sample_rule_file_is_written_while_a_running_daemon_goes_by_that_path(tmp_path, start):
+	# FAILS where the look for a running daemon takes this start too: a sample writes into no vault. The record names a live process that is not this one
+	path = str(tmp_path / 'rules.tsv')
+	with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE) as daemon:
+		os.makedirs(tmp_path / 'state')
+		(tmp_path / 'state' / 'daemon.json').write_text(json.dumps({'pid': daemon.pid, 'start_ticks': rv.process_start_ticks(daemon.pid), 'started_at': 0, 'rule_path': path}))
+		assert start(path, jobs=0, extra=['--drop-sample-rule']) == {}
+	assert os.path.isfile(path)
 
 
 def test_a_start_with_no_rule_file_given_runs_on_the_standard_one_and_says_so(job, start, monkeypatch, capsys):

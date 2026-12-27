@@ -963,6 +963,18 @@ def test_a_path_through_a_link_another_user_can_turn_stays_in_the_row(spelt, rea
 		assert (row[1], row[3], row[10]) == (written, 'auto', 'auto' if read_only else 'fake-uuid')
 
 
+def test_a_path_through_a_link_another_user_can_turn_to_a_folder_that_is_not_there_stays_the_rows(job):
+	# FAILS where only a folder that is there is kept from the job: it goes by the path in the row, never by where such a link leads
+	shared = os.path.join(job.root, 'shared')
+	os.mkdir(shared)
+	os.chmod(shared, 0o777)
+	link = os.path.join(shared, 'link')
+	os.symlink(os.path.join(job.root, 'not-there'), link)
+	write_rule(job._replace(monitor=link))
+	for read_only in (True, False):
+		assert [rule.mon_path for rule in rv.parse_rules(job.rule_path, read_only=read_only)] == [link]
+
+
 @pytest.mark.parametrize('mode', [0o755, 0o777], ids=['ones_own', 'another_users'])
 def test_a_path_that_is_a_loop_of_links_is_said_to_be_missing_and_no_more(mode, job, capsys):
 	# FAILS without its line: a second warning said that the job goes by what the path leads to, now the path itself
