@@ -7,6 +7,7 @@ import os
 import pytest
 
 import reverberator as rv
+from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
 from tests.test_restore import destination, restore, tree
 from tests.test_restore_in_place import twenty_files
@@ -131,3 +132,29 @@ def test_a_disk_of_the_vaults_pool_that_went_while_a_restore_ran_is_said(when, j
 	vault.show('v1')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')
 	assert (code, err) == (0, '') and sorted(name for name, text in tree(target).items() if text is not None) == [f'2019/{name}' for name in ('a1', 'a2', 'a3', 'b1', 'b2', 'b3')], stdout
+
+
+# ---- --accept over a folder that cannot be listed
+
+def test_an_accepted_restore_whose_walk_could_not_list_a_folder_fails(job, tmp_path, capsys, monkeypatch):
+	# FAILS: a warning and exit 0, though what lies below that folder keeps the restore's own owner and mode, and no run gives it its own
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/src/sub/b.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
+	target = os.path.join(out, 'proj')
+	os.chmod(target, 0o700)
+	[version] = rv.list_versions(job.job_vault)
+	rv.write_restore_marker(target, job.job_name, 'proj', version, made=True, new=True)
+	held, scandir = os.path.join(version.path, 'proj', 'src'), os.scandir
+
+	def failing(path='.'):
+		if path == held:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return scandir(path)
+	monkeypatch.setattr(os, 'scandir', failing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	line = f'FAILED proj/src: unreadable in the vault: [Errno 5] Input/output error: {held!r}; what could not be read there keeps what the restore gave it'
+	assert code == 1 and line in stdout.splitlines() and line in err.splitlines(), (stdout, err)
+	assert stdout.startswith(f'Kept {target} as it is, restored from V0: gave 2 folders their own metadata, copied nothing, but with the failures below\n'), stdout
