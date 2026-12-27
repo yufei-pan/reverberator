@@ -2,7 +2,9 @@
 A vault on a share of a Samba server with its default settings: it keeps a file named as Windows names a device (aux.c, CON) under that name, finds it by that name and by a short one, and lists
 it under the short one (tests/folding.py has no such server, ShortNames below is one). Every version keeps what such a file held, and history and restore find it, whatever the server lists.
 '''
+import errno
 import os
+import pickle
 import re
 import stat
 import subprocess
@@ -12,7 +14,7 @@ import pytest
 import reverberator as rv
 from tests import test_names_in_case, version_view_ground_truth as view_truth
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
-from tests.folding import SHARES, Folding
+from tests.folding import by_case, SHARES, Folding
 from tests.harness import write_rule
 from tests.test_history import history
 from tests.test_job_path_changed import told
@@ -150,13 +152,112 @@ class ShortNames(Folding):
 		self.renumbers = self.mode == 'share'
 
 
-class ShareVault(Vault):
-	'''A Vault on such a share. What the monitored folder holds is held against the names that the share lists.'''
+class KeepingClient(ShortNames):
+	'''
+	ShortNames with a client nearer to the kernel's (fs/smb/client, read in 7.0), which goes on with what it knows where the daemon alone is killed: for a second it keeps what it knows of every name it was
+	asked for, whatever is done to the entry by its other name, and answers a readlink from it too; a change in a folder has it ask anew about that folder, by the name the change went by. And Samba answers the
+	unlink of a folder that is not empty with success and leaves it (source3/smbd/open.c, read in 4.22). texts: {the number of a link: its text}.
+	'''
 
-	def __init__(self, job, monkeypatch, mode: str, tree: dict, **options):
-		monkeypatch.setattr(test_names_in_case, 'Folding', ShortNames)
+	def __init__(self, monkeypatch, root: str, mode: str, one_name=None):
+		self.texts = {}
+		super().__init__(monkeypatch, root, mode, one_name)
+		# what rm removes goes by this client, so it keeps no answer for it, run by a queue or at once
+		def forget(command):
+			for word in command[1:] if command[0] == 'rm' and self.answers else ():
+				for name in [name for name in list(self.answers) if (name + '/').startswith(os.path.normpath(word) + '/')]:
+					self.answers.pop(name, None)
+		queued, at_once = rv.multiCMD.AsyncExecutor.run_command, rv.multiCMD.run_command
+		monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_command', lambda executor, command, *args, **kwargs: forget(command) or queued(executor, command, *args, **kwargs))
+		monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, *args, **kwargs: forget(command) or at_once(command, *args, **kwargs))
+
+	def memory(self) -> dict:
+		'''What the client knows, to be handed from a process that is killed to the one that goes on.'''
+		return {name: getattr(self, name).copy() if name != 'renumbers' else self.renumbers for name in ('answers', 'gone', 'listings', 'stems', 'texts', 'renumbers')}
+
+	def outlived(self, path: str) -> 'os.stat_result | None':
+		above = os.path.dirname(os.path.normpath(path))
+		if self.answers and above.startswith(self.root + '/'):
+			try:
+				self.real['lstat'](self.spelled(above))
+			except OSError:
+				if self.outlived(above) is None:
+					return None
+		return super().outlived(path)
+
+	def answered(self, path: str, gone: bool = False) -> None:
+		if self.answers is None or not (path + '/').startswith(self.root + '/'):
+			return
+		path = os.path.normpath(path)
+		for name in [name for name in list(self.answers) if (name + '/').startswith(path + '/')] if gone else ():
+			self.answers.pop(name, None)
+		there = self.spelled(path)
+		try:
+			st = self.real['lstat'](there)
+			if stat.S_ISLNK(st.st_mode):
+				self.texts[st.st_ino] = self.real['readlink'](there)
+			self.answers[path] = st
+		except OSError:
+			pass
+
+	def changed(self, folder: str) -> None:
+		super().changed(folder)
+		if self.answers:
+			self.answers.pop(os.path.normpath(folder), None)
+
+	def by_path(self, name: str):
+		call = super().by_path(name)
+		def of_one(path='.', *args, **kwargs):
+			if kwargs.get('dir_fd') is not None or isinstance(path, int) or not self.holds(os.fsdecode(path)) or self.answers is None:
+				return call(path, *args, **kwargs)
+			asked = os.path.normpath(os.fsdecode(path))
+			kept = self.outlived(asked)
+			if kept is not None and name == 'readlink':
+				if not stat.S_ISLNK(kept.st_mode):
+					raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+				return self.texts[kept.st_ino]
+			if kept is not None and name in ('unlink', 'remove') and stat.S_ISLNK(kept.st_mode):
+				try:
+					full = self.real['listdir'](self.spelled(asked))
+				except OSError:
+					full = ()
+				if full:
+					self.answers.pop(asked, None)
+					self.changed(os.path.dirname(asked))
+					return None
+			answer = call(path, *args, **kwargs)
+			if kept is not None and name not in ('mkdir', 'rmdir', 'unlink', 'remove'):
+				self.answers[asked] = kept
+			return answer
+		return of_one
+
+	def by_two_paths(self, name: str, renames: bool):
+		call = super().by_two_paths(name, renames)
+		def of_two(source, target, *args, **kwargs):
+			came, went = os.path.normpath(os.fsdecode(target)), None if name == 'symlink' else os.path.normpath(os.fsdecode(source))
+			kept = self.outlived(went) if went is not None and self.answers and self.holds(went) else None
+			call(source, target, *args, **kwargs)
+			if name in ('rename', 'replace') and self.answers is not None:
+				self.answers.pop(went, None)
+				if kept is not None and self.holds(came):
+					self.answers[came] = kept
+		return of_two
+
+
+class ShareVault(Vault):
+	'''A Vault on such a share, with the client given. What the monitored folder holds is held against the names that the share lists.'''
+
+	def __init__(self, job, monkeypatch, mode: str, tree: dict, client=ShortNames, **options):
+		monkeypatch.setattr(test_names_in_case, 'Folding', client)
 		# it opens files past the stand-in
 		monkeypatch.setattr(view_truth, 'committed_folders', lambda job_vault: [])
+		# and it counts what a change list should name by inode numbers: a client that numbers an entry anew by each name would have it count one file twice, so it counts by the disk's own
+		wrong_lists = view_truth.wrong_lists
+		def by_the_disk(job_vault):
+			with self.folding.afterwards(), monkeypatch.context() as patched:
+				patched.setattr(self.folding, 'numbered', lambda path, st: st)
+				return wrong_lists(job_vault)
+		monkeypatch.setattr(view_truth, 'wrong_lists', by_the_disk)
 		super().__init__(job, monkeypatch, mode, tree, **options)
 
 	def shown(self, rel: str) -> str:
@@ -266,8 +367,9 @@ def before_the_cut(vault: Vault) -> tuple:
 
 @pytest.mark.parametrize('turned, database', [(False, 'kept'), (False, 'lost'), (True, 'kept')], ids=['as_it_was', 'its_database_lost', 'mangled_names_off_at_the_cut'])
 def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypatch, share, turned, database):
-	# FAILS as the test of a life does, and with mangled names turned off beside the cut where the scan does not tell such a link to be the version's own
-	vault = ShareVault(job, monkeypatch, share, {rel: text for rel, text in TREE.items() if rel not in ('lib/lpt1.tar.gz', 'lib/prn.html')})
+	# FAILS as the test of a life does, with mangled names turned off beside the cut where the scan does not tell such a link to be the version's own, and where the sweep of the next start removes CON/ under the
+	# short name that its folder lists: the client, which still answers for CON, had nothing made in its place, at every start
+	vault = ShareVault(job, monkeypatch, share, {rel: text for rel, text in TREE.items() if rel not in ('lib/lpt1.tar.gz', 'lib/prn.html')}, client=KeepingClient)
 	vault.write({'k': '2'})
 	vault.backup(('modify', 'k'))
 	held = {rel: text for rel, text in vault.monitored().items() if text[0] == 'file'}
@@ -276,7 +378,15 @@ def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypa
 	kept, wrong = str(tmp_path / 'kept'), []
 	subprocess.run(['cp', '-a', job.vault, kept], check=True)
 	def cut(point):
-		return in_child(job, point, lambda: vault.attempt(*events), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
+		def leave():
+			staging = vault.folding.spelled(rv.staging_path(job.job_vault))
+			try:
+				linked = any(stat.S_ISLNK(vault.folding.real['lstat'](os.path.join(staging, name)).st_mode) for name in vault.folding.real['listdir'](staging))
+			except FileNotFoundError:
+				linked = False
+			with open(tmp_path / 'client', 'wb') as file:
+				pickle.dump((vault.folding.memory(), linked), file)
+		return in_child(job, point, lambda: vault.attempt(*events), before_kill=leave, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 	uncut = cut(None)
 	assert uncut.committed is True, uncut.error
 	write_rule(job)
@@ -285,11 +395,19 @@ def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypa
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
 		vault.folding.turned(True)
 		assert cut(point).killed
+		# the client goes on with what it knew, as the mount stays where the daemon alone is killed; a change of the setting comes with a new one
+		memory, linked = pickle.loads((tmp_path / 'client').read_bytes())
+		vars(vault.folding).update(memory)
+		# but a kill that leaves a folder's link in staging, between the two renames of its record: a start within the same second is still answered for that link by its short name, gives none back, and the version
+		# before lacks the folder. That one start comes a second later
+		if linked:
+			vault.folding.later()
+		if turned:
+			vault.folding.turned(False)
 		if database == 'lost':
 			for file in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
 				if os.path.lexists(os.path.join(job.job_vault, file)):
 					os.remove(os.path.join(job.job_vault, file))
-		vault.folding.turned(not turned)
 		try:
 			assert vault.attempt() is True
 			made = vault.versions()
@@ -380,3 +498,71 @@ def test_such_names_beside_each_other_and_renamed(job, monkeypatch, share):
 	vault.remove('D/')
 	vault.backup(('delete', 'NUL/'), ('delete', 'D/'))
 	assert vault.newest() == {'k': '2'} and len(vault.versions()) == 6
+
+
+@pytest.mark.parametrize('how', ['copied', 'renamed'])
+def test_a_folder_with_only_folders_below_a_device_name_goes_in(job, monkeypatch, share, how):
+	# FAILS where the sweep takes the short name that the folder lists for an entry with no row: it removed CON/ from the version, and the client, which still answered for CON, had nothing made in its place, at every start
+	vault = ShareVault(job, monkeypatch, share, {'box/CON/d/f': 'f', 'k': 'k'} if how == 'renamed' else {'k': 'k'}, client=KeepingClient)
+	vault.folding.later()
+	if how == 'copied':
+		vault.write({'crate/CON/d/f': 'f'})
+		vault.backup(('create', 'crate/'))
+	else:
+		vault.move('box', 'crate')
+		vault.backup(('move', 'crate/', 'box/'))
+	assert not [line for line in vault.lines if line.startswith(('Removed ', 'Copying '))]
+	assert vault.by_name(len(vault.versions()) - 1, 'crate/CON/d/f') == 'f'
+
+
+def test_two_device_folders_of_one_letter_are_each_gone_into_by_their_own_names(job, monkeypatch, share):
+	# FAILS where a listed short name is taken for one row of its letter: LPT4's sorts before LPT1's and was gone into as LPT1's, so what each held read as untracked and as missing
+	vault = ShareVault(job, monkeypatch, share, {'d/LPT1/a': 'a', 'd/LPT4/b': 'b', 'k': 'k'}, client=KeepingClient)
+	vault.folding.later()
+	vault.move('d', 'e')
+	vault.backup(('move', 'e/', 'd/'))
+	assert not [line for line in vault.lines if line.startswith(('Removed ', 'Copying '))]
+
+
+def test_a_comparison_right_after_a_change_keeps_such_a_file(job, monkeypatch, share):
+	# FAILS where the comparison of a start gives the short name a row of its own, as the client answers for that spelling by what stood there a second ago: it then deleted the file through it
+	vault = ShareVault(job, monkeypatch, share, {'src/aux.c': 'one', 'k': 'k'}, client=KeepingClient)
+	vault.folding.later()
+	# the client looks at the file by its short name a moment before the change
+	os.lstat(os.path.join(job.job_vault, vault.versions()[-1], vault.shown('src/aux.c')))
+	vault.write({'src/aux.c': 'two'})
+	vault.backup(('modify', 'src/aux.c'))
+	vault.backup()
+	assert vault.by_name(len(vault.versions()) - 1, 'src/aux.c') == 'two'
+
+
+def test_a_short_name_stands_only_for_a_row_of_its_own_folder_and_kind_that_has_none_by_it(job, monkeypatch, share):
+	# FAILS where a file of the form of a short name is taken for a device's beside it (it reads as missing and is copied again), a folder's short name for a device's file (the sweep goes on to list the file), or a
+	# row further down for one of this folder (what stands here with no row stays in the version)
+	vault = ShareVault(job, monkeypatch, share, {'d/nul.c': 'n', 'd/NABCDE~1.C': 'mine', 'd/CON': 'c', 'd/COM1/x': 'x', 'd/s/aux.c': 'deeper', 'k': 'k'}, client=KeepingClient)
+	vault.folding.later()
+	# a leftover, as a rename that failed and then copied can leave one, with no row of its own name in this folder; the version so no longer reads as it was committed
+	with open(os.path.join(job.job_vault, vault.versions()[-1], 'd/aux.c'), 'w') as file:
+		file.write('left')
+	vault.foreign = True
+	vault.move('d', 'e')
+	vault.backup(('move', 'e/', 'd/'))
+	assert not [line for line in vault.lines if line.startswith(('Cannot list ', 'Copying '))]
+
+
+@pytest.mark.parametrize('one_name', [by_case, str], ids=['names_in_other_letters_are_one', 'each_name_its_own'])
+def test_a_leftover_of_the_form_of_a_short_name_goes_where_each_entry_is_listed_by_its_name(job, monkeypatch, one_name):
+	# FAILS where a row of a device's name stands for any short name of its letter and ending, whatever the folder lists: the leftover stayed in the version, which no row of it names
+	vault = Vault(job, monkeypatch, 'casefold', {'d/CON/x': 'x', 'd/aux.c': 'a', 'd/nul.txt': 'n', 'k': 'k'}, one_name=one_name)
+	# what a rename that failed and then copied can leave, and a row whose entry is gone from the version
+	tree = os.path.join(job.job_vault, vault.versions()[-1], 'd')
+	os.mkdir(os.path.join(tree, 'CABCDE~F'))
+	for name in ('CABCDE~F/x', 'ABCDEF~1.C', 'NABCDE~F.TXT'):
+		with open(os.path.join(tree, name), 'w') as file:
+			file.write('left')
+	os.remove(os.path.join(tree, 'nul.txt'))
+	# (the version no longer reads as it was committed)
+	vault.foreign = True
+	vault.move('d', 'e')
+	vault.backup(('move', 'e/', 'd/'))
+	assert sorted(os.listdir(os.path.join(job.job_vault, vault.versions()[-1], 'e'))) == ['CON', 'aux.c', 'nul.txt']

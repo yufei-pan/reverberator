@@ -16469,8 +16469,8 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), gets
-		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), or is a row's entry under
+		a Samba server's short name (rows_listed_as()), gets no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
 		on: VaultNames.second_name()). The other row loses its record, as the entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
@@ -16554,7 +16554,7 @@ class VaultManifest:
 			if path.endswith('/') and not below:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
-		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there and letters(path.rstrip('/')) not in there))
+		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there and letters(path.rstrip('/')) not in there and not self.rows_listed_as(folder, stored_name(path))))
 		if twins:
 			self.set_records([(stored_name(path), None) for path in twins.values() if path is not None])
 		self.held = None if errors or True in there or disk != self.disk else disk
@@ -16661,6 +16661,34 @@ class VaultManifest:
 		'''Whether a row is at rel, at rel + '/' ( a folder ), or under rel + '/' ( rel has no trailing slash ).'''
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
+
+	def rows_listed_as(self, version:str, rel:str) -> list:
+		'''
+		The rows whose entry the folder of version may list as rel, where no row has rel: a Samba server lists a device's name under a short one (short_of()). Each is a row of that folder, of rel's kind and of a
+		device's name of rel's letter and ending, by which something is found that the folder lists under none of its letters (listed_name()): so there is none where every entry is listed by its name, as
+		everywhere but on such a share. Several are returned where several can be it, as the client need not tell which: whoever asks goes by each row's own name.
+
+		Examples:
+			>>> with tempfile.TemporaryDirectory() as folder:
+			...     manifest = VaultManifest(folder)
+			...     manifest.begin()
+			...     for rel in ('aux.c', 'nul.txt'):
+			...         manifest.add(rel)
+			...     open(os.path.join(folder, 'nul.txt'), 'w').close()
+			...     # by the one row's name nothing is found, and the other's entry is listed by it
+			...     manifest.rows_listed_as(folder, 'ABCDEF~1.C'), manifest.rows_listed_as(folder, 'NABCDE~1.TXT')
+			...     manifest.close()
+			([], [])
+		'''
+		above, _, name = rel.rstrip('/').rpartition('/')
+		if '~' not in name or SHORT_NAME.fullmatch(name) is None or self.lookup(rel) is not None:
+			return []
+		folder, rows = os.path.join(version, above), []
+		for row in self.iter_under(above + '/') if above else itertools.chain(self.iter_folders(), self.iter_files()):
+			head, _, last = row.rstrip('/').rpartition('/')
+			if head == above and row.endswith('/') == rel.endswith('/') and short_of(name, last) and (held := listed_name(folder, last)) is not None and letters(held) != letters(last):
+				rows.append(row)
+		return rows
 
 	def held_as(self, version:str, rel:str, whole:bool = False) -> str:
 		'''
@@ -17679,6 +17707,7 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 	  is removed as a link, never followed, and a folder that holds tracked entries is looked into instead.
 	  A subtree that no folder lists under its own name (listed_in_version()) loses nothing: the vault's filesystem found another
 	  name's folder there, one that differs in case alone, and what is in it is that name's.
+	  A short name that a Samba server lists a device's entry under is not removed either: what it stands for (VaultManifest.rows_listed_as()) is kept, and a folder gone into by its row's name.
 	- missing: the tracked rels at or under each subtree that have no entry of their kind there.
 	A tracked rel whose place lies behind a link or a file of the version (a folder above it, or for a folder its own
 	entry, is not a real folder) cannot be held there: its row is dropped and it is counted as removed, never as missing,
@@ -17753,7 +17782,16 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				unlisted.append(folder_rel)
 				continue
 			for path, name, is_dir in sorted(entries, key=lambda entry: entry[1]):
-				folders.extend(sweep_entry(manifest, version_path, path, folder_rel + name + ('/' if is_dir else ''), is_dir, found, doomed))
+				rel = folder_rel + name + ('/' if is_dir else '')
+				# the short name that a Samba server lists a device's entry under: what it stands for is kept, a folder gone into by its row's own name
+				if '~' in name and (rows := manifest.rows_listed_as(version_path, rel)):
+					for row in rows:
+						if row not in found:
+							found.add(row)
+							if is_dir:
+								folders.append((os.path.join(version_path, row.rstrip('/')), row))
+				else:
+					folders.extend(sweep_entry(manifest, version_path, path, rel, is_dir, found, doomed))
 		if scope and len(doomed) > kept and not listed_in_version(version_path, scope):
 			# another name's folder
 			del doomed[kept:]
