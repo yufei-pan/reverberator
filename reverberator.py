@@ -533,6 +533,8 @@ class SkipList:
 		Callers guarantee its parent folder is not skipped, so only the entry itself is checked.'''
 		if rel in ('', '/') or not self.patterns:
 			return False
+		# a line end in a name is a character like any other to git; to a pattern's . and $ here it is not, and no line of a list can hold one of the two (load())
+		rel = rel.replace('\n', '\r')
 		return self._spec.match_file(rel) or ASIDE_ENDING in rel and self._spec.match_file(ASIDE_ENDINGS.sub('', rel))
 
 	def deciding_pattern(self, rel:str, is_dir:bool) -> 'str | None':
@@ -548,7 +550,8 @@ class SkipList:
 		...     ('a/b.tmp', False), ('a/keep.tmp', False), ('build', True), ('build', False), ('', True))]
 		['build/', 'cache/', '*.tmp', None, 'build/', None, None]
 		'''
-		parts = rel.strip('/').split('/') if self.patterns and rel.strip('/') else []
+		# line ends as in skips()
+		parts = rel.replace('\n', '\r').strip('/').split('/') if self.patterns and rel.strip('/') else []
 		for depth in range(1, len(parts) + 1):
 			entry = '/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '')
 			for name in (entry, ASIDE_ENDINGS.sub('', entry)):
@@ -24292,7 +24295,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 def move_aside(path:str) -> str:
 	'''
 	Rename path out of the way of a restore in place, to <path>.before-restore-<YYYY-MM-DD_HH-MM-SS> next to it (-1, -2
-	... added while that is taken), and return the new path. It is only renamed, never copied: a symlink is moved as it is.
+	... added while that is taken), and return the new path. A name that would be too long with that is cut before it, at a whole character. It is only renamed, never copied: a symlink is
+	moved as it is.
 	>>> top = tempfile.mkdtemp()
 	>>> os.symlink('nowhere', os.path.join(top, 'a'))
 	>>> aside = move_aside(os.path.join(top, 'a'))
@@ -24301,13 +24305,19 @@ def move_aside(path:str) -> str:
 	>>> shutil.rmtree(top)
 	'''
 	stamp = time.strftime('%Y-%m-%d_%H-%M-%S')
-	aside = f'{path}{ASIDE_ENDING}{stamp}'
+	folder, name = os.path.split(path)
+	def named(number:str = '') -> str:
+		kept = name
+		while len(os.fsencode(kept + ASIDE_ENDING + stamp + number)) > NAME_BYTES_WITHIN_UNITS:
+			kept = kept[:-1]
+		return os.path.join(folder, kept + ASIDE_ENDING + stamp + number)
+	aside = named()
 	number = 0
 	# the restored path's folder is one only root or this user can write in (unsafe_folder_on_path()), or a sticky one
 	# where another user could only take this name for an entry of their own, which the rename would replace
 	while os.path.lexists(aside):
 		number += 1
-		aside = f'{path}{ASIDE_ENDING}{stamp}-{number}'
+		aside = named(f'-{number}')
 	os.rename(path, aside)
 	return aside
 

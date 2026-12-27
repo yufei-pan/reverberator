@@ -4,6 +4,7 @@ How a restore ends: with what it could do, a line for what it could not, and nev
 import errno
 import os
 import shutil
+import subprocess
 from collections import OrderedDict
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
-from tests.test_restore import backup, destination, restore, tree, version_path, versions
+from tests.test_restore import backup, destination, restore, tree, version_path, versions, write
 from tests.test_restore_in_place import asides, twenty_files
 
 pytestmark = pytest.mark.unit
@@ -246,3 +247,46 @@ def test_a_pattern_for_what_restores_move_aside_goes_on_matching():
 	skip_list = rv.SkipList('/m', ['/www/cache/'])
 	assert [skip_list.skips(rel) for rel in (f'{aside}/cache/', f'{aside}-3/cache/', f'{aside}{aside[3:]}/cache/', f'{aside}x/cache/', 'www.before-restore-mine/cache/', f'a/{aside}/cache/')] == [
 		True, True, True, False, False, False]
+
+
+@pytest.mark.parametrize('name', ['名' * 85, 'n' * 255, 'x' * 220 + '名' * 5], ids=['three_bytes_a_character', 'one_byte', 'cut_inside_a_character'])
+def test_a_name_too_long_for_the_ending_is_cut_as_it_is_moved_aside(name, job, tmp_path, capsys, monkeypatch):
+	# FAILS: exit 1, "Cannot move ... aside: [Errno 36] File name too long", with no other way said
+	seed_monitor(job, {name: 'v0'})
+	run_backup(job)
+	write_rule(job)
+	path = f'{job.monitor}/{name}'
+	monkeypatch.setattr(rv.time, 'strftime', lambda *_: '2026-12-26_15-00-00')
+	for content in ('first', 'second'):
+		write(job, name, content)
+		code, stdout, err = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
+		assert (code, err) == (0, ''), stdout
+	moved = sorted(os.listdir(job.monitor), key=len)
+	assert len(moved) == 3 and name in moved
+	found = {}
+	for entry in moved:
+		if entry != name:
+			kept, _, ending = entry.partition('.before-restore-')
+			assert name.startswith(kept) and len(kept) > 60 and len(os.fsencode(entry)) <= 255, entry
+			with open(f'{job.monitor}/{entry}', encoding='utf-8') as f:
+				found[ending] = f.read()
+	assert found == {'2026-12-26_15-00-00': 'first', '2026-12-26_15-00-00-1': 'second'}
+
+
+def test_a_name_with_a_line_end_is_judged_as_git_judges_it(tmp_path):
+	# FAILS: under a folder whose name has a line end a list that keeps pictures alone keeps none, and a name that ends in one after what a pattern says is left out, both with no line. git is asked, where it is there
+	cases = [(['*.*', '!*.jpg'], ['a\nb/', 'a\nb/x.jpg', 'x\n.jpg', 'x.txt\n', 'a\nb/x.txt']), (['*.tmp', '/secret', 'cache/'], ['x.tmp\n', 'x\n.tmp', 'secret\n', 'cache\n/', 'cache/'])]
+	wanted = [[False, False, False, True, True], [False, True, False, False, True]]
+	for (patterns, rels), skipped in zip(cases, wanted):
+		skip_list = rv.SkipList('/m', patterns)
+		assert [skip_list.skips(rel) for rel in rels] == skipped, patterns
+		assert [skip_list.deciding_pattern(rel.rstrip('/'), rel.endswith('/')) is not None for rel in rels] == skipped, patterns
+		if shutil.which('git'):
+			repo = tmp_path / patterns[-1].strip('!*./')
+			subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+			(repo / '.gitignore').write_text('\n'.join(patterns) + '\n')
+			for rel in rels:
+				os.makedirs(os.path.dirname(repo / rel), exist_ok=True)
+				(repo / rel).mkdir(exist_ok=True) if rel.endswith('/') else (repo / rel).write_text('')
+			said = subprocess.run(['git', '-C', str(repo), 'check-ignore', '--no-index', '-z', '--stdin'], input='\0'.join(rel.rstrip('/') for rel in rels), capture_output=True, text=True).stdout.split('\0')
+			assert [rel.rstrip('/') in said for rel in rels] == skipped, patterns

@@ -262,7 +262,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 
 ## One line each
 
-- **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. `SkipList` compiles a job's Skip List
+- **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. Its patterns are regular expressions compiled without flags, so a line end in a name is no `.` and ends a name for `$`, where git takes it as any character:
+  `SkipList` gives such a name with a carriage return in its place, which no pattern read from a file can hold. `SkipList` compiles a job's Skip List
   File with `GitIgnoreSpec.from_lines()`, git's own reading of a gitignore file; a pattern it accepts can still fail as a
   regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
