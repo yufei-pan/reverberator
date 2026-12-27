@@ -230,6 +230,29 @@ def test_a_disk_without_a_free_inode_is_full(inodes, stops, job, tmp_path, capsy
 
 # ---- a disk of the vault's pool that goes while the restore runs
 
+def test_a_disk_of_the_vaults_pool_that_went_while_an_accept_walked_is_said(job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: exit 0, no line, the marker gone, and the folders that only that disk holds left as the restore made them
+	out = destination(tmp_path)
+	assert restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')[0] == 0
+	target = os.path.join(out, 'photos')
+	os.chmod(target, 0o700)
+	rv.write_restore_marker(target, job.job_name, 'photos', versions(job)[1], made=True)
+	v1, remove_stale_partials, went = vault.at('v1'), rv.remove_stale_partials, []
+
+	def going(*args, **kwargs):
+		if not went:
+			went.append(True)
+			vault.hide('v1', vault.rel)
+			os.rename(v1, str(tmp_path / 'unmounted'))
+			os.mkdir(v1)
+			fake_pool.drop(v1)
+		return remove_stale_partials(*args, **kwargs)
+	monkeypatch.setattr(rv, 'remove_stale_partials', going)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1', '--accept')
+	assert went and code == 1, (stdout, err)
+	assert f'The vault may be incomplete: disk {v1} of pool {job.vault} is not mounted. So entries no run of this restore met may be missing from {target}: ' in stdout, stdout
+
+
 @pytest.mark.parametrize('when', ['before_the_walk', 'in_the_walk'])
 def test_a_disk_of_the_vaults_pool_that_went_while_a_restore_ran_is_said(when, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
 	# FAILS: exit 0 with b1 to b3 alone, the marker gone, no line: a disk unmounted has no folder there, so it tells nothing, as one that never held any

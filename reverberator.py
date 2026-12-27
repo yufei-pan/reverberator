@@ -25623,6 +25623,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	look too. Stopped in the walk, nothing is handed over, whatever the sync finds; stopped among the folders, those handed over keep what they
 	were given, the target, handed over last, keeps its marker, and the summary says to finish it with --accept once the cause is put right.
 	A signal stops it at such a call too (noting_stops()), before the next folder and never between the marker's removal and the target's own metadata, so --accept again finishes it.
+	As its walk ends the vault's pool is asked once more, as restore_entry() asks it (report.vault_incomplete): a disk of it that went meanwhile is said, and fails it.
 	'''
 	report.version, report.rel, report.target, report.accepted = version, rel, target, True
 	report.marker = os.path.join(target, RESTORE_MARKER_NAME)
@@ -25639,6 +25640,8 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		parts = claim_parts(target, lock, disks, True, report)
 		refused = set()
 		errors = []
+		# the pool of the vault as the walk begins, for one question once it ended, as restore_entry() asks
+		vault_pool = PoolGuard([job_vault])
 		# on design R alone, as the command read it (vault_reading())
 		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
@@ -25695,6 +25698,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		except RestoreStopped:
 			# a look stopped it: the sync below still judges the disks, and records one that is gone, but a part of the folders is never handed over as the whole
 			stopped = True
+		report.vault_incomplete = report.vault_incomplete or vault_pool.problem()
 		for entry_rel, error in errors:
 			report.fail(entry_rel, f'unreadable in the vault: {error}; what could not be read there keeps what the restore gave it', rerun=False)
 		# a 0.55.1 run's copies may still be dirty, and the metadata of folders a run stopped in its hand-over gave them: on
