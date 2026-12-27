@@ -18597,19 +18597,13 @@ def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_
 def say_limits_passed(job_name:str, job_vault:str, scanned:VaultInfo, keep_n_versions:int, backup_size_limit:str) -> None:
 	'''
 	One WARNING where the vault, as scanned, is over a limit of the job's row: one was lowered, or the vault moved to a smaller disk. The next backup removes the oldest versions for it, for good, and with lines in
-	the log file alone; who wants to keep them has until then. By what is there: that backup removes more for what it adds. Two versions are not over Keep N 1, as the last one is never removed before a new one is made.
+	the log file alone; who wants to keep them has until then. Two versions are not over Keep N 1, as the last one is never removed before a new one is made.
 	'''
-	versions = list(scanned.vault_info_dict.values())
-	size, inodes, gone = scanned.vault_size, scanned.vault_inodes, 0
 	size_limit, inode_limit = get_backup_limits_from_str(backup_size_limit, *get_path_fs_info(job_vault))
-	over = [f'{show(taken)}{what} (limit {show(limit)})' for show, what, taken, limit in ((show_size, '', size, size_limit), (show_count, ' inodes', inodes, inode_limit),
-		(str, ' versions', len(versions), keep_n_versions)) if limit and taken > max(limit, 2)]
-	while over and len(versions) - gone > 1 and (size_limit and size > size_limit or inode_limit and inodes > inode_limit or keep_n_versions and len(versions) - gone >= keep_n_versions):
-		size, inodes, gone = size - versions[gone].size, inodes - versions[gone].inode, gone + 1
-	if gone:
-		last = f' to V{versions[gone - 1].version_number}' if gone > 1 else ''
-		backuperTeeLogToTl(job_name,f'The vault holds {", ".join(over)}: the next backup removes its oldest versions for that, V{versions[0].version_number}{last}, and more for what it adds. '
-			f'To keep them, raise the limit in the row of {job_name} and restart reverberator before it',warning=True)
+	over = [f'{show(taken)}{what} (limit {show(limit)})' for show, what, taken, limit in ((show_size, '', scanned.vault_size, size_limit), (show_count, ' inodes', scanned.vault_inodes, inode_limit),
+		(str, ' versions', len(scanned.vault_info_dict), keep_n_versions)) if limit and taken > max(limit, 2)]
+	if over and len(scanned.vault_info_dict) > 1:
+		backuperTeeLogToTl(job_name,f'The vault holds {", ".join(over)}: the next backup removes the oldest versions until they fit. To keep them, raise the limit in the row of {job_name} and restart reverberator before it',warning=True)
 
 def change_list_path(version_path:str, size:int, inodes:int) -> str:
 	'''
