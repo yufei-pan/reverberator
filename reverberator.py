@@ -23844,12 +23844,11 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
-	path: number version; else the newest from at or before the time at, or the one whose folder has that time in its name; else the only one of candidates (as
+	path: number version; else the one whose folder has the time at in its name, else the newest from at or before that time; else the only one of candidates (as
 	restore_candidates() gives them), named on stderr; else the one the user picks from a list of them by its own number, any kept version that holds the path, asked
 	on stdin, which must be a terminal. The list and the question go to stderr, which stays on the terminal when the
-	restore's own output is redirected. With at, stderr also says where a newer version from that time or before does not hold the path, as an older one is then taken, and where the
-	time of the one taken is before that of an older one: no rule tells then which clock was wrong. A version not kept or not holding the path, no version at or before at and no
-	terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
+	restore's own output is redirected. With at, stderr also says where a newer version from that time or before does not hold the path, as an older one is then taken. A version not
+	kept or not holding the path, no version at or before at and no terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
 	stdin and stderr are sys.stdin and sys.stderr unless given.
 	'''
 	stdin = sys.stdin if stdin is None else stdin
@@ -23868,8 +23867,8 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 		return numbered(version)
 	if at is not None:
 		limit, without = parse_at_time(at), None
-		for index in range(len(versions) - 1, -1, -1):
-			kept = versions[index]
+		# the version that has that time in its folder's name first, whatever the others' times say: it is the way out where a clock was set back
+		for kept in sorted(reversed(versions), key=lambda kept: not kept.name.endswith(f'--{at.strip()}')):
 			if kept.timestamp > limit and not kept.name.endswith(f'--{at.strip()}'):
 				continue
 			if not holds(kept):
@@ -23877,9 +23876,6 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 				continue
 			if without is not None:
 				print(f'{named(without)} does not hold that path: {named(kept)} is the newest from {shown(at)} or before that does', file=stderr)
-			later = next((older for older in reversed(versions[:index]) if older.timestamp > kept.timestamp), None)
-			if later is not None:
-				print(f"{named(kept)} was made after {named(later)}, so the clock was wrong when one of them was made: pick by --version where the other is meant", file=stderr)
 			return kept
 		raise CommandError(f'No kept version holding that path is from {at} or before; the kept versions holding it are {holding()}')
 	if stdin is None or not stdin.isatty():

@@ -251,23 +251,19 @@ def test_a_time_at_which_the_path_was_gone_says_so(job, tmp_path, capsys, monkey
 	assert restored(capsys, tmp_path, path, '--version', '4') == 'b' and said == []
 
 
-def test_a_version_whose_time_is_before_an_older_ones_is_named(job, tmp_path, capsys):
-	# the clock said 2020 as V6 was made, days after V5
+def test_the_time_in_a_folders_name_is_that_version_where_a_clock_was_set_back(job, tmp_path, capsys):
+	# the clock said 2020 as V6 was made, days after V5: by the times alone V6 is the newest from V5's time or before, and the way out that README gives took it
 	for number, begun in ((5, SUNDAY), (6, '2020-01-01_00-03-00_+0000'), (7, FRIDAY)):
 		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
 		dated(versions(job)[-1], begun, 20)
 	write_rule(job)
 	path = f'{job.monitor}/a.txt'
+	assert restored(capsys, tmp_path, path, '--at', SUNDAY) == 'v5'
 	out = tmp_path / 'out'
 	out.mkdir()
 	code, _, err = command(capsys, tmp_path, 'restore', path, str(out), '--at', TUESDAY)
-	assert code == 0 and (out / 'a.txt').read_text() == 'v6'
-	five, six, _ = versions(job)
-	assert err.splitlines()[0] == (f'V6 of {rv.show_version_time(six)} was made after V5 of {rv.show_version_time(five)}, so the clock was wrong when one of them was made: '
-		'pick by --version where the other is meant')
-	for how in (('--version', '6'), ('--at', FRIDAY + ' ')):
-		(out / 'a.txt').unlink()
-		assert 'clock' not in command(capsys, tmp_path, 'restore', path, str(out), *how)[2]
+	# by times it is V6, and no line about a clock stands at this restore of a sound version, or at any later one
+	assert code == 0 and (out / 'a.txt').read_text() == 'v6' and err == f'Restoring V6 of {rv.show_version_time(versions(job)[1])}\n'
 
 
 def looks(monkeypatch, names=('lstat', 'readlink', 'scandir', 'listdir')):
