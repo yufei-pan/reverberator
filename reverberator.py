@@ -26925,13 +26925,14 @@ def restore_command(args) -> int:
 						raise
 				reading = unlocked
 			if not args.accept:
-				say_picked(version)
 				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
 				if reading.listed is not None and (held := name_held(job_vault, read_walked(job_vault, version.name, rel, reading), rel, reading)) != rel:
 					say_held_as(version, held, rel)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:
+			# the question is about this version, so it is said before it
+			say_picked(version)
 			# the daemon as it is now, not before the picking; asked before the monitored path is looked at for the last
 			# time, as an answer can take a while
 			confirm_whole_job_in_place(rule.job_name, version, versions, target, read_status(state_dir_path(args.state_dir)), args.yes, first == 'resume', sys.stdin, sys.stderr)
@@ -26973,6 +26974,9 @@ def restore_command(args) -> int:
 				warn_left_copies(target, args.state_dir)
 				if found == 'move aside':
 					aside = move_target_aside(target)
+			# once no refusal of this run's can follow (a marker of another version is one), and before the first copy; a whole job in place said it before its question
+			if not args.accept and (rel or not args.in_place):
+				say_picked(version)
 			report = RestoreReport(vault_incomplete=incomplete)
 			try:
 				with noting_stops():

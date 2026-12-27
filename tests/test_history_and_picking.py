@@ -246,6 +246,17 @@ def test_the_version_and_its_time_are_said_before_the_copy_whichever_way_it_is_p
 	assert copied.pop() == f'The one version that differs: V3  {rv.show_version_time(kept[3])}  oldest kept copy  1 B\n' + line(3)
 
 
+@pytest.mark.parametrize('answer', ['y', 'n'])
+def test_the_question_about_a_whole_job_in_place_follows_the_versions_line(answer, job, tmp_path, capsys, monkeypatch):
+	five_versions(job)
+	for name in os.listdir(job.monitor):
+		os.remove(f'{job.monitor}/{name}')
+	line = f'Restoring V5 of {rv.show_version_time(versions(job)[2])}\n'
+	monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, '--in-place', '--version', '5')
+	assert code == (0 if answer == 'y' else rv.EXIT_COMMAND_FAILED) and err.startswith(line) and err.count('Restoring V') == 1 and 'Continue? [y/N] ' in err, err
+
+
 def test_a_time_at_which_the_path_was_gone_says_so(job, tmp_path, capsys, monkeypatch):
 	five_versions(job)
 	four, five, six, seven = versions(job)[1:]
@@ -590,7 +601,8 @@ def test_the_same_restore_run_again_goes_on_with_the_version_its_marker_names(ho
 	monkeypatch.setattr(sys, 'stdin', Terminal('8\n') if how == 'at_a_terminal' else None)
 	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *{'accept': ['--accept'], 'another_version': ['--version', '6']}.get(how, []))
 	if how == 'another_version':
-		assert code == rv.EXIT_USAGE and 'holds the unfinished restore of' in err
+		# refused for the marker's version: no line says first that V6 is being restored
+		assert code == rv.EXIT_USAGE and 'holds the unfinished restore of' in err and 'Restoring V' not in err, err
 		return
 	assert code == 0 and not (top / rv.RESTORE_MARKER_NAME).exists() and 'Restore which version?' not in err
 	if how == 'accept':
