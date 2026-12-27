@@ -142,6 +142,13 @@ def test_a_list_that_tells_no_time_leaves_its_version_the_folders(job, monkeypat
 	assert times(job) == [epoch(SUNDAY) + 20, epoch(MONDAY), epoch(FRIDAY)]
 
 
+def test_an_empty_list_tells_no_time(job):
+	a_backup_cut_on_monday_and_finished_on_thursday(job)
+	# made by hand, as the daemon's own refusal says to for a list that is lost: its time is when it was made, which dated the newest version by it
+	open(versions(job)[-1].change_list, 'w').close()
+	assert times(job) == [epoch(SUNDAY) + 20, epoch(THURSDAY), epoch(FRIDAY)]
+
+
 def test_a_commit_leaves_the_list_of_the_version_before_its_time(job):
 	# it renames that list where its version's size changes, and writes none anew: the times of a real job's versions are told
 	seed_monitor(job, {'a.txt': 'a', 'big.txt': 'b' * 100_000})
