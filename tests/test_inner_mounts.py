@@ -1816,8 +1816,10 @@ _INNER_POOL_LISTS = 'Pool {} lists {} {} now, watching {} again and comparing it
 class _InnerWatches:
 	'''
 	The inotify a unit test hands follow_inner_mounts(): each watch asked is recorded in asked as (the path, how many events queue held
-	then) and gets the next wd from 2; a path in refused (path -> errno) has its watch fail with that errno.
+	then) and gets a wd from 2, the same one each time its path is asked, as the kernel gives a folder's; a path in refused (path -> errno) has its watch fail with that errno.
 	'''
+	wds = {}
+
 	def __init__(self, queue, refused=None):
 		self.queue, self.refused, self.asked = queue, refused or {}, []
 
@@ -1829,7 +1831,11 @@ class _InnerWatches:
 		self.asked.append((path, len(self.queue)))
 		if path in self.refused:
 			raise OSError(self.refused[path], os.strerror(self.refused[path]), path)
-		return len(self.asked) + 1
+		return self.wd(path)
+
+	@classmethod
+	def wd(cls, path) -> int:
+		return cls.wds.setdefault(path, len(cls.wds) + 2)
 
 
 def _an_inner_pool(tmp_path, fake_pool) -> tuple:
@@ -1854,6 +1860,8 @@ class _AnInnerPoolsWatcher:
 		points = {}
 		self.inner = rv.watched_inner_mounts(table, monitor, pool=self.seen[0], points=points)
 		self.pools = rv.watched_inner_pools(table, self.inner, points, {})
+		# the watches the start's walk set on them
+		self.watches = {_InnerWatches.wd(path): path for path in self.inner}
 		self.queue = rv.ChangeEventQueue(monitor)
 		self.unwatched = set() if unwatched is None else unwatched
 		self.lines = []
@@ -1861,7 +1869,7 @@ class _AnInnerPoolsWatcher:
 
 	def follow(self, inotify=None) -> int:
 		return rv.follow_inner_mounts(_InnerWatches(self.queue) if inotify is None else inotify, self.monitor, rv.read_mount_table(), self.inner,
-			self.seen, {}, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
+			self.seen, self.watches, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
 
 	def queued(self) -> list:
 		return [(event.event, event.path) for event in self.queue]
@@ -1911,15 +1919,15 @@ def test_a_disk_listed_again_in_an_inner_pool_queues_its_scan(tmp_path, fake_poo
 @pytest.mark.unit
 def test_an_inner_pools_disk_taken_out_queues_nothing(tmp_path, fake_pool, monkeypatch):
 	# pin: a and b listed at the watcher's state; b taken out of the inner pool's list (it stays mounted, the mount table unchanged): nothing is
-	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached). On
-	# 33a41db, which keeps no inner pool's list, the same
+	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached). The one watch
+	# asked is whether the pool's folder still has its own
 	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
 	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
 	reads = fake_pool.reads
 	fake_pool.leave(inner, 'b')
 	inotify = _InnerWatches(watcher.queue)
 	assert watcher.follow(inotify) == 0
-	assert watcher.queued() == [] and inotify.asked == [] and watcher.lines == []
+	assert watcher.queued() == [] and inotify.asked == [(inner, 0)] and watcher.lines == []
 	assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a')]
 
 

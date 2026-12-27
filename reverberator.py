@@ -4532,7 +4532,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	Folders left unwatched go into unwatched, and a watch the walk finds held at another path goes into found
 	( initializeFolderWatchers() ); forget is told of each watch removed ( remove_watches() ).
 	An unmounted disk's watches go with its IN_UNMOUNT events, or here if those come later (a lazy unmount sends none
-	while the disk is still in use); the mount point folder it uncovers is watched in their place.
+	while the disk is still in use); the mount point folder it uncovers is watched in their place. One mounted again before a table showed it out can have the fingerprint it had, as the
+	kernel gives a mount id again, and is told by its watch, which went with it: one add_watch for each inner mount at each table.
 	On a mergerfs pool, a disk mounted under one of its disks below the monitored path's place is followed at the path the
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
@@ -4585,6 +4586,13 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
 			unwatched.update(quiet)
 			unwatched.add(normalized)
+	flags = inotify_simple.flags
+	def watched(folder:str) -> bool:
+		# whether what is at folder now has its watch: adding one gives the watch it has. True where it is retry_unwatched()'s, and where another error than that of the limit tells nothing
+		try:
+			return (unwatched is not None and folder in unwatched) or inotify_obj.add_watch(folder, watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW) in wdDic
+		except OSError as e:
+			return e.errno not in (errno.ENOSPC, errno.ENOMEM)
 	queued = 0
 	for mount_point in sorted(current.keys() | inner_mounts.keys()):
 		fingerprint = current.get(mount_point)
@@ -4597,7 +4605,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 				# after its watches, as below
 				append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
 				queued += 1
-			continue
+			if new or watched(mount_point):
+				continue
 		if fingerprint is not None and not os.path.isdir(mount_point):
 			# a file mounted over a file, or a disk that does not answer: nothing to watch, looked at again with the next table
 			continue

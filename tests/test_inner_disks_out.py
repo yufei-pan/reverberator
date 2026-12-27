@@ -160,3 +160,39 @@ def test_a_disk_out_and_back_within_one_walk_loses_nothing(request, job, poll_fa
 				threads.close()
 		finally:
 			disk.close()
+
+
+@pytest.mark.inotify
+def test_a_disk_mounted_again_before_a_table_showed_it_out_is_watched_again(job, fake_mount_table):
+	# fails on 0.56.6 (nothing queued, disk/ and disk/sub/ without a watch until the daemon starts again): disk/ goes and is back before the watcher takes a table, with the mount id it
+	# had, which the kernel gives again: the table reads as before. Its watches went with it (the kernel drops them, and the watcher's loop with them, at IN_UNMOUNT, done by
+	# hand here): the next table has it watched whole and compared, once
+	seed_monitor(job, {'a.txt': 'a', 'disk/sub/': None})
+	monitor = os.path.realpath(job.monitor)
+	disk = os.path.join(monitor, 'disk')
+	fake_mount_table.write(_mount_line(40, disk))
+	table = rv.read_mount_table()
+	inner, seen, wds, unwatched = rv.watched_inner_mounts(table, monitor, pool=None), [None], {}, set()
+	assert list(inner) == [disk]
+	queue, lock, irm = rv.ChangeEventQueue(monitor), threading.Lock(), rv.inotify_resource_manager()
+	mask = rv.inotify_simple.flags.MODIFY | rv.inotify_simple.flags.CREATE
+	with rv.inotify_simple.INotify() as inotify:
+		rv.initializeFolderWatchers(inotify, monitor, wds, irm, mask, unwatched=unwatched)
+		def follow() -> int:
+			return rv.follow_inner_mounts(inotify, monitor, rv.read_mount_table(), inner, seen, wds, irm, mask, queue, lock, unwatched=unwatched, found={})
+		whole = {monitor, disk, os.path.join(disk, 'sub')}
+		def watched() -> set:
+			return {path.rstrip('/') for path in wds.values()}
+		assert follow() == 0 and watched() == whole
+		def went():
+			for wd in [wd for wd, path in wds.items() if (path.rstrip('/') + '/').startswith(disk + '/')]:
+				inotify.rm_watch(wd)
+				del wds[wd]
+				irm.decreaseUserWatches()
+		went()
+		assert follow() == 1 and watched() == whole and [(event.event, event.path) for event in queue] == [('scan', disk)]
+		assert follow() == 0 and irm.current_user_watches == len(whole)
+		# one whose watch failed is tried again at each take, not at each table
+		went()
+		unwatched.add(disk)
+		assert follow() == 0
