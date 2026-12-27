@@ -495,14 +495,14 @@ class SkipList:
 		self.monitor_path = monitor_path
 		self.source = source
 		try:
-			self._spec = pathspec.GitIgnoreSpec.from_lines(lines)
+			spec = pathspec.GitIgnoreSpec.from_lines(lines)
 			# the last line first, as the last that fits an entry decides
-			self._rules = [self._rule(p) for p in reversed(self._spec.patterns) if p.include is not None]
+			self._rules = [self._rule(p) for p in reversed(spec.patterns) if p.include is not None]
 		except re.error as error:
 			# a pattern pathspec accepts can still compile to a bad regex, such as the reversed range in [z-a]
 			raise ValueError(f'Invalid skip pattern: {error}') from error
 		# comments and blank lines compile to no pattern, so they never reach the fingerprint
-		self.patterns = [p.pattern for p in self._spec.patterns if p.include is not None]
+		self.patterns = [p.pattern for p in spec.patterns if p.include is not None]
 		self.fingerprint = xxhash.xxh64('\n'.join(self.patterns).encode('utf-8')).hexdigest() if self.patterns else ''
 		self.location_dependent = any(self._location_dependent(p) for p in self.patterns)
 
