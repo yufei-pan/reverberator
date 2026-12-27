@@ -218,22 +218,35 @@ def test_a_time_as_history_prints_it_takes_the_version_it_stands_beside(job, tmp
 	assert rv.parse_at_time('2021-01-02') == rv.parse_at_time('2021-01-02 00:00:00')
 
 
-def test_a_time_in_the_hour_that_comes_twice_is_the_later_one(job, tmp_path, capsys, monkeypatch):
-	# as history prints it for a version of the second one, it took the version before, with no word
-	try:
-		with monkeypatch.context() as patched:
-			patched.setenv('TZ', 'EST5EDT,M3.2.0,M11.1.0')
-			time.tzset()
-			for number, begun in ((0, '2021-11-07_01-10-00_-0400'), (1, '2021-11-07_01-30-00_-0500')):
-				write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
-				dated(versions(job)[-1], begun, 30)
-			write_rule(job)
-			path = f'{job.monitor}/a.txt'
-			printed = command(capsys, tmp_path, 'history', path)[1].splitlines()[1].split('  ')
-			assert printed[:2] == ['V1', '2021-11-07 01:30']
-			assert restored(capsys, tmp_path, path, '--at', printed[1]) == 'v1'
-	finally:
+@pytest.fixture
+def eastern(monkeypatch):
+	'''Local time as in New York, for this test alone.'''
+	with monkeypatch.context() as patched:
+		patched.setenv('TZ', 'EST5EDT,M3.2.0,M11.1.0')
 		time.tzset()
+		yield
+	time.tzset()
+
+
+def test_a_time_in_the_hour_that_never_comes_is_read_by_the_clock_that_ran_on(job, tmp_path, capsys, eastern):
+	# 02:30 of that night is 03:30 once the clock has gone on an hour: V1, made at 03:10, is from before it
+	for number, begun in ((0, '2021-03-14_01-10-00_-0500'), (1, '2021-03-14_03-10-00_-0400')):
+		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
+		dated(versions(job)[-1], begun, 30)
+	write_rule(job)
+	assert restored(capsys, tmp_path, f'{job.monitor}/a.txt', '--at', '2021-03-14 02:30') == 'v1'
+
+
+def test_a_time_in_the_hour_that_comes_twice_is_the_later_one(job, tmp_path, capsys, eastern):
+	# as history prints it for a version of the second one, it took the version before, with no word
+	for number, begun in ((0, '2021-11-07_01-10-00_-0400'), (1, '2021-11-07_01-30-00_-0500')):
+		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
+		dated(versions(job)[-1], begun, 30)
+	write_rule(job)
+	path = f'{job.monitor}/a.txt'
+	printed = command(capsys, tmp_path, 'history', path)[1].splitlines()[1].split('  ')
+	assert printed[:2] == ['V1', '2021-11-07 01:30']
+	assert restored(capsys, tmp_path, path, '--at', printed[1]) == 'v1'
 
 
 def five_versions(job):
@@ -892,15 +905,45 @@ def test_a_readable_version_above_one_that_cannot_be_read_is_shown(what, job, tm
 	monkeypatch.setattr(os, 'lstat', lstat)
 	path = f'{job.monitor}/d/b.txt' if what == 'file' else f'{job.monitor}/d'
 	out = command(capsys, tmp_path, 'history', path)[1]
-	rows = {line.split('  ')[0]: line.split('  ', 2)[2] for line in out.splitlines()[1:]}
-	assert rows['V4'] == 'held; what the version before it holds cannot be read' + ('  9 B' if what == 'file' else ''), out
-	assert rows['V0'].startswith('cannot be read in the vault: [Errno 5]'), out
+	rows = [line.split('  ', 2)[::2] for line in out.splitlines()[1:]]
+	# the one place that cannot be read is told once, not once for each version that leads there
+	why = f"cannot be read in the vault: [Errno 5] Input/output error: '{closed}{'/b.txt' if what == 'file' else '/d'}'"
+	above = [['V4', 'held; what the version before it holds cannot be read  9 B']] if what == 'file' else [['V5', '1 created, 0 modified, 0 deleted'], ['V4', 'held; what the version before it holds cannot be read']]
+	assert rows == above + [['V0', why]], out
 	if what == 'file':
 		# and the picker asks, where it took the unreadable one unasked
 		monkeypatch.setattr(sys, 'stdin', Terminal('4\n'))
 		(tmp_path / 'back').mkdir()
-		assert command(capsys, tmp_path, 'restore', path, str(tmp_path / 'back'))[0] == 0
+		code, _, err = command(capsys, tmp_path, 'restore', path, str(tmp_path / 'back'))
+		assert code == 0 and 'Restore which version? [V0 to V4, q to cancel] ' in err, err
 		assert read(tmp_path / 'back' / 'b.txt') == 'my letter'
+
+
+@pytest.mark.parametrize('which', [1, 2], ids=['the_middle_one', 'the_newest'])
+def test_a_folder_that_one_version_alone_cannot_give_has_its_row(which, job, tmp_path, capsys, monkeypatch):
+	# each version holds d anew, as those that 0.55 converted do, so no version below leads to the one that cannot be read
+	for number in range(3):
+		write_committed_version(job, number, {'d/x': 'x'}, timestamp=f'2021-01-0{number + 3}_10-00-00_+0000', current=False)
+	write_rule(job)
+	lost, real = os.path.join(versions(job)[which].path, 'd'), os.lstat
+	def lstat(path, *args, **kwargs):
+		if path == lost:
+			raise OSError(5, 'Input/output error', path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	rows = [line.split('  ', 2)[::2] for line in command(capsys, tmp_path, 'history', f'{job.monitor}/d')[1].splitlines()[1:]]
+	above = [['V2', 'held; what the version before it holds cannot be read']] if which == 1 else []
+	assert rows == above + [[f'V{which}', f"cannot be read in the vault: [Errno 5] Input/output error: '{lost}'"], ['V0', 'oldest kept copy']]
+
+
+def test_a_link_turned_to_another_place_is_modified(job, tmp_path, capsys):
+	# unlinked and made again, as ln -sfn does it, so the list has a create row for it
+	for number, target in ((0, 'x'), (1, 'y')):
+		top = write_committed_version(job, number, {}, timestamp=f'2021-01-0{number + 3}_10-00-00_+0000', current=False, rows=[('a', 'create', None)] if number else None)
+		os.symlink(target, os.path.join(top, 'a'))
+	write_rule(job)
+	rows = [line.split('  ', 2)[::2] for line in command(capsys, tmp_path, 'history', f'{job.monitor}/a')[1].splitlines()[1:]]
+	assert rows == [['V1', 'modified'], ['V0', 'oldest kept copy']]
 
 
 @pytest.mark.parametrize('what', ['a_folder', 'unreadable'])
