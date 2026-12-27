@@ -1053,6 +1053,29 @@ def test_what_an_rm_leaves_on_a_pool_is_removed_through_the_folders_own_handles(
 	assert os.listdir(str(tmp_path / 'aside')) == []
 
 
+@pytest.mark.parametrize('turns', ['before_it_is_opened', 'before_the_folder_in_it_is'])
+def test_what_an_rm_left_is_removed_through_the_folders_own_handles_never_through_a_link(tmp_path, monkeypatch, turns):
+	# pin: a folder that turns into a link once its parent is listed leads the removal nowhere, whether it stands to be opened itself or a folder in it does
+	version, outside = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800'), str(tmp_path / 'outside')
+	for folder in (os.path.join(version, 'kept', 'sub'), os.path.join(outside, 'sub')):
+		os.makedirs(folder)
+		for name in ('one', 'two'):
+			open(os.path.join(folder, name), 'x').close()
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	kept, asked = os.path.join(version, 'kept'), version if turns == 'before_it_is_opened' else os.path.join(version, 'kept')
+	def tell(folder):
+		# the question to the disks comes once a folder is listed
+		if folder.rstrip('/') == asked and not os.path.islink(kept):
+			os.rename(kept, str(tmp_path / 'aside'))
+			os.symlink(outside, kept)
+		return ()
+	with contextlib.suppress(OSError):
+		rv.remove_entry(version, tell)
+	assert sorted(os.listdir(os.path.join(outside, 'sub'))) == ['one', 'two']
+
+
 def test_a_name_that_is_gone_meanwhile_ends_no_removal(tmp_path, monkeypatch):
 	# FAILS: the first name found gone ended the whole removal without a word, and left the folder
 	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')
