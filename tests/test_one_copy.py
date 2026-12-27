@@ -3,6 +3,7 @@ One copy of a file, a backup's and a restore's: what the change list calls it, w
 '''
 import errno
 import os
+import stat
 
 import pytest
 
@@ -263,3 +264,39 @@ def test_a_file_whose_last_bytes_do_not_read_is_looked_at_again_once(job, monkey
 	finally:
 		backuper.stop()
 	assert (held(job, 'f'), held(job, 'a')) == ('f2', 'a2')
+
+
+@pytest.mark.parametrize('error, taken', [(errno.EPERM, False), (errno.EOPNOTSUPP, False), (errno.EINVAL, False), (errno.ENOSYS, False), (errno.ENOSPC, None), (errno.EIO, None)])
+@pytest.mark.parametrize('kind', ['a FIFO', 'a socket'])
+def test_a_fifo_or_a_socket_that_the_vault_refuses_is_left_out_and_the_rest_goes_on(job, monkeypatch, capsys, kind, error, taken):
+	# a share, or sshfs: it refuses the kind, whatever its name. a full disk, or a failing one, refuses nothing for what it is
+	mknod, made, copy_command = os.mknod, [], rv.copy_command
+	seed_monitor(job, {'a': 'a', 'd/': None})
+	paths = [os.path.join(job.monitor, rel) for rel in ('d/one', 'two')]
+	for path in paths:
+		mknod(path, 0o640 | (stat.S_IFIFO if kind == 'a FIFO' else stat.S_IFSOCK))
+	def refusing(path, *args, **kwargs):
+		made.append(path)
+		raise OSError(error, os.strerror(error), path)
+	monkeypatch.setattr(os, 'mknod', refusing)
+	def cp(source, temp):
+		return ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', f"cp: cannot create special file '{temp}': {os.strerror(error)}"] if source in paths else copy_command(source, temp)
+	monkeypatch.setattr(rv, 'copy_command', cp)
+	if taken is None:
+		with pytest.raises(rv.JobFailure, match=os.strerror(error)):
+			run_backup(job)
+		return
+	line = f"NOT BACKED UP: {{}}: {kind}, which the vault's filesystem refuses ({os.strerror(error)}); the vault keeps what it holds of it, and this version adds nothing of it"
+	capsys.readouterr()
+	run_backup(job)
+	said = ''.join(capsys.readouterr())
+	assert [said.count(line.format(path)) for path in paths] == [1, 1]
+	assert held(job, 'a') == 'a' and not any(os.path.lexists(os.path.join(versions(job)[0].path, rel)) for rel in ('d/one', 'two'))
+	# asked once a batch for its kind, and a comparison of the whole tree finds nothing to make a version of
+	assert len(made) == 1
+	run_backup(job)
+	assert len(versions(job)) == 1 and len(made) == 2
+	write_tree(job.monitor, {'a': 'a2'})
+	backup_events(job, [(False, 'modify', 'a', None), (False, 'create', 'two', None)])
+	assert held(job, 'a') == 'a2'
+	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if 'probe' in name]

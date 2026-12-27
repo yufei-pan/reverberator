@@ -6240,9 +6240,10 @@ def device_nodes(monkeypatch, nodes) -> list:
 	A stand-in for os.lstat (wrapping the one current at this setup) that answers for a FIFO whose name is a key of nodes, wherever it is (in the
 	monitored tree and as a version's copy alike, which cp -a makes a FIFO too, so the two read as one node, as the daemon reads both through
 	os.lstat), as for the device node nodes[name] gives: (stat.S_IFCHR or stat.S_IFBLK, its number), its permissions, owner, size and times the
-	FIFO's. The paths it answered for, so a test asserts it was reached.
+	FIFO's. The paths it answered for, so a test asserts it was reached. A node made (refused_by_vault() makes one to ask whether the vault takes its kind) is a FIFO too.
 	'''
-	real, answered = os.lstat, []
+	real, answered, mknod = os.lstat, [], os.mknod
+	monkeypatch.setattr(os, 'mknod', lambda path, mode, device=0: mknod(path, stat.S_IFIFO | stat.S_IMODE(mode)))
 	def lstat(path, *args, **kwargs):
 		st = real(path, *args, **kwargs)
 		name = os.path.basename(os.fsdecode(path))

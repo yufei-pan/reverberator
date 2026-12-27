@@ -13173,8 +13173,8 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 	'''
 	The cause of the NOT BACKED UP line of a monitored entry whose lstat is st that the job vault cannot keep for what it is; None for anything else, and with
 	names (the batch's name rule) None. Such an entry is left out before anything is counted or written for it, and a version that holds one keeps what it holds.
-	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.takes_no()), of a file of LONG_FILE_FROM or more
-	alone: a length that filesystem takes, or a full disk, answers nothing here.
+	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.refusal()), of a file of LONG_FILE_FROM or more
+	alone: a length that filesystem takes, or a full disk, answers nothing here. A FIFO, a socket or a device node that it refuses for its kind, asked the same way.
 	[Q126] A character or block device node whose number (st_rdev) is not 0:0, where names.devices names a
 	mount at the job vault's place of a type that may not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST:
 	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a version would hold it as 0:0 after the
@@ -13182,11 +13182,11 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 	overlayfs whiteout is a real c 0:0, which reads back right), and so is every node with devices None (no table, or no such mount). On a pool
 	the disk is named after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read
 	0:0 once it is mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of
-	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, and for a file of LONG_FILE_FROM or more the answer for its length.
+	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, for a file of LONG_FILE_FROM or more the answer for its length, and for a FIFO, a socket or a node the one for its kind.
 
 	Examples:
 		>>> from types import SimpleNamespace
-		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, takes_no=lambda length: length > 16 << 40)
+		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, refusal=lambda st: errno.EFBIG if st.st_size > 16 << 40 else None)
 		>>> def node(kind, rdev, size=0):
 		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, size, 1, 1, 1), {'st_rdev': rdev})
 		>>> vault_cannot_keep(node(stat.S_IFCHR, os.makedev(1, 3)), names)
@@ -13197,18 +13197,25 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 		"a file longer than the vault's filesystem takes"
 		>>> [vault_cannot_keep(node(kind, rdev, size), given) for kind, rdev, size, given in ((stat.S_IFCHR, 0, 0, names), (stat.S_IFBLK, 0, 0, names),
 		...     (stat.S_IFIFO, 0, 0, names), (stat.S_IFREG, 0, 0, names), (stat.S_IFREG, 0, 1 << 40, names),
-		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, pooled=False)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
+		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, refusal=names.refusal)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
 		[None, None, None, None, None, None, None, None]
+		>>> refusing = SimpleNamespace(devices=None, refusal=lambda st: errno.EPERM)
+		>>> [vault_cannot_keep(node(kind, 0), refusing) for kind in (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFDIR, stat.S_IFLNK)]
+		["a FIFO, which the vault's filesystem refuses (Operation not permitted)", "a socket, which the vault's filesystem refuses (Operation not permitted)", None, None]
 	'''
 	if names is None:
 		return None
 	if stat.S_ISREG(st.st_mode):
-		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.takes_no(st.st_size) else None
-	if names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
+		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.refusal(st) else None
+	if stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
 		return None
-	point, fstype = names.devices
-	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
-	return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
+	node = stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)
+	if node and names.devices is not None and st.st_rdev != 0:
+		point, fstype = names.devices
+		where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
+		return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
+	refusal = names.refusal(st)
+	return f"a {'device node' if node else 'FIFO' if stat.S_ISFIFO(st.st_mode) else 'socket'}, which the vault's filesystem refuses ({os.strerror(refusal)})" if refusal else None
 
 def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
@@ -14178,6 +14185,8 @@ LINK_READ_BACK = "a symlink whose text the vault's filesystem reads back otherwi
 FILE_TOO_LONG = "a file longer than the vault's filesystem takes"
 # a file below this length is copied without asking the vault about it (vault_cannot_keep()): FAT32 takes 4 GiB, the least of the filesystems in use
 LONG_FILE_FROM = 1 << 32
+# what a filesystem answers that takes no FIFO, socket or device node (refused_by_vault()): never ENOSPC or EIO, a full disk's and a failing one's
+REFUSED_KIND_ERRORS = (errno.EPERM, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS)
 
 def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	'''
@@ -14217,30 +14226,35 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 			os.unlink(probe)
 	return None
 
-def file_refused_by_vault(length:int, job_vault:str) -> bool:
+def refused_by_vault(st:os.stat_result, job_vault:str) -> 'int | None':
 	'''
-	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
-	vault's staging folder is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it with the file, which costs a
-	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
-	create policy puts it, as a copy would, so one of mixed filesystems can leave out a file that another disk would take, with its line. Asked through
-	VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
+	The errno by which the vault's filesystem refuses the entry whose lstat is st for what it is, None where it takes it, asked of it by doing, as link_refused_by_vault() asks for a link, in the job
+	vault's staging folder. A file for its length alone (EFBIG): an empty file is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it
+	with the file, which costs a moment, and a vault with less room answers ENOSPC). A FIFO, a socket or a device node for its kind (REFUSED_KIND_ERRORS): one is made as cp makes it, by mknod.
+	None for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
+	create policy puts it, as a copy would, so one of mixed filesystems can leave out an entry that another disk would take, with its line. Asked through
+	VaultNames.refusal(), of a file of LONG_FILE_FROM or more alone.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
-		...     file_refused_by_vault(LONG_FILE_FROM, job_vault), os.listdir(staging_path(job_vault))
-		(False, [])
+		...     [refused_by_vault(os.stat_result((kind | 0o600, 1, 1, 1, 0, 0, LONG_FILE_FROM, 1, 1, 1), {'st_rdev': 0}), job_vault) for kind in (stat.S_IFREG, stat.S_IFIFO)], os.listdir(staging_path(job_vault))
+		([None, None], [])
 	'''
-	probe = os.path.join(staging_path(job_vault), f'.length-probe-{uuid.uuid4().hex}')
+	probe = os.path.join(staging_path(job_vault), f'.kind-probe-{uuid.uuid4().hex}')
+	is_file = stat.S_ISREG(st.st_mode)
 	try:
 		os.makedirs(staging_path(job_vault), exist_ok=True)
-		with open(probe, 'xb') as f:
-			f.truncate(length)
+		if is_file:
+			with open(probe, 'xb') as f:
+				f.truncate(st.st_size)
+		else:
+			os.mknod(probe, stat.S_IFMT(st.st_mode) | 0o600, st.st_rdev)
 	except OSError as e:
-		return e.errno == errno.EFBIG
+		return e.errno if e.errno in ((errno.EFBIG,) if is_file else REFUSED_KIND_ERRORS) else None
 	finally:
 		with contextlib.suppress(OSError):
 			os.unlink(probe)
-	return False
+	return None
 
 # the end of the NOT BACKED UP line of an entry the name rule leaves out ( VaultNames ), on UNREADABLE_END's model: true whether or
 # not a version holds the entry
@@ -14675,8 +14689,8 @@ class VaultNames:
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
 	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
-	staging: takes_no()). answers: the vault's answer for each name
-	asked this batch (probe()), and for each length (takes_no()).
+	staging: refusal()). answers: the vault's answer for each name
+	asked this batch (probe()), and for each length and kind of entry (refusal()).
 	disk [Q60]: (mount point, type) of the first mount, of a type of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), that cannot
 	store a name whose bytes are not UTF-8, over the places slashes reads and None where slashes has no table, state or disk to read (below).
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
@@ -14699,7 +14713,7 @@ class VaultNames:
 	not read a device node's number back once it loads the node again under a kernel before Linux 7.1, over the places slashes reads, by one
 	more unstoring_disk() call on the same table; None where no such mount is there, and where slashes has no table or state to read. Where it
 	is set, vault_cannot_keep() leaves out a character or block device node whose number is not 0:0, and, with devices set or not, a file longer
-	than the vault's filesystem takes (takes_no()), at the one door of every copy of the
+	than the vault's filesystem takes and an entry of a kind it refuses (refusal()), at the one door of every copy of the
 	monitored tree into a version (cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()), at the drop-out check
 	(entries_all_drop_out()) and in the size estimate, which charges such an entry nothing (get_unskipped_size_inodes()). job_name and
 	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
@@ -14954,11 +14968,12 @@ class VaultNames:
 						+ (f", on the pool's disk {self.slashes[0]}" if self.pooled else ''))
 		return None
 
-	def takes_no(self, length:int) -> bool:
-		'''Whether the vault's filesystem refuses a file of length bytes (file_refused_by_vault()), asked once a length a batch.'''
-		if length not in self.answers:
-			self.answers[length] = file_refused_by_vault(length, self.job_vault)
-		return self.answers[length]
+	def refusal(self, st:os.stat_result) -> 'int | None':
+		'''refused_by_vault() of the entry whose lstat is st, asked once a batch for a length, and for a kind (its letter in ls -l).'''
+		asked = st.st_size if stat.S_ISREG(st.st_mode) else stat.filemode(st.st_mode)[0]
+		if asked not in self.answers:
+			self.answers[asked] = refused_by_vault(st, self.job_vault)
+		return self.answers[asked]
 
 	def second_name(self, rel:str, held = None) -> 'str | None':
 		'''

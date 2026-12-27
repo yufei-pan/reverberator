@@ -478,8 +478,8 @@ def test_the_vault_is_asked_about_a_length_once_a_batch(job, not_read_whole, mon
 	run_backup(job, backup_size_limit='1Gi')
 	for name in ('x', 'y'):
 		long_file(os.path.join(job.monitor, name), 0)
-	real, asked = rv.file_refused_by_vault, []
-	monkeypatch.setattr(rv, 'file_refused_by_vault', lambda length, job_vault: asked.append(length) or real(length, job_vault))
+	real, asked = rv.refused_by_vault, []
+	monkeypatch.setattr(rv, 'refused_by_vault', lambda st, job_vault: asked.append(st.st_size) or real(st, job_vault))
 	write(job, 'keep', '1')
 	entries = OrderedDict(event_entry(job, rel, 'create') for rel in ('keep', 'x', 'y'))
 	run_backup(job, entries, backup_size_limit='1Gi')
@@ -495,7 +495,7 @@ def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch)
 	asked, real = [], os.unlink
 	monkeypatch.setattr(os, 'unlink', lambda path, *args, **kwargs: asked.append(str(path)) or real(path, *args, **kwargs))
 	run_backup(job)
-	assert [path for path in asked if '.length-probe-' in path] == []
+	assert [path for path in asked if '.kind-probe-' in path] == []
 
 
 @pytest.mark.privileged
