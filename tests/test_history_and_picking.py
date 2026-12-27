@@ -413,7 +413,8 @@ def test_an_entry_that_cannot_be_read_is_told_so_not_as_a_change(job, tmp_path, 
 	why = f"[Errno 5] Input/output error: '{lost}'"
 	# V1 leads to the same entry, so it is no other one: only its own row says something of it
 	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V3', 'modified  3 B'], ['V1', f'cannot be read in the vault: {why}'], ['V0', 'oldest kept copy  1 B']]
-	assert (code, err) == (1, f'Warning: what V2 holds of {path} cannot be read: {why}\n')
+	# V1 leads there: what it holds cannot be read either
+	assert (code, err) == (1, f'Warning: what V2 holds of {path} cannot be read: {why} (and 1 more)\n')
 	# two that lead to one place that cannot be read are one there, and one that holds the file elsewhere is not the same as it
 	landed = lambda number: rv.walk_folder(job.job_vault, kept[number].name, 'a.txt')
 	assert rv.same_landing(landed(2), landed(1)) is True and rv.same_landing(landed(3), landed(2)) is False
@@ -604,6 +605,20 @@ def test_a_change_list_that_cannot_be_read_says_nothing_and_stops_nothing(error,
 	assert (code, [line.split('  ', 2)[2] for line in out.splitlines() if line.startswith('V5')]) == (1, ['what changed, if anything, cannot be told: its change list cannot be read'])
 	found, err = picked(capsys, tmp_path, monkeypatch, path, '5\n')
 	assert found == 'as in V5' and '\n  V5  ' in err
+
+
+def test_the_warning_says_how_many_more_could_not_be_read(job, tmp_path, capsys, monkeypatch):
+	# the newest was named alone: V3 changed, with no word on why
+	path = five_versions(job)
+	lost = [version.change_list for version in versions(job)[1:3]]
+	real = rv.iter_change_list
+	def rows(change_list):
+		if change_list in lost:
+			raise OSError(5, 'Input/output error', change_list)
+		return real(change_list)
+	monkeypatch.setattr(rv, 'iter_change_list', rows)
+	code, _, err = command(capsys, tmp_path, 'history', path)
+	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read: [Errno 5] Input/output error: '{lost[1]}' (and 1 more)\n")
 
 
 def an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch):

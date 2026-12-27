@@ -908,7 +908,7 @@ def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, t
 	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
 	# one entry for both: V1 is no change of it
 	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split('  ')[::2] for line in stdout.splitlines()[1:]] == [['V0', f'cannot be read in the vault: {why}']]
-	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why}\n'
+	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why} (and 1 more)\n'
 	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/a1', '--version', version)
 	assert (code, back) == (1, []) and f'FAILED {FOLDER}/a1: unreadable in the vault: {why}' in lines
 	# no disk that is asked has it: each that is asked for the name finds nothing there, and past b1, a file, no disk is asked

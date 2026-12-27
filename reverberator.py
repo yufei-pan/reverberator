@@ -23731,7 +23731,7 @@ def history_command(args) -> int:
 		raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 	if unread:
 		# the newest version's: those before it lead there, or have a reason like it
-		print(shown(unread[0]), file=sys.stderr)
+		print(shown(unread[0] + (f' (and {len(unread) - 1} more)' if unread[1:] else '')), file=sys.stderr)
 	return EXIT_COMMAND_FAILED if incomplete or cut or unread else 0
 
 # --- restore: a file, a folder or a whole job copied out of a kept version ---
