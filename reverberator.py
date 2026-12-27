@@ -7279,17 +7279,30 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 		if not paths:
 			del unread[parent]
 
-def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
+def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
 	'''
+	Fit a batch's entries to what the newest version holds, by its rows alone, as the watcher's events say nothing of it.
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
-	which have nothing in the vault to delete; returns how many went. Every other entry and the order stay.
+	which have nothing in the vault to delete; returns how many went.
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
+	And call a file's entry what history is to say of it: a create of a path that has a row is a modify ( a file unlinked and made again, as git and tar write one ), and a modify that came by a
+	rename of a file made in the batch, with a row at neither name, a create. The replay takes the two alike for a file; a folder's create stays, as its walk copies what is in it.
+	One lookup a create, two a new file that came by a rename. The order stays.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
 	'''
 	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
+	def held(path):
+		return manifest.lookup(os.path.relpath(path, monitor_path)) is not None
+	for path, values in backup_entries.items():
+		if path.endswith('/'):
+			continue
+		if values.event == 'create' and held(path):
+			backup_entries[path] = values._replace(event='modify')
+		elif values.event == 'modify' and values.source_path is not None and not held(path) and not held(values.source_path):
+			backup_entries[path] = values._replace(event='create')
 	return len(untracked)
 
 
@@ -9029,7 +9042,7 @@ def do_backup(backup_entries:dict,
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
 				# a paused drop, as a move into a paused folder deletes its source, which may be untracked
-				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path)
+				dropped = fit_to_rows(backup_entries,manifest,monitor_path)
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
@@ -9256,7 +9269,7 @@ def do_backup(backup_entries:dict,
 			else:
 				# the manifest describes the newest version: a batch with entries comes after its attempt's first batch (the whole tree's comparison,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
-				# handed over, that name holds links), a roll-forward or a first version (drop_untracked_deletes())
+				# handed over, that name holds links), a roll-forward or a first version (fit_to_rows())
 				if rooms:
 					# in a transaction of its own, every prune done and over before the batch's: a store that fails (no room for it on the disk,
 					# say) loses nothing else, and one that goes through leaves no journal beside the batch's writes. A roll-forward stores none:
@@ -12605,7 +12618,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	under a deleted folder adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name
 	however many rows it had); only a folder lies above another entry, and the watcher and the full comparison key a folder's delete
 	with its trailing /, so a delete under a file's delete comes of no batch do_backup() hands here: the watcher's collapse can leave
-	one (a file z deleted, a folder moved to z/ and its z/x deleted), but drop_untracked_deletes() removes such a delete first, as no row
+	one (a file z deleted, a folder moved to z/ and its z/x deleted), but fit_to_rows() removes such a delete first, as no row
 	tracks it (one that came would add its name: a look, at most a compare, or a name made ambiguous, a copy). One at or above a move's source can replay behind that move ( mv d/g y; rm -r d,
 	order_backup_entries_for_replay()'s exception ), so it gives no name whichever way it replays. Two passes over the entries, no sort:
 	the first takes the deleted folders' rels and every folder at or above a move's source, the second keeps a delete by set lookups of
@@ -12626,7 +12639,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	# most a compare, as any wrong name does (spec 1)
 	cut = len(monitor_path.rstrip('/')) + 1
 	# the deleted folders' rels, as only a folder lies above another delete ( the watcher and the full comparison key a folder's
-	# delete with its trailing /, and drop_untracked_deletes() has removed a delete no row tracks ), and each move source's rel with every folder above it. one rel a deleted folder, not one a
+	# delete with its trailing /, and fit_to_rows() has removed a delete no row tracks ), and each move source's rel with every folder above it. one rel a deleted folder, not one a
 	# delete: on a full comparison's 1,000,000 per-row deletes of 10,000 folders the call's peak rose 0.3 MiB, where a set of every
 	# delete's rel rose it 108 MiB ( in the test container )
 	folders, blocked = set(), set()
@@ -13787,7 +13800,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   version keeps; and a move whose source's own path does and whose target's copy would, or whose target is gone (an lstat
 	   that fails otherwise is its UNREADABLE line, but for a target under a folder newest_path lacks: a change, as below),
 	   replayed as the delete of its source and the copy to its target. A delete or a move the rule leaves in changes the version (an untracked
-	   delete has gone already, drop_untracked_deletes(); a delete of a name the version holds nothing of has nothing to keep, and drops out
+	   delete has gone already, fit_to_rows(); a delete of a name the version holds nothing of has nothing to keep, and drops out
 	   with no line, as the replay gives none, while one of a name it holds that a rule leaves out is kept, with its line), but for a
 	   move whose source the manifest does not track: the replay
 	   renames nothing then, and copies the target, so it is the create of its target, taken as one below. The name rule
@@ -21197,6 +21210,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 							continue
 						written.wrote_in(event_relative_path)
 						queued.add(event_relative_path)
+						if record is not None and record.kind is not None:
+							copied_anew[event_source_real_path] = contents(record)
 					if vouched:
 						# the commit records it from the record's hash, reading no data from the vault
 						manifest.mark_vouched(event_relative_path)
@@ -21524,6 +21539,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# applied is listed as the move, but for False, the create of its target ( the version holds its source still ); one not applied is the delete of
 	# its source for True, and names nothing for False or None
 	fallen_back = {}
+	# for each attrib that made a copy ( its entry's path ) what the row it replaced said of the contents, one number for it: the change list names one whose copy holds others a modify, as a
+	# write whose own event only the next batch has can come before the copy
+	copied_anew = {}
+	def contents(record):
+		return hash((record.kind, record.size, record.hash, record.link))
 	# the rels ( no trailing / ) of the folders the batch deletes, for delete_path()'s lines, with those of the verification's deletes once it
 	# finds them ( verify() ): only a folder lies above another entry, so a deleted file is held only while the growth scan is due, which asks for each
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete' and (growth is not None or path.endswith('/'))}
@@ -21598,6 +21618,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if manifest.lookup(as_folder_entry(rel)) is not None:
 			manifest.add(as_folder_entry(rel),dirty=True)
 	record_dirty_entries(manifest,backup_folder)
+	for rows in (applied, verified) if copied_anew else ():
+		for at, (path, values) in enumerate(rows or ()):
+			if values.event == 'attrib' and path in copied_anew and (record := manifest.lookup(os.path.relpath(path,monitor_path))) is not None and contents(record) != copied_anew[path]:
+				rows[at] = path, values._replace(event='modify')
 	# the rows of the folders given the monitored ones' times record the monitored mtime, read from the vault or not, for
 	# full comparisons ( compare_monitor_entry() ): a vault whose filesystem keeps coarser times holds another
 	manifest.set_folder_mtimes(written.settled)

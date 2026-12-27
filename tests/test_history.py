@@ -1385,9 +1385,9 @@ def gone_at_its_copy(monkeypatch, job, rel):
 
 
 def lists_no_create_of(job, path):
-	'''V1's list names the create of the folder d/ and the modify of a, and no create of path ( d/f ).'''
+	'''V1's list names the create of the folder d/ and the modify of a, and neither for path ( d/f ).'''
 	rows = listed_rows(job)
-	assert ('create', path) not in rows
+	assert ('create', path) not in rows and ('modify', path) not in rows
 	assert ('create', os.path.join(job.monitor, 'd/')) in rows and ('modify', os.path.join(job.monitor, 'a')) in rows
 
 
@@ -1434,13 +1434,13 @@ def test_a_file_made_again_in_a_folder_made_again_whose_copy_fails_reads_as_no_c
 		assert f.read() == 'f'
 
 
-def test_a_file_the_walk_of_a_folder_made_again_copies_reads_as_a_create(job):
-	# pin: d/f is made again and readable, so the walk's copy lands and the entry the prune left to d/'s create is applied: V1 lists the create of d/f,
+def test_a_file_the_walk_of_a_folder_made_again_copies_reads_as_a_modify(job):
+	# pin: d/f is made again and readable, so the walk's copy lands and the entry the prune left to d/'s create is applied: V1 lists the modify of d/f, which V0 held,
 	# and the version holds the new contents ( the rule that makes the three above read as no change must not make a landed copy read as one )
 	events = folder_made_again_over_a_held_one(job)
 	assert len(backup_as_the_daemon(job, *events)) == 2
 	path = os.path.join(job.monitor, 'd/f')
-	assert ('create', path) in listed_rows(job) and ('create', os.path.join(job.monitor, 'd/')) in listed_rows(job)
+	assert ('modify', path) in listed_rows(job) and ('create', os.path.join(job.monitor, 'd/')) in listed_rows(job)
 	with open(os.path.join(versions(job)[-1].path, 'd/f'), encoding='utf-8') as f:
 		assert f.read() == 'f2'
 

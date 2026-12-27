@@ -942,7 +942,7 @@ def attributes_alone(was, now) -> bool:
 	return (was.kind, was.data) == (now.kind, now.data)
 
 
-def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None, raced: bool = False) -> list:
+def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None) -> list:
 	'''
 	The paths a committed version reads otherwise than the version before it, where that one is kept too, that no row of its change list names, one
 	line each; [] when each has its row. history and the counts of a folder go by the rows alone, so what no row names is told nowhere.
@@ -952,9 +952,7 @@ def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None, race
 	recopy row tells no change. The root record is the
 	monitored root's own ('.' in a line). monitor_path is the job's, which the rows' paths lie below. views, {version number: its view}, says what each
 	version was made of, where the caller knows it (check_vault()'s expected), and is compared in place of what the version reads now: under Only Sync
-	Attributes an attribute change shows in the versions before it too, and its row alone tells it (path_history()). raced: batches were taken while
-	the monitored folder still changed. An attrib row then names its path whatever changed there, as the copy can hold a write whose own event only the
-	next batch has.
+	Attributes an attribute change shows in the versions before it too, and its row alone tells it (path_history()).
 
 	The lists are read with the daemon's own reader (iter_change_list()), as their names and fields are in its format.
 	'''
@@ -982,7 +980,7 @@ def unlisted_changes(job_vault: str, monitor_path: str, views: dict = None, race
 				if told(before.get(rel)) == told(now.get(rel)):
 					continue
 				parts = rel.split('/')
-				named = (rel or '.') in alone and (raced or attributes_alone(told(before.get(rel)), told(now.get(rel))))
+				named = (rel or '.') in alone and attributes_alone(told(before.get(rel)), told(now.get(rel)))
 				if not named and not any('/'.join(parts[:count]) in trees for count in range(1, len(parts) + 1)):
 					lines.append(f'V{number}:{rel or "."!r}: no row of its change list names it: V{number - 1} holds {before.get(rel)}, V{number} {now.get(rel)}')
 		before = now
