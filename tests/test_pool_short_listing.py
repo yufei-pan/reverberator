@@ -994,7 +994,7 @@ def test_a_version_the_vaults_folder_was_listed_without_is_said(job, vault, tmp_
 		assert code == 1 and why in stderr
 	else:
 		# its change list names the folder, and a look at that name finds it: nothing is left out
-		assert (code, stderr) == (0, '') and '\nV1  ' in stdout
+		assert (code, stderr) == (0, '') and '\nV2  ' in stdout
 	code, _, lines = restore(job, tmp_path, capsys, f'{FOLDER}/b1', '--at', '2100-01-01')
 	assert code == 1 and any(why in line for line in lines), lines
 

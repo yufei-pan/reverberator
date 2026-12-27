@@ -16,7 +16,8 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_SAY_PICKED
 from tests.harness import create_job, event_entry, rule_row, run_backup, seed_monitor, write_committed_version, write_rule
-from tests.vaults import FORWARD, forward_chain, put_list, write_version
+from tests.vault_oracle import forward_text
+from tests.vaults import FORWARD, Link, forward_chain, put_list, version_name, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -159,10 +160,12 @@ def test_a_commit_leaves_the_list_of_the_version_before_its_time(job):
 		write(job, 'a.txt', text)
 		if text == 'a2':
 			before = versions(job)[1]
-			os.utime(before.change_list, (before.begun, before.begun))
+			# a time that is neither the folder's nor now: the second after V1 was begun, and V2 is begun later than that
+			os.utime(before.change_list, (before.begun + 1, before.begun + 1))
+			time.sleep(2)
 		backup(job, ('a.txt', 'modify'))
 	zero, one, two = versions(job)
-	assert one.change_list != before.change_list and one.timestamp == one.begun
+	assert one.change_list != before.change_list and one.timestamp == one.begun + 1
 	assert zero.begun <= zero.timestamp <= one.begun and two.timestamp >= two.begun
 	assert two.timestamp == int(os.lstat(two.change_list).st_mtime)
 
@@ -249,6 +252,18 @@ def test_the_picker_takes_a_versions_own_number(typed, text, said, job, tmp_path
 	assert 'Restore which version? [V3 to V7, q to cancel] ' in err
 
 
+@pytest.mark.parametrize('typed', ['q\n', ''], ids=['q', 'end_of_input'])
+def test_a_cancelled_pick_ends_the_command_before_the_restore_lock(typed, job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	real, locked = rv.command_restore_locks, []
+	monkeypatch.setattr(rv, 'command_restore_locks', lambda *args: locked.append(args) or real(*args))
+	monkeypatch.setattr(sys, 'stdin', Terminal(typed))
+	out = tmp_path / 'back'
+	out.mkdir()
+	code, stdout, err = command(capsys, tmp_path, 'restore', path, str(out))
+	assert (code, stdout, locked, os.listdir(out)) == (rv.EXIT_COMMAND_FAILED, '', [], []) and err.endswith('q to cancel] Cancelled\n') and err.count('Cancelled') == 1, err
+
+
 def test_an_empty_answer_at_the_picker_asks_again(job, tmp_path, capsys, monkeypatch):
 	path = five_versions(job)
 	found, err = picked(capsys, tmp_path, monkeypatch, path, '\n  \n5\n')
@@ -291,9 +306,21 @@ def test_a_time_at_which_the_path_was_gone_says_so(job, tmp_path, capsys, monkey
 	path = f'{job.monitor}/b.txt'
 	assert restored(capsys, tmp_path, path, '--at', '2100-01-01') == 'b'
 	assert said == [f'V7 of {rv.show_version_time(seven)} does not hold that path: V4 of {rv.show_version_time(four)} is the newest from 2100-01-01 or before that does']
-	# the versions after the time asked for have no say, nor has a version picked by its number
+	# a version picked by its number has no say
 	said.clear()
 	assert restored(capsys, tmp_path, path, '--version', '4') == 'b' and said == []
+
+
+def test_a_version_after_the_time_asked_for_has_no_say(job, tmp_path, capsys):
+	# V5, without b.txt, is of a later day than the one asked about: --at takes V4 and says nothing of V5
+	for number, day in ((4, SUNDAY), (5, TUESDAY), (6, FRIDAY)):
+		write_committed_version(job, number, {'a.txt': 'a'} | ({'b.txt': 'b'} if number == 4 else {}), timestamp=day, current=False)
+		dated(versions(job)[-1], day, 20)
+	write_rule(job)
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, _, err = command(capsys, tmp_path, 'restore', f'{job.monitor}/b.txt', str(out), '--at', MONDAY)
+	assert (code, err) == (0, f'Restoring V4 of {rv.show_version_time(versions(job)[0])}\n')
 
 
 def test_the_time_in_a_folders_name_is_that_version_where_a_clock_was_set_back(job, tmp_path, capsys):
@@ -385,6 +412,28 @@ def test_an_entry_below_a_folder_that_cannot_be_read_is_told_so(tmp_path, monkey
 	assert found == {'d': ('folder', ''), 'd/a': ('unreadable', why), 'd/b': ('unreadable', why), 'd/own': ('file', '')}
 
 
+def test_nothing_is_looked_for_through_a_users_link(tmp_path):
+	# d is a folder in V0, whose f leads on, and in V1 a user's link to a folder outside the vault: the walk of what V0 holds went on through it
+	(tmp_path / 'outside').mkdir()
+	(tmp_path / 'outside' / 'f').write_text('not of the vault')
+	vault = str(tmp_path / 'job')
+	write_version(vault, 1, {'d': Link(str(tmp_path / 'outside'))})
+	write_version(vault, 0, {'d/f': FORWARD})
+	assert {rel: entry.kind for rel, entry in rv.iter_version_entries(vault, 0, '')} == {'': 'folder', 'd': 'folder', 'd/f': 'missing'}
+
+
+def test_a_walk_that_goes_on_by_one_read_before_keeps_the_names_its_links_give(tmp_path):
+	# a link that 0.56.4 wrote on a vault that folds names leads on to an entry in other letters, and here it is one version further down than V0, which leads to it by its folder
+	vault = str(tmp_path / 'job')
+	write_version(vault, 2, {'d/x': 'held'})
+	write_version(vault, 1, {'d/X': Link(forward_text('d/X', version_name(2)))})
+	write_version(vault, 0, {'d': FORWARD})
+	reading = rv.VaultReading(None, None, {}, None, None, {})
+	held = lambda number, reading: rv.name_held(vault, rv.read_walked(vault, version_name(number), 'd/X', reading), 'd/X', reading)
+	# from the newest down, as a history walks, and V0 by itself
+	assert [held(1, reading), held(0, reading), held(0, reading._replace(last={}))] == ['d/X'] * 3
+
+
 def read(path):
 	with open(path, encoding='utf-8') as f:
 		return f.read()
@@ -440,6 +489,15 @@ def test_a_file_unlinked_and_made_again_is_modified(what, job, tmp_path, capsys)
 	else:
 		# a folder's counts are its list's rows
 		assert said('d') == '2 created, 0 modified, 0 deleted'
+
+
+@pytest.mark.parametrize('before', ['a_file', 'a_folder'])
+def test_a_folders_own_creation_row_reads_created(before, job, tmp_path, capsys):
+	write_committed_version(job, 0, {'d': 'a file'} if before == 'a_file' else {'d/y': 'y'}, timestamp='2021-01-03_10-00-00_+0000', current=False)
+	write_committed_version(job, 1, {'d/x': 'x'}, timestamp='2021-01-04_10-00-00_+0000', current=False, rows=[('d', 'delete', None), ('d/', 'create', None), ('d/x', 'create', None)])
+	write_rule(job)
+	out = command(capsys, tmp_path, 'history', f'{job.monitor}/d')[1]
+	assert out.splitlines()[1].split('  ', 2)[2].startswith('created; 1 created'), out
 
 
 def test_a_path_through_a_link_of_the_tree_is_told_where_the_link_leads(job, tmp_path, capsys):
@@ -632,7 +690,7 @@ def an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch):
 	return out
 
 
-@pytest.mark.parametrize('how', ['again', 'accept', 'another_version', 'at_a_terminal'])
+@pytest.mark.parametrize('how', ['again', 'accept', 'another_version', 'at_a_time', 'at_a_terminal'])
 def test_the_same_restore_run_again_goes_on_with_the_version_its_marker_names(how, job, tmp_path, capsys, monkeypatch):
 	# it asked for the version once more, and refused any other pick, though the marker names it
 	out = an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch)
@@ -640,8 +698,8 @@ def test_the_same_restore_run_again_goes_on_with_the_version_its_marker_names(ho
 	write(job, 'a.txt', 'as in V8')
 	backup(job, ('a.txt', 'modify'))
 	monkeypatch.setattr(sys, 'stdin', Terminal('8\n') if how == 'at_a_terminal' else None)
-	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *{'accept': ['--accept'], 'another_version': ['--version', '6']}.get(how, []))
-	if how == 'another_version':
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *{'accept': ['--accept'], 'another_version': ['--version', '6'], 'at_a_time': ['--at', '2100-01-01']}.get(how, []))
+	if how in ('another_version', 'at_a_time'):
 		# refused for the marker's version: no line says first that V6 is being restored
 		assert code == rv.EXIT_USAGE and 'holds the unfinished restore of' in err and 'Restoring V' not in err, err
 		return
@@ -652,17 +710,29 @@ def test_the_same_restore_run_again_goes_on_with_the_version_its_marker_names(ho
 		assert read(top / 'a.txt') == 'as in V5' and err == f'Restoring V5 of {rv.show_version_time(versions(job)[2])}\n'
 
 
-def test_a_restore_whose_version_was_pruned_says_that_no_run_can_finish_it(job, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('made', [True, False], ids=['made_by_the_restore', 'not_made_by_it'])
+def test_a_restore_whose_version_was_pruned_says_that_no_run_can_finish_it(made, job, tmp_path, capsys, monkeypatch):
 	out = an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch)
+	if not made:
+		# as the marker of 0.55.1 has it, and one of a run into a folder that was there: not a folder to move aside
+		marker = out / os.path.basename(job.monitor) / rv.RESTORE_MARKER_NAME
+		record = json.loads(marker.read_text())
+		del record['made']
+		marker.write_text(json.dumps(record))
 	for number in (8, 9, 10):
 		write(job, 'tick', str(number))
 		backup(job, ('tick', 'modify'), keep_n_versions=3)
 	top = out / os.path.basename(job.monitor)
 	for accept in ((), ('--accept',)):
 		code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *accept)
-		assert (code, err) == (rv.EXIT_USAGE, f'{top} holds the unfinished restore of V5, and no run can finish it: V5 is not kept; the kept versions are V8-V10. Move {top} aside and restore it fresh\n')
+		way = f'Move {top} aside and restore it fresh' if made else 'Restore into a new folder instead'
+		assert (code, err) == (rv.EXIT_USAGE, f'{top} holds the unfinished restore of V5, and no run can finish it: V5 is not kept; the kept versions are V8-V10. {way}\n')
 	# as it says
-	top.rename(tmp_path / 'aside')
+	if made:
+		top.rename(tmp_path / 'aside')
+	else:
+		out = tmp_path / 'new'
+		out.mkdir()
 	assert command(capsys, tmp_path, 'restore', job.monitor, str(out), '--version', '8')[0] == 0
 
 

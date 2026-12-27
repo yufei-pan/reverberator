@@ -177,6 +177,7 @@ def test_a_history_goes_on_through_every_rename_in_case_alone(job, monkeypatch, 
 		for number in versions:
 			monkeypatch.setattr(sys, 'stdin', Terminal(f'{number}\n'))
 			files, err = restored(first)
+			assert [int(listed) for listed in re.findall(r'^  V(\d+)  ', err, re.M)] == versions
 			text = '1' * {4: 4, 3: 4, 2: 2, 1: 2, 0: 1}[number]
 			assert files[os.path.basename(first) + ('' if below or spelled[0] == 'readme' else '/a')] == text
 			held = {4: third, 3: second, 2: second}.get(number, first)

@@ -714,7 +714,8 @@ def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, rel
 	for module, typed in ((rv, second), (release_0564, 2)):
 		monkeypatch.setattr(sys, 'stdin', Terminal(f'{typed}\n'))
 		(code, out, err), left = restored_by(module, job, tmp_path, capsys, job.monitor)
-		rows = [re.sub(r'^ +\d+  V', '  V', line) for line in err.splitlines() if not line.startswith('Restore which version?')]
+		# what is said right after the pick stands on the question's line, where no terminal echoes the answer
+		rows = [re.sub(r'^ +\d+  V', '  V', line.split('q to cancel] ')[-1]) for line in err.splitlines()]
 		picked.append((code, out, rows, left))
 	assert picked[0] == picked[1] and picked[0][0] == 0
 
