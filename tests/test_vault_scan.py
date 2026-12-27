@@ -2034,11 +2034,12 @@ def test_a_cut_off_commit_is_still_refused_while_a_disk_is_missing(tmp_path, mon
 
 
 
-@pytest.mark.parametrize('lost', [(1,), (0,), (0, 2)], ids=['one_in_between', 'the_oldest', 'two'])
+@pytest.mark.parametrize('lost', [(1,), (1, 2), (0,), (0, 2)], ids=['one_in_between', 'two_in_between', 'the_oldest', 'the_oldest_and_one_in_between'])
 @pytest.mark.parametrize('beside', [False, True], ids=['alone', 'beside_a_cut_backup'])
 def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, root_records, lost, beside, monkeypatch):
-	# FAILS on 0.56.6: [one_in_between] "versions are missing", with the step to move every version before it out, and once they were out this one too; [the_oldest], [two] to move them out. The step printed is
-	# done, once: every version reads as before, and the next backup commits. A cut backup's folder at the number after the newest is no reason to move anything
+	# FAILS on 0.56.6: [one_in_between] "versions are missing", with the step to move every version before it out, and once they were out this one too; [two_in_between] to move them out. The step printed is
+	# done, once: every version that stays reads as before, and the next backup commits. A cut backup's folder at the number after the newest is no reason to move anything. A folder below the oldest listed
+	# version, V0 here, moves out, as on 0.56.6: it is what a prune left whose disk was out, which an empty list would keep as a version with versions missing above it
 	job = create_job(str(tmp_path))
 	vault = job.job_vault
 	expected = versions_to(job, 3)
@@ -2050,17 +2051,26 @@ def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, r
 			patched.setattr(rv, 'prepare_change_list', cut)
 			run_backup(job)
 		rv.VAULTS_WITH_VERSIONS.clear()
-	folders = [os.path.basename(folder_of(job, number)) for number in lost]
+	paths = {number: folder_of(job, number) for number in lost}
+	folders = [os.path.basename(path) for path in paths.values()]
 	for number in lost:
 		os.remove(os.path.join(vault, list_of(job, number)))
 	named = folders + ([os.path.basename(folder_of(job, 4))] if beside else [])
-	empty = [os.path.join(vault, zero_list(folder)) for folder in folders]
-	it, them = ('that version', 'it') if len(lost) == 1 else ('those versions, one each', 'them')
+	empty = [os.path.join(vault, zero_list(os.path.basename(paths[number]))) for number in lost if number]
+	steps = []
+	if empty:
+		it, them = ('that version', 'it') if len(empty) == 1 else ('those versions, one each', 'them')
+		steps.append(f'make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell)')
+	if 0 in lost:
+		steps.append(f'move what is{" else" if empty else ""} wrong out of the job vault, keeping {"it" if len(named) == 1 else "them"}')
 	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still '
-		f'refused once every disk of the vault is there, make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell){GOES_ON})')
+		f'refused once every disk of the vault is there, {", and ".join(steps)}{GOES_ON})')
 	for path in empty:
 		open(path, 'x').close()
-	assert sorted(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+	if 0 in lost:
+		shutil.move(paths[0], str(tmp_path / 'moved out'))
+		del expected[0]
+	assert sorted(rv.get_vault_info(vault).vault_info_dict) == sorted(expected)
 	put_text(job.monitor, 'b/y.txt', 'changed in 4')
 	expected[4] = snapshot_tree(job.monitor)
 	run_backup(job)

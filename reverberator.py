@@ -12315,8 +12315,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# said first: where it is that folder's own list, giving it its name back keeps the version, which moving both out does not
 				owners = ', or '.join(f'{name} is {of_number[vault_version_number(name)]}\'s change list' for name in beside)
 				back = f'if {owners} under another name, give it its name back; '
-			# a folder below the newest version is a version whose list was lost, whatever the others are: an empty list keeps it, where moving it out would take every older one with it
-			lost = [path for number, path in ((vault_version_number(os.path.basename(path)), path) for path in refused) if newest is not None and number < newest
+			# a folder between listed versions is a version whose list was lost, whatever the others are: an empty list keeps it, where moving it out would take every older one with it. One below the oldest listed
+			# is what a prune left whose disk was out, and moves out: kept, it would leave versions missing above it
+			lost = [path for number, path in ((vault_version_number(os.path.basename(path)), path) for path in refused) if newest is not None and min(listing.versions) < number < newest
 				and number not in map(vault_version_number, beside) and not any(os.path.basename(path) in names for names in folders.values())]
 			step = ''
 			if lost:
