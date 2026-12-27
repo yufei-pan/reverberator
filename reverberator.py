@@ -7422,6 +7422,10 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str)
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
 	'''
+	# the lookups are one transaction: outside one sqlite takes its locks and looks for a hot journal at each, a stat and a page read for each new file, on a share or a pool a round trip. one that
+	# is open already, a comparison's, is left open
+	opened = not manifest.in_transaction
+	manifest.begin()
 	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
@@ -7434,6 +7438,8 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str)
 			backup_entries[path] = values._replace(event='modify')
 		elif values.event == 'modify' and values.source_path is not None and not held(path) and not held(values.source_path):
 			backup_entries[path] = values._replace(event='create')
+	if opened:
+		manifest.commit()
 	return len(untracked)
 
 

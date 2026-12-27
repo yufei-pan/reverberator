@@ -8,12 +8,13 @@ import sqlite3
 import stat
 import time
 import tracemalloc
+from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
 from tests.crash_batches import attempt_events, backup_events
-from tests.harness import run_backup, seed_monitor, write_rule, write_tree
+from tests.harness import event_entry, run_backup, seed_monitor, write_rule, write_tree
 from tests.test_restore import destination, restore, tree
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
@@ -102,6 +103,24 @@ def test_an_attribute_change_whose_copy_holds_other_contents_is_listed_as_modifi
 	assert rows(job) == {named: event}
 	if change == 'write':
 		assert held(job, 'a') == 'c' * 3000
+
+
+@pytest.mark.parametrize('open_already', [False, True], ids=['none open', 'one open already'])
+def test_a_batchs_entries_are_fitted_to_the_rows_in_one_transaction(job, monkeypatch, open_already):
+	# each lookup of its own read the database anew; a comparison's transaction is not committed by it
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	manifest = rv.VaultManifest(job.job_vault)
+	inside, tracks, lookup = [], rv.VaultManifest.tracks, rv.VaultManifest.lookup
+	monkeypatch.setattr(rv.VaultManifest, 'tracks', lambda self, rel: inside.append(self.in_transaction) or tracks(self, rel))
+	monkeypatch.setattr(rv.VaultManifest, 'lookup', lambda self, rel: inside.append(self.in_transaction) or lookup(self, rel))
+	try:
+		if open_already:
+			manifest.begin()
+		rv.fit_to_rows(OrderedDict([event_entry(job, 'new', 'create'), event_entry(job, 'gone', 'delete')]), manifest, job.monitor)
+		assert inside == [True, True] and manifest.in_transaction is open_already
+	finally:
+		manifest.close()
 
 
 def to_a_folder(path, name='kept'):
