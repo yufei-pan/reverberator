@@ -134,14 +134,17 @@ def isolated_runtime(tmp_path, monkeypatch):
 	# a restore's first line names the version and the minute its backup ended: the tests hold what else a restore says word for word, and tests/test_history_and_picking.py this
 	if REAL_SAY_PICKED is not None:
 		monkeypatch.setattr(rv, 'say_picked', lambda version: None)
-	# a backup made by hand has no job's wait before it, which makes the job's folder in the vault ( backuper() )
-	do_backup = rv.do_backup
+	# a backup made by hand has no job's wait before it, which makes the job's folder in the vault ( backuper() ). Beneath the check of each version around a backup
+	# (tests/version_view_ground_truth.py), as a test that takes the check off (view_truth._wrapped) makes backups by hand too
+	from tests import version_view_ground_truth as view_truth
+	checked = rv.do_backup is view_truth.checking_do_backup
+	do_backup = view_truth._wrapped if checked else rv.do_backup
 	def in_its_folder(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs):
 		folder = os.path.join(vault_path, job_name)
 		if not os.path.isdir(folder):
 			os.makedirs(folder, 0o700)
 		return do_backup(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
-	monkeypatch.setattr(rv, 'do_backup', in_its_folder)
+	monkeypatch.setattr(*((view_truth, '_wrapped') if checked else (rv, 'do_backup')), in_its_folder)
 	# and never reads the host's fstab: a missing file, which a test writes with write_fstab() when it means to
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
 	# a large copy's room is stored only once the copy has been at rest a minute: 0 here, as a test's copies are made moments before the look

@@ -1419,7 +1419,7 @@ def test_a_users_link_of_chain_form_never_redirects_an_attribute_sync(tmp_path, 
 	assert (os.lstat(decoy).st_uid, os.lstat(decoy).st_mode, os.lstat(decoy).st_mtime_ns) == (decoy_held.st_uid, decoy_held.st_mode, decoy_held.st_mtime_ns)
 	# the link itself, its text and inode, as it was, now the tree's: only its owner and times are set, and the version that holds it reads that
 	own_link = os.path.join(version.path, rel)
-	assert (os.readlink(own_link), os.lstat(own_link).st_ino) == (own_text, own_inode) == (f'../{v0.name}/D/secret', own_inode)
+	assert (os.readlink(own_link), os.lstat(own_link).st_ino) == (own_text, own_inode) == (f'./../{v0.name}/D/secret', own_inode)
 	seen = read_view(job.job_vault, rv.list_versions(job.job_vault)[1].name)[rel]
 	assert (seen.kind, seen.uid, seen.gid) == ('l', 4243, 4243)
 	assert not [message for message, error, _ in lines if error and 'Not syncing the attributes' in message]

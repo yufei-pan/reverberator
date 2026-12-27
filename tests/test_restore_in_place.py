@@ -1435,7 +1435,7 @@ def test_an_undecodable_record_warns_once(tmp_path):
 	os.utime(source, ns=(5, 6))
 	why = []
 	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
-	assert len(why) == 1 and why[0].startswith("its version folder's record of the monitored root cannot be read: ") and why[0].endswith("; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes")
+	assert len(why) == 1 and why[0].startswith("its version folder's record of the monitored root cannot be read: ") and why[0].endswith("; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change")
 	assert given(dest) == (0o700, OTHER, OTHER, 5, 6)
 
 

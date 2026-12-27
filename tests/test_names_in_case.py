@@ -426,9 +426,11 @@ def both_there_from_the_first_version_on(vault):
 @state(tree={'k': 'k'})
 def two_new_names_in_one_batch(vault):
 	# neither stands in the version as the replay asks whether it can be written
-	vault.write({'New': 'N', 'new': 'n', 'x/New': 'N', 'x/new': 'n', 'x/Sub/k': 'k', 'x/sub/l': 'l', 'x/doc': 'd', 'x/Doc/k': 'k'})
-	pairs = one_of(('New', 'new'), ('x/New', 'x/new'), ('x/Sub', 'x/sub'), ('x/doc', 'x/Doc'))
-	vault.backup(('create', 'new'), ('create', 'New'), ('create', 'x/'), out=pairs)
+	# a pair in each folder, as a third name between the two is a state of its own on a share, and which name a folder lists between two others is its filesystem's to say
+	# (test_two_new_names_with_a_third_between_them_fail_each_attempt_where_a_client_says_that_nothing_is_there)
+	vault.write({'New': 'N', 'new': 'n', 'x/New': 'N', 'x/new': 'n', 'y/Sub/k': 'k', 'y/sub/l': 'l', 'z/doc': 'd', 'z/Doc/k': 'k'})
+	pairs = one_of(('New', 'new'), ('x/New', 'x/new'), ('y/Sub', 'y/sub'), ('z/doc', 'z/Doc'))
+	vault.backup(('create', 'new'), ('create', 'New'), ('create', 'x/'), ('create', 'y/'), ('create', 'z/'), out=pairs)
 	held = dict(vault.out)
 	made = vault.versions()
 	vault.backup()

@@ -661,6 +661,8 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 		pytest.skip(f'needs {", ".join(lacking)}')
 	cause = cannot_store_line(errno.EINVAL)
 	asked = timed_probes(monkeypatch, driver)
+	# a line for each name left out, and not for the first 20 of a cause alone
+	monkeypatch.setattr(rv, 'RESTORE_SUMMARY_LINES', 1000)
 	def step(label, call, *args):
 		try:
 			result = shown_failure(call, *args)
