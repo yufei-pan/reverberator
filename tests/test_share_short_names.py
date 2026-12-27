@@ -330,6 +330,35 @@ def test_an_ordinary_vault_is_asked_nothing_more(job, monkeypatch):
 	assert rv.by_names_of('PROGRA~1', 'aux.c') == 'PROGRA~1'
 
 
+@pytest.mark.parametrize('one, other', [
+	# no device's name: two names in other letters, two short ones
+	('Report~1.doc', 'report~1.doc'), ('backup~1.txt', 'backup~2.txt'), ('aux.txt', 'AUX.TXT'),
+	# two devices' names
+	('aux.h', 'aux.c'), ('con', 'com1'),
+	# a device's and a short name of another letter, or of another ending
+	('aux.c', 'BHY9U3~9.C'), ('aux.c', 'AHY9U3~9.H'), ('con', 'CSHOFG~F.C'), ('prn.html', 'PVF8EX~S.HTM'),
+])
+def test_two_names_stay_two_whatever_form_they_have(one, other):
+	# FAILS where each name of either form is cut to its first letter: a file's link was another's, and history and restore said nothing of the name that a version holds. In old~, as a path with ~ is looked at
+	for rel, there in ((one, other), (other, one)):
+		text = f'../../V2--x/old~/{there}'
+		assert rv.by_names_of(text, f'old~/{rel}') == text, rel
+
+
+def test_a_link_of_the_monitored_folder_that_shares_a_first_letter_is_restored_as_a_link(job, monkeypatch, share):
+	# FAILS as the test above does: each was taken for the version's own link, which leads nowhere. (The names of a version, as the commands ask for them)
+	version = '../../V2--2021-01-01_00-00-00_-0800/old~'
+	# (another ending each time: a short name of the link's own letter and ending would be of the vault's form)
+	links = {'old~/con.h': f'{version}/com1.c', 'old~/aux.c': f'{version}/Archiv~1.h', 'old~/nul.txt': f'{version}/NUL.doc', 'old~/Report~1.doc': f'{version}/report~1.doc'}
+	vault = ShareVault(job, monkeypatch, share, {'k': 'k'})
+	# the test's own reading of a version follows any link whose text names a version, as it knows of none of the monitored folder's: the commands alone are asked
+	vault.foreign = vault.two = True
+	vault.write({rel: (text,) for rel, text in links.items()})
+	vault.backup(('create', 'old~/'))
+	with vault.folding.afterwards():
+		assert {rel: rv.walk_version(job.job_vault, 1, rel, {}).kind for rel in links} == {rel: 'symlink' for rel in links}
+
+
 def test_such_names_beside_each_other_and_renamed(job, monkeypatch, share):
 	# their short names begin alike and end alike: each link is its own name's
 	vault = ShareVault(job, monkeypatch, share, {**{f'd/{name}': name for name in ('con.c', 'com1.c', 'com2.c', 'COM5.c', 'aux.c', 'aux.h', 'k')}, 'NUL/lpt1/prn': 'p', 'NUL/lpt2/prn': 'q', 'k': 'k'})

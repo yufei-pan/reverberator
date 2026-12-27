@@ -19326,15 +19326,31 @@ def forward_text(rel:str, next_name:str) -> str:
 	ups = rel.count('/') + 1
 	return f"{'../' * ups}{next_name}/{rel}"
 
-# a name of a device (aux.c, CON), or a short name such as a Samba server with its default settings lists one under, and finds it by too (AHY9U3~9.C, CSHOFG~F: hash2_name_to_8_3() and
-# is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the first three letters of its ending
-DEVICE_OR_SHORT = re.compile(r'(?<![^/])(?:(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.[^/]*)?|[^/]{6}~[^/](?:\.[^/]{1,3})?)(?![^/])', re.IGNORECASE)
+# a name of a device (aux.c, CON), and a short name such as a Samba server with its default settings lists one under, and finds it by too (AHY9U3~9.C, CSHOFG~F: hash2_name_to_8_3() and
+# is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the name's ending where that is one to three of the
+# characters the server takes there (.C); any other ending is not in it (prn.html is listed as PVF8EX~S)
+DEVICE_NAME = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.[^/]*)?', re.IGNORECASE)
+SHORT_NAME = re.compile(r'[^/]{6}~[^/](?:\.[^/]{1,3})?')
+SHORT_ENDING = re.compile(r'(?:\.[\w$~-]{1,3})?\Z', re.ASCII)
+
+def short_of(short:str, name:str) -> bool:
+	'''
+	Whether short has the form of a short name that a Samba server can list name under: name is a device's, and short has its first letter and the ending that the server keeps of it, in either case.
+
+	Examples:
+		>>> [short_of(short, name) for short, name in (('AHY9U3~9.C', 'aux.c'), ('CSHOFG~F', 'CON'), ('PVF8EX~S', 'prn.html'), ('ahy9u3~9.c', 'Aux.C'))]
+		[True, True, True, True]
+		>>> # another letter or ending, an ending the server drops, a name that is no device's
+		>>> [short_of(short, name) for short, name in (('BHY9U3~9.C', 'aux.c'), ('AHY9U3~9.H', 'aux.c'), ('PVF8EX~S.HTM', 'prn.html'), ('AHY9U3~9.C', 'aut.c'), ('aux.c', 'aux.c'))]
+		[False, False, False, False, False]
+	'''
+	return DEVICE_NAME.fullmatch(name) is not None and SHORT_NAME.fullmatch(short) is not None and (short[0] + short[8:]).lower() == (name[0] + SHORT_ENDING.search(name)[0]).lower()
 
 def by_names_of(text:str, rel:str) -> str:
 	'''
-	text, that of a link found at rel of a version, with the place it leads to in the next version written as rel where the two are one path but for a device's name that the one has and the other has under the
-	short name that a Samba server lists it by. A folder's links are made by its listing, and rel is what the job calls the file, or what a listing calls it once the server's "mangled names" was changed: so the
-	link is rel's own, whichever way each is written, with no look. What is not of that form stays as it is.
+	text, that of a link found at rel of a version, with the place it leads to in the next version written as rel where the two are one path but for a device's name that the one has and the other has under a
+	short name that a Samba server can list it under (short_of()). A folder's links are made by its listing, and rel is what the job calls the file, or what a listing calls it once the server's "mangled names"
+	was changed: so the link is rel's own, whichever way each is written, with no look. What is not of that form stays as it is: two names that differ otherwise are two.
 
 	Examples:
 		>>> by_names_of('../../V2--x/src/AHY9U3~9.C', 'src/aux.c'), by_names_of('../../../V2--x/CON/d/f', 'CSHOFG~F/d/f')
@@ -19346,8 +19362,9 @@ def by_names_of(text:str, rel:str) -> str:
 	if '~' not in text + rel:
 		return text
 	head, *names = text.rsplit('/', rel.count('/') + 1)
-	same = lambda path: DEVICE_OR_SHORT.sub(lambda found: found[0][0].upper(), path)
-	return f'{head}/{rel}' if same('/'.join(names)) == same(rel) else text
+	parts = rel.split('/')
+	one = len(names) == len(parts) and all(part == name or short_of(part, name) or short_of(name, part) for part, name in zip(parts, names))
+	return f'{head}/{rel}' if one else text
 
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''
@@ -19724,8 +19741,8 @@ class TreeWriter:
 
 	def forwards(self, rel:str) -> 'str | None':
 		'''
-		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text (a device's name in it told by the short one that a Samba server lists it under too: by_names_of()) and
-		nothing looser; VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
+		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text, in which alone a device's name
+		and a short name of its letter and ending stand for each other (by_names_of()); VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
 		name, and the record they make stands, and each link in it leads, where the folders list the entry. A link of the monitored tree can hold any text, so another name is believed only
 		where the folder lists the very entry found at rel under it (listed_as()).
