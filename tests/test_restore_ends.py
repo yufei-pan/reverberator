@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from collections import OrderedDict
 
 import pytest
@@ -995,6 +996,18 @@ def test_a_restore_whose_output_cannot_be_written_is_finished(form, out, err, jo
 		# what stdout does not take is not lost
 		said = ran.stderr.decode()
 		assert f'Restored 21 entries' in said and (form == 'into_a_folder' or f'Moved {place} aside to ' in said), said
+
+
+@pytest.mark.parametrize('err', ['full', 'gone'])
+def test_a_history_whose_stderr_takes_nothing_shows_it_all_and_exits_as_it_would(err, job, tmp_path):
+	# FAILS: exit 120, as the warning, which goes to stderr, raises. the warning is the daemon's refusal of the vault, kept in the job's status record
+	twenty_files(job)
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, vault_refusal={'reason': 'the scan says no', 'time': time.time() - 60}))
+	argv = ['history', f'{job.monitor}/proj/', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]
+	ran = run_for_real(argv, 'seen', 'seen')
+	assert ran.returncode == 1 and b'the scan says no' in ran.stderr and b'V0' in ran.stdout, ran
+	silent = run_for_real(argv, 'seen', err)
+	assert (silent.returncode, silent.stdout) == (1, ran.stdout), silent
 
 
 @pytest.mark.parametrize('out, err', [('full', 'stdout'), ('gone', 'stdout'), ('seen', 'full')], ids=['both_full', 'both_gone', 'stderr_full'])

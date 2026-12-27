@@ -26340,7 +26340,7 @@ def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:b
 class LetGoStream:
 	'''
 	A command's stdout or stderr where what cannot be written ends nothing: a write or a flush that fails (a pipe whose reader ended, a full disk) is let go, and a write's text goes to other,
-	where one is given. So no restore ends half way, with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
+	where one is given. So no command ends half way, a restore with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
 	fileno, ...) is the wrapped stream's.
 
 	Examples:
@@ -26888,10 +26888,9 @@ def restore_command(args) -> int:
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
-	# a restore goes on whatever its output takes (LetGoStream): a name that stdout's encoding lacks is written escaped, as stderr writes it, and what stdout does not take goes to stderr
+	# a restore goes on whatever its output takes (LetGoStream, on stderr for every command): a name that stdout's encoding lacks is written escaped, as stderr writes it, and what stdout does not take goes to stderr
 	with contextlib.suppress(AttributeError, OSError, ValueError):
 		sys.stdout.reconfigure(errors='backslashreplace')
-	sys.stderr = LetGoStream(sys.stderr)
 	sys.stdout = LetGoStream(sys.stdout, sys.stderr)
 	if args.in_place and args.dest is not None:
 		raise CommandError('Give a destination folder or --in-place, not both')
@@ -27047,6 +27046,8 @@ def run_command(argv:list) -> int:
 	global tl
 	# closed by whoever ran the command (2>&-): nowhere to write, which ends nothing half way
 	sys.stdout, sys.stderr = (open(os.devnull, 'w') if stream is None else stream for stream in (sys.stdout, sys.stderr))
+	# and so does a stderr that takes nothing: a warning on it would end a command with nothing shown or restored
+	sys.stderr = LetGoStream(sys.stderr)
 	args = get_command_args(argv)
 	old_tl = tl
 	# library logging stays off the output
