@@ -3376,14 +3376,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** on a mergerfs pool a version's folder can have a part on each disk. A backup is cut part way, and at the daemon's next start one of the disks with a part of its folder is out of the pool's list
-  and in no record ("A disk already out of a pool's list when the daemon first looks is not seen"). The part that shows is taken for the whole and finished. One WARNING counts what is gone from it
+  and in no record ("A disk already out of a pool's list when the daemon first looks is not seen"). The part that shows is taken for the whole and finished. Where the part that is out holds files that had not changed since the version before, one WARNING counts them
   (`<n> entries of <version>, <the first> the first, are gone from <job vault>, or on a disk out of the pool's list: ...`), and the version is whole, as those files are copied again; but the
-  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. That part still holds the old copy of each file that was copied again, and the pool shows the copy of the disk listed first (mergerfs's default search policy): where that disk
-  comes first, a file that changed meanwhile reads as it was at the cut backup, in that version and those after it, with no line, until it changes again (reasoned, not run). Where a file or a folder that is on that disk alone is one the version before leads to by a link
+  versions before it lack them for good, also once the disk is listed again, as its part then belongs to the finished version. Where it holds only new copies of files that the cut backup had changed, no line comes, and no older version lacks anything (run on a real pool in the test VM, 2026-12-25).
+  Either way that part still holds the old copy of each file that was copied again, and the pool shows the copy of the disk listed first (mergerfs's default search policy): where that disk
+  comes first, a file that changed meanwhile reads as it was at the cut backup, in that version and those after it, with no line, until it changes again (run on that pool too: listed last, it reads as it is now). Where a file or a folder that is on that disk alone is one the version before leads to by a link
   of its own (any at the top of the tree, and deeper where a file beside it changed since, as `d/sub` and `d/sub.txt` after a change of `d/x.txt`), every
   attempt fails after that WARNING
   until the disk is listed again (`<its place in the version before> forwards to <its place in the cut one>, which is not there. If a disk is missing, it comes back at the next attempt; ...`), and nothing is lost: list the disk, and do not remove
-  the link that line speaks of. (Run in the container on the tests' stand-in pool, a backup cut at seven places of its replay; not run on a real pool.)
+  the link that line speaks of. (Run in the container on the tests' stand-in pool, a backup cut at seven places of its replay; on a real pool only what is said so above.)
 - **Why:** the scan makes the version before ready for the roll-forward before anything asks whether the cut folder is whole. The look that the roll-forward makes would tell it there, but not on which
   disk the part is: the job would then wait for a disk it cannot name, and a way out for one that is gone for good has to come with it.
 - **Revisit when:** it is met, or a vault goes on a pool.
