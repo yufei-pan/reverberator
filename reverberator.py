@@ -23758,8 +23758,8 @@ def parse_at_time(text:str) -> float:
 	text = text.strip()
 	for time_format in (VAULT_TIMESTAMP_FORMAT,) + AT_TIME_FORMATS:
 		try:
-			# a time without an offset is a naive one, which timestamp() takes as local: in the hour that comes twice, the later of the two
-			return max(datetime.datetime.strptime(text, time_format).replace(fold=fold).timestamp() for fold in (0, 1)) + (59 if time_format.endswith('%M') else 0)
+			# a time without an offset is a naive one, which timestamp() takes as local: in the hour that comes twice, the later of the two. timestamp() looks a day further on for that one, past the calendar's end from its last day, so it is not asked in the last year
+			return max(at.replace(fold=fold).timestamp() for at in [datetime.datetime.strptime(text, time_format)] for fold in (0, int(at.year < datetime.MAXYEAR))) + (59 if time_format.endswith('%M') else 0)
 		except ValueError:
 			continue
 	raise CommandError(f"Cannot read the time {text}: give YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS in local time, or a version folder's time such as 2021-01-01_00-00-00_-0800")

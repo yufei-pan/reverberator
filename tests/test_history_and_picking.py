@@ -252,6 +252,12 @@ def five_versions(job):
 	return f'{job.monitor}/a.txt'
 
 
+def test_a_time_at_the_end_of_the_calendar_is_read(job, tmp_path, capsys):
+	# the date that scripts write for "for ever" was refused as no time
+	five_versions(job)
+	assert restored(capsys, tmp_path, f'{job.monitor}/a.txt', '--at', '9999-12-31') == 'as in V7'
+
+
 @pytest.mark.parametrize('typed, text, said', [
 	# a row number typed from habit is a version's number
 	('5\n', 'as in V5', 'Restoring V5 of '), ('V5\n', 'as in V5', 'Restoring V5 of '), (' v7 \n', 'as in V7', 'Restoring V7 of '),
