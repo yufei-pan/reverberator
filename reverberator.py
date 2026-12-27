@@ -15063,13 +15063,13 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None,fresh:bool = False):
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
-	the copy succeeded, so a failed copy never loses what the version held there. look is how the destination's side is looked at:
+	the copy succeeded, so a failed copy never loses what the version held there, and no look is made at it, as the copy takes its place by a rename, but where names says that the vault takes two names for
+	one (finish_copies() asks then whether something stands there since). look is how the destination's side is looked at:
 	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
-	(TreeWriter.copy()): a look that fails is never taken for nothing there. fresh: the caller knows what is at dest_path, so no look is made at it (a restore
-	into its own folder).
+	(TreeWriter.copy()): a look that fails is never taken for nothing there.
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is
 	returned, with nothing read back (no production caller copies so: the tests' harness alone). On mcae it is queued, appended to pending as a
@@ -15080,7 +15080,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or, with names (the batch's VaultNames, which a
+	was), or is a folder by now, which cp would copy whole, by none of the batch's rules (the next backup takes it as one); or, with names (the batch's VaultNames, which a
 	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is an entry the vault
 	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
 	batch with its NOT BACKED UP line
@@ -15101,6 +15101,9 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	if seen is not True:
+		if stat.S_ISDIR(seen.st_mode):
+			backuperTeeLogToTl(path=source_path,message=f'Not copying {source_path} to {dest_path}: a folder has taken its place')
+			return False
 		# what the vault cannot keep for what it is: left out with its line, before any write
 		cause = vault_cannot_keep(seen, names)
 		if cause is not None:
@@ -15109,17 +15112,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
-	held = None if fresh else look(dest_path)
-	if held is not None:
-		if dest_path == '/':
-			backuperTeeLogToTl(path=source_path,error=True,message='Cannot copy as root directory')
-			return False
-		# a symlink there is replaced, never followed: realpath follows the link (e.g.
-		# .venv/bin/python3.13 -> python3 -> /usr/bin/python3), so dest and source
-		# can resolve to the same path and falsely trip the subpath guard. a link is copied as itself, wherever it leads ( a folder above the vault )
-		if held != 'l' and not link and is_subpath(dest_path,source_path):
-			backuperTeeLogToTl(path=source_path,error=True,message=f'Cannot copy {source_path} to {dest_path} as it is a subpath of the source')
-			return False
+	new = names is None or not names.folds or look(dest_path) is None
 	dest_parent = os.path.dirname(dest_path)
 	if dest_parent and look(dest_parent, follow=True) != 'd':
 		os.makedirs(dest_parent, exist_ok=True)
@@ -15130,7 +15123,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	command = copy_command(source_path,temp_path)
 	if mcae is not ...:
 		task = mcae.run_command(command)
-		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, held is None))
+		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new))
 		return task
 	writer = TreeWriter(os.path.dirname(dest_path))
 	try:
@@ -15225,7 +15218,7 @@ def cp_shown_prefix(path:str) -> str:
 def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	'''
 	Where a failed copy of source_path into temp_path failed, from the lines cp wrote: 'vanished' when the source is
-	gone (or was replaced under the copy), 'source' when it could not be read, and 'vault' when writing the copy failed.
+	gone (or was replaced under the copy) or is a folder by now, whatever cp met in it, 'source' when it could not be read, and 'vault' when writing the copy failed.
 	cp names the path it failed on, and only what no file name can forge counts: a line naming this copy's own partial
 	file is the vault's, whether or not the source is still there; any other naming the source (or what is under it, as
 	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
@@ -15233,16 +15226,21 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
 
 	Examples:
-		>>> temp = '/v/.0f.reverberator-partial'
-		>>> copy_failure_side('/', temp, [f"cp: cannot create regular file '{temp}': No such file or directory"])
+		>>> temp, there = '/v/.0f.reverberator-partial', os.path.abspath(__file__)
+		>>> copy_failure_side(there, temp, [f"cp: cannot create regular file '{temp}': No such file or directory"])
 		'vault'
-		>>> copy_failure_side('/', temp, ["cp: error reading '/': Input/output error"])
+		>>> copy_failure_side(there, temp, [f"cp: error reading '{there}': Input/output error"])
 		'source'
-		>>> copy_failure_side('/', temp, ["cp: cannot stat '/': No such file or directory"]), copy_failure_side('/nowhere/gone', temp, [])
+		>>> copy_failure_side(there, temp, [f"cp: cannot stat '{there}': No such file or directory"]), copy_failure_side('/nowhere/gone', temp, [])
 		('vanished', 'vanished')
 		>>> copy_failure_side('/nowhere/gone', temp, [f"cp: error writing '{temp}': No space left on device"])
 		'vault'
+		>>> copy_failure_side('/', temp, [f"cp: cannot create directory '{temp}/a': File name too long"])
+		'vanished'
 	'''
+	seen = monitored_stat(source_path)
+	if not isinstance(seen, bool) and stat.S_ISDIR(seen.st_mode):
+		return 'vanished'
 	vault = source = vanished = False
 	temp_name = os.path.basename(temp_path)
 	shown_source = cp_shown_prefix(source_path)
@@ -15260,7 +15258,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	if vault:
 		return 'vault'
 	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
-	if not monitored_there(source_path):
+	if seen is False:
 		return 'vanished'
 	if source:
 		return 'source'
@@ -25307,7 +25305,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		# no look at a name in the target's folder before its copy: a run's own folder is new, and a run again has looked (below). On an SMB share it is worse than wasted: its client takes a name it
 		# was once told is missing for missing as long as it holds a listing of the folder (another program lists it), also where a name that differs in case alone
 		# came meanwhile, and so the look that place_new_entry() makes as the copy goes in place (run on Samba in the test VM)
-		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending, fresh=bool(folders)) is False:
+		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending) is False:
 			reason = f'{resolved.path} is gone from the vault'
 		if reason is not None:
 			# on a vault missing a disk a run again may find it

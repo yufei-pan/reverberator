@@ -92,3 +92,99 @@ def test_an_attribute_change_whose_copy_holds_other_contents_is_listed_as_modifi
 	assert rows(job) == {named: event}
 	if change == 'write':
 		assert held(job, 'a') == 'c' * 3000
+
+
+def to_a_folder(path, name='kept'):
+	'''The file at path is a folder of that name by now, with a file in it.'''
+	os.remove(path)
+	os.mkdir(path)
+	with open(os.path.join(path, name), 'w') as f:
+		f.write('in the folder')
+
+
+
+@pytest.mark.parametrize('first', [True, False], ids=['a first version', 'a later one'])
+def test_a_folder_that_took_a_files_place_is_no_source_of_a_copy(job, monkeypatch, first):
+	# cp would copy all of it, by none of the batch's rules, only for the copy to be thrown away
+	path = os.path.join(job.monitor, 'x')
+	seed_monitor(job, {'x': 'x', 'y': 'y'})
+	if not first:
+		run_backup(job)
+		write_tree(job.monitor, {'x': 'x2', 'y': 'y2'})
+	given, copy_command = [], rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: given.append(os.path.relpath(source, job.monitor)) or copy_command(source, dest))
+	real, turned = rv.monitored_stat, []
+	def looking(source):
+		if rv.sys._getframe(1).f_code.co_name == 'cp_af_copy_path' and source == path and not turned:
+			turned.append(source)
+			to_a_folder(path)
+		return real(source)
+	monkeypatch.setattr(rv, 'monitored_stat', looking)
+	run_backup(job)
+	assert turned and given == ['y']
+	assert (held(job, 'x'), held(job, 'y')) == ((None, 'y') if first else ('x', 'y2'))
+	# and the next backup takes the folder as one
+	run_backup(job)
+	assert held(job, 'x/kept') == 'in the folder'
+
+
+@pytest.mark.parametrize('first', [True, False], ids=['a first version', 'a later one'])
+@pytest.mark.parametrize('said', ["cp: cannot create directory '{temp}/deep': File name too long", "cp: cannot open '{source}/kept' for reading: Input/output error"])
+def test_a_copy_that_failed_of_a_folder_in_the_files_place_fails_no_backup(job, monkeypatch, first, said, capsys):
+	# it took the place between the look and cp: what cp met in it is no failure of this file's
+	path = os.path.join(job.monitor, 'x')
+	seed_monitor(job, {'x': 'x', 'y': 'y'})
+	if not first:
+		run_backup(job)
+		write_tree(job.monitor, {'x': 'x2', 'y': 'y2'})
+	copy_command = rv.copy_command
+	def failing(source, temp):
+		if source != path or os.path.isdir(path):
+			return copy_command(source, temp)
+		to_a_folder(path)
+		return ['sh', '-c', 'mkdir "$1"; echo "$2" >&2; exit 1', 'sh', temp, said.format(temp=temp, source=source)]
+	monkeypatch.setattr(rv, 'copy_command', failing)
+	capsys.readouterr()
+	run_backup(job)
+	assert 'UNREADABLE' not in ''.join(capsys.readouterr())
+	assert (held(job, 'x'), held(job, 'y')) == ((None, 'y') if first else ('x', 'y2'))
+	assert not [name for _, folders, names in os.walk(job.vault) for name in folders + names if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	run_backup(job)
+	assert held(job, 'x/kept') == 'in the folder'
+
+
+def looks_at(monkeypatch, path):
+	'''The names of the calls, of those that look at a path, made for path from here on.'''
+	made = []
+	for name in ('lstat', 'stat', 'readlink'):
+		real = getattr(os, name)
+		def looking(given, *args, _name=name, _real=real, **kwargs):
+			if not isinstance(given, int) and os.path.normpath(os.fsdecode(given)) == path:
+				made.append(_name)
+			return _real(given, *args, **kwargs)
+		monkeypatch.setattr(os, name, looking)
+	return made
+
+
+def queued(source, dest, **kwargs):
+	'''A copy of source to dest queued and waited for, its partial copy removed: what cp_af_copy_path() answered, and its PendingCopy.'''
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	answer = rv.cp_af_copy_path(source, dest, mcae, pending, **kwargs)
+	while mcae.runningThreads:
+		mcae.wait(timeout=0.1)
+	copies = list(pending)
+	rv.discard_copies(pending)
+	return answer, copies
+
+
+@pytest.mark.parametrize('folds', [False, True])
+def test_what_a_copy_replaces_is_looked_at_only_where_two_names_can_be_one(job, monkeypatch, folds):
+	write_tree(job.monitor, {'x': 'x2'})
+	version = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
+	write_tree(version, {'x': 'x'})
+	names = rv.VaultNames(job.job_vault, False)
+	names.folds = folds
+	made = looks_at(monkeypatch, os.path.join(version, 'x'))
+	_, copies = queued(os.path.join(job.monitor, 'x'), os.path.join(version, 'x'), look=rv.kind_in_version, names=names)
+	assert made == ['lstat'] * folds
+	assert copies[0].new is not folds

@@ -226,7 +226,7 @@ def test_no_new_version_when_delta_empty(tmp_path, monkeypatch):
 # --- cp_af_copy_path() onto a symlink that resolves like its source ---
 
 def test_symlink_dest_resolving_like_source_is_replaced(tmp_path):
-	'''Dest symlink that realpaths to the same target as source must not trip is_subpath.'''
+	'''Dest symlink that realpaths to the same target as source is replaced, whatever the two resolve to.'''
 	root = str(tmp_path)
 	src_dir = os.path.join(root, 'src')
 	dst_dir = os.path.join(root, 'dst')
@@ -244,7 +244,6 @@ def test_symlink_dest_resolving_like_source_is_replaced(tmp_path):
 	dst = os.path.join(dst_dir, 'python3.13')
 	os.symlink('python3', dst)
 	assert os.path.realpath(src) == os.path.realpath(dst)
-	assert rv.is_subpath(dst, src)  # documents the false-positive
 	old = os.stat(dst, follow_symlinks=False).st_ino
 	ok = rv.cp_af_copy_path(src, dst)
 	# return_code_only: 0 means success, and a refusal returns False, which equals 0
