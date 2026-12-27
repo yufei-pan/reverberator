@@ -26355,7 +26355,7 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 	'''
 	What restoring rel of job_name (from version, once it is picked) to target does with what is there: 'new' when
 	nothing is, as the filesystem says (there_now()), 'resume' when an earlier run of this same restore left its
-	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is,
+	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is, a marker that does not count too,
 	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). A CommandError
 	otherwise: the marker of another restore, or a destination's name already taken. With accept, whatever is there
 	but a marker is nothing to accept (nothing_to_accept()): the marker is read once, here, and 'resume' is the only
@@ -26363,7 +26363,13 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 	target, never the vault, at either of restore_command()'s two looks, not a traceback.
 	'''
 	try:
-		marker = read_restore_marker(target)
+		try:
+			marker = read_restore_marker(target)
+		except CommandError:
+			if accept or not in_place or not rel:
+				raise
+			# no run can go on from it: it goes aside with the folder it lies in
+			marker = None
 		if marker is not None:
 			check_marker_matches(target, marker, job_name, rel, version)
 			if accept:

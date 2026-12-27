@@ -524,14 +524,15 @@ def test_resume_refuses_a_marker_it_cannot_trust(job, tmp_path, capsys):
 	# planted in a folder another user owns, or can write to: a restore must never write into a folder they control
 	refused('theirs', lambda target, marker: os.chown(target, OTHER, OTHER), f'{target_of("theirs", tmp_path)} holds a restore marker', f'uid {OTHER}')
 	refused('their_marker', lambda target, marker: os.chown(marker, OTHER, OTHER), rv.RESTORE_MARKER_NAME, f'uid {OTHER}')
-	# in place, another user's folder holding a marker is neither picked up nor moved aside
+	# in place, another user's folder holding a marker is not picked up: it goes aside as any other, nothing in it read or written
 	shutil.rmtree(f'{job.monitor}/proj')
 	mark(f'{job.monitor}/proj', job, 'proj', v0.name)
 	os.chown(f'{job.monitor}/proj', OTHER, OTHER)
 	before = tree(f'{job.monitor}/proj')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', '--in-place', '--version', '0')
-	assert (code, stdout) == (rv.EXIT_USAGE, '') and 'holds a restore marker' in err and f'uid {OTHER}' in err
-	assert tree(f'{job.monitor}/proj') == before and asides(job.monitor, 'proj') == []
+	[aside] = asides(job.monitor, 'proj')
+	assert (code, err) == (0, '') and tree(f'{job.monitor}/proj') == {'a.txt': 'a'}, stdout
+	assert tree(f'{job.monitor}/{aside}') == before and os.lstat(f'{job.monitor}/{aside}').st_uid == OTHER
 
 
 def test_resume_never_follows_a_symlink_where_a_folder_goes(job, tmp_path, capsys):

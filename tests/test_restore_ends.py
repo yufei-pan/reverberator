@@ -554,3 +554,22 @@ def test_a_top_folder_that_nothing_tells_of_is_closed_and_said(tmp_path):
 		assert said == (["its version has no record of the monitored folder that this user can read; it gets the version folder's own owner and times, and is closed to other users (mode 0700), "
 			'which a chmod changes'] if top else [])
 		dest.rmdir()
+
+
+# ---- a restore in place, and what stands at its place
+
+def test_in_place_a_marker_that_does_not_count_goes_aside_with_its_folder(job, tmp_path, capsys):
+	# FAILS: exit 2, "holds a restore marker, but other users can write to the folder ... or move it out of the way", which is what --in-place was asked to do. For a destination, and with --accept,
+	# it is refused as before
+	seed_monitor(job, {'proj/a.txt': 'v0'})
+	run_backup(job)
+	write_rule(job)
+	target = f'{job.monitor}/proj'
+	write(job, f'proj/{rv.RESTORE_MARKER_NAME}', 'no marker')
+	for argv in (('--in-place', '--accept'), (os.path.dirname(target),)):
+		code, stdout, err = restore(tmp_path, capsys, target, *argv, '--version', '0')
+		assert (code, stdout) == (rv.EXIT_USAGE, '') and 'cannot be read as a restore marker' in err, err
+	code, stdout, err = restore(tmp_path, capsys, target, '--in-place', '--version', '0')
+	[aside] = asides(job.monitor, 'proj')
+	assert (code, err) == (0, '') and tree(target) == {'a.txt': 'v0'}, stdout
+	assert tree(f'{job.monitor}/{aside}') == {'a.txt': 'v0', rv.RESTORE_MARKER_NAME: 'no marker'}
