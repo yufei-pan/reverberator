@@ -514,17 +514,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk of the vault's pool that goes, joins or is mounted again: chief's decision, 2026-12-24 (Q170 (a)); undo words:
   "keep the events when a pool's disk comes or goes".
 
-### A rewritten rule row keeps the defaults it was given
-
-- **Kind:** known limitation, already before 0.47.
-- **What the operator sees:** when reverberator fills a rule row's auto cells, it writes that row's resolved columns 1-12
-  back: a blank cell takes its #_defaults_# row value and an auto cell reverberator's own default (a cleaned-up Job Name
-  or monitored path rewrites the row too), so a later edit of the defaults row no longer reaches that job: edit the job's own row, or clear its cells, to follow
-  a changed default. Columns 13 to 15 are never written.
-- **Why:** filling in defaults and auto fields is how the rule file records what each job runs with.
-- **Revisit when:** a host relies on editing the defaults row for jobs already started.
-- **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)".
-
 ### A file edited during a full comparison is copied twice
 
 - **Kind:** known limitation, already before 0.47.
@@ -577,7 +566,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   versions keep it all). Once the disk is mounted again, it is watched again at the monitor's next look (within seconds
   of the mount, once the attempt's first walk is done), its tree compared at the job's next batch (that attempt failing first where the mount changed), which
   copies back what that version lacks, with its usual lines. A monitored folder given through a link that is pointed
-  elsewhere (one that another user can turn, or that was not there at the start: the path any other leads to is written into the job's row then)
+  elsewhere (one that another user can turn, or that was not there at the start; through any other the daemon goes by the folder the link led to as it started, there or not, until the next start)
   is watched at its new target from the monitor's next look (a minute at most, once the attempt's first walk is done) and its
   tree compared (that attempt failing first where the new target is on another filesystem); until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
@@ -3295,10 +3284,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** where a folder on a job's path is replaced by a link, the daemon backs up what the link leads to (but for one whose real path is the job's own vault, in it or above it, which it waits out), a running daemon within a minute or two, a stopped one at its next start; so too where such a link is then
   pointed elsewhere. The next version shows the old files as deleted (the older versions keep them). A running daemon logs `The monitored folder <path> is no longer the folder its watch was set on (another device and inode): watching the folder at that path once it is ready`, or
-  `Watch root disappeared for <path>; waiting for filesystem recovery`. A start writes the path that a link leads to into the job's row where no other user can change that link (`Warning: Rule <job> has dirty Path Monitoring. Changing to <path>`), and backs up that path from then on. Where another user can, the row keeps the path as
-  you wrote it, and each start logs `Warning: Rule <job> has Path Monitoring <path>, where the link <link> is another user's, or lies in a folder another user can change: the job goes by what it leads to, now <folder>`. Write a job's path without `..`: one with it, behind such a link, is backed up from where the link led as the daemon started, but no command finds the job. Without it, the path in the row is then the job's path: its change lists
+  `Watch root disappeared for <path>; waiting for filesystem recovery`. The row keeps the path as you wrote it. A job whose path goes through a link of your own goes by the folder it led to as the daemon started, and each start follows it anew. Where another user can change such a link,
+  each start logs `Warning: Rule <job> has Path Monitoring <path>, where the link <link> is another user's, or lies in a folder another user can change: the job goes by what it leads to, now <folder>`. Write a job's path without `..`: one with it, behind such a link, is backed up from where the link led as the daemon started, but no command finds the job. Without it, the path in the row is then the job's path: its change lists
   name the files by it, and `history` and `restore` find the job by it, or by `--job <job>`. They do not find it by the folder's real path, nor by a relative path typed inside the folder, which stands for the real path. A restore in place refuses the job (`Not restoring in place: on the
-  way of <job>'s path, the link <link> is another user's, or lies in a folder another user can change; ...`). A link to another filesystem than the one the row's Monitoring File System Signature names is not followed: the job waits. An `auto` there stays `auto` while such a link is on the path: each start then takes the signature of where the link leads.
+  way of <job>'s path, the link <link> is another user's, or lies in a folder another user can change; ...`). A link to another filesystem than the one the row's Monitoring File System Signature names is not followed: the job waits, with its alert, until that cell is set to `auto` and reverberator is restarted; so for a link of your own too. An `auto` there stays `auto` while another user can change a link on the path: each start then takes the signature of where the link leads.
   Such a folder can be replaced, and such a link pointed elsewhere, by root, by the owner of the folder it lies in and by whoever can write there (in a sticky folder, as `/tmp` is, by the owner of the entry, not by all who can write): only a job on a path that another user can change
   meets this with no doing of yours. Keep the vault of such a job closed (README line 27). After any of these lines, look where the job's path leads (`readlink -f <path>`): where that is not the folder you mean, remove the link (`rm <link>`), give your folder its name back (`mv -T <folder> <link>`),
   see that the path in the job's row is right, and start the daemon again. The destination of a restore is asked the same of each link on it, as it is typed, and so is a PATH that leads to a job's folder through a link; a PATH below the path in a job's row is not, as that path is yours.

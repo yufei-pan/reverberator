@@ -99,7 +99,6 @@ REVERB_RULE_HEADER = ['job_name', 'mon_path','vault_path', 'mon_fs_signature',
 		'min_shapshot_time','max_shapshot_time' , 'keep_one_complete_backup', 
 		'only_sync_attributes', 'keep_n_versions', 'backup_size_limit',
 		'vault_fs_signature', 'skip_list_file', 'full_comparison_interval', 'chain_length', 'copy_threads']
-SKIP_LIST_COLUMN_DESCRIPTIONS = ('A gitignore style list of paths not to back up, matched relative to the monitored path', 'Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything')
 VAULT_ENTRY_HEADER = ['version_number','path','timestamp','size','inode']
 VAULT_INFO_HEADER = ['vault_info_dict', 'vault_size' , 'vault_inodes', 'tree', 'recorded', 'cut_prune']
 VAULT_TIMESTAMP_FORMAT = '%Y-%m-%d_%H-%M-%S_%z'
@@ -904,7 +903,7 @@ def boot_id() -> 'str | None':
 
 def process_start_ticks(pid:int) -> 'int | None':
 	'''
-	When process pid started, in clock ticks after boot (field 22 of its /proc stat), or None when unreadable.
+	When process pid started, in clock ticks after boot (field 22 of its /proc stat), or None when unreadable, and for a process that has ended and is not gone yet (state Z or X): it runs nothing.
 	With the pid it tells a running daemon from a stale file whose pid another process took.
 	>>> process_start_ticks(os.getpid()) > 0
 	True
@@ -913,9 +912,18 @@ def process_start_ticks(pid:int) -> 'int | None':
 		with open(f'/proc/{pid}/stat', 'rb') as f:
 			text = f.read().decode('utf-8', 'replace')
 		# the command name in the first fields can hold spaces and brackets, so count from the last )
-		return int(text[text.rindex(')') + 1:].split()[19])
+		fields = text[text.rindex(')') + 1:].split()
+		return None if fields[0] in ('Z', 'X') else int(fields[19])
 	except (OSError, ValueError, IndexError):
 		return None
+
+def rule_file_stamp(path:str) -> 'list | None':
+	'''[mtime in ns, size] of the rule file that path leads to, None where it cannot be looked at: what tells that it was changed since the daemon read it.'''
+	try:
+		st = os.stat(path)
+	except OSError:
+		return None
+	return [st.st_mtime_ns, st.st_size]
 
 class StatusBoard:
 	'''
@@ -928,11 +936,18 @@ class StatusBoard:
 		# the jobs' threads write at the same time, and only one of them logs the first error
 		self._failed_lock = threading.Lock()
 		self._failed = False
-		self.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
-			'started_at': time.time(), 'rule_path': rule_path})
+		self.daemon = {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
+			'started_at': time.time(), 'rule_path': rule_path}
+		self.write_file('daemon.json', self.daemon)
+
+	def note_rule_file(self, stamp:'list | None'):
+		'''Add to the daemon's record the rule file it has read, by its rule_file_stamp(), once what the daemon writes back into it is written.'''
+		self.daemon['rule_file'] = stamp
+		self.write_file('daemon.json', self.daemon)
 
 	def write_job(self, job_name:str, record:dict):
-		self.write_file(f'job-{job_name}.json', record)
+		# which run of the daemon the record is of: no clock tells it ( job_record_last_known() )
+		self.write_file(f'job-{job_name}.json', {**record, 'start_ticks': self.daemon['start_ticks']})
 
 	def write_file(self, name:str, record:dict):
 		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync.'''
@@ -1263,27 +1278,21 @@ DEFAULT_KEEP_ONE_COMPLETE_BACKUP = True
 DEFAULT_ONLY_SYNC_ATTRIBUTES = True
 DEFAULT_KEEP_N_VERSIONS = 0
 DEFAULT_BACKUP_SIZE_LIMIT = '5%'
+# what a blank cell, auto and none stand for in these cells of a rule, read in any case, once the defaults row has filled the blank ones (README line 35). The other cells' readers say it themselves
+RULE_CELL_WORDS = {
+	'min_shapshot_time': {'': '0', 'auto': str(DEFAULT_SNAPSHOT_DELAY), 'none': '0'},
+	'max_shapshot_time': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_MAX_DELAY)),
+	'keep_one_complete_backup': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)),
+	'only_sync_attributes': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_ONLY_SYNC_ATTRIBUTES)),
+	'keep_n_versions': {'': '0', 'auto': str(DEFAULT_KEEP_N_VERSIONS), 'none': '0'},
+	'backup_size_limit': {'': DEFAULT_BACKUP_SIZE_LIMIT, 'auto': DEFAULT_BACKUP_SIZE_LIMIT, 'none': '0'},
+}
 # parse_duration's units, in seconds
 DURATION_UNITS = {unit:seconds for seconds, units in ((604800, 'w week weeks'), (86400, 'd day days'), (3600, 'h hr hrs hour hours'),
 	(60, 'm min mins minute minutes'), (1, 's sec secs second seconds')) for unit in units.split()}
 
 DEFAULT_POLL_WAIT_SECONDS = 3.0
 POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
-
-def apply_poll_wait_from_env():
-	'''Set POLL_WAIT_SECONDS from REVERB_POLL_WAIT_SECONDS. Invalid/missing → 3.0.'''
-	global POLL_WAIT_SECONDS
-	raw = os.environ.get('REVERB_POLL_WAIT_SECONDS')
-	if raw is None or not str(raw).strip():
-		POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
-		return POLL_WAIT_SECONDS
-	try:
-		POLL_WAIT_SECONDS = float(raw)
-	except (TypeError, ValueError):
-		POLL_WAIT_SECONDS = DEFAULT_POLL_WAIT_SECONDS
-	return POLL_WAIT_SECONDS
-
-apply_poll_wait_from_env()
 
 MOVE_PAIR_TIMEOUT_SECONDS = 30
 
@@ -1319,12 +1328,14 @@ def env_seconds(name:str, default:float) -> float:
 
 def apply_job_timing_from_env():
 	'''
-	Set the job retry timing from REVERB_JOB_RETRY_FIRST_SECONDS and REVERB_JOB_RETRY_MAX_SECONDS, and the disk wait's
-	grace period before its first alert from REVERB_DISK_WAIT_GRACE_SECONDS. Invalid/missing → the defaults.
+	Set how long the daemon's loops sleep from REVERB_POLL_WAIT_SECONDS, the job retry timing from REVERB_JOB_RETRY_FIRST_SECONDS and
+	REVERB_JOB_RETRY_MAX_SECONDS, and the disk wait's grace period before its first alert from REVERB_DISK_WAIT_GRACE_SECONDS. Invalid/missing → the defaults.
 	'''
+	global POLL_WAIT_SECONDS
 	global JOB_RETRY_FIRST_SECONDS
 	global JOB_RETRY_MAX_SECONDS
 	global DISK_WAIT_GRACE_SECONDS
+	POLL_WAIT_SECONDS = env_seconds('REVERB_POLL_WAIT_SECONDS', DEFAULT_POLL_WAIT_SECONDS)
 	JOB_RETRY_FIRST_SECONDS = env_seconds('REVERB_JOB_RETRY_FIRST_SECONDS', DEFAULT_JOB_RETRY_FIRST_SECONDS)
 	JOB_RETRY_MAX_SECONDS = env_seconds('REVERB_JOB_RETRY_MAX_SECONDS', DEFAULT_JOB_RETRY_MAX_SECONDS)
 	DISK_WAIT_GRACE_SECONDS = env_seconds('REVERB_DISK_WAIT_GRACE_SECONDS', DEFAULT_DISK_WAIT_GRACE_SECONDS)
@@ -1791,6 +1802,8 @@ def supervise_job(results:list, index:int, job:JobControl, start_attempt):
 		GREEN_LIGHT.clear()
 
 COMMANDS = ('status', 'history', 'restore')
+# the rule file the shipped unit names, which the daemon takes where it is given none
+DEFAULT_RULE_PATH = '/etc/reverberator/reverb_rule.tsv'
 
 def main(argv:list = None):
 	'''The console entry point: runs a command when argv starts with one, else the daemon, and exits 1 with a marker line when it fails.'''
@@ -1815,21 +1828,20 @@ def run_daemon():
 	global COMPARE_THREADS
 	global tl
 	global GREEN_LIGHT
-	global DEFAULT_SNAPSHOT_DELAY
-	global DEFAULT_MAX_DELAY
-	global DEFAULT_KEEP_ONE_COMPLETE_BACKUP
-	global DEFAULT_ONLY_SYNC_ATTRIBUTES
-	global DEFAULT_KEEP_N_VERSIONS
-	global DEFAULT_BACKUP_SIZE_LIMIT
 	global DEBUG
 	global STATUS_BOARD
-	apply_poll_wait_from_env()
 	apply_job_timing_from_env()
 	signal.signal(signal.SIGINT, signal_handler)
 	signal.signal(signal.SIGTERM, signal_handler)
 	args, argString = get_args()
 	# the compile of this file and the parse are garbage now: about 29 MB glibc would keep
 	trim_heap()
+	# two daemons on one rule file write into the same vaults at once, so the second ends here, before it has written anything. a dead daemon's record is told by its start_ticks, and a state folder that cannot be read says nothing
+	running = read_status(state_dir_path())
+	if (running.alive and not args.drop_sample_reverb_rule_file and running.record['pid'] != os.getpid()
+			and real_path(str(running.record.get('rule_path'))) == real_path(os.path.abspath(args.rule_path))):
+		print(shown(f"reverberator EXITING with error: a daemon already runs {args.rule_path} (pid {running.record['pid']}): `reverberator status` shows it"), file=sys.stderr)
+		sys.exit(EXIT_COMMAND_FAILED)
 	if not args.no_log:
 		# the log names every file that is backed up, so its folder is made for the daemon's user alone, as a job's vault is; one that is there keeps its mode
 		with contextlib.suppress(OSError):
@@ -1840,8 +1852,12 @@ def run_daemon():
 		DEBUG = True
 	if args.drop_sample_reverb_rule_file:
 		rule_path = os.path.abspath(args.rule_path)
-		with open(rule_path, 'w', encoding='utf-8') as f:
-			f.write(SAMPLE_REVERB_RULE_FILE.strip() + '\n')
+		try:
+			with open(rule_path, 'x', encoding='utf-8') as f:
+				f.write(SAMPLE_REVERB_RULE_FILE.strip() + '\n')
+		except FileExistsError:
+			tl.teeerror(log_text(f'{rule_path} is there already and stays as it is: give the path of a new file'))
+			sys.exit(EXIT_COMMAND_FAILED)
 		tl.teeok(log_text(f'Dropped sample rule file at {rule_path}'))
 		return
 	try:
@@ -1870,6 +1886,7 @@ def run_daemon():
 		tl.teeerror(log_text(f'Error: Rule file {args.rule_path} appears empty after parsing.'))
 		daemon_error_log(f'rule file {args.rule_path} has no rules')
 		sys.exit(EXIT_ALL_STOPPED)
+	warn_of_entangled_vaults(rules, args.rule_path)
 	# one supervisor per job runs its watcher and backuper, and starts them again after a failure
 	supervisors = []
 	results = [None] * len(rules)
@@ -1894,26 +1911,12 @@ def run_daemon():
 			continue
 		monitor_path = reverb_rule.mon_path
 		monitor_path_signature = reverb_rule.mon_fs_signature
-		min_snapshot_delay_seconds = DEFAULT_SNAPSHOT_DELAY
-		try:
-			min_snapshot_delay_seconds = int(reverb_rule.min_shapshot_time)
-		except Exception as _:
-			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid min_snapshot_delay_seconds value: {reverb_rule.min_shapshot_time}'))
-			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_SNAPSHOT_DELAY}"))
-		max_shapshot_delay_seconds = DEFAULT_MAX_DELAY
-		try:
-			max_shapshot_delay_seconds = int(reverb_rule.max_shapshot_time)
-		except Exception as _:
-			tl.teeerror(log_text(f'Error: Rule {job_name} has invalid max_snapshot_delay_seconds value: {reverb_rule.max_shapshot_time}'))
-			tl.teeprint(log_text(f"Reverting to default value: {DEFAULT_MAX_DELAY}"))
-			max_shapshot_delay_seconds = DEFAULT_MAX_DELAY
+		min_snapshot_delay_seconds = read_snapshot_interval(reverb_rule.min_shapshot_time, 'Minium', job_name, DEFAULT_SNAPSHOT_DELAY)
+		max_shapshot_delay_seconds = read_snapshot_interval(reverb_rule.max_shapshot_time, 'Maximum', job_name, DEFAULT_MAX_DELAY)
 		vault_path = reverb_rule.vault_path
 		# the cell has no say on design R, but a False in it gets its line
 		read_keep_one_complete_backup(reverb_rule.keep_one_complete_backup, job_name)
-		if reverb_rule.only_sync_attributes.lower() == 'none':
-			only_sync_attributes = DEFAULT_ONLY_SYNC_ATTRIBUTES
-		else:
-			only_sync_attributes = reverb_rule.only_sync_attributes.lower() in TRUE_CELLS
+		only_sync_attributes = reverb_rule.only_sync_attributes.strip().lower() in TRUE_CELLS
 		keep_n_versions = DEFAULT_KEEP_N_VERSIONS
 		try:
 			# below 0 is no limit, as 0 is
@@ -2006,11 +2009,9 @@ def get_args(args = None):
 		Namespace(log_dir='/tmp', program_name='reverberator', log_delete_years=2, quiet=False, no_log=False, verbose=True, threads=4, compare_threads=32, journal=False, drop_sample_reverb_rule_file=False, rule_path='rule.tsv')
 		>>> get_args(['-ld','/tmp','-pn','reverb','--log_delete_years=3','--quiet','--verbose','--threads=4','rule.tsv'])[1].partition('--')[2]
 		"log_dir=\'/tmp\' --program_name=\'reverb\' --log_delete_years=\'3\' --quiet=\'True\' --verbose=\'True\' --threads=\'4\' \'rule.tsv\'"
-		>>> get_args([])[0].rule_path
-		'reverb_rule.tsv'
-		>>> get_args(['--journal'])[0].journal
+		>>> get_args(['--journal', 'rule.tsv'])[0].journal
 		True
-		>>> get_args(['-t','0'])[0].threads
+		>>> get_args(['-t','0','rule.tsv'])[0].threads
 		0
 	'''
 	global __version__
@@ -2024,7 +2025,7 @@ def get_args(args = None):
 		),
 		epilog=(
 			"Examples:\n"
-			"  reverberator reverb_rule.tsv\n"
+			"  reverberator /etc/reverberator/reverb_rule.tsv\n"
 			"  reverberator --verbose --threads 4 /etc/reverb/custom_rules.tsv\n\n"
 			"Commands (see each one's --help):\n"
 			"  reverberator status\n"
@@ -2051,64 +2052,33 @@ def get_args(args = None):
 	parser.add_argument('-t','--threads', type=int, help='Worker thread count policy for backup processing (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
-	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write SAMPLE_REVERB_RULE_FILE to RULE_PATH and exit.')
-	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default='reverb_rule.tsv', help='Path to the TSV rule-definition file.')
-	try:
-		args = parser.parse_intermixed_args(args)
-	except Exception as _:
-		#eprint(f"Error while parsing arguments: {e!r}")
-		# try to parse the arguments using parse_known_args
-		args, unknown = parser.parse_known_args(args)
-		# if there are unknown arguments, we will try to parse them again using parse_args
-		if unknown:
-			print(f"Error: Unrecognized arguments: {unknown!r}", file=sys.stderr)
-			sys.exit(2)
-	#print(f'Arguments: {vars(args)}')
+	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
+	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there.')
+	args = parser.parse_intermixed_args(args)
+	note = ''
+	if not hasattr(args, 'rule_path'):
+		if args.drop_sample_reverb_rule_file:
+			# a new file, written over nothing
+			args.rule_path = 'reverb_rule.tsv'
+		elif os.path.exists(DEFAULT_RULE_PATH):
+			# never one of the folder it is typed in, as the commands take none from there
+			args.rule_path, note = DEFAULT_RULE_PATH, ' (no RULE_PATH was given: taking the standard one)'
+		else:
+			# as daemon_error_log() words it, at the start of its own line, so that a unit with no path in it fails with a line the log alerts match
+			parser.print_usage(sys.stderr)
+			parser.exit(EXIT_USAGE, f'reverberator EXITING with error: give the rule file: RULE_PATH. {DEFAULT_RULE_PATH}, which is taken where none is given, is not there; --drop-sample-rule RULE_PATH writes a sample\n')
 	default_args_dict = vars(parser.parse_args([]))
 	# format a long format argument of what the user supplied and echo it back
 	startArgs = [f'> {sys.argv[0]}']
 	for argumentName, value in vars(args).items():
-		if value != default_args_dict[argumentName]:
-			if argumentName == 'rule_path':
-				continue
+		if argumentName != 'rule_path' and value != default_args_dict[argumentName]:
 			if isinstance(value, list):
 				for v in value:
 					startArgs.append(f'--{argumentName}=\'{v}\'')
 			else:
 				startArgs.append(f'--{argumentName}=\'{value}\'')
-	startArgs.append(f'\'{args.rule_path}\'')
+	startArgs.append(f'\'{args.rule_path}\'{note}')
 	return args, ' '.join(startArgs)
-
-def upgrade_rule_file_header(rule_file:str) -> bool:
-	'''
-	The 11 to 12 column upgrade: an old 11 column rule file gets the Skip List File column added in place, to the header
-	and to the stock comment rows of 11 cells. A 12 column file is left as it is (the three columns after it are optional
-	and never written). Every other byte, including line endings, is kept.
-
-	Args:
-		rule_file (str): The rule file
-
-	Returns:
-		changed (bool): Whether the file was rewritten
-	'''
-	rule_file = real_path(rule_file)
-	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
-		text = f.read()
-	lines = text.split('\n')
-	def cells_of(line:str) -> list:
-		return line.rstrip('\r').split('\t')
-	if [cell.strip() for cell in cells_of(lines[0])] != REVERB_RULE_TSV_HEADER[:11]:
-		return False
-	def with_suffix(line:str, suffix:str) -> str:
-		body = line.rstrip('\r')
-		return body + suffix + line[len(body):]
-	lines[0] = '\t'.join(REVERB_RULE_TSV_HEADER[:12]) + lines[0][len(lines[0].rstrip('\r')):]
-	for i, line in enumerate(lines[1:], 1):
-		for index, prefix in enumerate(('# The name for the Job', '# need to be unique')):
-			if line.startswith(prefix) and len(cells_of(line)) == 11:
-				lines[i] = with_suffix(line, '\t' + SKIP_LIST_COLUMN_DESCRIPTIONS[index])
-	replace_file_text(rule_file, '\n'.join(lines))
-	return True
 
 def replace_file_text(path:str, text:str):
 	'''
@@ -2727,23 +2697,24 @@ def discard_change_list(list_path:str) -> None:
 	with contextlib.suppress(OSError):
 		os.rmdir(os.path.dirname(list_path))
 
-def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
+def rewrite_rule_rows(rule_file:str, rows:dict) -> bool:
 	'''
-	Replace the leading cells of rule rows in place. rows maps the job name cell as written in the file to the row's new
-	leading cells (the 12 columns the daemon fills in, resolved and merged with the defaults row as read).
-	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it has its first len(new row) cells
-	replaced, padded with empty cells when it is shorter; the cells after them (the optional columns 13 to 15, and any
-	past the 15th) stay exactly as the line has them, blank or absent included, so the daemon never writes them. Earlier
+	Write cells into rule rows in place. rows maps the job name cell as written in the file to the row's new cells by their column.
+	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it gets them; a line too short for one is
+	padded with empty cells up to it, and every other cell stays exactly as the line has it, blank or absent included. Earlier
 	lines with that key are kept (TSVZ ignores them; parse_rules warns of them). A new job name cell that another line
 	already carries, or a key on more than one line, is not written (the row keeps the name it has), as the lines would be
 	rows of one job on the next read. Every other line is kept byte for byte, line endings included.
 
 	Args:
 		rule_file (str): The rule file
-		rows (dict): Written job name cell -> the new leading cells (list)
+		rows (dict): Written job name cell -> {column from 0: the new cell}
+
+	Returns:
+		changed (bool): Whether the file was written
 	'''
 	if not rows:
-		return
+		return False
 	rule_file = real_path(rule_file)
 	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
 		read = f.read()
@@ -2755,43 +2726,39 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> None:
 	for i, line in enumerate(lines):
 		key = keys[i]
 		if key in last_index and last_index[key] == i:
-			row = list(rows[key])
+			cells, new = line.rstrip('\r').split('\t'), dict(rows[key])
 			# a key on more than one line keeps its name cell: the cleaned name would make the kept earlier line a second row
-			if row[0].rstrip() != key and (row[0].rstrip() in taken or sum(1 for k in keys if k == key) > 1):
-				row[0] = line.split('\t', 1)[0]
-			cells = row + line.rstrip('\r').split('\t')[len(row):]
+			if 0 in new and (new[0] in taken or keys.count(key) > 1):
+				del new[0]
+			cells += [''] * (max(new, default=0) + 1 - len(cells))
+			for column, cell in new.items():
+				cells[column] = cell
 			result.append('\t'.join(cells) + line[len(line.rstrip('\r')):])
 		else:
 			result.append(line)
 	text = '\n'.join(result)
-	# a rewrite that changes nothing (a repeated name that stays dirty, every cell filled) leaves the file, its inode and mtime as they are
-	if text != read:
-		replace_file_text(rule_file, text)
+	# a rewrite that changes nothing (a repeated name that stays dirty) leaves the file, its inode and mtime as they are
+	if text == read:
+		return False
+	replace_file_text(rule_file, text)
+	return True
 
-def repeated_job_names(content:bytes) -> OrderedDict:
+def rule_lines(content:bytes, delimiter:str = '\t') -> dict:
 	'''
-	The job name cells that key more than one line of a rule file, as TSVZ keys them: line 1 is the header and is never
-	counted; a line is read with its \\x00 and line end stripped; an empty line or one starting with # (but not #_defaults_#)
-	is a comment; the key is the first cell right-stripped, and an empty key or #_defaults_# is skipped. Maps each such name,
-	in first-seen order, to [(line number from 1, whether a cell after the name has text), ...] in file order. TSVZ keeps
-	the last line, and deletes the key when that line has no text after the name.
+	The rows of a rule file by their job name cell, as TSVZ keys them: {name: [(line number from 1, its cells, each
+	right-stripped), ...]}, both in file order. Line 1 is the header and is never counted; a line is read with its \\x00 and
+	line end stripped; one with no text in any cell, or starting with # (the defaults row too), is no row. TSVZ keeps the last
+	line of a name, and deletes the name when that line has no text after it; a line with no name it passes over.
 
-	>>> list(repeated_job_names(b'head\\nA\\tx\\n# A\\ty\\nB\\t1\\nA \\t\\n#_defaults_#\\tz\\n\\tq\\nB\\t2').items())
-	[('A', [(2, True), (5, False)]), ('B', [(4, True), (8, True)])]
+	>>> rule_lines(b'head\\nA\\tx\\n# A\\ty\\nB\\t1\\nA \\t\\n#_defaults_#\\tz\\n\\tq\\n\\t')
+	{'A': [(2, ['A', 'x']), (5, ['A', ''])], 'B': [(4, ['B', '1'])], '': [(7, ['', 'q'])]}
 	'''
-	seen = OrderedDict()
-	for number, line in enumerate(content.split(b'\n'), 1):
-		if number == 1:
-			continue
-		line = line.decode('utf-8', errors='replace').strip('\x00').rstrip('\r\n')
-		if not line or (line.startswith('#') and not line.startswith('#_defaults_#')):
-			continue
-		cells = line.split('\t')
-		name = cells[0].rstrip()
-		if not name or name == '#_defaults_#':
-			continue
-		seen.setdefault(name, []).append((number, any(cell.rstrip() for cell in cells[1:])))
-	return OrderedDict((name, where) for name, where in seen.items() if len(where) > 1)
+	rows = {}
+	for number, line in enumerate(content.split(b'\n')[1:], 2):
+		cells = [cell.rstrip() for cell in line.decode('utf-8', errors='replace').strip('\x00').split(delimiter)]
+		if any(cells) and not cells[0].startswith('#'):
+			rows.setdefault(cells[0], []).append((number, cells))
+	return rows
 
 def resolve_skip_list_path(cell:str, rule_file:str) -> 'str | None':
 	'''
@@ -2848,6 +2815,22 @@ def parse_duration(text:str) -> float:
 		raise ValueError(f'not a duration: {text!r}')
 	return seconds
 
+def read_snapshot_interval(cell:str, which:str, job_name:str, default:int) -> float:
+	'''
+	The Minium or Maximum snapshot interval cell in seconds: a whole number as int() reads it (+90, 1_000, below 0 too), or a duration (parse_duration()). A cell
+	that is neither gives default, after one error line.
+
+	>>> [read_snapshot_interval(cell, 'Minium', 'j', 60) for cell in ('90', '1h', ' 30 min', '-1')]
+	[90, 3600.0, 1800.0, -1]
+	'''
+	try:
+		with contextlib.suppress(ValueError):
+			return int(cell)
+		return parse_duration(cell)
+	except ValueError:
+		tl.teeerror(log_text(f'Error: Rule {job_name} has invalid {which} snapshot interval value: {cell}; use a duration like 90, 45s, 30m or 1h (a plain number is seconds). Running with {default} s'))
+		return default
+
 def read_full_comparison_interval(cell:str, job_name:str) -> float:
 	'''
 	The Full Comparison Interval cell in seconds, 0 for none. Blank, 0, none, off and auto give 0. A cell that is not a
@@ -2880,23 +2863,6 @@ def read_keep_one_complete_backup(cell:str, job_name:str) -> bool:
 		tl.teeprint(log_text(f'Keep 1 Complete Backup is False for {job_name}: from 0.55 its first version is always a complete copy'))
 	return True
 
-def rule_file_header(rule_file:str) -> list:
-	'''
-	The header to hand TSVZ for rule_file: the rule file's own first line when it holds the first 12 to 15 names of
-	REVERB_RULE_TSV_HEADER by TSVZ's rule (the same cell count, each name inside its right-stripped cell), so TSVZ finds no
-	mismatch in a 12 column file. Otherwise, or when the file cannot be read, the whole REVERB_RULE_TSV_HEADER.
-	'''
-	try:
-		with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
-			cells = [cell.rstrip() for cell in f.readline().decode('utf-8', errors='replace').split('\t')]
-	except Exception:
-		return REVERB_RULE_TSV_HEADER
-	for n in range(12, len(REVERB_RULE_TSV_HEADER) + 1):
-		header = REVERB_RULE_TSV_HEADER[:n]
-		if len(cells) == n and all(name in cell for name, cell in zip(header, cells)):
-			return header
-	return REVERB_RULE_TSV_HEADER
-
 def signature_folder_problem(path:str) -> 'tuple | None':
 	'''
 	Why an auto file system signature cannot be looked up from path yet, as (what is wrong, what a start waits for), None
@@ -2920,62 +2886,70 @@ def signature_folder_problem(path:str) -> 'tuple | None':
 	problem = vault_disk_problem(path, mount_table, fstab)
 	return None if problem is None else (f'is on a disk that is not there: {problem}', 'the disk is there')
 
-def parse_rules(rule_file:str, read_only:bool = False):
+def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 	'''
 	Parse the rule file using TSVZ and fill in the defaults and auto fields
 
 	Args:
 		rule_file (str): The rule file
-		read_only (bool): For the commands: change nothing on disk, so no header upgrade, no
+		read_only (bool): For the commands: change nothing on disk, so no
 			signature looked up (those cells stay as written) and nothing written back, and a missing or empty
 			rule file raises RuleFileError rather than ending the process
+		looks (bool): False for status, which shows no monitored path: none is looked at, each stays as it is written, so a
+			disk or a server that does not answer holds no status up
 
 	Returns:
 		rules (list): The rules
 	'''
 	# will read and parse the rule file using tsvz.
 	# this will also responsible for filling in the defaults and auto fields and generating actual rules
-	# and append to the end if the rule is not "explicit"
-	# explicit: no fields empty / auto
 	# will also exit if the rule file is not valid ( broken beyond repair ) / does not exit
-	global DEBUG
-	global DEFAULT_SNAPSHOT_DELAY
-	global DEFAULT_KEEP_ONE_COMPLETE_BACKUP
-	global DEFAULT_ONLY_SYNC_ATTRIBUTES
-	global DEFAULT_KEEP_N_VERSIONS
-	global DEFAULT_BACKUP_SIZE_LIMIT
-	global tl
-	global REVERB_RULE_TSV_HEADER
 	if not os.path.exists(rule_file):
 		if read_only:
 			raise RuleFileError(f'Rule file {rule_file} does not exist.')
 		tl.teeerror(log_text(f'Error: Rule file {rule_file} does not exist.'))
 		daemon_error_log(f'rule file {rule_file} does not exist')
 		sys.exit(EXIT_ALL_STOPPED)
+	# taken before the file is read, so that an edit made while it is read shows as one made since
+	stamp = rule_file_stamp(rule_file)
 	try:
-		if read_only:
-			pass
-		elif upgrade_rule_file_header(rule_file):
-			tl.info(log_text(f'Upgraded rule file {rule_file} header with the Skip List File column.'))
-	except (OSError, ValueError) as e:
-		# ValueError: a compressed or non UTF-8 rule file, which TSVZ still reads
-		tl.teelog(log_text(f'Warning: Cannot upgrade rule file {rule_file} ({e}). The Skip List File column cannot be used until the header is upgraded.'),level='warning')
-
-	rules = TSVZ.readTabularFile(rule_file,header=rule_file_header(rule_file),verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
+		with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
+			content = f.read()
+	except Exception:
+		# TSVZ says below what is wrong with it; a file it reads that cannot be read whole here (a truncated .gz raises EOFError) gets no line of ours
+		content = b''
+	delimiter = TSVZ.get_delimiter(file_name=rule_file)
+	lines = rule_lines(content, delimiter)
+	# the rows are read by position, whatever the first line calls the columns and however many it has: TSVZ is handed that line as it is, and finds no mismatch
+	header = content.split(b'\n', 1)[0].decode('utf-8', errors='replace')
+	rules = TSVZ.readTabularFile(rule_file,header=header if content else REVERB_RULE_TSV_HEADER,verifyHeader=True,strict=False,verbose=False,correctColumnNum=len(REVERB_RULE_TSV_HEADER))
+	# a header with a comment above it is no job
+	rules.pop(REVERB_RULE_TSV_HEADER[0], None)
+	def no_job(number:int, reason:str):
+		'''Name a line that makes no job as a stopped job is named, so that log alerts see it.'''
+		if not read_only:
+			job_log(f'line-{number}', f'STOPPED: line {number} of {rule_file} makes no job: {reason}')
+	# line 1 is the header whatever it holds, so a row there is lost without a word: the defaults row, or a job, known by the paths in its second and third cell, split by blanks where no mark of the file's is in it
+	first = [cell.strip() for cell in (header.split(delimiter) if delimiter in header else header.split())]
+	if header.startswith(TSVZ.DEFAULTS_INDICATOR_KEY):
+		no_job(1, 'the first line is read as the header, so its #_defaults_# row is not used: the header line has to stand above it')
+	elif len(first) > 2 and not first[0].startswith('#') and first[1].startswith('/') and first[2].startswith('/'):
+		no_job(1, 'the first line is read as the header, which starts with Job Name')
 	if not read_only:
-		try:
-			with TSVZ.openFileAsCompressed(rule_file, mode='rb') as f:
-				repeated = repeated_job_names(f.read())
-		except Exception:
-			# a file TSVZ read but cannot be read again whole (a truncated .gz raises EOFError) gets no warning
-			repeated = {}
-		for name, where in repeated.items():
-			lines = ', '.join(str(number) for number, _ in where)
-			last, filled = where[-1]
-			if filled:
-				tl.teelog(log_text(f'Warning: Job name {name} is on lines {lines} of {rule_file}: line {last} is used and the others are ignored.'),level='warning')
+		for name, where in lines.items():
+			last, cells = where[-1]
+			if not name:
+				for number, _ in where:
+					no_job(number, 'its Job Name is blank')
+			elif not any(cells[1:]) and not name.lstrip().startswith('#'):
+				no_job(last, 'nothing stands after its first cell, and cells are split by tabs, not blanks')
+			if not name or len(where) == 1:
+				continue
+			numbers = ', '.join(str(number) for number, _ in where)
+			if any(cells[1:]):
+				tl.teelog(log_text(f'Warning: Job name {name} is on lines {numbers} of {rule_file}: line {last} is used and the others are ignored.'),level='warning')
 			else:
-				tl.teelog(log_text(f'Warning: Job name {name} is on lines {lines} of {rule_file}: line {last} has no cell after the name, so no line is used and the job does not run.'),level='warning')
+				tl.teelog(log_text(f'Warning: Job name {name} is on lines {numbers} of {rule_file}: line {last} has no cell after the name, so no line is used and the job does not run.'),level='warning')
 	if DEBUG:
 		tl.teeprint(log_text(f'Parsed rules: \n{rules}'))
 	else:
@@ -2994,12 +2968,14 @@ def parse_rules(rule_file:str, read_only:bool = False):
 		ruleList = list(rules[ruleName])
 		if DEBUG:
 			tl.teeprint(log_text(f'Checking rule: {ruleList}'))
-		ruleUpdated = False
+		# what the row gets back, by column key: only what the daemon found out, so that every other cell goes on following the defaults row
+		written = {}
 		inRule = OrderedDict(zip(REVERB_RULE_HEADER, ruleList))
-		# job_name
-		if not inRule['job_name']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Job Name. Ignoring rule...'),level='warning')
+		blank = next((REVERB_RULE_TSV_HEADER[column] for column in (1, 2) if not ruleList[column]), None)
+		if blank is not None:
+			no_job(lines.get(ruleName, [(0, ())])[-1][0], f'its {blank} is blank, and no #_defaults_# row above it gives one')
 			continue
+		# job_name
 		cleanedJobName = slugify(inRule['job_name'])
 		if not cleanedJobName:
 			# kept as written for the messages and the row in the file; the job is stopped, not renamed
@@ -3007,135 +2983,84 @@ def parse_rules(rule_file:str, read_only:bool = False):
 			inRule['job_name'] = NamelessJobName(inRule['job_name'])
 		elif cleanedJobName != inRule['job_name']:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Job Name. Changing to {cleanedJobName}'),level='warning')
-			inRule['job_name'] = cleanedJobName
-			ruleUpdated = True
+			inRule['job_name'] = written['job_name'] = cleanedJobName
 		# mon_path
-		if not inRule['mon_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Path Monitoring. Ignoring rule...'),level='warning')
-			continue
 		# a path that leads into the job's own vault, or to a folder that holds it, is as one that is not there: the job waits, and nothing read there goes into the row
-		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name']))
-		mon_path_exists = leads is None and os.path.exists(inRule['mon_path'])
-		if not mon_path_exists:
+		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name'])) if looks else None
+		mon_path_exists = looks and leads is None and os.path.exists(inRule['mon_path'])
+		if looks and not mon_path_exists:
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring: {inRule["mon_path"]} which {leads or "does not exist, the job will wait for it"}'),level='warning')
-		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if mon_path_exists else (inRule['mon_path'], None)
-		held = {}
-		if reason is not None:
+		# resolved where its end is not there too: with the disk behind one's own link out, the job waits for the folder and the commands find it, by the folder the link leads to
+		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if looks and leads is None else (inRule['mon_path'], None)
+		linked = reason is not None
+		# a loop leads nowhere and comes back as the path itself: that it does not exist, said above, is all there is to say
+		if linked and os.path.abspath(newSourcePath) != os.path.abspath(inRule['mon_path']):
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
-		if reason is not None or not mon_path_exists:
-			# the row keeps its path as written, and nothing read behind a link another user can turn goes into it, the signature neither
-			held = {key: inRule[key] for key in ('mon_path', 'mon_fs_signature')}
+		if linked or not mon_path_exists:
 			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
 			# behind a link leads the text does not tell: the daemon alone resolves such a path, and a command finds no job by it
 			if '..' not in inRule['mon_path'].split('/'):
-				inRule['mon_path'] = os.path.abspath(inRule['mon_path'])
-			elif not read_only:
+				inRule['mon_path'] = os.path.abspath(inRule['mon_path'] if linked else newSourcePath)
+			elif not read_only and mon_path_exists:
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Path Monitoring. Changing to {newSourcePath}'),level='warning')
+			# the row keeps the path as it is written, and each start follows its links as they are then
+			if not os.path.isabs(inRule['mon_path']):
+				# but a relative one, which another start, or a command, would take from another folder
+				written['mon_path'] = os.path.join(os.getcwd(), inRule['mon_path'])
+				tl.teelog(log_text(f'Warning: Rule {ruleName} has a relative Path Monitoring. Changing to {written["mon_path"]}'),level='warning')
 			inRule['mon_path'] = newSourcePath
-			ruleUpdated = True
 		# vault_path
-		if not inRule['vault_path']:
-			tl.teelog(log_text(f'Warning: Rule {ruleName} has empty Vault Path. Ignoring rule...'),level='warning')
-			continue
-		# mon_fs_signature
-		if not mon_path_exists or read_only:
-			pass
-		elif not inRule["mon_fs_signature"] or inRule["mon_fs_signature"].lower() == 'auto':
-			# only from a folder whose disk is there: a bare folder under an unmounted mount point is the root disk's
-			why = signature_folder_problem(inRule["mon_path"])
+		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
+			# given by the defaults row: the job's versions lie there, so a later edit of that row does not part it from them
+			written['vault_path'] = inRule['vault_path']
+		for key, words in RULE_CELL_WORDS.items():
+			inRule[key] = words.get(inRule[key].strip().lower(), inRule[key])
+		# the two signatures, each with the path it is of
+		for column, path_column in ((3, 1), (10, 2)):
+			key, name, path = REVERB_RULE_HEADER[column], REVERB_RULE_TSV_HEADER[column], inRule[REVERB_RULE_HEADER[path_column]]
+			word = inRule[key].strip().lower()
+			if word in ('n/a', 'na', 'none'):
+				inRule[key] = 'N/A'
+			if word not in ('', 'auto') and column == 10 and 'vault_path' in written and not ''.join(lines[ruleName][-1][1][column:column + 1]):
+				# the disk of the path that goes into the row, or that none is asked for: it goes with it, but not over a word the row has there
+				written[key] = inRule[key]
+			if word not in ('', 'auto') or read_only or (column == 3 and not mon_path_exists):
+				continue
+			inRule[key] = 'auto'
+			# only from a folder whose disk is there: a bare folder under an unmounted mount point is the root disk's. no folder is made here: the job's start makes the vault's once its disk is there
+			why = signature_folder_problem(path)
 			if why is not None:
-				tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]} which {why[0]}: its Monitoring File System Signature stays auto until a start after {why[1]}'),level='warning')
-				inRule["mon_fs_signature"] = 'auto'
+				tl.teelog(log_text(f'Warning: Rule {ruleName} has {REVERB_RULE_TSV_HEADER[path_column]} {path} which {why[0]}: its {name} stays auto until a start after {why[1]}'),level='warning')
+				continue
+			signatures = get_fs_signatures(path)
+			if signatures and signatures[0]:
+				inRule[key] = signatures[0]
+				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; and what was read behind a link that another user can turn. behind a link of one's own it is written,
+				# so that a disk not there yet, or another disk that the link is turned to, is waited for and said
+				if not (signatures[0].startswith('/dev/') or column == 3 and linked):
+					written[key] = signatures[0]
+				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 			else:
-				signatures = get_fs_signatures(inRule["mon_path"])
-				if signatures and signatures[0]:
-					inRule["mon_fs_signature"] = signatures[0]
-					tl.teelog(log_text(f'Auto filled Monitoring File System Signature for {ruleName}: {inRule["mon_fs_signature"]}'),level='info')
-					ruleUpdated = True
-				else:
-					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
-					inRule["mon_fs_signature"] = 'auto'
-		# min_shapshot_time
-		if not inRule["min_shapshot_time"] or inRule["min_shapshot_time"].lower() == 'none':
-			inRule["min_shapshot_time"] = '0'
-			tl.info(log_text(f'Zeroed Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-			ruleUpdated = True
-		elif inRule["min_shapshot_time"].lower() == 'auto':
-			inRule["min_shapshot_time"] = str(DEFAULT_SNAPSHOT_DELAY)
-			tl.info(log_text(f'Auto filled Minium snapshot time for {ruleName}: {inRule["min_shapshot_time"]}'))
-			ruleUpdated = True
-		# max_shapshot_time
-		if not inRule["max_shapshot_time"] or inRule["max_shapshot_time"].lower() == 'none':
-			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
-			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-			ruleUpdated = True
-		elif inRule["max_shapshot_time"].lower() == 'auto':
-			inRule["max_shapshot_time"] = str(DEFAULT_MAX_DELAY)
-			tl.info(log_text(f'Auto filled Maximum snapshot time for {ruleName}: {inRule["max_shapshot_time"]}'))
-			ruleUpdated = True
-		# keep_one_complete_backup
-		if not inRule["keep_one_complete_backup"] or inRule["keep_one_complete_backup"].lower() == 'auto' or inRule["keep_one_complete_backup"].lower() == 'none':
-			inRule["keep_one_complete_backup"] = str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)
-			tl.info(log_text(f'Auto filled Keep 1 Compelete Backup for {ruleName}: {inRule["keep_one_complete_backup"]}'))
-			ruleUpdated = True
-		# only_sync_attributes
-		if not inRule["only_sync_attributes"] or inRule["only_sync_attributes"].lower() == 'auto' or inRule["only_sync_attributes"].lower() == 'none':
-			inRule["only_sync_attributes"] = str(DEFAULT_ONLY_SYNC_ATTRIBUTES)
-			tl.info(log_text(f'Auto filled Only Sync Attributes for {ruleName}: {inRule["only_sync_attributes"]}'))
-			ruleUpdated = True
-		# keep_n_versions
-		if not inRule["keep_n_versions"] or inRule["keep_n_versions"].lower() == 'none':
-			inRule["keep_n_versions"] = '0'
-			tl.info(log_text(f'Zeroed Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-			ruleUpdated = True
-		elif inRule["keep_n_versions"].lower() == 'auto':
-			inRule["keep_n_versions"] = str(DEFAULT_KEEP_N_VERSIONS)
-			tl.info(log_text(f'Auto filled Keep N versions for {ruleName}: {inRule["keep_n_versions"]}'))
-			ruleUpdated = True
-		# backup_size_limit
-		if not inRule["backup_size_limit"] or inRule["backup_size_limit"].lower() == 'auto' or inRule["backup_size_limit"].lower() == 'none':
-			inRule["backup_size_limit"] = DEFAULT_BACKUP_SIZE_LIMIT
-			tl.info(log_text(f'Auto filled Backup Size Limit for {ruleName}: {inRule["backup_size_limit"]}'))
-			ruleUpdated = True
-		# vault_fs_signature
-		if read_only:
-			pass
-		elif not inRule["vault_fs_signature"] or inRule["vault_fs_signature"].lower() == 'auto':
-			vault_path = inRule["vault_path"]
-			# no folder is made here: the job's start makes it once its disk is there
-			why = signature_folder_problem(vault_path)
-			if why is not None:
-				tl.teelog(log_text(f'Warning: Rule {ruleName} has Vault Path {vault_path} which {why[0]}: its Vault File System Signature stays auto until a start after {why[1]}'),level='warning')
-				inRule["vault_fs_signature"] = 'auto'
-			else:
-				signatures = get_fs_signatures(vault_path)
-				if signatures and signatures[0]:
-					inRule["vault_fs_signature"] = signatures[0]
-					tl.teelog(log_text(f'Auto filled Vault File System Signature for {ruleName}: {inRule["vault_fs_signature"]}'),level='info')
-					ruleUpdated = True
-				else:
-					tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
-					inRule["vault_fs_signature"] = 'auto'
-		# check if the rule is explicit
-		if ruleUpdated:
-			tl.info(log_text(f'Updating rule {ruleName}: {inRule}'))
-			# columns 1-12 are written back resolved, but for those held; the optional columns 13 to 15 never are
-			rulesToUpdate[ruleName] = (inRule['job_name'], list({**inRule, **held}.values())[:12])
+				tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
+		if written:
+			rulesToUpdate[ruleName] = (inRule['job_name'], {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items()})
 		returnReverbRules.append(ReverbRule(**inRule))
 	# rewrite the updated rows in place once; a row whose cleaned name collides with another's is left as written,
 	# as renaming it would merge the two rows in the file; a row whose name cleaned to nothing is left as written too
 	colliding = colliding_job_names(returnReverbRules)
 	# and a row is written only where the reader reads it back as one, each cell as it is
 	rulesToUpdate = {name:changes for name,(job_name,changes) in rulesToUpdate.items() if job_name not in colliding and job_name != ''
-		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes)}
+		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes.values())}
 	if rulesToUpdate and not read_only:
 		try:
-			rewrite_rule_rows(rule_file,rulesToUpdate)
+			if rewrite_rule_rows(rule_file,rulesToUpdate):
+				stamp = rule_file_stamp(rule_file)
 		except (OSError, ValueError) as e:
 			# ValueError: a compressed or non UTF-8 rule file; the rules in memory are still right
 			tl.teelog(log_text(f'Warning: Cannot write the filled in rows back to {rule_file} ({e}).'),level='warning')
+	if STATUS_BOARD is not None and not read_only:
+		STATUS_BOARD.note_rule_file(stamp)
 	return returnReverbRules
 
 def colliding_job_names(rules:list) -> dict:
@@ -3147,6 +3072,28 @@ def colliding_job_names(rules:list) -> dict:
 	'''
 	counts = Counter(rule.job_name for rule in rules)
 	return {name:count for name,count in counts.items() if count > 1}
+
+def warn_of_entangled_vaults(rules:list, rule_path:str) -> None:
+	'''
+	One WARNING for each two jobs whose own folders in the vault each lie in the other's monitored folder: a backup of one wakes the other, which backs up what that wrote, for good.
+	None where a skip list leaves one of the two out, which ends it: the line gives the pattern for each. By the real paths, as the daemon watches them.
+	'''
+	places = [(rule, real_path(rule.mon_path), real_path(job_vault_path(rule))) for rule in rules if rule.job_name]
+	for one, other in itertools.combinations(places, 2):
+		if not (lies_below(other[2], one[1]) and lies_below(one[2], other[1])):
+			continue
+		ways = []
+		for (rule, folder, _), (*_, vault) in ((one, other), (other, one)):
+			rel, skip_list = vault[len(folder.rstrip('/')) + 1:], resolve_skip_list_path(rule.skip_list_file, rule_path)
+			# a list that cannot be read is said at the job's start
+			with contextlib.suppress(OSError, ValueError):
+				if skip_list is not None and SkipList.load(folder, skip_list).deciding_pattern(rel, True) is not None:
+					break
+			pattern = re.sub(r'([\\*?[\]])', r'\\\1', rel)
+			ways.append(f'/{pattern}/ in that of {rule.job_name}')
+		else:
+			tl.teelog(log_text(f'Warning: Jobs {one[0].job_name} and {other[0].job_name} back up each other for good: the vault of each ({one[2]}, {other[2]}) lies in the folder the other watches, so each backup of one wakes the other. '
+				f'Leave one of the two out with a line in a Skip List File: {ways[0]}, or {ways[1]}'),level='warning')
 
 def slugify(value, allow_unicode=False):
 	"""
@@ -4996,13 +4943,14 @@ def check_fs_signature(path:str,signature:str):
 	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
 	if not signature or signature == 'N/A' or signature == 'auto':
 		return True
-	pathSignatures = get_fs_signatures(path)
-	if not pathSignatures:
-		return False
-	return signature in pathSignatures
+	return signature in get_fs_signatures(path)
 
 def get_fs_signatures(path:str) -> list:
-	global DEBUG
+	'''
+	What a rule's cell can name the filesystem that holds path by, what an auto cell gets first: of a disk what lsblk gives of it (its UUID, its label, ...), then its device path, which alone is no name to
+	write down, as another disk can have it after a restart (parse_rules()); of any other the source its mount names. A mergerfs pool answers to mergerfs too, first where its source is the list of its disks,
+	as mergerfs names a pool with no fsname= of its own: that changes with them. [] where df gives no source.
+	'''
 	# df --no-sync --output=source,ipcent,pcent,target for use percentage
 	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
 	rtnHost = multiCMD.run_command(['df','--no-sync','--output=source',path],timeout=60,quiet=True,return_object=True)
@@ -5011,13 +4959,21 @@ def get_fs_signatures(path:str) -> list:
 	if not rtnHost.stdout[1].split():
 		return []
 	deviceName = rtnHost.stdout[1].split()[0]
-	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname',deviceName],timeout=60,quiet=True,return_object=True)
+	mount_table = current_mount_table()
+	held = mount_holding(mount_table, real_path(path))
+	if held is not None and held[0] in other_users_mounts(mount_table):
+		# whoever serves it wrote its source, which says nothing of a disk
+		return [deviceName]
+	if mergerfs_mount(mount_table, path) is not None:
+		# the list is told by the mount table's source, which is whole where df's first word is cut at a blank in a disk's path
+		return ['mergerfs', deviceName] if ':' in held[1] else [deviceName, 'mergerfs']
+	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname','--',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
 		return [deviceName]
-	fields = rtnHost.stdout[1].split()
-	# lsblk do \x escape for some characters, we need to unescape them
-	fields = [bytes(f, 'utf-8').decode('unicode_escape') for f in fields if f]
-	return fields
+	# lsblk writes a blank, a backslash and each byte that is not printable ASCII as \xNN: the bytes are the text's, UTF-8 as the rule file is
+	fields = [re.sub(rb'\\x([0-9a-fA-F]{2})', lambda m: bytes([int(m.group(1), 16)]), field.encode('utf-8', 'surrogateescape')).decode('utf-8', 'surrogateescape')
+		for field in rtnHost.stdout[1].split(' ') if field]
+	return fields + [deviceName]
 
 def unescape_octal(field:bytes) -> bytes:
 	r'''
@@ -21612,8 +21568,10 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 	The rule monitoring path, and path relative to its monitored path: (rule, rel), rel '' for the monitored path
 	itself, with no leading or trailing slash. A relative path is relative to the working folder, or to the job's
 	monitored path when job_name names the job. Of the jobs whose monitored path holds the path (on a folder
-	boundary), the one with the longest monitored path is taken. Raises CommandError, naming what there is, when no
-	job fits, and, with restoring, when path is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
+	boundary), the one with the longest monitored path is taken. A path under none is looked for again with the links
+	on its folders followed, and then, where each link on it is one's own, with its last name followed too, as a row can
+	name its job by such a link. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
+	is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
 	A path that goes through more than 40 links leads nowhere: only its text can put it under one.
 
 	Examples:
@@ -21653,6 +21611,10 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 		best = holder(resolved)
 		if best is not None and reason is not None and restoring:
 			raise CommandError(f'{path}: {reason}; give it by its real path, {resolved}, once you have looked that it is the one you mean')
+		if best is None:
+			# the job's own path, as its row has it where it is a link of one's own: nothing is backed up under that name, so it is followed too
+			resolved, reason = resolve_through_own_links(path)
+			best = holder(resolved) if reason is None else None
 		if best is not None:
 			path = resolved
 	if best is None:
@@ -22169,12 +22131,12 @@ def command_rule_path(args, status:DaemonStatus) -> str:
 		return status.record['rule_path']
 	raise CommandError('No running daemon recorded a rule file here: give the rule file with --rule PATH')
 
-def load_command_rules(rule_path:str) -> list:
-	'''The rules in the rule file for a command, read without changing anything and without printing anything.'''
+def load_command_rules(rule_path:str, looks:bool = True) -> list:
+	'''The rules in the rule file for a command, read without changing anything and without printing anything. looks: parse_rules()'s.'''
 	try:
-		# TSVZ prints a header mismatch dump for a rule file whose header was never upgraded
+		# what parse_rules() has to say of a row is the daemon's to say, at its start
 		with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-			rules = parse_rules(rule_path, read_only=True)
+			rules = parse_rules(rule_path, read_only=True, looks=looks)
 	except RuleFileError as e:
 		raise CommandError(str(e))
 	except (OSError, ValueError) as e:
@@ -22314,21 +22276,26 @@ def record_number(record, key:str):
 	value = record.get(key) if record is not None else None
 	return value if isinstance(value, (int, float)) else None
 
-def job_record_last_known(record, daemon_alive:bool, daemon_started) -> bool:
+def job_record_last_known(record, daemon_alive:bool, daemon) -> bool:
 	'''
 	Whether a job's status record (None when it has none) gives only its last known state: the daemon is not alive, or
-	the record is older than this daemon run. A job with no record is unknown, not last known.
-	>>> job_record_last_known({'updated': 5}, True, 4), job_record_last_known({'updated': 5}, True, 6), job_record_last_known(None, False, None)
-	(False, True, False)
+	the record is of another run of it, by the start_ticks that it and the daemon's record (daemon) both hold, as the clock can
+	have been set in between. One that holds none, an older release's, is told by the clock as before: of another run where it
+	was updated before the daemon started. A job with no record is unknown, not last known.
+	>>> daemon = {'start_ticks': 5, 'started_at': 4}
+	>>> [job_record_last_known(record, True, daemon) for record in ({'start_ticks': 5}, {'start_ticks': 4}, {'updated': 5}, {'updated': 3})], job_record_last_known(None, False, None)
+	([False, True, False, True], False)
 	'''
 	if record is None:
 		return False
-	return not daemon_alive or (daemon_started is not None and (record_number(record, 'updated') or 0) < daemon_started)
+	if not daemon_alive:
+		return True
+	return record['start_ticks'] != daemon['start_ticks'] if 'start_ticks' in record else (record_number(record, 'updated') or 0) < daemon['started_at']
 
-def job_state_phrase(record, daemon_alive:bool, daemon_started) -> str:
+def job_state_phrase(record, daemon_alive:bool, daemon) -> str:
 	'''
 	How a job is doing, from its status record (None when it has none): last known when the daemon is not alive or the
-	record is older than this daemon run.
+	record is of another run of it.
 	>>> job_state_phrase(None, True, 0)
 	'unknown'
 	>>> job_state_phrase({'state': 'stopped', 'detail': 'why', 'updated': 5}, False, 0)
@@ -22339,24 +22306,26 @@ def job_state_phrase(record, daemon_alive:bool, daemon_started) -> str:
 	state, detail = record['state'], record.get('detail') or ''
 	number = lambda key: record_number(record, key) or 0
 	if state == 'waiting':
-		phrase = f'waiting since {show_time(number("since"), True)}: {detail}'
+		phrase = f'waiting since {show_time(number("since"))}: {detail}'
 	elif state == 'retrying':
 		phrase = f'retrying at {show_time(number("retry_at"), True)} after {int(number("failures"))} failed attempts: {detail}'
 	elif state == 'stopped':
 		phrase = f'stopped: {detail}'
 	else:
 		phrase = state
-	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon_started) else phrase
+	return f'last known: {phrase}' if job_record_last_known(record, daemon_alive, daemon) else phrase
 
 def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 	'''
 	The daemon as the status command shows it: whether it is alive, and the pid, version and start time it recorded
-	(None when it left no record; a daemon that is not alive keeps those of its last run), and the rule file read.
+	(None when it left no record; a daemon that is not alive keeps those of its last run), the rule file read, and whether that
+	was changed since the running daemon read it (None where that is not told: no daemon runs, it goes by another file, or it is an older release's).
 	'''
 	record = status.record or {}
 	version = record.get('version')
+	told = status.alive and record.get('rule_file') is not None and os.path.abspath(rule_path) == record.get('rule_path')
 	return {'alive': status.alive, 'pid': record.get('pid'), 'version': shown(version) if isinstance(version, str) else version,
-		'started_at': record.get('started_at'), 'rule_path': shown(rule_path)}
+		'started_at': record.get('started_at'), 'rule_path': shown(rule_path), 'rule_changed': rule_file_stamp(rule_path) != record['rule_file'] if told else None}
 
 def closed_to_this_user(e:OSError) -> str:
 	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
@@ -22367,7 +22336,8 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	One job as the status command shows it, from its status record (None when it has none) and its vault: its state
 	(unknown with no record), the phrase status prints for it (job_state_phrase()) and whether that is only the last
 	known state, the record's detail, failures, retry_at and since; the number and time of the newest kept version
-	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; how many
+	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; since when its
+	first backup is being made (first_backup_since, None where none is); how many
 	versions are kept and the limit (keep, 0 for none); and the vault: its path, whether it is mounted, its size and
 	inodes with their limits (0 for none, None where status prints no vault line), or the error that kept it from
 	being read (mounted and versions are then None). A job whose name cleans up to nothing is stopped from the rule
@@ -22376,13 +22346,12 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	'''
 	view = {'job': shown(raw_job_name(rule)), 'state': 'unknown', 'phrase': '', 'last_known': False, 'detail': '', 'failures': 0,
 		'retry_at': None, 'since': None, 'last_backup': None, 'last_version': None, 'oldest_backup': None, 'oldest_version': None,
-		'versions': 0, 'keep': rule_keep_n(rule), 'vault': None}
+		'first_backup_since': None, 'versions': 0, 'keep': rule_keep_n(rule), 'vault': None}
 	if not rule.job_name:
 		reason = nameless_reason(rule_path)
 		view.update(state='stopped', phrase=shown(f'stopped: {reason}'), detail=shown(reason))
 		return view
-	started = status.record['started_at'] if status.record is not None else None
-	view.update(phrase=shown(job_state_phrase(record, status.alive, started)), last_known=job_record_last_known(record, status.alive, started))
+	view.update(phrase=shown(job_state_phrase(record, status.alive, status.record)), last_known=job_record_last_known(record, status.alive, status.record))
 	if record is not None:
 		view.update(state=record['state'], detail=shown(record.get('detail') or ''), failures=int(record_number(record, 'failures') or 0),
 			retry_at=record_number(record, 'retry_at'), since=record_number(record, 'since'))
@@ -22402,6 +22371,11 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	if versions:
 		newest, oldest = versions[-1], versions[0]
 		view.update(last_backup=newest.timestamp, last_version=newest.number, oldest_backup=oldest.timestamp, oldest_version=oldest.number)
+	elif view['state'] == 'running' and not view['last_known']:
+		# by the folder it is being made in, named with the time it began: the record's own times move with each wait
+		for folder in glob.glob(os.path.join(glob.escape(job_vault_path(rule)), 'V0--*')):
+			if is_version_folder_name(os.path.basename(folder)):
+				view['first_backup_since'] = datetime.datetime.strptime(folder.rpartition('V0--')[2], VAULT_TIMESTAMP_FORMAT).timestamp()
 	if mounted and numbers.present:
 		vault.update(size=numbers.size, size_limit=numbers.size_limit, inodes=numbers.inodes, inode_limit=numbers.inode_limit)
 	return view
@@ -22427,6 +22401,8 @@ def format_job_status(view:dict, width:int) -> list:
 		keep = f'limit {view["keep"]}' if view['keep'] else 'no limit'
 		lines.append(f'{indent}last backup {show_time(view["last_backup"])} (V{view["last_version"]})')
 		lines.append(f'{indent}{view["versions"]} versions ({keep}), oldest V{view["oldest_version"]} {show_time(view["oldest_backup"])}')
+	elif view['first_backup_since'] is not None:
+		lines.append(f'{indent}no versions yet: the first backup, a copy of everything, has been running since {show_time(view["first_backup_since"])} (cut short, it begins again from nothing)')
 	else:
 		lines.append(f'{indent}no versions yet')
 	if not vault['mounted']:
@@ -22448,7 +22424,7 @@ def status_text(view:dict) -> str:
 	else:
 		header = f'reverberator is not running (last started {show_time(daemon["started_at"])})'
 	width = max(len(job['job']) for job in view['jobs'])
-	lines = [header, '']
+	lines = [header, *(['the rule file was changed since the daemon read it: restart reverberator for the change to count'] if daemon['rule_changed'] else []), '']
 	for job in view['jobs']:
 		lines += format_job_status(job, width)
 	# the view's texts are escaped already; this keeps any line that is not
@@ -22461,7 +22437,7 @@ def status_command(args) -> int:
 	'''
 	status = read_status(state_dir_path(args.state_dir))
 	rule_path = command_rule_path(args, status)
-	view = status_view(status, load_command_rules(rule_path), rule_path)
+	view = status_view(status, load_command_rules(rule_path, looks=False), rule_path)
 	print(json.dumps(view) if args.json else status_text(view))
 	return 0
 
@@ -23232,7 +23208,7 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	reads the vault or a daemon started again begins its first attempt of the job: a scan's refusal, or one a batch raised), as one problem of cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with
 	the refusal's local time, then how to have the daemon look again once what it says is put right, as a folder restore is held on a refusal
 	that may be put right already: where the daemon is alive as status judges it (read_status()), a restart, or its next attempt at the
-	record's retry_at where the record sets one and is no older than the running daemon (status's last known, job_record_last_known(): an
+	record's retry_at where the record sets one and is the running daemon's (status's last known, job_record_last_known(): an
 	older daemon's time); else its start. None, nothing said, as on 0.56.1, where the record is missing, cannot be read, does not parse or
 	holds no such key (or one of another shape), read as status reads a job's record (read_json_record()). The command judges no state of
 	the vault: the text is the daemon's, dated by it. It reads the job's record, one small file; where a refusal is kept, also status's own
@@ -23258,9 +23234,9 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	retry_at = record_number(record, 'retry_at')
 	if not status.alive:
 		again = 'once that is put right, start reverberator, which is not running, to have it scan the vault again'
-	elif retry_at is not None and not job_record_last_known(record, True, status.record['started_at']):
-		# the next attempt only from a live record that sets one: an attempt under way has none, and a record older than the running daemon
-		# (status's last known) holds an older daemon's time
+	elif retry_at is not None and not job_record_last_known(record, True, status.record):
+		# the next attempt only from a live record that sets one: an attempt under way has none, and a record of another run of the daemon
+		# (status's last known) holds that one's time
 		again = f'once that is put right, restart reverberator, or wait for its next attempt, at {show_time(retry_at, True)}, to have it scan the vault again'
 	else:
 		again = 'once that is put right, restart reverberator to have it scan the vault again'
