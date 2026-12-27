@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import stat
 import threading
 import time
 import pytest
@@ -49,6 +50,24 @@ def test_the_daemons_record_notes_the_rule_file_it_read(tmp_path):
 	board.note_rule_file(rv.rule_file_stamp(str(rules)))
 	assert _read(tmp_path / 's' / 'daemon.json') == {**first, 'rule_file': [1_700_000_000_123_456_789, 1]}
 	assert rv.rule_file_stamp(str(tmp_path / 'gone')) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('left', [False, True], ids=['anew', 'over_an_older_releases'])
+def test_the_status_records_can_be_read_by_the_daemons_user_alone(tmp_path, left):
+	# FAILS on 0.56.6, each of the three. The folder they lie in keeps its mode
+	state = tmp_path / 's'
+	state.mkdir()
+	os.chmod(state, 0o755)
+	names = ['daemon.json', 'job-j.json', rv.POOL_DISKS_FILE_NAME]
+	if left:
+		for name in names:
+			(state / name).write_text('{}')
+			os.chmod(state / name, 0o644)
+	board = rv.StatusBoard(str(state), '/r.tsv')
+	board.write_job('j', {'state': 'running'})
+	board.write_file(rv.POOL_DISKS_FILE_NAME, {'v': 1})
+	assert [stat.S_IMODE(os.stat(path).st_mode) for path in [state] + [state / name for name in names]] == [0o755, 0o600, 0o600, 0o600]
 
 
 @pytest.mark.unit
@@ -421,3 +440,5 @@ def test_daemon_writes_status_files(job, run_reverberator, tmp_path):
 	wait_until(lambda: (_read(state / 'job-job.json') or {}).get('last_success'))
 	assert _read(state / 'daemon.json')['rule_path'] == os.path.abspath(job.rule_path)
 	assert _read(state / 'job-job.json')['state'] == 'running'
+	# whatever else it keeps there, its locks among it
+	assert {stat.S_IMODE(os.stat(state / name).st_mode) for name in os.listdir(state) if not name.startswith('.tmp-')} == {0o600}

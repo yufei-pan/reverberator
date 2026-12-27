@@ -733,12 +733,14 @@ class JobControl:
 	The threads report a failure here instead of clearing GREEN_LIGHT, so only this job stops; the first failure of an
 	attempt is the one kept. committed is set once the attempt has committed a backup.
 	'''
-	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None):
+	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None, copies:int = 2*os.cpu_count()):
 		self.job_name = job_name
 		# the job's monitored path and its own folder in the vault, which own_vault_problem() asks of
 		self.monitor_path, self.job_vault = monitor_path, job_vault
 		# what the job's marker lines call it: row-<n> for a job whose cleaned name is empty, which log alerts accept
 		self.shown_name = job_name if shown_name is None else shown_name
+		# the permits that its copies, its removals beside them and its compares ( same_file() ) take, across attempts: a set of its own, so a job that waits for its source holds up no other
+		self.copy_permits = threading.Semaphore(copies)
 		self.running = threading.Event()
 		self.failure = None
 		self.committed = threading.Event()
@@ -1028,14 +1030,13 @@ class StatusBoard:
 		self.write_file(f'job-{job_name}.json', {**record, 'start_ticks': self.daemon['start_ticks']})
 
 	def write_file(self, name:str, record:dict):
-		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync.'''
+		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync, that the daemon's user alone can read (mkstemp()'s 0600).'''
 		temp = None
 		try:
 			os.makedirs(self.state_dir, exist_ok=True)
 			fd, temp = tempfile.mkstemp(prefix='.tmp-', dir=self.state_dir)
 			with os.fdopen(fd, 'w', encoding='utf-8') as f:
 				json.dump(record, f)
-			os.chmod(temp, 0o644)
 			os.replace(temp, os.path.join(self.state_dir, name))
 			temp = None
 			self._failed = False
@@ -1351,7 +1352,7 @@ META_RETRY_MODE = -1
 # number: (st_dev, st_ino) of source_path as the copy was queued (drop_given_list()), None where the look failed
 PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read', 'number'], defaults=(False, True, None, None))
 
-# by defualt, set the max backup threads to 2* the number of cores
+# the permits of a backup made with no job, 2 for each core; a job has a set of its own ( JobControl.copy_permits )
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
 
 DEFAULT_SNAPSHOT_DELAY = 60
@@ -1930,7 +1931,6 @@ def main(argv:list = None):
 		sys.exit(1)
 
 def run_daemon():
-	global BACKUP_SEMAPHORE
 	global COMPARE_THREADS
 	global tl
 	global GREEN_LIGHT
@@ -1977,14 +1977,8 @@ def run_daemon():
 	if os.geteuid() != 0:
 		tl.teeerror(log_text('Warning: reverberator is not run as root, dynamic nofile tuning will not work. And file permissions can cause errors.'))
 	irm = inotify_resource_manager()
-	if args.threads == 0:
-		# set the max backup threads to 200k, which is usually about the max for a user set in ulimit. pratically unlimited.
-		BACKUP_SEMAPHORE = threading.Semaphore(200000)
-	elif args.threads < 0:
-		# set the max backup threads to -threads * number of cores
-		BACKUP_SEMAPHORE = threading.Semaphore(-args.threads * os.cpu_count())
-	else:
-		BACKUP_SEMAPHORE = threading.Semaphore(args.threads)
+	# the copies each job makes at once: below 0 that many for each core, and for 0 200k, which is usually about the max for a user set in ulimit, practically unlimited
+	copies = args.threads if args.threads > 0 else -args.threads * os.cpu_count() or 200000
 	COMPARE_THREADS = max(1, args.compare_threads)
 	# parse the rule file
 	rules = parse_rules(args.rule_path)
@@ -2052,7 +2046,7 @@ def run_daemon():
 			dict(full_comparison_interval=full_comparison_interval))
 		interval_text = f'{full_comparison_interval:.15g}s' if full_comparison_interval else 'off'
 		tl.info(log_text(f'Backup thread will use only sync attributes: {only_sync_attributes}, keep n versions: {keep_n_versions}, backup size limit: {backup_size_limit}, full comparison interval: {interval_text}'))
-		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule))
+		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule), copies=copies)
 		supervisor = threading.Thread(target=supervise_job,args=(results,index,control,start_attempt),name=f'{job_name} supervisor',daemon=True)
 		supervisor.start()
 		supervisors.append(supervisor)
@@ -2137,10 +2131,10 @@ def get_args(args = None):
 			"  reverberator status\n"
 			"  reverberator history PATH\n"
 			"  reverberator restore PATH [DEST | --in-place]\n\n"
-			"Thread mode:\n"
+			"Thread mode, the copies that each job makes at once:\n"
 			"  --threads < 0 : multiplier of CPU count (e.g. -2 => 2x CPU count)\n"
-			"  --threads = 0 : use a very large worker pool (200000)\n"
-			"  --threads > 0 : exact worker thread count"
+			"  --threads = 0 : a very large number (200000)\n"
+			"  --threads > 0 : exactly that many"
 		),
 		formatter_class=lambda prog: MixedHelpFormatter(
 			prog,
@@ -2155,7 +2149,7 @@ def get_args(args = None):
 	parser.add_argument('-nl','--no_log', action='store_true', help='Disable writing log files to disk.')
 	parser.add_argument('-v','--verbose','--debug', action='store_true', help='Enable verbose debug logging.')
 	parser.add_argument('-V', '--version', action='version', version=f"%(prog)s {__version__} with {lib_vers}; reverb (REcursive VERsioning Backup) generator by pan@zopyr.us")
-	parser.add_argument('-t','--threads', type=int, help='Worker thread count policy for backup processing (see thread mode details below).', default=-2)
+	parser.add_argument('-t','--threads', type=int, help='Copies that each job makes at once, counted for each job, not for all together (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help="Write backup actions to journal.tsv in each job's folder in the vault; no command reads it.")
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
@@ -7964,7 +7958,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			 backup_size_limit:str = DEFAULT_BACKUP_SIZE_LIMIT, log_journal:bool = False, startup:JobStartup = None, job:JobControl = None,
 			 full_comparison_interval:float = 0):
 	# full_comparison_interval: seconds between whole-tree comparisons, 0 for none (the rule's Full Comparison Interval).
-	global BACKUP_SEMAPHORE
 	global BACKUP_ENTRY_VALUES_HEADER
 	global GREEN_LIGHT
 	# main function for handling the backup for one reverb. with a job, a failure stops only that job, and so does the job failing
@@ -9062,7 +9055,6 @@ def do_backup(backup_entries:dict,
 	# next batch that does; one that returns uncommitted after the step (its version folder's name taken, or the backup cut part way) has
 	# run the finish
 	global DEBUG
-	global BACKUP_SEMAPHORE
 	global BACKUP_JOURNAL_HEADER
 	global VAULT_TIMESTAMP_FORMAT
 	global CONTENT_FILE_EXTENSION_NAME
@@ -9073,6 +9065,7 @@ def do_backup(backup_entries:dict,
 	# a batch with no entries and no touched scopes compares the whole tree; taken before any entry drops out
 	came_empty = not backup_entries
 	job_vault = os.path.join(vault_path,job_name)
+	permits = BACKUP_SEMAPHORE if job is None else job.copy_permits
 	if pool_guard is None:
 		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault)
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
@@ -9182,7 +9175,7 @@ def do_backup(backup_entries:dict,
 			log_to_journal(journalPath,monitor_path,f'start_reverb_backup_{len(backup_entries)}_enties',job_vault)
 		backuperTeeLogToTl(job_name,'-'* 60)
 		backuperTeeLogToTl(job_name,f'Backing up {monitor_path} to {job_vault}')
-		# NOTE: intentionally not holding BACKUP_SEMAPHORE here: the AsyncExecutors below
+		# NOTE: intentionally not holding one of permits here: the AsyncExecutors below
 		# acquire permits from the same semaphore per command, and holding a permit while
 		# waiting for them deadlocks when permits are exhausted (e.g. --threads 1).
 		# The no-copy move's compare ( same_file() ) takes one of its own on the replay's thread, which holds none when it calls
@@ -9246,7 +9239,7 @@ def do_backup(backup_entries:dict,
 				log_to_journal(journalPath,monitor_path,'initial_complete_backup',backup_folder)
 			manifest.reset(backup_folder)
 			first = TreeWriter(backup_folder,vault_names=vault_names)
-			mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
+			mcae = multiCMD.AsyncExecutor(semaphore=permits,quiet=True)
 			pending = []
 			try:
 				# the walk yields each folder before its contents
@@ -9621,7 +9614,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied,growth=growth,names=names,vault_names=vault_names)
+				applied=applied,growth=growth,names=names,vault_names=vault_names,permits=permits)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -16543,6 +16536,12 @@ class VaultManifest:
 			# PoolNotReady, neither an OSError nor a sqlite error, so it passes __init__()'s handler and fails the attempt with the pool's text
 			with open(self.path + '-journal', 'ab'):
 				pass
+			# both for the daemon's user alone, before a row is written, where either has another mode (one made anew, an older release's). One that cannot be closed
+			# (a filesystem that keeps no modes, another user's file) stays as it is
+			for path in (self.path, self.path + '-journal'):
+				with contextlib.suppress(OSError):
+					if stat.S_ISREG(mode := os.lstat(path).st_mode) and stat.S_IMODE(mode) != 0o600:
+						os.chmod(path, 0o600)
 			fsync_vault_folder(os.path.dirname(self.path))
 			self.conn.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
 			schema = self.conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
@@ -18353,7 +18352,7 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None)) -> 'tuple | None':
+def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None), permits:threading.Semaphore = None) -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
 	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
@@ -18363,13 +18362,13 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (N
 	COMPARE_BLOCK_BYTES, the caller's to reuse.
 
 	Each file is opened once, and its metadata and then its bytes are read through that handle, as cp reads a file: a change
-	after the open is one after the take, and a file replaced at its path after the open is not read. One BACKUP_SEMAPHORE
-	permit is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
+	after the open is one after the take, and a file replaced at its path after the open is not read. One of permits
+	(do_backup()'s; None: BACKUP_SEMAPHORE) is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
 	copies, and it is given back before this returns. Where both files are sparse, a range that is a hole in both is skipped,
 	as cp --sparse=always copies by data. tells: PoolGuard.tell and vault_tell, for a file with holes on a pool to be read on its disk (read_where()), where one more look at each finds
 	what the pool shows: kept's number is the pool's then.
 	'''
-	permit = BACKUP_SEMAPHORE
+	permit = permits or BACKUP_SEMAPHORE
 	if not GREEN_LIGHT.is_set():
 		return None
 	# waited for as multiCMD's dispatcher waits for a copy's permit (acquire(timeout=0.1) in a loop, looking at its stop between),
@@ -21109,7 +21108,7 @@ def settle_ops(folders, sweep = (), version_bytes:int = None, *, vault_names:'Va
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
 					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None,
-					 growth:tuple = None,names:dict = None,*,vault_names:'VaultNames') -> VaultManifest:
+					 growth:tuple = None,names:dict = None,*,vault_names:'VaultNames',permits:threading.Semaphore) -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -21185,8 +21184,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	( BatchSizes.alone() ) and it compares equal to the monitored file, metadata (its mtime at the vault's time unit) and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
 	ended with no stop, one line names the files the version holds by such links and their bytes.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
+	permits, do_backup()'s, is the set that each copy, removal and compare here takes one of.
 	'''
-	global BACKUP_SEMAPHORE
 	global GREEN_LIGHT
 	if reported is None:
 		reported = set()
@@ -21307,8 +21306,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# the batch's two buffers, made at its first compare: one compare at a time uses them, on this thread
 			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
 		try:
-			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
-			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell))
+			# its own of permits, which this thread does not hold when it calls it ( do_backup()'s note )
+			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell),permits=permits)
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -22036,7 +22035,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
-		mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
+		mcae = multiCMD.AsyncExecutor(semaphore=permits,quiet=True)
 		leave = growth_scan()
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 		leave_out_grown(leave,mcae)
@@ -22744,7 +22743,15 @@ RULE_FILE_HOLDS = ('A rule file holds a first line, which is not read, and a lin
 	'(the first line of a change list, or its rows, show it), and the folder that its folder is in')
 
 def command_rule_path(args, status:DaemonStatus) -> str:
-	'''The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError.'''
+	'''
+	The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError. One too, whatever --rule says, where that
+	record is there and closed to the user running the command: it would read as that of a daemon that does not run.
+	'''
+	try:
+		open(os.path.join(state_dir_path(args.state_dir), 'daemon.json')).close()
+	except OSError as e:
+		if closed := closed_to_this_user(e):
+			raise CommandError(f"The daemon's status records cannot be read: {e}{closed}", EXIT_COMMAND_FAILED)
 	if args.rule:
 		return args.rule
 	if status.record is not None and status.record.get('rule_path'):
@@ -22971,7 +22978,7 @@ def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 		'started_at': record.get('started_at'), 'rule_path': shown(rule_path), 'rule_changed': rule_file_stamp(rule_path) != record['rule_file'] if told else None}
 
 def closed_to_this_user(e:OSError) -> str:
-	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
+	"""What a command's line on a vault, the daemon's record or a job's lock file that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
 	return '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root' if e.errno == errno.EACCES and os.geteuid() != 0 else ''
 
 def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dict:
@@ -23076,7 +23083,7 @@ def status_text(view:dict) -> str:
 def status_command(args) -> int:
 	'''
 	Print the daemon's and each job's state: as text, or with --json as one JSON object on one line, both made from
-	status_view() so that they cannot disagree. Exits 0 whatever it finds.
+	status_view() so that they cannot disagree. Exits 0 whatever it finds, 1 where the daemon's records are closed to its user (command_rule_path()).
 	'''
 	status = read_status(state_dir_path(args.state_dir))
 	rule_path = command_rule_path(args, status)
