@@ -256,6 +256,7 @@ def test_a_job_whose_copies_wait_for_their_source_holds_up_no_other_job(job, tmp
 	assert len(os.listdir(waiting)) == 2 and committed_versions(job) == []
 	proc.terminate()
 	assert proc.wait(timeout=30) == 0
+	wait_until(lambda: all(rv.process_start_ticks(int(pid)) is None for pid in os.listdir(waiting)), timeout=5, message='a copy outlived the daemon')
 
 
 def test_every_job_stopped_exits_3(job, run_reverberator):
