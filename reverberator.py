@@ -25789,7 +25789,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		for copy in again:
 			if report.walk_stopped:
 				break
-			pending.append(copy if full else copy._replace(task=mcae.run_command(copy_command(copy.source_path, copy.temp_path)), read=None))
+			pending.append(copy if full else copy._replace(task=mcae.run_command(copy_command(copy.read or copy.source_path, copy.temp_path))))
 			full = finish_batch()
 		return bool(no_room)
 

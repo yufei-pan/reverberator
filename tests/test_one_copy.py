@@ -650,6 +650,33 @@ def test_a_restore_whose_file_is_gone_from_its_disk_copies_it_once_more_by_the_p
 	assert (ended, given, os.listdir(out), 'FAILED' in err) == (code, given_to_cp, ['image'] if not code else [], bool(code)), err
 
 
+@pytest.mark.parametrize('moved, given_to_cp', [(False, ['disk', 'disk']), (True, ['disk', 'disk', 'pool'])], ids=['there', 'taken_to_another_disk'])
+def test_a_restore_copies_a_file_that_found_no_room_once_more_from_where_it_read_it(job, tmp_path, fake_pool, monkeypatch, capsys, moved, given_to_cp):
+	# through the pool the second copy read all of the file's holes. the file beside it: one that was copied alone had all the room, and is not copied again
+	with_holes(os.path.join(job.monitor, 'd', 'image'), 1 << 24)
+	write_tree(job.monitor, {'d/a': 'a'})
+	run_backup(job)
+	write_rule(job)
+	rel = os.path.relpath(os.path.join(versions(job)[0].path, 'd', 'image'), job.vault)
+	path = os.path.join(job.vault, rel)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.vault, rel)
+	given, copy_command = [], rv.copy_command
+	def command(source, temp):
+		if source not in (path, place):
+			return copy_command(source, temp)
+		given.append('disk' if source == place else 'pool')
+		if len(given) == 1:
+			return ['sh', '-c', 'echo "cp: error writing \'$1\': No space left on device" >&2; exit 1', 'sh', temp]
+		if moved and len(given) == 2:
+			os.unlink(place)
+		return copy_command(source, temp)
+	monkeypatch.setattr(rv, 'copy_command', command)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out, '--version', '0')
+	assert (code, given, 'FAILED' in err) == (0, given_to_cp, False), err
+	assert sorted(set(os.listdir(os.path.join(out, 'd'))) - {rv.RESTORE_MARKER_NAME}) == ['a', 'image']
+
+
 @pytest.mark.parametrize('closed', [False, True])
 def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job, tmp_path, fake_pool, monkeypatch, capsys, closed):
 	# a disk closed to the user who restores is read through the pool
