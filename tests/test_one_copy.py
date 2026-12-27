@@ -754,3 +754,40 @@ def test_a_copy_has_the_access_list_of_its_file_and_none_of_its_folders(job, fol
 	copy = os.path.join(versions(job)[-1].path, 'd', 'new')
 	assert os.listxattr(copy) == os.listxattr(path) and os.lstat(copy).st_mode == os.lstat(path).st_mode
 	assert held(job, 'd/new') == 'n'
+
+
+@pytest.mark.parametrize('meanwhile, listed', [('another file without one takes its path', True), ('its list is taken off', True), ('another of its attributes goes', False)])
+def test_a_copy_keeps_the_access_list_of_the_file_it_was_made_of(job, monkeypatch, meanwhile, listed):
+	# between cp and the copy's placing: the copy is of what cp read, and nothing but the folder's gift is ever taken off it
+	seed_monitor(job, {'d/a': 'a'})
+	at = os.path.join(job.monitor, 'd')
+	try:
+		os.setxattr(at, 'system.posix_acl_default', DEFAULT_LIST)
+	except OSError as e:
+		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
+	# the version holds d, with its default list, before the file is made
+	run_backup(job)
+	path = os.path.join(at, 'new')
+	write_tree(job.monitor, {'d/new': 'n'})
+	os.setxattr(path, 'user.kept', b'1')
+	if not listed:
+		os.removexattr(path, 'system.posix_acl_access')
+		os.chmod(path, 0o640)
+	mode, drop = os.lstat(path).st_mode, rv.TreeWriter.drop_given_list
+	def changing(writer, source, *args):
+		if source == path and meanwhile == 'another file without one takes its path':
+			other = os.path.join(job.monitor, 'other')
+			write_tree(job.monitor, {'other': 'o'})
+			os.chmod(other, stat.S_IMODE(mode))
+			os.rename(other, path)
+		elif source == path and meanwhile == 'its list is taken off':
+			os.removexattr(path, 'system.posix_acl_access')
+			os.chmod(path, 0o600)
+		elif source == path:
+			os.removexattr(path, 'user.kept')
+		return drop(writer, source, *args)
+	monkeypatch.setattr(rv.TreeWriter, 'drop_given_list', changing)
+	backup_events(job, [(False, 'create', 'd/new', None)], only_sync_attributes=False)
+	copy = os.path.join(versions(job)[-1].path, 'd', 'new')
+	assert ('system.posix_acl_access' in os.listxattr(copy), os.getxattr(copy, 'user.kept'), os.lstat(copy).st_mode) == (listed, b'1', mode)
+	assert held(job, 'd/new') == 'n'

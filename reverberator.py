@@ -1304,7 +1304,8 @@ META_RETRY_MODE = -1
 # whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard links, already made, and by default
 # new: whether nothing stood at dest_path as the copy was queued, or nobody looked
 # read: where cp reads source_path, another path where that is a file with holes on a pool (read_where()), None for the same
-PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read'], defaults=(False, True, None))
+# number: (st_dev, st_ino) of source_path as the copy was queued (drop_given_list()), None where the look failed
+PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read', 'number'], defaults=(False, True, None, None))
 
 # by defualt, set the max backup threads to 2* the number of cores
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
@@ -15315,7 +15316,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pe
 	temp_path = partial_copy_path(dest_path)
 	read = source_path if seen is True else read_where(source_path, seen, tell if names is None else names.tell)
 	task = mcae.run_command(copy_command(read,temp_path))
-	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new, None if read == source_path else read))
+	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new, None if read == source_path else read, None if seen is True else (seen.st_dev, seen.st_ino)))
 	return task
 
 def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = None):
@@ -15658,7 +15659,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					refused = LINK_TOO_LONG
 				if made != 'l' and copy.task is not None:
 					try:
-						writer.drop_given_list(copy.source_path, copy.temp_path)
+						writer.drop_given_list(copy.source_path, copy.temp_path, copy.number)
 					except OSError:
 						if unsynced is not None:
 							unsynced.append(copy.source_path)
@@ -20583,10 +20584,11 @@ class TreeWriter:
 			raise JobFailure(f'keeping the text of the link copied to {temp} failed: {e}; the next attempt goes on with it') from e
 		return True
 
-	def drop_given_list(self, source:str, temp:str) -> None:
+	def drop_given_list(self, source:str, temp:str, number:tuple) -> None:
 		'''
 		Take off the finished copy at temp the access list that its folder gave it as it was made, where source has none: cp does not (coreutils 9.7). Asked of a folder with a default list alone, which is
-		asked for that once a batch. Raises OSError.
+		asked for that once a batch. The list goes alone (system.posix_acl_access), and only where what is at source is still what was copied (number, its st_dev and st_ino as the copy was queued), has no list
+		and has the copy's mode: else the copy keeps what cp gave it. Raises OSError.
 		'''
 		folder = os.path.dirname(temp)
 		if folder not in self.gives_lists:
@@ -20596,7 +20598,21 @@ class TreeWriter:
 				# none (ENODATA), or a filesystem that keeps none
 				self.gives_lists[folder] = False
 		if self.gives_lists[folder]:
-			drop_xattrs_missing_from(source, temp)
+			# the list first, the look after it: what had none is then what the look shows
+			try:
+				os.getxattr(source, 'system.posix_acl_access', follow_symlinks=False)
+				return
+			except OSError as e:
+				if e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.ENOSYS):
+					raise
+			now = os.lstat(source)
+			if (now.st_dev, now.st_ino) == number and now.st_mode == os.lstat(temp).st_mode:
+				try:
+					os.removexattr(temp, 'system.posix_acl_access', follow_symlinks=False)
+				except OSError as e:
+					# the folder gave it none ( ENODATA ), or one that this filesystem keeps
+					if e.errno not in (errno.ENODATA, errno.ENOTSUP):
+						raise
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
