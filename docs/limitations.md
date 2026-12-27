@@ -3567,6 +3567,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.
 - **Revisit when:** the release after 0.56.7.
 
+### What is written beside a pool's inner disk that /etc/fstab does not name, while it is out, waits for the next full comparison
+
+- **Kind:** known limitation.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted at a folder below one of the pool's disks by hand, by a mount unit or by zfs, with no line for it in /etc/fstab. It is
+  out for a while, and a program writes into its folder: the pool puts the file on another disk. The backup says `NOT BACKED UP` for that folder. Once the disk is mounted again, the file is in no version until the whole
+  tree is compared: at the next start, or by the job's Full Comparison Interval. So it was in 0.56.6. Way out: restart reverberator; a line for the disk in /etc/fstab ends it, as such a folder is compared by itself
+  once its disk is back.
+- **Why:** nothing but fstab tells a disk that is only out from one that a person took away for good. With the folder compared by itself for every disk, one file written into the bare folder had the disk's own files
+  recorded as deleted while it was out (run).
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2026-12-26; undo words: "a full comparison of the job once such a disk is back".
+
 ### An idle job does not wait for a failed disk that holds its own folder in the vault alone
 
 - **Kind:** deferred.
