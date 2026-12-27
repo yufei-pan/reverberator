@@ -3,12 +3,15 @@ What a stop of the daemon leaves, by when it comes: before the tree is handed ov
 '''
 import errno
 import os
+import threading
+import time
 from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, event_entry, run_backup, seed_monitor
+from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, wait_until
+from tests.test_jobs import IdleFlag
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -76,6 +79,45 @@ def test_a_stop_before_the_prunes_costs_no_version(job, monkeypatch, options):
 	assert len(folders(job)) == 2 and views(job)[-1] != before[1][-1]
 
 
+def stop_at_the_tenth_link(patched):
+	'''A stop as the tenth entry of a folder is recorded; the list that gets one for each entry recorded.'''
+	real, made = rv.TreeWriter.keep_entry, []
+	def keep_entry(self, *args):
+		made.append(args[-1])
+		if len(made) == 10:
+			rv.GREEN_LIGHT.clear()
+		return real(self, *args)
+	patched.setattr(rv.TreeWriter, 'keep_entry', keep_entry)
+	return made
+
+
+@pytest.mark.parametrize('renames', ['one_exchange', 'two_renames'])
+def test_a_stop_in_the_middle_of_a_folders_record_is_no_failure_of_the_job(job, monkeypatch, capsys, renames):
+	# FAILS before: [one_exchange] a clean stop was logged as "Job failed: stopped as d was recorded ..." at error level, by a record made as the tree changed. pin: [two_renames], where the records are a phase's
+	if renames == 'two_renames':
+		def refused(a, b, flag=None):
+			raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), a, None, b)
+		monkeypatch.setattr(rv, 'rename_exchange', refused)
+	seed_monitor(job, {f'd/{n}.txt': str(n) for n in range(20)})
+	run_backup(job)
+	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
+	thread.start()
+	wait_until(flag.idle.is_set, message='the backuper never waited for a batch')
+	d, e = os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e')
+	os.rename(d, e)
+	made = stop_at_the_tenth_link(monkeypatch)
+	capsys.readouterr()
+	with lock:
+		queue.append(rv.ChangeEvent(time.monotonic(), True, 'move', e, d))
+	flag.set()
+	thread.join(30)
+	rv.GREEN_LIGHT.set()
+	assert not thread.is_alive() and len(made) == 10 and control.failure is None
+	assert 'Job failed' not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize('event', ['delete', 'move'])
 def test_a_stop_is_heard_while_a_folder_is_recorded_link_by_link(job, monkeypatch, event):
 	# FAILS on 0.56.6: all 200 links were made after the stop, so `rm -r` of a large folder on a pool or a share held a stop up past the 90 seconds after which systemd kills
@@ -86,15 +128,11 @@ def test_a_stop_is_heard_while_a_folder_is_recorded_link_by_link(job, monkeypatc
 	run_backup(job)
 	before = views(job)
 	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e') if event == 'move' else os.path.join(job.root, 'away'))
-	real, made = rv.TreeWriter.keep_entry, []
-	def stop_at_the_tenth(self, *args):
-		made.append(args[-1])
-		if len(made) == 10:
-			rv.GREEN_LIGHT.clear()
-		return real(self, *args)
 	with monkeypatch.context() as patched:
-		patched.setattr(rv.TreeWriter, 'keep_entry', stop_at_the_tenth)
-		assert not stopped_backup(job, [event_entry(job, 'd/', 'delete') if event == 'delete' else event_entry(job, 'e/', 'move', 'd/')])
+		made = stop_at_the_tenth_link(patched)
+		with pytest.raises(rv.JobFailure, match='stopped as d was recorded'):
+			stopped_backup(job, [event_entry(job, 'd/', 'delete') if event == 'delete' else event_entry(job, 'e/', 'move', 'd/')])
+	rv.GREEN_LIGHT.set()
 	assert len(made) == 10
 	# no version is harmed, and the next start finishes it
 	assert views(job) == before

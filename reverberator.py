@@ -8259,6 +8259,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				journalPath = os.path.join(vault_path,job_name,'journal.tsv')
 				log_events_to_journal(backupEntries,journalPath)
 	except JobFailure as e:
+		if not GREEN_LIGHT.is_set():
+			# told to stop: what a step gave up on for that is no failure of the job, and the next start goes on
+			backuperTeeLogToTl(job_name, f'Stopping: {e.reason}')
+			return
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
 		damaged = damaged_database(os.path.join(vault_path, job_name), manifest, e)
 		reason = scan_refusal if scan_refusal is not None else damaged or job_failure_reason(e, os.path.join(vault_path, job_name))
@@ -20107,7 +20111,7 @@ class TreeWriter:
 		Before a phase's changes on two renames (spec section 5): ops, as replay_ops() and settle_ops() give them, recorded by hard links, or a
 		copy where they are refused, with the tree left as it is, then every disk flushed, once, if anything was recorded. The same records made
 		inline find nothing left to do.
-		poll, when given, is called before each one (a pool guard's). A stop ends it early, leaving the flush to the first change that needs it.
+		poll, when given, is called before each one (a pool guard's). A stop ends it early, leaving the flush to the first change that needs it; one heard in the middle of a folder raises (hard_link_tree()).
 		Off two renames each record is made inline, as it costs no flush. Raises JobFailure when a record fails.
 		'''
 		if not self.two_renames:
@@ -20124,11 +20128,6 @@ class TreeWriter:
 					self.hl_record(rel)
 		except OSError as e:
 			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}{KEEP_CUT_FOLDER}') from e
-		except JobFailure:
-			if GREEN_LIGHT.is_set():
-				raise
-			# a stop heard in the middle of a folder ( hard_link_tree() )
-			return
 		self.flush_if_needed()
 
 	def held_in_tree(self, rel:str) -> 'str | None':
