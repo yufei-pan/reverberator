@@ -324,7 +324,7 @@ def test_the_version_and_its_time_are_said_before_the_copy_whichever_way_it_is_p
 
 
 @pytest.mark.parametrize('answer', ['y', 'n'])
-def test_the_question_about_a_whole_job_in_place_names_the_version_and_its_time(answer, job, tmp_path, capsys, monkeypatch):
+def test_the_question_about_a_whole_job_in_place_names_the_version_and_its_time(answer, job, tmp_path, capsys, monkeypatch, root_records):
 	emptied(job)
 	when = rv.show_version_time(versions(job)[2])
 	monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
