@@ -11989,11 +11989,6 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	new_name = handed_over_to(job_vault, name, guard.vault_tell)
 	if new_name is None:
 		return False
-	# an empty part of a skeleton is what a finished hand-over can leave in staging (hand_over()): the old name's folder holds what the batch recorded by now, which must not go into the tree
-	waiting = []
-	on_vault_branches(job_vault, lambda branch: waiting.extend(os.listdir(os.path.join(staging_path(branch), SKELETON_PREFIX + name))))
-	if not waiting:
-		return False
 	changed = []
 	def finish(branch:str) -> None:
 		folder = os.path.join(branch, name)
