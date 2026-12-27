@@ -1526,8 +1526,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     asked of the name a folder's rename writes (the last name of its path) before the folder is renamed into the version before, so
     a name it refuses stops the attempt there with the line, that folder not renamed and the version before keeping its link
     (round 0.56.1); and a folder's rename refused is undone by renaming
-    its link back from staging. An undo refused too leaves the link in staging for the next scan's put-back, which meets the
-    same refusal, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
+    its link back from staging. An undo refused too leaves the link in staging for the next scan's put-back, which from 0.56.7 makes that
+    link anew in staging and hard links it in: off a pool it meets the same refusal, on a pool where the new link lands on a disk that
+    refuses the name, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
     a cut attempt that left the held name's parent real in the version before while the name could still be written,
     windows_names off, then the option turned on before the next attempt, which carries the cut tree on) stops before the
     folder's rename since round 0.56.1 (nothing is renamed at the held name; the records the attempt made before it stopped stand, those of
@@ -1554,7 +1555,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     link, on this round's code it stayed whole in 20 of 20 runs, for CON and for a., and the VM gate runs it again on the final code).
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
-    create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
+    create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link (from 0.56.7 a
+    link made in staging and hard linked in: on a pool it goes through where the create policy puts that link on a disk that takes the
+    name, run in the container with a stand-in pool), the version
     before reads without that folder, and history and restore warn of the cut (README line 171; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,

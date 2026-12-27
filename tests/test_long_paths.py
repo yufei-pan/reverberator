@@ -5045,7 +5045,7 @@ def test_the_scans_put_backs_give_the_line(job, fake_pool, name_limited_vault, m
 	# itself): on a pool, V0 holding d\xff/x beside a.txt, a batch of a.txt's change cut after its hand-over (the stand-in's refusal off for it).
 	# 'link': V0's forward link of d\xff removed, as the cut that moved it into staging leaves V0 (nothing is put in staging here: the put-back
 	# reads the link's absence), while the tree holds d\xff: the next attempt's scan puts the
-	# link back (put_back_forward_links()), refused: the plain line names d\xff. 'folder': V0's d\xff made a real folder of forward links, as a
+	# link back (put_back_forward_links()), by a link made in staging and hard linked in: refused at the making, as its text names d\xff: the plain line names d\xff. 'folder': V0's d\xff made a real folder of forward links, as a
 	# record cut half way leaves it, and the tree's d\xff gone: put_back_recorded() makes the tree's d\xff again, refused: the line names d\xff
 	names = held_on_a_pool(job, fake_pool, name_limited_vault, {f'{HELD_FOLDER}/x': 'x', 'a.txt': 'a'})
 	name_limited_vault.not_utf8 = None
@@ -5060,8 +5060,11 @@ def test_the_scans_put_backs_give_the_line(job, fake_pool, name_limited_vault, m
 		shutil.rmtree(os.path.join(tree, HELD_FOLDER))
 	name_limited_vault.not_utf8 = errno.EINVAL
 	stopped_with(job, capsys, HELD_FOLDER)
-	call = 'symlink' if put_back == 'link' else 'mkdir'
-	assert [os.path.relpath(rel, os.path.basename(previous if put_back == 'link' else tree)) for rel in refused_at(name_limited_vault, call)] == [HELD_FOLDER]
+	if put_back == 'link':
+		made = refused_at(name_limited_vault, 'symlink')
+		assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and not os.path.lexists(kept), made
+	else:
+		assert [os.path.relpath(rel, os.path.basename(tree)) for rel in refused_at(name_limited_vault, 'mkdir')] == [HELD_FOLDER]
 	# V0 held the folder before the cut (the put-back it needs is the cut's, not a plain folder's)
 	assert HELD_FOLDER in names
 
@@ -6595,7 +6598,7 @@ def test_route_b_is_put_back_once_the_option_is_off(job, fake_pool, name_limited
 	# on 0.56 (d61names-probe; V-Q86 on a real ntfs3 vault too, and V-B5 in the test VM on 0.56.1's code). Off a pool, on a vault typed ntfs3 with no
 	# RENAME_EXCHANGE, V0 holds p/s and p/CON/x, backed up with windows_names off; a batch changing p/CON/x is cut between exchange_in()'s two
 	# renames at p/CON, the real ones (V0's link of p/CON moved to staging, the folder not in its place); the option on: two attempts each fail
-	# with the plain line naming p/CON at the scan's put-back of that link, refused, and V0 reads without p/CON; the option off again, the next
+	# with the plain line naming p/CON at the scan's put-back of that link, refused at the hard link from staging, and V0 reads without p/CON; the option off again, the next
 	# attempt puts the link back and commits, V0 whole and the newest version holding the change
 	names = held_below_p(job, fake_pool, name_limited_vault, 'CON')
 	previous = committed_versions(job)[-1]
@@ -6630,7 +6633,7 @@ def test_route_b_is_put_back_once_the_option_is_off(job, fake_pool, name_limited
 	for _ in range(2):
 		stopped_with(job, capsys, 'p/CON')
 		assert not os.path.lexists(kept) and 'p/CON' not in version_names(job, 0)
-	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(name_limited_vault, 'symlink')] == ['p/CON'] * 2
+	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(name_limited_vault, 'link')] == ['p/CON'] * 2
 	# history and restore warn of the cut meanwhile (the held-name entry's route B clause says so; asserted here is the check they share, cut_backup_problems(), not their stderr or exit code)
 	assert rv.cut_backup_problems(job.job_vault, rv.list_versions(job.job_vault))
 	name_limited_vault.windows = False
@@ -6921,9 +6924,10 @@ def test_route_b_on_a_pool_stops_with_the_plain_held_name_line(job, fake_pool, n
 	# RENAME_EXCHANGE (Q121 (a): no code, a clause of the held-name entry). On a stand-in pool of an xfs and an ntfs3 disk, V0 of p/s, p/CON/x and
 	# a.txt; a batch changing p/CON/x cut between exchange_in()'s two renames at p/CON, the real ones (V0's link of p/CON moved to staging, the
 	# folder not in its place; from round 0.56.2 the folder is already in its folder of its own in staging); windows_names on (windows,
-	# writes_only): two attempts each fail with the plain line naming p/CON at the scan's put-back of that link, refused, V0 reads without p/CON,
-	# and history and restore warn of the cut (the check they share, cut_backup_problems(), asserted, not their stderr or exit code); the refusal lifted, the next attempt puts the link back and commits, V0
-	# whole and the newest version holding the change
+	# writes_only), and the link made in staging lying on a disk that refuses the name (link_reserved): two attempts each fail with the plain line
+	# naming p/CON at the scan's put-back of that link, its hard link refused, V0 reads without p/CON,
+	# and history and restore warn of the cut (the check they share, cut_backup_problems(), asserted, not their stderr or exit code); where that link lies on a disk that takes the name, the next attempt puts the
+	# link back and commits, the option still on, V0 whole and the newest version holding the change
 	vault = name_limited_vault
 	pool_of_types(job, fake_pool, vault, 'xfs', 'ntfs3')
 	vault.reported = vault.refuse_over = 200
@@ -6933,13 +6937,13 @@ def test_route_b_on_a_pool_stops_with_the_plain_held_name_line(job, fake_pool, n
 	write(os.path.join(job.monitor, 'p', 'CON', 'x'), 'x2')
 	previous, _ = cut_between_the_two_renames(job, monkeypatch, 'p/CON', 'p/CON/x')
 	kept = os.path.join(previous, 'p', 'CON')
-	vault.windows = vault.writes_only = True
+	vault.windows = vault.writes_only = vault.link_reserved = True
 	for _ in range(2):
 		stopped_with(job, capsys, 'p/CON')
 		assert not os.path.lexists(kept) and 'p/CON' not in version_names(job, 0)
-	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(vault, 'symlink')] == ['p/CON'] * 2
+	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(vault, 'link')] == ['p/CON'] * 2
 	assert rv.cut_backup_problems(job.job_vault, rv.list_versions(job.job_vault))
-	vault.windows = False
+	vault.link_reserved = False
 	reason, out, _ = an_attempt(job, capsys)
 	assert reason is None, out[-4000:]
 	versions = committed_versions(job)
@@ -7252,8 +7256,8 @@ def links_read(monkeypatch, job, vault) -> list:
 	monitored folder, 'partial' for a partial copy (a name ending with PARTIAL_COPY_SUFFIX), 'probe' for the drop-out probe's link in the vault,
 	and any other path in a folder of the vault as 'vault/' and its path relative to it (the job vault's own files, current_version among them, are
 	none of the entries'). A stand-in wrapping the os.readlink() current at its setup, which changes no answer and notes a call before it is
-	made, one that fails (EINVAL for a file) too: what a test counts to pin the cost of the read-back, a read for each link copied and nothing
-	for a file.
+	made, one that fails (EINVAL for a file) too: what a test counts to pin the cost of the read-back, a read of the source of each link copied
+	and of nothing else in the monitored folder, and one of each copy.
 	'''
 	seen, current, monitor = [], os.readlink, os.path.abspath(job.monitor)
 	def readlink(path, *args, **kwargs):
@@ -7280,12 +7284,12 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	# FAILS: 0.56 places l, reading x/y, and makes a version at each full comparison (V-R1's state, the stand-in's read-back). Off a pool, typed
 	# by fake_pool.add_mount() (no type gate: the read-back alone decides), readlink_slashes on: V0 of ok, l -> x\y and m -> x/y holds ok and m
 	# (reading x/y) and no l, l's line LINK_READ_BACK_LINE, no partial file left in V0; an os.readlink counter on V0's partial files (reached,
-	# its one read answered slashed: the stand-in's) counts one read, l's copy's (m's text holds no backslash: no read-back); then a full
+	# its reads answered slashed: the stand-in's) counts two, l's copy's read-back and m's copy's, asked whether its text has the form of the vault's own; then a full
 	# comparison makes no version (the drop-out probe reads its probe link back, answered slashed, and unlinks it: no .link-probe- name is left in
 	# staging), l's line again. The cost, Task 11b's review (Haiku): every os.readlink at or under the monitored folder and the job vault in V0's
-	# walk is a link's own: the sources of l and m, the copy of l, and the daemon's read of the text of m's copy in the version (a row's,
-	# read_vault_record()); none is of ok, a regular file (a read of every copy's source, or of every link's copy, would read EINVAL, which
-	# finish_copies() takes as a change of the source, so no other assertion sees it)
+	# walk is of the sources of l and m, of every copy (l's read back; ok's and m's asked whether their text has the form of the vault's own) and
+	# the daemon's read of the text of m's copy in the version (a row's, read_vault_record()); none is of the source of ok, a regular file (a read
+	# of every copy's source would read EINVAL, which finish_copies() takes as a change of the source, so no other assertion sees it)
 	fake_pool.add_mount(job.vault, typed)
 	name_limited_vault.readlink_slashes = True
 	seed_monitor(job, {'ok': 'ok'})
@@ -7300,8 +7304,8 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	assert version_names(job, 0) == ['m', 'ok'] and os.readlink(os.path.join(versions[0], 'm')) == 'x/y'
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
 	assert partial_files(versions[0]) == []
-	assert reads == [('copy', 'x/y')]
-	assert walked == sorted(['l', 'm', 'partial', f'vault/{os.path.basename(versions[0])}/m']), walked
+	assert reads == [('copy', 'x/y')] * 2
+	assert walked == sorted(['l', 'm', *['partial'] * 3, f'vault/{os.path.basename(versions[0])}/m']), walked
 	reads.clear()
 	assert shown_failure(run_backup, job) == versions
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
