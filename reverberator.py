@@ -26007,6 +26007,17 @@ def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:b
 	check_marker_matches(target, marker, job_name, rel, version)
 	return marker
 
+def tell(line:str) -> None:
+	'''
+	Print line, what a restore did, on stdout. Where that cannot be written (a pipe whose reader ended, a full disk), it and what is printed after it go to stderr: the restore goes on, and
+	what it moved aside is not left untold.
+	'''
+	try:
+		print(line, flush=True)
+	except OSError:
+		sys.stdout = sys.stderr
+		print(line, flush=True)
+
 def move_target_aside(target:str):
 	'''
 	Move what is at target, the path a restore in place goes to, aside (move_aside()), say where and return it. A
@@ -26038,7 +26049,7 @@ def move_target_aside(target:str):
 	finally:
 		if lock is not None:
 			os.close(lock)
-	print(shown(f'Moved {target} aside to {aside}'), flush=True)
+	tell(shown(f'Moved {target} aside to {aside}'))
 	return aside
 
 def target_pool(target:str, table:list) -> 'str | None':
@@ -26669,12 +26680,14 @@ def restore_command(args) -> int:
 				raise CommandError(f'Interrupted: run the same restore again to pick it up, or again with --accept to keep what it restored as it is. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
 			finally:
 				report.progress(sys.stderr, done=True)
-	print(report.summary())
+	tell(report.summary())
 	return EXIT_COMMAND_FAILED if report.failed or report.vault_incomplete else 0
 
 def run_command(argv:list) -> int:
 	'''Run the command argv names and return its exit status; a CommandError prints its message on stderr.'''
 	global tl
+	# closed by whoever ran the command (2>&-): nowhere to write, which ends nothing half way
+	sys.stdout, sys.stderr = (open(os.devnull, 'w') if stream is None else stream for stream in (sys.stdout, sys.stderr))
 	args = get_command_args(argv)
 	old_tl = tl
 	# library logging stays off the output

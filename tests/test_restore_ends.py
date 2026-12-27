@@ -2,12 +2,14 @@
 How a restore ends: with what it could do, a line for what it could not, and never "done" over a short result (round 0.56.7).
 '''
 import errno
+import io
 import json
 import os
 import shutil
 import stat
 import struct
 import subprocess
+import sys
 from collections import OrderedDict
 
 import pytest
@@ -605,3 +607,34 @@ def test_in_place_never_moves_the_jobs_folder_in_the_vault_aside(job, tmp_path, 
 	assert names() == before
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/media', f'{job.monitor}/media/kept', '--version', '0')
 	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'is inside the vault {os.path.realpath(kept)}: restore somewhere else' in err, err
+
+
+# ---- output that cannot be written
+
+class Closed(io.StringIO):
+	'''A stream whose reader is gone, or on a full disk.'''
+	def write(self, text):
+		raise OSError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+
+def test_a_restore_in_place_whose_output_cannot_be_written_is_finished(job, tmp_path, capsys, monkeypatch):
+	# FAILS: a traceback once the live folder was moved aside: its place is empty, nothing was restored, and nothing says where it went
+	seed_monitor(job, {'proj/a.txt': 'v0'})
+	run_backup(job)
+	write_rule(job)
+	write(job, 'proj/a.txt', 'edited')
+	monkeypatch.setattr(sys, 'stdout', Closed())
+	code, _, err = restore(tmp_path, capsys, f'{job.monitor}/proj', '--in-place', '--version', '0')
+	[aside] = asides(job.monitor, 'proj')
+	assert code == 0 and tree(f'{job.monitor}/proj') == {'a.txt': 'v0'} and tree(f'{job.monitor}/{aside}') == {'a.txt': 'edited'}
+	assert err.splitlines() == [f'Moved {job.monitor}/proj aside to {job.monitor}/{aside}', f'Restored 2 entries (2 B) from V0 to {job.monitor}/proj']
+
+
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+def test_a_restore_with_an_output_closed_is_finished(stream, job, tmp_path, monkeypatch):
+	# FAILS [stderr] (2>&-): it ends at its first look at the progress, AttributeError, the target private with part of its files
+	files = twenty_files(job)
+	out = destination(tmp_path)
+	monkeypatch.setattr(sys, stream, None)
+	assert rv.run_command(['restore', f'{job.monitor}/proj', out, '--version', '0', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]) == 0
+	assert tree(os.path.join(out, 'proj')) == files
