@@ -122,7 +122,7 @@ def test_a_batchs_entries_are_fitted_to_the_rows_in_one_transaction(job, monkeyp
 		rv.fit_to_rows(OrderedDict([event_entry(job, 'new', 'create'), event_entry(job, 'gone', 'delete')]), manifest, job.monitor)
 		assert inside == [True, True] and manifest.in_transaction is open_already
 		# one begin and one commit for all the lookups, and neither where one is open already
-		assert [statement for statement in said if statement in ('BEGIN', 'COMMIT', 'ROLLBACK')] == ([] if open_already else ['BEGIN', 'COMMIT'])
+		assert [word for word in (statement.split()[0] for statement in said) if word in ('BEGIN', 'COMMIT', 'ROLLBACK')] == ([] if open_already else ['BEGIN', 'COMMIT'])
 	finally:
 		manifest.close()
 
