@@ -11160,8 +11160,9 @@ def remove_shadowed_links(previous:str) -> None:
 	'''
 	A rename on a pool lands on one disk and takes the name away on another, and each disk comes back from a cut at its own last checkpoint: a name of
 	the previous version can be a forward link on one disk and a real entry on another, its record cut half way, and which of them shows goes by the branch order.
-	The real entry is what a record put there, so the link goes, on its own disk. A link that a readlink no longer finds is gone since the
-	listing, a disk out: it says nothing of its name, which the others judge, so a disk gone makes this do less. Off a pool there is nothing to do.
+	The real entry is what a record put there, so the link goes, on its own disk. A link that a readlink does not find is gone since the
+	listing, a disk out, or has no text (an f2fs link that missed the checkpoint, which a release before 0.56.7 could leave there): it says
+	nothing of its name and stays, and the others judge, so either makes this do less. Off a pool there is nothing to do.
 	Raises OSError.
 	'''
 	pooled, disks = vault_disks(previous)
@@ -11169,7 +11170,7 @@ def remove_shadowed_links(previous:str) -> None:
 		return
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	def forwards(entry, rel:str) -> 'bool | None':
-		'''Whether the entry the listing showed is a forward link; None for a link gone since.'''
+		'''Whether the entry the listing showed is a forward link; None for a link that a readlink does not find.'''
 		if not entry.is_symlink():
 			return False
 		try:
