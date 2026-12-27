@@ -19345,7 +19345,10 @@ def given_link_text(text:str) -> str:
 	return text[2:] if text.startswith('./') and stored_link_text(text) != text else text
 
 def give_link_text(path:str, form) -> None:
-	'''The link at path made anew with form() of its text where that is another, its owner and times kept, under a name of its own first (partial_copy_path()). Nothing for an entry that is no link. Raises OSError.'''
+	'''
+	The link at path made anew with form() of its text where that is another, its owner and times kept, under a name of its own first (partial_copy_path()), which goes where it cannot take path's place. Nothing for an entry that is no link.
+	Raises OSError.
+	'''
 	try:
 		text = os.readlink(path)
 	except OSError as e:
@@ -19355,8 +19358,12 @@ def give_link_text(path:str, form) -> None:
 	if form(text) != text:
 		made = partial_copy_path(path)
 		os.symlink(form(text), made)
-		copy_file_meta(path, made)
-		os.replace(made, path)
+		try:
+			copy_file_meta(path, made)
+			os.replace(made, path)
+		except OSError:
+			os.unlink(made)
+			raise
 
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''

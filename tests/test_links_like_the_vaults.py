@@ -60,6 +60,11 @@ def restored(tmp_path, capsys, path, number):
 	return links_of(os.path.join(dest, os.path.basename(path)))
 
 
+def partial_names(top):
+	'''Every name under top that a copy is written under first.'''
+	return [name for _, folders, files in os.walk(top) for name in folders + files if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+
+
 def on_a_pool(job, fake_pool):
 	for branch in fake_pool.add(job.vault, ['a', 'b']):
 		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
@@ -292,7 +297,7 @@ def test_a_copy_whose_text_cannot_be_kept_fails_the_attempt_and_the_next_one_tak
 		with pytest.raises(rv.JobFailure) as refused:
 			run_backup(job)
 	assert failed and 'Input/output error' in str(refused.value) and refused.value.reason.endswith('the next attempt goes on with it')
-	assert len(rv.list_versions(job.job_vault)) == 1
+	assert len(rv.list_versions(job.job_vault)) == 1 and partial_names(job.job_vault) == []
 	run_backup(job)
 	versions = rv.list_versions(job.job_vault)
 	assert len(versions) == 2 and links_of(versions[1].path) == {'l': './' + forward('l', 1)} and rows_match_vault(job.job_vault) == []
@@ -341,6 +346,28 @@ def test_a_link_that_cannot_be_given_back_is_that_entrys_failure(tmp_path, one_t
 	# a run of the same restore again finishes it
 	code, _, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'd'), str(dest), '--version', '1')
 	assert (code, links_of(dest)) == (0, {'d/l': forward('d/l', 5)}), err
+
+
+@pytest.mark.parametrize('what', ['d', 'd/l'])
+def test_a_given_link_that_cannot_be_put_in_place_leaves_no_second_name(tmp_path, one_time, monkeypatch, capsys, what):
+	job = fresh_job(tmp_path)
+	add_user_link(job, 'd/l', forward('d/l', 5))
+	write_rule(job)
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	real, failed = os.replace, []
+	def replace(source, path, *args, **kwargs):
+		# the link without the ./, made beside the copy, going in its place: the one rename between two such names
+		if str(path).startswith(str(dest)) and str(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			failed.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), source, None, path)
+		return real(source, path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'replace', replace)
+		code, _, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, what), str(dest), '--version', '1')
+	assert failed and code != 0 and 'Input/output error' in err and partial_names(dest) == [] and links_of(dest) == {}
+	code, _, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, what), str(dest), '--version', '1')
+	assert (code, links_of(dest)) == (0, {'d/l' if what == 'd' else 'l': forward('d/l', 5)}), err
 
 
 # --- a vault of the release before ---
