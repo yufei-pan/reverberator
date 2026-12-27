@@ -1525,7 +1525,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} {ended} after {int((clock() - started) // 60)} min')))
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
-				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else what
+				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else getattr(flag, 'look_error', None) or what
 			if waits is not None:
 				waits()
 				waits = None
@@ -7484,6 +7484,8 @@ class fs_signature_monitor:
 		self.states = {}
 		# (path, signature) -> bumped by invalidate(), so a check that started before it does not store its stale result
 		self.generations = {}
+		# (path, signature) -> what its last look raised, None where it raised nothing ( note_look() )
+		self.errors = {}
 		# token -> callback(mount_table), told each time the mount table is read
 		self.subscribers = {}
 		self.thread = None
@@ -7501,6 +7503,7 @@ class fs_signature_monitor:
 		with self.lock:
 			if self.states.get(key):
 				fs_event.set()
+			fs_event.look_error = self.errors.get(key)
 			self.flags.setdefault(key, []).append(fs_event)
 		self.start()
 		return fs_event
@@ -7524,6 +7527,20 @@ class fs_signature_monitor:
 				self.flags.pop(key, None)
 				self.fingerprints.pop(key, None)
 				self.states.pop(key, None)
+				self.errors.pop(key, None)
+
+	def note_look(self, key:tuple, error:'str | None') -> bool:
+		'''
+		Under self.lock: what the last look at a pair raised (None: nothing), which each of its flags carries for its wait's reason (wait_for_path()).
+		True where it raised another error than the look before did.
+		'''
+		if key not in self.flags:
+			return False
+		new = error is not None and error != self.errors.get(key)
+		self.errors[key] = error
+		for fs_event in self.flags[key]:
+			fs_event.look_error = error
+		return new
 
 	def subscribe(self, callback) -> object:
 		'''
@@ -7619,15 +7636,23 @@ class fs_signature_monitor:
 				fingerprint = (mount_fingerprint(mount_table, real), state, problem)
 				with self.lock:
 					if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
+						self.note_look(key, None)
 						continue
 				# df and lsblk run only on a whole disk or pool
 				fs_ok = problem is None and check_fs_signature(path, signature)
 			except Exception as e:
-				# one job's path never ends the look at the others': it is looked at again at each pass
-				fingerprint, problem, fs_ok = None, f'its disk cannot be looked at: {type(e).__name__}: {e}', False
+				# one job's path never ends the look at the others', and its flags stay as they are: a look that raised tells nothing of the disk, and flags cleared by it would pause a job whose
+				# disk is there, which then scans and compares all of it. It is looked at again at the next pass
+				error = f'its disk cannot be looked at: {type(e).__name__}: {e}'
+				with self.lock:
+					first = self.note_look(key, error)
+				if first:
+					watcherTeeLogToTl(path, f'{path}: {error}')
+				continue
 			with self.lock:
 				if key not in self.flags or self.generations.get(key, 0) != generation:
 					continue
+				self.note_look(key, None)
 				changed = self.states.get(key) != fs_ok
 				self.fingerprints[key] = fingerprint
 				self.states[key] = fs_ok
