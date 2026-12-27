@@ -3506,3 +3506,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
   (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
 - **Revisit when:** the release after 0.56.6.
+
+### A set in a Skip List File with a backslash, a slash or a class in it is not read as git reads it
+
+- **Kind:** known limitation.
+- **What the operator sees:** such a set fits other names than it does to git, so an entry that git would leave out is backed up, or one that git would keep is left out: `*` and then `![[:digit:]]*` does not
+  keep the files whose names begin with a digit, `[a\]b]` leaves out a file named `ab]` and none named `a`, and `[a/b]` fits nothing. Way out: write the characters themselves or a range, such as `[0-9]`. (Run in the
+  container beside git 2.47.3, on pathspec 0.12.1 and 1.1.1, 2026-12-26.)
+- **Why:** pathspec reads such a set its own way, as in every release. To read it as git does takes a reader of sets of our own, with the 12 classes, for a kind of set that a skip list hardly holds: it belongs in pathspec.
+- **Revisit when:** someone's list holds such a set, or pathspec reads them as git does.
+- **Approved:** chief's decision, 2026-12-26; undo words: "read such sets as git does".
