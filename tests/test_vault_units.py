@@ -3324,11 +3324,16 @@ def test_a_start_cut_at_each_step_of_a_link_given_back(r_job, fake_pool, monkeyp
 	assert os.listdir(staging) == []
 
 
-def missed_once(patched, path):
-	'''The next os.readlink() of path finds nothing, as one look at a pool can, and every one after it finds the link: the list that gets path then, on patched.'''
+def missed_once(patched, path, by=None):
+	'''The next os.readlink() of path, made in or below the function by where one is named, finds nothing, as one look at a pool can, and every one after it finds the link: the list that gets path then, on patched.'''
 	real, missed = os.readlink, []
+	def asked():
+		frame = sys._getframe(1)
+		while frame is not None and frame.f_code.co_name != by:
+			frame = frame.f_back
+		return by is None or frame is not None
 	def readlink(target, *args, **kwargs):
-		if not missed and os.path.normpath(os.fspath(target)) == path:
+		if not missed and os.path.normpath(os.fspath(target)) == path and asked():
 			missed.append(path)
 			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), os.fspath(target))
 		return real(target, *args, **kwargs)
@@ -3349,7 +3354,8 @@ def test_a_link_that_one_look_misses_is_no_link_with_no_text(r_job, monkeypatch,
 		os.mkdir(os.path.dirname(link))
 		os.symlink('elsewhere', link)
 	with monkeypatch.context() as patched:
-		missed = missed_once(patched, os.path.normpath(link))
+		# a scan empties staging first, which reads the link too: at 'given back' the miss is the put-back's own read
+		missed = missed_once(patched, os.path.normpath(link), 'put_back_staged_links' if step == 'given back' else None)
 		if step == 'given back':
 			rv.get_vault_info(r_job.job_vault)
 			assert os.readlink(os.path.join(previous, 'd')) == text
