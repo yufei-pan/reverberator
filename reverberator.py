@@ -567,6 +567,8 @@ class SkipList:
 		>>> skip = SkipList('/m', ['/www/cache/', '*.before-restore-*/'])
 		>>> [skip.deciding_pattern(rel, True) for rel in ('www/cache', f'{aside}/cache', 'x/www/cache')], SkipList('/m', ['/www/cache/']).deciding_pattern(f'{aside}-1/cache', True)
 		(['/www/cache/', '*.before-restore-*/', None], '/www/cache/')
+		>>> SkipList('/m', ['www/', '!www.before-restore-*/']).deciding_pattern(aside, True)
+		'www/'
 		>>> skip = SkipList('/m', ['build/', '*.tmp', '!keep.tmp', 'cache/', '!cache/keep'])
 		>>> [skip.deciding_pattern(rel, is_dir) for rel, is_dir in (('build/x', False), ('cache/keep', False),
 		...     ('a/b.tmp', False), ('a/keep.tmp', False), ('build', True), ('build', False), ('', True))]

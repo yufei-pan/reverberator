@@ -157,6 +157,7 @@ def test_the_fingerprint_of_a_list_stays_what_a_vault_recorded():
 
 
 # what the random lists are made of: lines a person writes, and the parts of any other. a set that holds a slash, a backslash or a class is none of them: pathspec reads it otherwise (docs/deps.md)
+# no drawn line with a slash has a part that ends in ** after a name (/a**, ab**/f): git 2.47 cuts the plain start of such a line off and lets that ** cross folders, which newer git does not, so the answer would hang on the git installed
 LINES = ('*', '**', '*/', '**/', '/*', '/**', '/**/', '!*', '!*/', '!**/', '!/*/', '!/**', '!*.jpg', '*.jpg', '!*.*', 'a/', '!a/', '!b', '/a/*', '/a/**', 'a/**', 'a/**/', '!/a/', '!/a/**', '!a/b', '!/a/b/',
 	'/a/*/b', '!a/**/b', '**/b', '/**/a', '**/a/**', '!**/a/', '*/b', '*/*', '*/*/', '!*/a', '[a', 'a/[a', '/', '!/', '#c', '')
 PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', 'a[!b]', 'b[^c]*', 'a[+-9]b', '[a-c]?', '[]a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
