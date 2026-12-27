@@ -1907,8 +1907,8 @@ def test_a_lost_database_on_r_gets_its_layout_at_the_next_commit(job, capsys, po
 		row = manifest.lookup('user.lnk')
 	finally:
 		manifest.close()
-	assert (row.kind, row.link) == ('l', text)
-	assert os.readlink(os.path.join(folder_of(job, 2), 'user.lnk')) == text
+	assert (row.kind, row.link) == ('l', './' + text)
+	assert os.readlink(os.path.join(folder_of(job, 2), 'user.lnk')) == './' + text
 	assert check_vault(job.job_vault, expected, set()) == []
 
 
@@ -7708,27 +7708,23 @@ def test_a_whole_version_is_looked_at_with_no_line_no_copy_and_nothing_read(r_jo
 
 
 def test_a_users_link_of_the_forward_form_is_an_entry_like_any_other(r_job, root_records, capsys):
-	# pin: passes on 0.56.3 (run on its code). The monitored folder is itself named as a version
+	# The monitored folder is itself named as a version
 	# folder, of the number after V2's, and holds a symlink whose text is exactly the forward link of its place: the comparison finds that link, by its text, to be
-	# the entry its row holds: no line, nothing read back, and V3 and V2 are exact, the link in them. Before V3 is there V2 reads that link as a forward link that leads nowhere, before this change too (walk_folder()):
-	# the ground truth's one line, on that link alone, is asserted and taken out
+	# the entry its row holds: no line, nothing read back, and V3 and V2 are exact, the link in them, which a version holds with ./ before it
 	name = f'V3--{STAMP}'
 	job = r_job._replace(monitor=os.path.join(r_job.root, name))
 	two_versions(job)
 	os.symlink(f'../{name}/link', os.path.join(job.monitor, 'link'))
 	run_backup(job)
-	newest, held, rows = folder_of(job, 2), snapshot_tree(job.monitor), entry_rows(job)
+	held, rows = snapshot_tree(job.monitor), entry_rows(job)
 	assert a_daemons_start(job, capsys) == [] and entry_rows(job) == rows
 	real_log, lines = rv.backuperTeeLogToTl, []
 	with pytest.MonkeyPatch.context() as patched:
 		patched.setattr(rv, 'backuperTeeLogToTl', lambda path, message, *args, **kwargs: (lines.append(message), real_log(path, message, *args, **kwargs)))
 		assert the_next_backup_is_exact(job, capsys, 3) == []
 	assert all(' 0 read from the vault, ' in line for line in lines if line.startswith(('Compared ', 'Manifest does not describe')))
-	assert os.readlink(os.path.join(folder_of(job, 3), 'link')) == f'../{name}/link'
-	assert kept_versions_wrong(job, {2: held}) == []
-	lost = view_truth.WRONG
-	assert not view_truth.ENABLED or (len(lost) == 1 and lost[0].startswith(f"{os.path.basename(newest)}:'link': read EntryView(kind='dangling'")), lost
-	view_truth.WRONG.clear()
+	assert os.readlink(os.path.join(folder_of(job, 3), 'link')) == f'./../{name}/link'
+	assert kept_versions_wrong(job, {2: held}) == [] and view_truth.WRONG == []
 
 
 def test_a_link_of_the_newest_version_with_no_text_is_copied_again(r_job, root_records, monkeypatch, capsys):

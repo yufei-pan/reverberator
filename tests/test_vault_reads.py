@@ -14,7 +14,7 @@ pytestmark = pytest.mark.unit
 # what lists a folder
 LISTINGS = {'os.scandir', 'os.listdir', 'os.walk', 'os.fwalk'}
 # what looks at a name, and may answer that nothing is there
-LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exists', 'os.path.isdir', 'os.path.isfile', 'os.path.islink', 'os.access', 'kind_at', 'there_now', 'textless_link', 'forwards_to_version', 'lstat_in_version'}
+LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exists', 'os.path.isdir', 'os.path.isfile', 'os.path.islink', 'os.access', 'kind_at', 'there_now', 'text_of_link', 'forwards_to_version', 'lstat_in_version'}
 
 # every function that lists a folder by itself, and why it may
 LISTERS = {
@@ -51,9 +51,9 @@ NOT_ASKED = {
 # every function that looks by name, by what a "nothing there" of it can do
 LOOKERS = {
 	'asks each disk where it finds nothing, or is the question': 'disks_tell kind_in_version real_folders_to TreeWriter.forwards WrittenFolders.settle VaultManifest.hold_to_folder remove_mixed_names get_vault_info',
-	'is the look: its caller says what nothing means': 'kind_at there_now textless_link forwards_to_version',
-	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name TreeWriter.ensure_real TreeWriter.unfold',
-	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links put_back_forward_links remove_shadowed_links finish_tree_rename '
+	'is the look: its caller says what nothing means': 'kind_at there_now text_of_link forwards_to_version',
+	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name give_link_text TreeWriter.ensure_real TreeWriter.unfold',
+	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
 	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over cp_af_copy_path staged_name remove_entry',
 	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
@@ -67,7 +67,8 @@ LOOKERS = {
 	'no vault: the monitored folder, or the daemon\'s own files': ('follow_links wait_for_path MonitorGate.resolve run_daemon replace_file_text nearest_existing_folder signature_folder_problem parse_rules watchFolder '
 		'initializeFolderWatchers follow_inner_mounts quiet_look links_now disk_failed pool_state branch_mount place_identity watched_inner_mounts pools_among inner_pool_wait_ended inner_folder_look link_on_the_way '
 		'unread_to_scan drop_compared is_regular_file scope_path_entry iter_scope_entries with_names_alike held_by_a_disk compare_entry compare_monitor_entry compare_scopes delta_generate_backup_entries get_unskipped_size_inodes '
-		'entries_all_drop_out do_reverb_backup link_too_long link_refused_by_copy source_readable monitored_stat root_meta_now entry_metadata copy_file_meta link_refused_by_vault unreadable_end'),
+		'entries_all_drop_out do_reverb_backup link_too_long link_refused_by_copy source_readable monitored_stat root_meta_now entry_metadata copy_file_meta link_refused_by_vault unreadable_end '
+		'get_args rule_file_stamp'),
 }
 
 

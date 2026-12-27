@@ -24,6 +24,10 @@ dependencies = [
 [project.scripts]
 reverberator = "reverberator:main"
 
+# the program is one module: with none named, setuptools takes a top folder (firewatcher) for the package and leaves it out
+[tool.setuptools]
+py-modules = ["reverberator"]
+
 [project.optional-dependencies]
 test = ["pytest>=7", "pytest-xdist>=3"]
 

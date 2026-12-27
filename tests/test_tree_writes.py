@@ -17,7 +17,7 @@ WRITE_CALLS = {'os.rename', 'os.replace', 'os.remove', 'os.unlink', 'os.mkdir', 
 	'os.utime', 'os.chmod', 'os.chown', 'os.lchown', 'os.setxattr', 'os.removexattr', 'os.truncate', 'os.mknod', 'os.mkfifo',
 	'shutil.rmtree', 'shutil.move', 'shutil.copystat', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree'}
 # what writes the tree it is given: used only by the functions USERS names
-WRITE_HELPERS = {'remove_entry', 'replace_entry', 'place_new_entry', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path',
+WRITE_HELPERS = {'remove_entry', 'replace_entry', 'place_new_entry', 'give_link_text', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path',
 	'record_root_meta', 'real_folders_to(make)', 'mcae.run_command'}
 
 # the replay: these write a version's tree through a TreeWriter only, and so does all they call by name
@@ -42,7 +42,7 @@ USERS = {
 	# the scan's removal of a version folder that holds nothing a version needs, where rm leaves part of it
 	'remove_orphan': {'remove_entry'},
 	# never the vault: a restore writes its destination
-	'finish_restore_copies': {'place_new_entry'},
+	'finish_restore_copies': {'place_new_entry', 'give_link_text'},
 	'restore_entry': {'cp_af_copy_path'},
 }
 
@@ -123,7 +123,7 @@ def test_helpers_that_write_the_tree_are_used_only_by_named_functions():
 
 def test_the_writer_is_where_the_writes_are():
 	writer = {name: node for name, node in module_functions(source_tree()).items() if name.startswith('TreeWriter.')}
-	verbs = ('make_folders', 'make_folder', 'copy', 'link_kept', 'place', 'discard_temp', 'remove_now', 'remove_queued', 'rename',
+	verbs = ('make_folders', 'make_folder', 'copy', 'link_kept', 'place', 'keep_link_text', 'discard_temp', 'remove_now', 'remove_queued', 'rename',
 		'folder_times', 'folder_meta', 'file_meta')
 	assert [verb for verb in verbs if f'TreeWriter.{verb}' not in writer] == []
 	# the writes are here, so the lists above hold because they moved, not because a reading missed them
