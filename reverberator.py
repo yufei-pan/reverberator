@@ -1704,8 +1704,8 @@ DEBUG = False
 
 SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
-# The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID > Label > Device Name for the monitoring path	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The UUID > Label > path for the vault file system	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
-# need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity	Maybe inaccurate on CoW File systems. Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
+# The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID, else the label, of the disk that holds the monitoring path (of a share or a pool what its mount names)	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The same of the disk that holds the vault	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
+# need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity. 1 keeps two, as the last one is never removed before the next is made	Maybe inaccurate on CoW File systems. Use 0 for infinity, a % is of the size of the disk that holds the job's folder in the vault, use leading i to represent inodes. On ZFS give a size, not a %, and on XFS and ZFS no i%, as both move with the other data there	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
 # Incomplete V* directories (no .modified_contents.nsv): where a private .reverberator-change-list-w-* folder of the vault holds, at its
 # name, a whole change list of the one that can be a cut backup's (the one after the newest version, or a lone V0), that list is placed first
 # at startup and the directory kept as the cut backup made it, whatever the records say, unless the layout check (at an attempt's first look at
@@ -2149,7 +2149,7 @@ def get_args(args = None):
 		)
 	)
 	parser.add_argument("-ld","--log_dir", type=str, help="Directory where log files are written.", default='/var/log')
-	parser.add_argument("-pn","--program_name", type=str, help="Program name used as the log subdirectory.", default='reverberator')
+	parser.add_argument("-pn","--program_name", type=str, help="Names the log folder below the log directory: PROGRAM_NAME_log.", default='reverberator')
 	parser.add_argument("-ldy","--log_delete_years", type=int, help="Delete log files older than this many years.", default=2)
 	parser.add_argument('-q', '--quiet', action='store_true', help='Suppress stdout output (errors may still be emitted).')
 	parser.add_argument('-nl','--no_log', action='store_true', help='Disable writing log files to disk.')
@@ -2157,7 +2157,7 @@ def get_args(args = None):
 	parser.add_argument('-V', '--version', action='version', version=f"%(prog)s {__version__} with {lib_vers}; reverb (REcursive VERsioning Backup) generator by pan@zopyr.us")
 	parser.add_argument('-t','--threads', type=int, help='Worker thread count policy for backup processing (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
-	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
+	parser.add_argument('-j','--journal', action='store_true', help="Write backup actions to journal.tsv in each job's folder in the vault; no command reads it.")
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
 	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there.')
 	args = parser.parse_intermixed_args(args)
@@ -22685,8 +22685,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	common.add_argument('--rule', metavar='PATH', default=None, help='The rule file; by default the one the running (or last run) daemon recorded')
 	common.add_argument('--state_dir', metavar='DIR', default=None, help=f'The daemon status folder, default $REVERB_STATE_DIR or {DEFAULT_STATE_DIR}')
 	where = argparse.ArgumentParser(add_help=False)
-	where.add_argument('path', help='A file or folder under a monitored path')
-	where.add_argument('--job', metavar='NAME', default=None, help='The job, when the path is relative to its monitored path')
+	where.add_argument('path', help='A file or folder under a monitored path, or a monitored path itself, still there or not')
+	where.add_argument('--job', metavar='NAME', default=None, help='Ask this job alone; a relative path is then below its monitored path')
 	parser = ShownErrorParser(prog='reverberator.py', description='Look at what the daemon backs up, and restore it')
 	commands = parser.add_subparsers(dest='command', required=True)
 	status = commands.add_parser('status', parents=[common], help='Show the daemon and each job')
@@ -22694,12 +22694,12 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	history = commands.add_parser('history', parents=[common, where], help='Show the versions that changed a path')
 	history.add_argument('--files', action='store_true', help='For a folder, list each changed file')
 	restore = commands.add_parser('restore', parents=[common, where], help='Copy a path back from a version')
-	restore.add_argument('dest', nargs='?', default=None, help='Where to restore to')
+	restore.add_argument('dest', nargs='?', default=None, help='The folder to restore into, which has to be there: /a/b/proj becomes DEST/proj')
 	restore.add_argument('--version', type=version_number, default=None, help='The version to restore from, by its number: 7 or V7')
 	restore.add_argument('--at', default=None, help='Restore the newest version whose backup had ended by this time, YYYY-MM-DD [HH:MM[:SS]] in local time: a date alone is the start of that day, a minute its end')
-	restore.add_argument('--in-place', dest='in_place', action='store_true', help='Restore at the original path, moving what is there aside first')
+	restore.add_argument('--in-place', dest='in_place', action='store_true', help='Restore at the original path, moving what is there aside first (a whole job: only into its empty folder)')
 	restore.add_argument('--threads', type=int, default=DEFAULT_RESTORE_THREADS, help=f'Copies to run at once (default {DEFAULT_RESTORE_THREADS})')
-	restore.add_argument('--yes', action='store_true', help='Do not ask for confirmation')
+	restore.add_argument('--yes', action='store_true', help='Do not ask before a whole job is restored in place')
 	restore.add_argument('--accept', action='store_true', help='Keep the result of a folder restore that did not complete as it is: copy nothing, give its folders their metadata and end it')
 	return parser.parse_args(argv)
 

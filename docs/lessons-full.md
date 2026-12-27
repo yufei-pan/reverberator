@@ -908,8 +908,6 @@ entries go last, in the same commit as the change:
 - Changed: where a version keeps no record of the monitored folder that the restore can read (made before 0.54, a vault filesystem without `trusted.*`, a user other than root, a disk of the pool not read, a damaged record), the restored top folder gets the version folder's owner and times and mode 0700, where it got the version folder's 0755, and one WARNING says so each time (`its version has no record of the monitored folder that this user can read; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change`).
 - Why we had to change: the mode of a version folder is the daemon's own and says nothing of the monitored folder, whose own could be 0700.
 - Original design was wrong because: it filled a gap with a value that was at hand and looked like an answer.
-- Lesson: what nothing tells of is given the closed form and said: opening it is easy, and a guess is not told from the truth later.
-
 - Lesson: what nothing tells of is given the closed form and said: opening it is one command, and a guess is not told from the truth later.
 
 ## 2026-12-26 reverberator 0.56.7: a skip list is read as git reads it
