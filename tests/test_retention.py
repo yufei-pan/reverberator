@@ -4,6 +4,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, committed_versions
+from tests.test_jobs import _run_backuper
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -185,3 +186,36 @@ def test_a_percentage_is_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_pat
 	for n in range(4):
 		run_backup(job, _modify(job, str(n) * HALF_MIB) if n else None, backup_size_limit='5%')
 	assert len(committed_versions(job)) == left
+
+
+@pytest.mark.parametrize('versions, options, said', [
+	(4, dict(backup_size_limit='1200Ki'), '2.00 MiB (limit 1.17 MiB): the next backup removes its oldest versions for that, V0 to V1, and more for what it adds'),
+	(4, dict(backup_size_limit='i6'), '8 inodes (limit 6): the next backup removes its oldest versions for that, V0, and more for what it adds'),
+	(4, dict(keep_n_versions=3), '4 versions (limit 3): the next backup removes its oldest versions for that, V0 to V1, and more for what it adds'),
+	(4, dict(keep_n_versions=1, backup_size_limit='1200Ki'), '2.00 MiB (limit 1.17 MiB), 4 versions (limit 1): the next backup removes its oldest versions for that, V0 to V2, and more for what it adds'),
+	(4, dict(keep_n_versions=4, backup_size_limit='1G,i5000'), None), (2, dict(keep_n_versions=1), None), (1, dict(backup_size_limit='1'), None),
+], ids=['size', 'inodes', 'keep_n', 'both', 'within', 'keep_n_1_keeps_two', 'the_only_version'])
+def test_a_start_says_which_versions_its_limits_take(job, monkeypatch, versions, options, said):
+	# FAILS on 0.56.6: nothing is said until they are gone, and then in the log file alone
+	seed_monitor(job, {'a.txt': '0' * HALF_MIB, 'b.txt': 'b'})
+	run_backup(job)
+	for n in range(1, versions):
+		run_backup(job, _modify(job, str(n) * HALF_MIB))
+	warned = _warnings(monkeypatch)
+	control = rv.JobControl(job.job_name)
+	# the vault of a test can be entered by others; and once a start, over all its attempts
+	control.vault_looked_at = True
+	for _ in range(2):
+		control.start_attempt()
+		thread, _ = _run_backuper(job, control, **options)
+		assert control.committed.wait(10)
+		control.fail('the test is over')
+		thread.join(10)
+		assert not thread.is_alive()
+	assert warned == ([] if said is None else [f'The vault holds {said}. To keep them, raise the limit in the row of {job.job_name} and restart reverberator before it'])
+	assert len(committed_versions(job)) == versions
+	if said is not None:
+		# and they do go
+		named = said.partition('for that, ')[2].partition(',')[0].split(' to ')
+		run_backup(job, _modify(job, 'last' * (HALF_MIB // 4)), **options)
+		assert int(os.path.basename(committed_versions(job)[0]).partition('--')[0][1:]) > int(named[-1][1:])

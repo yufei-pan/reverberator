@@ -12,12 +12,12 @@ from tests.harness import seed_monitor, wait_until, committed_versions, create_j
 from tests.test_log_text import alerting_lines
 
 
-def _run_backuper(paths, job, startup=None, to_process=None, to_process_flag=None):
+def _run_backuper(paths, job, startup=None, to_process=None, to_process_flag=None, **options):
 	to_process = rv.ChangeEventQueue(paths.monitor) if to_process is None else to_process
 	flag = threading.Event()
 	flag.set()
 	thread = threading.Thread(target=rv.backuper, args=(paths.job_name, to_process, threading.Lock(), paths.monitor,
-		paths.vault, 'N/A', threading.Event() if to_process_flag is None else to_process_flag, flag), kwargs=dict(startup=startup, job=job), daemon=True)
+		paths.vault, 'N/A', threading.Event() if to_process_flag is None else to_process_flag, flag), kwargs=dict(startup=startup, job=job, **options), daemon=True)
 	thread.start()
 	return thread, to_process
 
