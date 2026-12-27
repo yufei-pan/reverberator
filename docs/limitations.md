@@ -367,14 +367,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A folder shown at two places by a bind mount is watched under one name
 
-- **Kind:** known limitation.
-- **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under `data/` alone; the copy under `mnt/` follows at the next
-  start or Full Comparison Interval (or when the mount goes and comes). Where `data` is itself a mount point (a disk is mounted there), it can be `mnt/` that is watched and `data/` that follows. Where `data` is
-  moved out of the monitored folder while it is bound, or where one disk, or one folder from outside, is mounted at two places of the tree and the place it is watched at is unmounted, what the other name still
-  shows is not watched until the next start: a change there is backed up then, or at the Full Comparison Interval. Way out: leave one of the two names out by the skip list.
-- **Why:** the kernel gives a folder one watch, whatever names it has, and a change under both names would be stored twice each time.
-- **Revisit when:** somebody needs both.
-- **Approved:** chief's decision, 2026-12-26; undo words: "follow both names at once".
+- **Kind:** deferred.
+- **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under one of the two alone: under `mnt/` where the mount was
+  made while the daemon runs, else under the one its walk at the start met last. The other follows at the next start or Full Comparison Interval. Once the name that is watched is unmounted, a change under
+  the other raises no event any more, with no line in the log: it is backed up at the next start or full comparison. Way out: leave the mount point out by the skip list; then the folder is watched at its own
+  name, before and after the umount.
+- **Why:** the kernel gives a folder one watch, whatever names it has, and the watcher takes a second name of it for a rename. A rule for which of two names is the folder's own was tried in this round and
+  taken out: it kept the watch at a wrong name where the folder's own place is a mount itself, and where the monitored folder takes two names that differ in case alone for one.
+- **Revisit when:** the next release: once such a mount goes, the tree is walked for watches again, and what the watch of the mount's name held goes back to the folder's own.
 
 ### A copy made where the vault refused a hard link
 
