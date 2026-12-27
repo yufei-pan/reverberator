@@ -23820,7 +23820,7 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 		named = read_command_version(job_vault)
 	except (sqlite3.Error, OSError) as e:
 		# one that this user may not read is its owner's alone by design (VaultManifest._open()): nothing is wrong, and a backup cut after its commit is still told by its list in a private folder
-		if sqlite_path_too_long(database, e) is not None or not os.access(database, os.R_OK, effective_ids=True):
+		if sqlite_path_too_long(database, e) is not None or os.access(database, os.F_OK, effective_ids=True) and not os.access(database, os.R_OK, effective_ids=True):
 			return problems
 		error = e.strerror if isinstance(e, OSError) and e.strerror else e
 		# a write a kill cut leaves its journal, which a read-only open cannot roll back: it lasts until the daemon next opens the vault,

@@ -2216,6 +2216,26 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 		assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
 
 
+def test_a_database_that_no_look_can_tell_of_is_warned_of(job, tmp_path, capsys, monkeypatch):
+	# FAILS: every look at the database fails (EIO), for which os.access() answers no as it does for a file this user may not read, so history said nothing and exited 0
+	cut_shape(job)
+	a_version_folder_with_no_change_list(job)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	real_lstat, real_stat, real_access = os.lstat, os.stat, os.access
+	def failing(real):
+		def look(path, *args, **kwargs):
+			if path == database:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return real(path, *args, **kwargs)
+		return look
+	monkeypatch.setattr(os, 'lstat', failing(real_lstat))
+	monkeypatch.setattr(os, 'stat', failing(real_stat))
+	monkeypatch.setattr(os, 'access', lambda path, *args, **kwargs: path != database and real_access(path, *args, **kwargs))
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert out.split('\n')[1].startswith('V1 ')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{database} cannot be read: {os.strerror(errno.EIO)}, so a backup cut after its commit cannot be told'))
+
+
 def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	# FAILS: 5af96ce returns a BLOB's bytes from read_command_version(), and is_version_folder_name() raises a TypeError on them: history ends in
 	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. A NULL key reads as no version on both sides
