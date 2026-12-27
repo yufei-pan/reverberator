@@ -49,12 +49,13 @@ def test_drop_sample_writes_over_nothing(what, job, run_reverberator):
 	wait_until(lambda: f'{job.rule_path} is there already and stays as it is' in ''.join(proc._out_buf + proc._err_buf))
 
 
-@pytest.mark.parametrize('stands', ['nothing', 'a_file_in_the_folders_place'])
+@pytest.mark.parametrize('stands', ['nothing', 'a_file_as_the_rules_folder', 'a_file_in_the_folders_place'])
 def test_drop_sample_makes_the_folder_it_is_told_to_write_in(stands, job, run_reverberator):
 	# FAILS: a path in a folder that is not there ended in a traceback, and so did one below a file
 	folder = os.path.join(job.root, 'etc', 'reverberator')
-	rule = os.path.join(folder, 'reverb_rule.tsv')
-	if stands == 'a_file_in_the_folders_place':
+	# below a file that stands one folder higher the error is no FileExistsError
+	rule = os.path.join(folder, *(['sub'] if stands == 'a_file_in_the_folders_place' else []), 'reverb_rule.tsv')
+	if stands != 'nothing':
 		os.makedirs(os.path.dirname(folder))
 		open(folder, 'w').close()
 	proc = run_reverberator(rule, extra_args=('--drop-sample-rule',))
