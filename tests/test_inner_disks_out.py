@@ -103,3 +103,60 @@ def test_a_folder_of_its_own_files_is_not_judged_while_fstab_cannot_be_read(job,
 	os.remove(os.path.join(job.monitor, 'disk', 'other.txt'))
 	_write(job.monitor, 'a.txt', 'changed')
 	assert os.path.lexists(os.path.join(run_backup(job)[1], 'disk', 'f.txt'))
+
+
+# ---- a disk out and back while a batch runs ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+def test_a_disk_out_and_back_within_one_walk_loses_nothing(request, job, poll_fast, monkeypatch, venue):
+	# fails on 0.56.6 (V1 lacks disk/f.txt): disk/, an inner disk that V0 holds, goes as a full comparison's walk opens its folder and is back before the look after that walk,
+	# with a file changed on it. The monitor handed the job a table without it, so the walk may have met the bare folder: the version keeps the disk's files, with
+	# the line, and the disk is compared again on its own, though the watcher (held in a walk of its own here) never saw it go
+	from tests.test_jobs import BATCH_THREAD
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		disk.mount()
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		assert len(committed_versions(job)) == 1 and _recorded(job)[1] == ['disk/']
+		# after the watcher's subscription, so a table here has been handed to the job before
+		tables, went = [], []
+		rv.FS_SIGNATURE_MONITOR.subscribe(tables.append)
+		def handed_over(shown):
+			wait_until(lambda: tables and (os.path.realpath(disk.folder) in dict(tables[-1])) == shown, message=f'the monitor never handed over a table that shows disk/: {shown}')
+		def go():
+			if threads.armed and not went and threading.current_thread().name == BATCH_THREAD:
+				went.append(True)
+				disk.unmount()
+				handed_over(False)
+		real_look = rv.drop_unmounted_entries
+		def look(*args, **kwargs):
+			if went and not disk.mounted:
+				disk.mount()
+				_write(disk.folder, 'f.txt', 'changed on the disk')
+				handed_over(True)
+			return real_look(*args, **kwargs)
+		monkeypatch.setattr(rv, 'drop_unmounted_entries', look)
+		on_folder_open(monkeypatch, disk.folder, go)
+		lines = _lines(monkeypatch)
+		threads.batch(_modify(job, 'a.txt', 'changed'), rv.ChangeEvent(time.monotonic(), False, 'full_scan', job.monitor, None))
+		assert went and disk.mounted
+		versions = committed_versions(job)
+		assert _read(os.path.join(versions[1], 'a.txt')) == 'changed'
+		assert os.path.lexists(os.path.join(versions[1], 'disk', 'f.txt')), 'the walk that met the bare folder took the files of the disk for deleted'
+		assert any(line.startswith('Inner mounts unmounted during the comparison, keeping their last backed-up contents: disk/; dropped ') for line in lines), lines
+		with threads.lock:
+			queued = [(event.event, event.path) for event in threads.queue]
+		assert queued == [('scan', os.path.join(job.monitor, 'disk'))]
+		threads.batch(_modify(job, 'a.txt', 'again'))
+		versions = committed_versions(job)
+		assert _read(os.path.join(versions[2], 'disk', 'f.txt')) == 'changed on the disk' and _recorded(job)[1] == ['disk/']
+		with threads.lock:
+			assert not list(threads.queue)
+	finally:
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()
