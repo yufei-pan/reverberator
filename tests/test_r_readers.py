@@ -212,12 +212,16 @@ def test_a_change_list_renamed_mid_read_is_listed_again(r_job):
 	assert events(rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt')) == want
 
 
-def test_a_change_list_gone_for_good_is_an_error(r_job):
+def test_a_change_list_gone_for_good_is_one_that_says_nothing(r_job):
 	stacked_job(r_job)
 	listed = versions(r_job)
+	want = events(rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt'))
 	os.remove(listed[2].change_list)
-	with pytest.raises(FileNotFoundError):
-		rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt')
+	unread = []
+	rows = rv.path_history(r_job.job_vault, listed, r_job.monitor, 'top.txt', False, unread=unread)
+	# the walks tell that the version holds another one, not how it came
+	assert events(rows) == [(number, 'changed' if number == 2 else event) for number, event in want] and (2, 'modify') in want
+	assert unread == [f"Warning: the change list of V2 cannot be read: [Errno 2] No such file or directory: '{listed[2].change_list}'"]
 
 
 def test_a_folder_history_counts_an_attribute_change_below_a_forwarded_folder(r_job):
@@ -334,7 +338,7 @@ def test_accept_reads_the_walk(r_job, tmp_path):
 
 
 def size_of(number, size):
-	return rv.KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, size, 1, f'/v/V{number}.nsv')
+	return rv.KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, size, 1, f'/v/V{number}.nsv', 0.0)
 
 
 @pytest.mark.parametrize('free, chosen, outcome', [
@@ -429,8 +433,8 @@ def test_a_folder_that_cannot_be_listed_is_told(vault, monkeypatch):
 
 # --- while a batch runs ---
 
-def reading(job=None):
-	return rv.VaultReading(job, None)
+def reading(vault, job=None):
+	return rv.VaultReading(job, None, newest=max(map(rv.vault_version_number, os.listdir(vault))), last={})
 
 
 def waits_of(monkeypatch):
@@ -458,11 +462,11 @@ def test_a_path_missing_from_an_old_version_does_not_wait_for_a_batch(vault, mon
 	fds = lock_backup()
 	try:
 		for number in (1, 2):
-			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
+			assert rv.read_walked(vault, version_name(number), 'nothing', reading(vault, 'job')).kind == 'missing'
 		assert asked == []
 		# V4, the newest, and V3 below it are what a batch changes
 		for number in (3, 4):
-			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
+			assert rv.read_walked(vault, version_name(number), 'nothing', reading(vault, 'job')).kind == 'missing'
 		assert asked == ['job', 'job']
 	finally:
 		close_all(fds)
@@ -477,7 +481,7 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 	asked = waits_of(monkeypatch)
 	fds = lock_backup()
 	try:
-		assert rv.read_walked(vault, 1, 'a', reading('job')).kind == 'missing'
+		assert rv.read_walked(vault, version_name(1), 'a', reading(vault, 'job')).kind == 'missing'
 		assert asked == ['job']
 	finally:
 		close_all(fds)
@@ -486,7 +490,7 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 def test_no_batch_running_means_no_wait(vault, monkeypatch):
 	forward_chain(vault, 1, 2, {'a': 'held'})
 	asked = waits_of(monkeypatch)
-	assert rv.read_walked(vault, 2, 'nothing', reading('job')).kind == 'missing'
+	assert rv.read_walked(vault, version_name(2), 'nothing', reading(vault, 'job')).kind == 'missing'
 	assert asked == []
 
 

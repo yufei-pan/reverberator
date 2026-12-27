@@ -692,7 +692,7 @@ def test_a_paused_inner_mount_keeps_its_last_backed_up_contents_in_the_newest_ve
 
 def test_the_attributes_of_a_users_link_go_on_the_link_itself_in_the_tree(r_job, monkeypatch):
 	# Only Sync Attributes: a file's attributes go on the end of its chain, and in the tree of design R there is no chain: a link is a user's,
-	# also one whose text has the form of 0.54's chain link to the version before the one being made (../<that version>/<its own path>). To have
+	# also one whose text has the form of 0.54's chain link to the version before the one being made (../<that version>/<its own path>), held with ./ before it. To have
 	# the name of a version before it is made, every version folder gets the same time in its name; the vault is looked at by hand
 	monkeypatch.setattr(rv, 'VAULT_TIMESTAMP_FORMAT', '2030-01-01_00-00-00_-0800')
 	rv.is_version_folder_name.cache_clear()
@@ -707,24 +707,26 @@ def test_the_attributes_of_a_users_link_go_on_the_link_itself_in_the_tree(r_job,
 		backup_events(r_job, [(False, 'attrib', 'ulink', None)], only_sync_attributes=True, **KEPT)
 		path = os.path.join(r_job.job_vault, folder_of(r_job, 4), 'ulink')
 		st = os.lstat(path)
-		assert (stat.S_ISLNK(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns, os.readlink(path)) == (True, 1234, 1235, 5 * 10 ** 18, text)
+		assert (stat.S_ISLNK(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns, os.readlink(path)) == (True, 1234, 1235, 5 * 10 ** 18, './' + text)
 	finally:
 		take_wrong()
 		rv.is_version_folder_name.cache_clear()
 
 
 def test_a_users_link_with_the_text_of_a_daemon_link_is_no_daemon_link_in_the_newest_version(r_job):
-	# the oracle reads such a link as a daemon link to nowhere, but what it flags as a daemon link in the newest version of an R vault is
-	# a link the monitored tree does not hold with that text
+	# the newest version holds it with ./ before it, which the oracle reads as the link the monitored tree holds. One held with the text alone is what the oracle flags
 	put_text(r_job.monitor, 'a', 'a')
-	os.symlink('../V1--2030-01-01_00-00-00_-0800/ulink', at(r_job.monitor, 'ulink'))
+	text = '../V1--2030-01-01_00-00-00_-0800/ulink'
+	os.symlink(text, at(r_job.monitor, 'ulink'))
 	expected = {0: snapshot_tree(r_job.monitor)}
 	run_backup(r_job, only_sync_attributes=False, **KEPT)
-	def flagged(want):
-		return [line for line in check_vault(r_job.job_vault, want, set()) if 'daemon link' in line]
-	assert flagged(expected) == []
-	assert len(flagged({0: without(expected[0], 'ulink')})) == 1
-	assert len(flagged({0: {**expected[0], 'ulink': expected[0]['ulink']._replace(data='elsewhere')}})) == 1
+	def said():
+		return [line.partition(': ') for line in check_vault(r_job.job_vault, expected, set()) if "'ulink'" in line]
+	held = os.path.join(r_job.job_vault, folder_of(r_job, 0), 'ulink')
+	assert said() == [] and os.readlink(held) == './' + text
+	os.unlink(held)
+	os.symlink(text, held)
+	assert ("V0:'ulink'", ': ', 'a daemon link in the newest version of a design R vault') in said()
 
 
 # --- the plugin ---
@@ -740,7 +742,7 @@ def test_a_tree_of_the_users_own_vault_is_backed_up_as_it_is(r_job, capsys):
 	# nothing changed, so the comparisons read the user's link back as a link and commit nothing
 	assert len(run_backup(r_job)) == 1
 	assert 'Cannot read' not in capsys.readouterr().out
-	assert os.readlink(os.path.join(rv.list_versions(r_job.job_vault)[-1].path, f'inner/job/V1--{stamp}/a/x')) == text
+	assert os.readlink(os.path.join(rv.list_versions(r_job.job_vault)[-1].path, f'inner/job/V1--{stamp}/a/x')) == './' + text
 
 
 def test_a_054_vault_gets_no_batch(tmp_path):
@@ -801,8 +803,8 @@ def test_a_folder_holding_a_path_near_the_limit_moves_as_one_row(r_job, spare):
 	assert [(row.event, row.path) for row in rv.iter_change_list(versions[1].change_list)] == [
 		('move', at(r_job.monitor, 'e') + '/')]
 	reading = rv.vault_reading(r_job.job_vault)
-	for number, long_path in ((0, rel), (1, 'e' + rel[1:])):
-		walked = rv.read_walked(r_job.job_vault, number, long_path, reading)
+	for version, long_path in zip(versions, (rel, 'e' + rel[1:])):
+		walked = rv.read_walked(r_job.job_vault, version.name, long_path, reading)
 		assert (walked.kind, walked.st.st_size) == ('file', 4)
 
 

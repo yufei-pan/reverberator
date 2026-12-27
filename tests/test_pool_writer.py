@@ -1507,9 +1507,9 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 		path = os.path.join(job.monitor, changed)
 		history, restored, _ = commands_read(job, capsys, changed, None if at == 'tree' else 0)
 		if at == 'tree':
-			warning = cut_warning(job, handed_over(0))
-			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n', warning)
-			assert restored == (rv.EXIT_USAGE, '', f'{warning}{path} was never backed up\n')
+			warning, none = cut_warning(job, handed_over(0)), f'no kept version holds {path}: there is none in {job.job_vault}\n'
+			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{none}', warning)
+			assert restored == (rv.EXIT_USAGE, '', f'{warning}{none}')
 		else:
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
@@ -4343,8 +4343,8 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part and its change list on b if it has
 	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a is unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept
-	# keeps it: exit 1, the top folder the version folder's own as the pool shows it (b's part), and one line saying a disk of the pool is not read
-	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes"
+	# keeps it: exit 1, the top folder the version folder's owner and times as the pool shows it (b's part), closed (mode 0700), and one line saying a disk of the pool is not read
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change"
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='folder-pool-', dir=SCRATCH)
 	try:
@@ -4404,7 +4404,7 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 			assert code == rv.EXIT_COMMAND_FAILED and folders_not_mounted(pool.pool, a) in err and line not in err.splitlines(), (out, err)
 			code, out, err = restore(second, '--accept')
 			assert code == rv.EXIT_COMMAND_FAILED and err.splitlines().count(line) == 1, (out, err)
-			assert given(os.path.join(second, 'monitor')) == own
+			assert given(os.path.join(second, 'monitor')) == (0o700, own[1])
 	finally:
 		shutil.rmtree(root)
 

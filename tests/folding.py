@@ -19,6 +19,7 @@ import contextlib
 import errno
 import os
 import stat
+import types
 import unicodedata
 import zlib
 
@@ -99,7 +100,14 @@ class Folding:
 					self.gone.add(os.path.normpath(word))
 			return run_command(executor, [command[0], *(self.spelled(word) if word.startswith('/') else word for word in command[1:])], *args, **kwargs)
 		monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_command', queued)
-		# there_now() and links_now() ask by os.lstat() then
+		# a count of links is the filesystem's at this moment, by the look links_now() makes, at the name the folder lists: below this stand-in can lie a mergerfs pool, where an lstat has the count of a second ago,
+		# so that a version would be counted by other sizes than it has. What a client knows nothing of has none
+		counted = types.FunctionType(rv.links_now.__code__, dict(vars(rv)))
+		def links_now(path):
+			os.lstat(path)
+			return counted(self.spelled(path))
+		monkeypatch.setattr(rv, 'links_now', links_now)
+		# there_now() asks by os.lstat() then
 		monkeypatch.setattr(rv, 'LIBC_STATX', None)
 		there_now = rv.there_now
 		def forced(path, *args, **kwargs):

@@ -836,8 +836,8 @@ def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_i
 	assert code == rv.EXIT_COMMAND_FAILED and err == f'Warning: {problem}: {job.job_vault} may be incomplete\n', (stdout, err)
 	lines = stdout.splitlines()
 	assert lines[0].startswith(f'Kept {target} as it is, restored from V0') and 'FAILED' not in stdout
-	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
-		'is fixed, restore into another folder to get them')
+	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}, and a folder of the version that '
+		"this run did not see keeps the restore's own owner and mode: once that is fixed, restore into another folder to get them")
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
 
 
@@ -1218,7 +1218,7 @@ def test_a_whole_job_restore_says_when_a_disk_of_its_pool_is_not_read(job, tmp_p
 	assert (code, err) == (0, ''), stdout
 	assert given(os.path.join(first, 'monitor')) == (0o750, 6 * 10 ** 9)
 	fake_pool.drop(disks[0])
-	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes"
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change"
 	second = str(tmp_path / 'second')
 	os.mkdir(second)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0')

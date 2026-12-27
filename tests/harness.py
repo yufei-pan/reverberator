@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import shutil
@@ -36,6 +37,25 @@ def write_fstab(*mount_points: str) -> str:
 	with open(rv.FSTAB_PATH, 'w', encoding='utf-8') as f:
 		f.write(''.join(f'/dev/fake{i} {fstab_escape(mount_point)} xfs defaults 0 0\n' for i, mount_point in enumerate(mount_points)))
 	return rv.FSTAB_PATH
+
+
+@contextlib.contextmanager
+def shm_held(alone:bool = False):
+	'''
+	/dev/shm, a tmpfs, held by one test that fills it, alone, or shared by those that keep a folder there, so that none of them finds it full: tests run side by side.
+	Where there is none, nothing is held, and the caller's own use of it skips.
+	'''
+	try:
+		fd = os.open('/dev/shm', os.O_RDONLY | os.O_DIRECTORY)
+	except FileNotFoundError:
+		fd = None
+	try:
+		if fd is not None:
+			fcntl.flock(fd, fcntl.LOCK_EX if alone else fcntl.LOCK_SH)
+		yield
+	finally:
+		if fd is not None:
+			os.close(fd)
 
 
 def write_tree(root: str, tree: dict) -> None:
@@ -333,6 +353,12 @@ def as_an_older_release_wrote(*kept) -> None:
 	'''The change list of each version (list_versions()) with the header that releases before 0.56.5 gave it, which names no path.'''
 	for version in kept:
 		relist(version.change_list, lambda first, rest: b'path' + CHANGE_LIST_COLUMNS + rest)
+
+
+def dated_by_their_folders(*kept) -> None:
+	'''The change list of each version (list_versions()) with the time in its folder's name, by which releases before 0.56.7 date it: a backup can end in the minute after.'''
+	for version in kept:
+		os.utime(version.change_list, (version.begun, version.begun))
 
 
 def write_committed_version(job: JobPaths, version: int, tree: dict,
@@ -1157,7 +1183,7 @@ def skeleton_on_the_disks(skeleton, pool, held) -> None:
 		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
-def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, **watch_kwargs) -> tuple:
+def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, timeouts:list = None, **watch_kwargs) -> tuple:
 	'''
 	Run rv.watchFolder on monitor, in this thread, with an inotify that returns each item of reads in turn and then stops.
 	An item is a list of (mask, name, cookie) on the root watch (wd 1), or of (mask, name, cookie, wd) on another folder's
@@ -1166,7 +1192,8 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	With watches (a dict), the watcher's own walk runs on the folders on disk, and the fake hands out watches as the kernel
 	does, one per folder, kept in watches as (st_dev, st_ino) -> wd from 1 (the root): watching a folder that is gone
 	raises ENOENT, and a folder watched again, at any name, gets its watch back.
-	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned.
+	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned. timeouts, a list when given, gets the milliseconds each read
+	was given at most.
 	'''
 	queue = rv.ChangeEventQueue(monitor) if queue is None else queue
 	flag = threading.Event() if flag is None else flag
@@ -1179,6 +1206,8 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 		def __exit__(self, *args):
 			return False
 		def read(self, timeout=None):
+			if timeouts is not None:
+				timeouts.append(timeout)
 			if not pending:
 				rv.GREEN_LIGHT.clear()
 				returned.append(time.time_ns())

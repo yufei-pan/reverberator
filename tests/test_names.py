@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -471,7 +472,7 @@ def test_commands_take_bad_paths(job, tmp_path, capsys, process_env, poll_fast):
 	os.remove(os.path.join(os.fsencode(out_dir), b'bad\xff.txt'))
 	ran = subprocess.run([*script, 'restore', os.fsencode(job.monitor) + b'/bad\xff.txt', str(out_dir), '--version', '2', '--rule', job.rule_path,
 		'--state_dir', state], env=process_env, capture_output=True, timeout=60)
-	assert (ran.returncode, ran.stderr) == (0, b'') and listing(str(out_dir)) == {b'bad\xff.txt': 'two!'}
+	assert ran.returncode == 0 and re.fullmatch(rb'Restoring V2 of [^\n]+\n', ran.stderr) and listing(str(out_dir)) == {b'bad\xff.txt': 'two!'}
 	assert ran.stdout == f'Restored 1 entries ({rv.show_size(4)}) from V2 to {out_dir}/bad\\xff.txt\n'.encode('ascii')
 	# what a command refuses with quotes the path escaped too
 	capsys.readouterr()

@@ -1,5 +1,6 @@
 import contextlib
 import ctypes
+import json
 import os
 import re
 import shlex
@@ -32,12 +33,87 @@ def test_drop_sample_writes_file_and_exits(job, run_reverberator):
 	assert 'Incomplete V*' in text
 
 
+@pytest.mark.parametrize('what', ['rules', 'a_link_to_rules', 'a_link_to_nothing'])
+def test_drop_sample_writes_over_nothing(what, job, run_reverberator):
+	# FAILS on 0.56.5 (exit 0): the sample was written over the rules that were there, through a link too
+	elsewhere = os.path.join(job.root, 'elsewhere.tsv')
+	if what == 'rules':
+		write_rule(job)
+	else:
+		if what == 'a_link_to_rules':
+			os.replace(write_rule(job), elsewhere)
+		os.symlink(elsewhere, job.rule_path)
+	before = open(job.rule_path).read() if os.path.exists(job.rule_path) else None
+	proc = run_reverberator(job.rule_path, extra_args=('--drop-sample-rule',))
+	assert proc.wait(timeout=10) == rv.EXIT_COMMAND_FAILED
+	assert (open(job.rule_path).read() if os.path.exists(job.rule_path) else None) == before and os.path.exists(elsewhere) == (what == 'a_link_to_rules')
+	wait_until(lambda: f'{job.rule_path} is there already and stays as it is' in ''.join(proc._out_buf + proc._err_buf))
+
+
 def test_start_creates_v0(job, run_reverberator):
 	seed_monitor(job, {'a.txt': 'hello'})
 	write_rule(job)
 	run_reverberator(job.rule_path)
 	versions = wait_for_committed_count(job, 1, timeout=10)
 	assert os.path.isfile(os.path.join(versions[0], 'a.txt'))
+
+
+def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_start(job, run_reverberator, process_env, tmp_path, capsys):
+	# FAILS on 0.56.5: the first start wrote the old folder over the link's path in the row, and the second went on over it, with no version and no word
+	seed_monitor(job, {'a.txt': 'a photo', 'b.txt': 'another'})
+	link, larger = os.path.join(job.root, 'photos'), os.path.join(job.root, 'larger')
+	os.symlink(job.monitor, link)
+	write_rule(job._replace(monitor=link), mon_fs_signature='auto')
+	daemon = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	daemon.send_signal(signal.SIGTERM)
+	daemon.wait(timeout=10)
+	# the photos are copied to a larger folder, more are added there, and the link is turned; the old copy stays for a while
+	shutil.copytree(job.monitor, larger)
+	write_tree(larger, {'c.txt': 'a new one'})
+	os.unlink(link)
+	os.symlink(larger, link)
+	run_reverberator(job.rule_path)
+	versions = wait_for_committed_count(job, 2, timeout=10)
+	assert read_text(os.path.join(versions[-1], 'c.txt')) == 'a new one' and open(job.rule_path).read().splitlines()[1].split('\t')[1] == link
+	# the commands find the job by the path in its row, and the older version under it too
+	capsys.readouterr()
+	assert rv.run_command(['history', f'{link}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	assert 'V0' in capsys.readouterr().out
+
+
+def test_a_second_daemon_on_the_same_rule_file_ends_before_it_writes_anything(job, run_reverberator, process_env, tmp_path):
+	# FAILS on 0.56.6: a bare reverberator typed while the service ran started a second daemon on the live rule file, and both wrote into the same vault at once
+	seed_monitor(job, {'a.txt': 'hello'})
+	write_rule(job)
+	first = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	record = tmp_path / 'state' / 'daemon.json'
+	before = record.read_bytes()
+	# the same file by another name
+	other_name = os.path.join(job.root, 'rules-by-another-name.tsv')
+	os.symlink(job.rule_path, other_name)
+	second = run_reverberator(other_name)
+	assert second.wait(timeout=10) == rv.EXIT_COMMAND_FAILED
+	for thread in second._drain_threads:
+		thread.join(timeout=5)
+	said = ''.join(second._err_buf)
+	assert said == f'reverberator EXITING with error: a daemon already runs {other_name} (pid {first.pid}): `reverberator status` shows it\n' and alerting_lines(said)
+	assert not second._out_buf and record.read_bytes() == before and first.poll() is None
+	# the service's own restart: the old daemon has ended and its record stays, so the next starts. FAILS without its line while the old one's parent has not asked for its end (state Z in /proc), as here:
+	# it kept its pid and start ticks, so status said running and each start exited 1
+	first.send_signal(signal.SIGKILL)
+	os.waitid(os.P_PID, first.pid, os.WEXITED | os.WNOWAIT)
+	assert not rv.read_status(str(tmp_path / 'state')).alive
+	third = run_reverberator(job.rule_path)
+	wait_until(lambda: json.loads(record.read_bytes())['pid'] == third.pid, message='the start over a dead daemon\'s record')
+	assert third.poll() is None
+	# a daemon on another rule file is none of this: it starts as before
+	other = create_job(os.path.join(job.root, 'another'))
+	seed_monitor(other, {'b.txt': 'other'})
+	write_rule(other)
+	run_reverberator(other.rule_path)
+	wait_for_committed_count(other, 1, timeout=10)
 
 
 def test_file_write_creates_second_version(job, run_reverberator):
@@ -322,9 +398,9 @@ def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version
 		else:
 			os.rename(f'{top}/away', f'{top}/disk')
 		mine = destination(tmp_path, f'mine{number}')
-		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		monkeypatch.setattr(sys, 'stdin', Terminal('V2\n'))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine)
-		assert re.findall(r'  \d  (V\d)  \S+ \S+  (.*)', err) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
+		assert re.findall(r'^  (V\d)  \S+ \S+  (.*)', err, re.M) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
 		assert code == 0 and read_text(f'{mine}/sub/a.txt') == 'v2++', stdout
 
 

@@ -105,7 +105,6 @@ def test_a_special_file_and_the_root_read_as_ever(vault):
 	'../V2--2030-01-01_00-00-00_+0000/./l',
 	'../V2--2030-01-01_00-00-00_+0000/l/',
 	'../V2--2030-01-01_00-00-00_+0000//l',
-	'./../V2--2030-01-01_00-00-00_+0000/l',
 	'../V2--notatime/l',
 	'../V02--2030-01-01_00-00-00_+0000/l',
 ])
@@ -115,6 +114,14 @@ def test_a_users_link_is_never_followed(vault, text):
 	walked = rv.walk_version(vault, 1, 'l')
 	assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 1, 'l'), [])
 	assert walked.detail == text
+
+
+@pytest.mark.parametrize('text', ['../V2--2030-01-01_00-00-00_+0000/l', './../V2--2030-01-01_00-00-00_+0000/l', '../../V7--2030-01-01_00-00-00_+0000/x'])
+def test_a_link_with_a_dot_before_the_form_of_the_vaults_own_is_a_users_and_reads_without_it(vault, text):
+	write_version(vault, 1, {'l': Link('./' + text)})
+	write_version(vault, 2, {'l': 'held'})
+	walked = rv.walk_version(vault, 1, 'l')
+	assert (walked.kind, walked.path, walked.followed, walked.detail) == ('symlink', at(vault, 1, 'l'), [], text)
 
 
 def test_a_users_link_naming_a_later_versions_real_path_is_a_users_link(vault):
@@ -259,7 +266,7 @@ def test_the_layout_is_read_once_a_pass(vault):
 	reading = rv.vault_reading(vault)
 	assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
 	os.remove(path)
-	assert rv.read_walked(vault, 1, 'a/x', reading).kind == 'file'
+	assert rv.read_walked(vault, version_name(1), 'a/x', reading).kind == 'file'
 	# a vault that lost its database (and has no staging folder) reads as design R by its forward links since round 0.56
 	rv.vault_reading(vault)
 	assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
@@ -335,7 +342,7 @@ def text_of(walked):
 
 
 def read_text(vault, number, rel, reading):
-	return text_of(rv.read_walked(vault, number, rel, reading))
+	return text_of(rv.read_walked(vault, version_name(number), rel, reading))
 
 
 def test_read_walked_reads_the_landing(vault):
@@ -357,7 +364,7 @@ def test_the_layout_a_pass_reads_is_the_vaults(vault):
 def test_read_walked_walks_again_when_a_followed_link_changed(vault, monkeypatch):
 	# the batch records under the reader: V1's entry becomes real, and the tree's takes the new content
 	forward_chain(vault, 1, 2, {'a': 'old'})
-	real = rv.walk_version
+	real = rv.walk_folder
 	walks = []
 	def walking(*args, **kwargs):
 		walked = real(*args, **kwargs)
@@ -369,8 +376,8 @@ def test_read_walked_walks_again_when_a_followed_link_changed(vault, monkeypatch
 			with open(at(vault, 2, 'a'), 'w') as f:
 				f.write('new')
 		return walked
-	monkeypatch.setattr(rv, 'walk_version', walking)
-	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(None, None))) == 'old, recorded'
+	monkeypatch.setattr(rv, 'walk_folder', walking)
+	assert text_of(rv.read_walked(vault, version_name(1), 'a', rv.VaultReading(None, None))) == 'old, recorded'
 	assert walks == ['old', 'old, recorded']
 
 
@@ -380,7 +387,7 @@ def test_a_missing_entry_waits_for_a_running_backup(vault, capsys):
 	os.rename(at(vault, 1), at(vault, 1) + '.away')
 	fds = lock_backup()
 	got = []
-	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
+	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, version_name(1), 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive() and not got
@@ -402,13 +409,13 @@ def test_a_batch_ending_between_the_check_and_the_wait_gives_the_second_walk(vau
 		os.rename(at(vault, 1) + '.away', at(vault, 1))
 		return False
 	monkeypatch.setattr(rv, 'wait_for_backup', ended)
-	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None))) == 'held'
+	assert text_of(rv.read_walked(vault, version_name(1), 'a', rv.VaultReading('j', None))) == 'held'
 	assert waits == ['j']
 
 
 def test_a_missing_entry_with_no_backup_running_is_missing_at_once(vault):
 	write_version(vault, 1, {'a': 'held'})
-	assert rv.read_walked(vault, 1, 'nothing', rv.VaultReading('j', None)).kind == 'missing'
+	assert rv.read_walked(vault, version_name(1), 'nothing', rv.VaultReading('j', None)).kind == 'missing'
 
 
 def test_a_link_leading_nowhere_waits_too(vault):
@@ -416,7 +423,7 @@ def test_a_link_leading_nowhere_waits_too(vault):
 	os.rename(at(vault, 2), at(vault, 2) + '.away')
 	fds = lock_backup()
 	got = []
-	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
+	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, version_name(1), 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive()
@@ -443,7 +450,7 @@ def test_a_stop_ends_the_wait_for_a_backup(vault):
 	rv.RESTORE_STOP.set()
 	try:
 		with pytest.raises(KeyboardInterrupt):
-			text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))
+			text_of(rv.read_walked(vault, version_name(1), 'a', rv.VaultReading('j', None)))
 	finally:
 		rv.RESTORE_STOP.clear()
 		close_all(fds)

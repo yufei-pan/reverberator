@@ -482,42 +482,53 @@ def cut_between_the_renames(job_vault):
 	return fault
 
 
-def power_goes_after_the_put_back(mount, link, checkpoint):
+def power_goes_in_the_put_back(mount, link, step, checkpoint):
 	'''
-	A fault for the retry: two_renames(), and the power goes between the link the scan gives back (put_back_forward_links() or
-	put_back_staged_links()) and its flush (the first flush_or_fail() of prepare_roll_forward()); with checkpoint, after a checkpoint
-	(flush_scratch()) that took the link's write.
+	A fault for the retry: two_renames(), and the power goes as the scan gives the link back (give_links_back()): right after the first os.symlink(), os.link() or os.unlink() it makes, or, with step 'flush', before
+	the flush that follows (the first flush_or_fail() of prepare_roll_forward()); with checkpoint, after a checkpoint (flush_scratch()) that took what was written.
 	'''
 	def fault(module):
 		two_renames(module)
-		real = module.flush_or_fail
-		def flush(*args, **kwargs):
-			if sys._getframe(1).f_code.co_name == 'prepare_roll_forward':
-				assert os.path.islink(link), f'the scan gave no link back at {link}'
-				if checkpoint:
-					flush_scratch(mount)
-				shut_down_scratch(mount)
-				kill_own_group()
-			return real(*args, **kwargs)
-		module.flush_or_fail = flush
+		def cut():
+			assert os.path.islink(link) == (step != 'symlink'), f'{link} after {step}'
+			if checkpoint:
+				flush_scratch(mount)
+			shut_down_scratch(mount)
+			kill_own_group()
+		if step == 'flush':
+			real_flush = module.flush_or_fail
+			def flush(*args, **kwargs):
+				if sys._getframe(1).f_code.co_name == 'prepare_roll_forward':
+					cut()
+				return real_flush(*args, **kwargs)
+			module.flush_or_fail = flush
+			return
+		real = getattr(module.os, step)
+		def call(*args, **kwargs):
+			answer = real(*args, **kwargs)
+			# the hard link is link_or_copy()'s, a call below it
+			if 'give_links_back' in (sys._getframe(1).f_code.co_name, sys._getframe(2).f_code.co_name):
+				cut()
+			return answer
+		setattr(module.os, step, call)
 	return fault
 
 
 @pytest.mark.privileged
-@needs_f2fs
-@pytest.mark.parametrize('checkpoint', [False, True], ids=['no_checkpoint', 'checkpoint_after_the_link'])
+@pytest.mark.parametrize('filesystem', FILESYSTEMS)
+@pytest.mark.parametrize('checkpoint', [False, True], ids=['no_checkpoint', 'checkpoint_after_it'])
+@pytest.mark.parametrize('step', ['symlink', 'link', 'unlink', 'flush'])
 @pytest.mark.parametrize('manifest', ['kept', 'lost'])
-def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkpoint):
-	# spec 5's kill point: batch 3 on a vault of two renames, cut between them (the forward link moved to staging, the folder not in its place);
-	# the next start gives the link back (by the rows, or over a lost manifest by the staged link's text), and the power goes before its
-	# flush. On f2fs a checkpoint inside symlink(2) can keep that link with no text, which the start after writes again (textless_link());
-	# this run cannot force that race, so it shows each state the remount leaves (the link gone, or there) taken up right: the start after
-	# commits, and every version reads right by the oracle. No run here makes a no-copy link (link_kept(); link_shape_wrong() reads [] all the same):
+def test_a_power_loss_at_each_step_of_the_link_given_back(manifest, step, checkpoint, filesystem):
+	# batch 3 on a vault of two renames, cut between them (the forward link moved to staging, the folder not in its place);
+	# the next start gives the link back (by the rows, or over a lost manifest by the staged link's text), and the power goes after each of its calls and before its
+	# flush. What the remount leaves (the link gone, or there; its name in staging, or not) is taken up right: the start after
+	# commits, and every version reads right by the oracle. A checkpoint inside symlink(2), which on f2fs can keep a link with no text, is no state this run can force. No run here makes a no-copy link (link_kept(); link_shape_wrong() reads [] all the same):
 	# two_renames() has batch 3 record its ops in pre_record() before its replay, and the cut is at the first forward link those records move into
-	# staging, before any link_kept(); the first retry dies at prepare_roll_forward()'s first flush, and the last resumes the cut tree, a
+	# staging, before any link_kept(); the first retry dies as it makes the tree ready, and the last resumes the cut tree, a
 	# roll-forward, whose names are {}
 	from tests.crash_batches import link_shape_wrong
-	with LoopImage(os.path.join(SCRATCH, 'power-loss-put-back'), IMAGE_MIB) as image:
+	with LoopImage(os.path.join(SCRATCH, 'power-loss-put-back'), IMAGE_MIB, filesystem=filesystem) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
 		vault = prepare(root)
 		job = vault.job
@@ -542,9 +553,10 @@ def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkp
 				if os.path.lexists(os.path.join(job.job_vault, name)):
 					os.remove(os.path.join(job.job_vault, name))
 			flush_scratch(root)
-		lost = retry(job, fault=power_goes_after_the_put_back(image.mount_point, link, checkpoint))
+		lost = retry(job, fault=power_goes_in_the_put_back(image.mount_point, link, step, checkpoint))
 		assert lost.killed, lost
 		image.remount()
+		assert all(os.readlink(at) for at in [os.path.join(staging, name) for name in os.listdir(staging)] + [link] if os.path.islink(at))
 		left = 'gone' if not os.path.lexists(link) else 'a link' if os.path.islink(link) else 'something else'
 		again = retry(job, fault=two_renames)
 		assert again.error is None and again.committed is True, (left, again)

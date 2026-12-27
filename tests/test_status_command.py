@@ -116,12 +116,113 @@ def test_status_with_a_reused_pid(job, tmp_path, capsys):
 
 
 @pytest.mark.unit
-def test_status_marks_a_record_from_an_earlier_run_as_last_known(job, tmp_path, capsys):
+@pytest.mark.parametrize('clock', [-7200, 0, 7200], ids=['set_back', 'right', 'set_forward'])
+@pytest.mark.parametrize('run, last_known', [(-1, True), (0, False)], ids=['an_earlier_run', 'this_run'])
+def test_a_record_is_the_running_daemons_by_its_start_ticks_whatever_the_clock_did(run, last_known, clock, job, tmp_path, capsys):
+	# FAILS on 0.56.5, which went by the clock: [this_run] once it was set back after the start, a healthy job read as last known for as long; [an_earlier_run] the reverse
+	two_versions(job)
+	daemon = daemon_record(job, started_at=time.time() - 10)
+	write_state(tmp_path, 'daemon.json', daemon)
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() - 5 + clock, start_ticks=daemon['start_ticks'] + run))
+	code, out, err = status(tmp_path, capsys)
+	assert 'running since' in out and ('last known: running' in out) == last_known
+	assert status_json(tmp_path, capsys)[1]['jobs'][0]['last_known'] is last_known
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('updated, last_known', [(-5, False), (-20, True)], ids=['written_since_the_start', 'written_before_it'])
+def test_an_older_releases_record_with_no_start_ticks_is_told_by_the_clock(updated, last_known, job, tmp_path, capsys):
+	# FAILS on 0.56.7 as built for [written_before_it]: taken for the running daemon's, so a job taken out of the rules, or a start that had not reached its jobs yet, showed an old record as running
 	two_versions(job)
 	write_state(tmp_path, 'daemon.json', daemon_record(job, started_at=time.time() - 10))
-	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() - 500))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, updated=time.time() + updated))
 	code, out, err = status(tmp_path, capsys)
-	assert 'running since' in out and 'last known: running' in out
+	assert 'running since' in out and ('last known: running' in out) == last_known
+	assert status_json(tmp_path, capsys)[1]['jobs'][0]['last_known'] is last_known
+
+
+@pytest.mark.unit
+def test_status_says_that_the_rule_file_was_changed_since_the_daemon_read_it(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.5: status showed the limits of the file as it is now as if they were in force, with no word
+	two_versions(job, keep='3')
+	monkeypatch.setattr(rv, 'STATUS_BOARD', rv.StatusBoard(state_dir(tmp_path), job.rule_path))
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	said = 'the rule file was changed since the daemon read it: restart reverberator for the change to count'
+	told = lambda *extra: (said in status(tmp_path, capsys, *extra)[1], status_json(tmp_path, capsys, *extra)[1]['daemon']['rule_changed'])
+	# a daemon that has not read its rules yet, or an older release's: nothing is told
+	assert told() == (False, None)
+	# what the daemon itself writes back into the file is no change
+	write_rule(job, keep_n_versions='3', mon_fs_signature='auto')
+	rv.parse_rules(job.rule_path)
+	assert open(job.rule_path).read().count('fake-uuid') == 1 and told() == (False, False)
+	# the commands read it, and change nothing of that
+	rv.parse_rules(job.rule_path, read_only=True)
+	assert told() == (False, False)
+	text = open(job.rule_path).read()
+	open(job.rule_path, 'w').write(text.replace('\t3\t', '\t30\t'))
+	assert told() == (True, True)
+	# another file than the daemon's says nothing of the daemon's, however the daemon's own is named
+	other = tmp_path / 'other.tsv'
+	other.write_text(text)
+	assert told('--rule', str(other)) == (False, None) and told('--rule', f'{tmp_path}/./{os.path.relpath(job.rule_path, tmp_path)}') == (True, True)
+	# the next start reads the change
+	rv.parse_rules(job.rule_path)
+	assert told() == (False, False)
+	# with no daemon running there is nothing to restart
+	record = daemon_record(job, ticks_shift=1)
+	write_state(tmp_path, 'daemon.json', {**record, 'rule_file': [1, 1]})
+	assert told() == (False, None)
+
+
+@pytest.mark.unit
+def test_an_edit_made_while_the_daemon_reads_its_rules_shows_as_one_made_since(job, tmp_path, capsys, monkeypatch):
+	two_versions(job, keep='3')
+	monkeypatch.setattr(rv, 'STATUS_BOARD', rv.StatusBoard(state_dir(tmp_path), job.rule_path))
+	real = rv.TSVZ.readTabularFile
+	def reading(*args, **kwargs):
+		rules = real(*args, **kwargs)
+		open(job.rule_path, 'a').write('# edited\n')
+		return rules
+	monkeypatch.setattr(rv.TSVZ, 'readTabularFile', reading)
+	rv.parse_rules(job.rule_path)
+	monkeypatch.undo()
+	assert status_json(tmp_path, capsys)[1]['daemon']['rule_changed'] is True
+
+
+@pytest.mark.unit
+def test_status_says_since_when_a_first_backup_runs(job, tmp_path, capsys):
+	# FAILS on 0.56.5: "running", "no versions yet" for hours, as of a job that hangs. By the time in the name of the folder it is made in: the job's record moves with each wait
+	write_rule(job)
+	write_state(tmp_path, 'daemon.json', daemon_record(job))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job))
+	# the folder is not made yet: the tree is still walked for its watches
+	os.makedirs(job.job_vault)
+	assert '  no versions yet\n' in status(tmp_path, capsys)[1] and status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] is None
+	os.makedirs(os.path.join(job.job_vault, 'V0--2026-12-20_03-04-05_+0000'))
+	since = 1797735845
+	assert f'  no versions yet: the first backup, a copy of everything, has been running since {rv.show_time(since)} (cut short, it begins again from nothing)\n' in status(tmp_path, capsys)[1]
+	assert status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] == since
+	# a job that does not run makes none: its folder is what a cut left
+	for fields in ({'state': 'retrying', 'retry_at': 5}, {'state': 'waiting'}, {'start_ticks': 1}):
+		write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, **fields))
+		assert '  no versions yet\n' in status(tmp_path, capsys)[1]
+
+
+@pytest.mark.unit
+def test_status_looks_at_no_monitored_path(job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.5: status looked at each job's monitored path, which it does not show, so one on a disk or a server that does not answer held it up for good
+	two_versions(job, keep='5')
+	write_state(tmp_path, 'daemon.json', daemon_record(job))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job))
+	monkeypatch.chdir(tmp_path)
+	for name in ('stat', 'lstat', 'readlink', 'listdir', 'scandir', 'open', 'statvfs'):
+		def looked(path, *args, real = getattr(os, name), **kwargs):
+			assert isinstance(path, int) or not os.fsdecode(path).startswith(job.monitor), f'{real} of {path}'
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(os, name, looked)
+	code, out, err = status(tmp_path, capsys)
+	monkeypatch.undo()
+	assert (code, err) == (0, '') and '2 versions (limit 5)' in out
 
 
 @pytest.mark.unit
@@ -131,7 +232,7 @@ def test_status_state_phrases(job, tmp_path, capsys):
 	at = time.mktime((2026, 10, 19, 8, 40, 0, 0, 0, -1))
 	cases = [
 		(dict(state='retrying', detail='boom', failures=3, retry_at=at), 'retrying at 08:40 after 3 failed attempts: boom'),
-		(dict(state='waiting', detail='/mnt/x: not mounted', since=at), 'waiting since 08:40: /mnt/x: not mounted'),
+		(dict(state='waiting', detail='/mnt/x: not mounted', since=at), 'waiting since 2026-10-19 08:40: /mnt/x: not mounted'),
 		(dict(state='stopped', detail='skip list lost'), 'stopped: skip list lost'),
 		(dict(state='starting'), 'starting'),
 	]
@@ -175,7 +276,7 @@ def test_status_numbers_match_the_vault(job, tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'get_path_fs_info', lambda path: asked.append((path, real(path))) or asked[-1][1])
 	numbers = rv.vault_numbers(rules[0])
 	versions = rv.list_versions(job.job_vault)
-	assert numbers.present and numbers.versions == 2 and numbers.keep_n == 4
+	assert numbers.present and len(versions) == 2 and rv.rule_keep_n(rules[0]) == 4
 	assert numbers.size == sum(v.size for v in versions) and numbers.inodes == sum(v.inodes for v in versions)
 	assert [path for path, _ in asked] == [job.vault]
 	assert (numbers.size_limit, numbers.inode_limit) == rv.get_backup_limits_from_str('5%,i5%', *asked[0][1])
@@ -313,12 +414,12 @@ def test_status_json_with_a_live_daemon(job, tmp_path, capsys):
 	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, since=1000.5))
 	code, view, err = status_json(tmp_path, capsys)
 	assert code == 0 and err == ''
-	assert view['daemon'] == {'alive': True, 'pid': os.getpid(), 'version': 0.38, 'started_at': record['started_at'], 'rule_path': job.rule_path}
+	assert view['daemon'] == {'alive': True, 'pid': os.getpid(), 'version': 0.38, 'started_at': record['started_at'], 'rule_path': job.rule_path, 'rule_changed': None}
 	versions = rv.list_versions(job.job_vault)
 	numbers = rv.vault_numbers(rv.parse_rules(job.rule_path, read_only=True)[0])
 	assert view['jobs'] == [{'job': job.job_name, 'state': 'running', 'phrase': 'running', 'last_known': False, 'detail': '',
 		'failures': 0, 'retry_at': None, 'since': 1000.5, 'last_backup': versions[1].timestamp, 'last_version': 1,
-		'oldest_backup': versions[0].timestamp, 'oldest_version': 0, 'versions': 2, 'keep': 5,
+		'oldest_backup': versions[0].timestamp, 'oldest_version': 0, 'first_backup_since': None, 'versions': 2, 'keep': 5,
 		'vault': {'path': job.vault, 'mounted': True, 'error': None, 'size': numbers.size, 'size_limit': numbers.size_limit,
 			'inodes': numbers.inodes, 'inode_limit': numbers.inode_limit}}]
 
@@ -372,7 +473,7 @@ def test_status_json_without_a_daemon_record(job, tmp_path, capsys):
 	two_versions(job)
 	code, view, err = status_json(tmp_path, capsys, '--rule', job.rule_path)
 	assert code == 0
-	assert view['daemon'] == {'alive': False, 'pid': None, 'version': None, 'started_at': None, 'rule_path': job.rule_path}
+	assert view['daemon'] == {'alive': False, 'pid': None, 'version': None, 'started_at': None, 'rule_path': job.rule_path, 'rule_changed': None}
 	assert view['jobs'][0]['state'] == 'unknown' and view['jobs'][0]['phrase'] == 'unknown' and view['jobs'][0]['last_known'] is False
 	assert view['jobs'][0]['last_version'] == 1
 
