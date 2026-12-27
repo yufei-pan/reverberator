@@ -15249,7 +15249,7 @@ def read_where(path:str, st:os.stat_result, tell) -> str:
 	Where path, whose lstat is st, is read: path itself, but for a regular file with holes on a mergerfs pool, which is read at its place on the disk that holds it. mergerfs answers no question for holes
 	(SEEK_DATA), so through the pool cp and same_file() read such a file at its whole length, however little it holds (20 GiB of nothing: 28 s, and 0.01 s on its disk; the test VM, mergerfs 2.42.0).
 	tell: PoolGuard.tell or vault_tell, of the side path is on, None where no pool is asked: then nothing is. mergerfs names the place, which counts only where it is one of path's own on the disks
-	(disk_places()), as an answer from another filesystem mounted in the pool's folder says nothing. A file that one read takes whole (COMPARE_BLOCK_BYTES, cp's too) is not asked about: small ones that a
+	(disk_places()), as an answer from another filesystem mounted in the pool's folder says nothing, and where one lstat there shows the size and mtime of st. A file that one read takes whole (COMPARE_BLOCK_BYTES, cp's too) is not asked about: small ones that a
 	disk keeps compressed or in their inode have fewer blocks than their length too.
 
 	Examples:
@@ -15261,7 +15261,10 @@ def read_where(path:str, st:os.stat_result, tell) -> str:
 			place = os.fsdecode(os.getxattr(path, MERGERFS_FULLPATH_XATTR, follow_symlinks=False))
 			folder, name = os.path.split(path)
 			if place in [os.path.join(disk, name) for disk in disk_places(real_path(folder), **tell.keywords)]:
-				return place
+				# and only where it shows what the pool shows: not a disk closed to this process, a write that is in the pool's cache alone, or another disk's file of the name
+				there = os.lstat(place)
+				if (there.st_size, there.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+					return place
 	return path
 
 def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None,tell = None):

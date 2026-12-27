@@ -494,6 +494,30 @@ def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool,
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
 
 
+@pytest.mark.parametrize('what', ['closed to this process', 'other bytes than the pool shows'])
+def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(job, fake_pool, monkeypatch, what):
+	# a disk whose folder is closed to the user, a write that is in the pool's cache alone, another disk's file of the name
+	if what == 'closed to this process' and os.geteuid() == 0:
+		pytest.skip('root reads a closed folder')
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'd', 'image')
+	with_holes(path, 1 << 24)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	if what == 'closed to this process':
+		os.chmod(os.path.dirname(place), 0)
+	else:
+		os.unlink(place)
+		with_holes(place, 1 << 24, 'old data')
+		os.utime(place, (1, 1))
+	given = sources_of(monkeypatch)
+	try:
+		run_backup(job)
+	finally:
+		os.chmod(os.path.dirname(place), 0o755)
+	assert given == [path] and held(job, 'd/image').startswith('some data\0')
+
+
 def test_a_file_moved_to_another_disk_before_cp_starts_is_read_by_the_pool(job, fake_pool, monkeypatch, capsys):
 	# the pool shows it still: it is not gone
 	seed_monitor(job, {'a': 'a'})
@@ -513,7 +537,11 @@ def test_a_file_moved_to_another_disk_before_cp_starts_is_read_by_the_pool(job, 
 	assert given == [place, path] and held(job, 'image').startswith('some data\0') and 'UNREADABLE' not in ''.join(capsys.readouterr())
 
 
-def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job, tmp_path, fake_pool, monkeypatch, capsys):
+@pytest.mark.parametrize('closed', [False, True])
+def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job, tmp_path, fake_pool, monkeypatch, capsys, closed):
+	# a disk closed to the user who restores is read through the pool
+	if closed and os.geteuid() == 0:
+		pytest.skip('root reads a closed folder')
 	with_holes(os.path.join(job.monitor, 'image'), 1 << 24)
 	run_backup(job)
 	write_rule(job)
@@ -521,8 +549,13 @@ def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job,
 	place, asked = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.vault, rel)
 	given = sources_of(monkeypatch)
 	out = destination(tmp_path)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/image', out, '--version', '0')
-	assert (given, asked) == ([place], [rel]), err
+	if closed:
+		os.chmod(os.path.dirname(place), 0)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/image', out, '--version', '0')
+	finally:
+		os.chmod(os.path.dirname(place), 0o755)
+	assert (code, given, asked) == (0, [os.path.join(job.vault, rel) if closed else place], [rel]), err
 	assert os.lstat(os.path.join(out, 'image')).st_size == 1 << 24
 
 
