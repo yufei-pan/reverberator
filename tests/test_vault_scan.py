@@ -2198,6 +2198,23 @@ def test_the_one_version_left_is_kept_by_an_empty_list_where_nothing_names_it(tm
 	view_truth.WRONG.clear()
 
 
+def test_the_step_names_nothing_of_the_folder_a_cut_backup_can_be_and_counts_what_it_moves(tmp_path):
+	# V0 to V2; a folder with no list at V3, which can be a backup cut off, and one at V7, each with a list of its number under another name beside
+	# it, V7 with a list in a private folder too. The step moves V7 and what is kept of its list, "it" and "its number" by what goes, and names
+	# nothing of V3
+	job = three_versions(tmp_path)
+	vault = job.job_vault
+	v3, v7 = (os.path.basename(write_incomplete_version(job, number, {'x': 'y'})) for number in (3, 7))
+	other3, other7 = (other_stamp(zero_list(folder)) for folder in (v3, v7))
+	for name in (other3, other7):
+		open(os.path.join(vault, name), 'x').close()
+	private = rv.WHOLE_LIST_FOLDER_PREFIX + 'v7'
+	os.mkdir(os.path.join(vault, private))
+	open(os.path.join(vault, private, zero_list(v7)), 'x').close()
+	refused_at_both_doors(job, f"{v3}, {v7} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if {other7} is {v7}'s change list under another name, give it its name back; "
+		f'if it is still refused once every disk of the vault is there, move {private}, which holds a change list of it, and {other7}, named as a change list of its number, and {v7} out of the job vault, keeping them{GOES_ON})')
+
+
 def test_a_gap_below_a_version_whose_list_is_lost_is_still_one(tmp_path, root_records):
 	# V1 is gone, V2's list lost: what lies below V1 goes out, and V2 is kept by the next step. FAILS on 0.56.6, which took V2 for the gap
 	job = create_job(str(tmp_path))
