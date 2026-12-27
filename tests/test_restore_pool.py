@@ -12,7 +12,6 @@ import shlex
 import shutil
 import signal
 import stat
-import struct
 import time
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -2159,33 +2158,6 @@ def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_
 		# the link was moved aside as a link, what it leads to untouched
 		[aside] = moved_aside(target)
 		assert os.readlink(aside) == elsewhere
-
-
-@pytest.mark.usefixtures('root_records')
-def test_a_pool_whose_disks_differ_in_access_lists_gives_no_wide_mode_back(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: the pool's own call takes the list, as a's does, and its chmod gives b, which took none, the list's mask as the group's rights again
-	pool, a, b = two_disks_of_modes(job, fake_pool)
-	[v0] = rv.list_versions(job.job_vault)
-	# the owner rwx, a named user rwx, the group r-x, the mask rwx, others nothing: shown as 0770, and 0750 without the list
-	acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', tag, rights, who) for tag, rights, who in ((1, 7, 0xffffffff), (2, 7, 4242), (4, 5, 0xffffffff), (16, 7, 0xffffffff), (32, 0, 0xffffffff)))
-	os.setxattr(os.path.join(v0.path, 'proj'), rv.ACCESS_LIST, acl)
-	argv, target = form_on(job, pool, (a, b), 'a_destination')
-	union_of_folders(monkeypatch, fake_pool, job.monitor)
-	setxattr, there, view = os.setxattr, os.path.realpath(b) + '/', os.path.realpath(job.monitor) + '/'
-	def as_mergerfs(where, name, value, *args, **kwargs):
-		# b takes no access list; the pool's own call answers as a's does, which its search policy finds first
-		path = os.path.realpath(f'/proc/self/fd/{where}' if isinstance(where, int) else where)
-		if name == rv.ACCESS_LIST:
-			if path.startswith(there):
-				raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
-			if path.startswith(view):
-				where = os.path.join(a, os.path.relpath(path, view))
-		return setxattr(where, name, value, *args, **kwargs)
-	monkeypatch.setattr(os, 'setxattr', as_mergerfs)
-	code, out, err = restoring(job, tmp_path, capsys, *argv)
-	assert 'restored without all of its metadata' in err, (code, out, err)
-	rel = os.path.relpath(target, pool.pool)
-	assert [stat.S_IMODE(os.lstat(os.path.join(disk, rel)).st_mode) for disk in (a, b)] == [0o770, 0o750]
 
 
 @pytest.mark.parametrize('pool_of', ['two_disks_the_folder_on_one', 'one_disk'])

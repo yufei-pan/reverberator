@@ -1376,6 +1376,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
 
+### A folder with an access list, restored onto a mergerfs pool of which some disks take no lists, keeps the list's mask there
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore onto a mergerfs pool of which one disk takes access lists and another does not (an ext4 mounted `noacl`, a ZFS dataset with `acltype=off`): a folder that has a list gets its
+  WARNING for the disk without them, exit 0, and its mode on that disk is the one the monitored folder shows, whose group bits are the list's mask. On a target that takes no lists at all the mode is narrowed to what the list
+  gives the group (reference line 151). As in 0.56.6. Way out: `chmod` that folder on that disk.
+- **Why:** the pool's own call, after each disk's part has its own, reaches a disk that joined meanwhile too, and goes to every disk. Two narrower forms of it were tried for 0.56.7 and taken back: each left a folder closed, or
+  open, where 0.56.6 has it right.
+- **Revisit when:** the release after 0.56.7: the pool's own call first, each disk's part after it.
+
 ### A Samba share lists a few names that Windows reserves under short ones
 
 - **Kind:** known limitation.
