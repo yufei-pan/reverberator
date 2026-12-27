@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import stat
 import time
+import tracemalloc
 
 import pytest
 
@@ -15,6 +16,7 @@ from tests.crash_batches import attempt_events, backup_events
 from tests.harness import run_backup, seed_monitor, write_rule, write_tree
 from tests.test_io_errors import _Batches
 from tests.test_restore import destination, restore, tree
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -644,3 +646,63 @@ def test_a_link_whose_folder_changed_after_its_copy_fails_no_backup(job, monkeyp
 		os.readlink(link)
 	assert failed.value.errno == (errno.ELOOP if how == 'a loop' else errno.ENAMETOOLONG)
 	assert held(job, 'b') == 'b' and os.readlink(os.path.join(versions(job)[0].path, 'd', 'l')) == 'x'
+
+
+def holding_attributes(monkeypatch, *paths, count=200, size=1 << 16, differs=None):
+	'''Each of paths has count extended attributes of size bytes, more than most filesystems take, the last one another at differs.'''
+	listxattr, getxattr = os.listxattr, os.getxattr
+	names = [f'user.{number}' for number in range(count)]
+	def among(path):
+		return not isinstance(path, int) and os.path.realpath(path) in paths
+	monkeypatch.setattr(os, 'listxattr', lambda path=None, **kwargs: list(names) if among(path) else listxattr(path, **kwargs))
+	def read(path, name, **kwargs):
+		if not among(path) or name not in names:
+			return getxattr(path, name, **kwargs)
+		return (b'b' if path == differs and name == names[-1] else b'a') * size
+	monkeypatch.setattr(os, 'getxattr', read)
+
+
+def peak_of(work):
+	tracemalloc.start()
+	try:
+		return work(), tracemalloc.get_traced_memory()[1]
+	finally:
+		tracemalloc.stop()
+
+
+@pytest.mark.parametrize('same', [True, False])
+def test_two_entries_with_large_attributes_are_compared_in_little_memory(job, monkeypatch, same):
+	# an XFS entry can hold thousands of 64 KiB each, and 32 entries are compared at once
+	write_tree(job.monitor, {'a': 'a', 'b': 'a'})
+	a, b = (os.path.realpath(os.path.join(job.monitor, name)) for name in 'ab')
+	for path in (a, b):
+		os.utime(path, (1, 1))
+	holding_attributes(monkeypatch, a, b, differs=None if same else b)
+	differ, taken = peak_of(lambda: rv.xattrs_differ(a, b))
+	assert differ is not same and taken < 1 << 20
+	matches, taken = peak_of(lambda: rv.metadata_matches(rv.entry_metadata(a), rv.entry_metadata(b), 1))
+	assert matches is same and taken < 1 << 20
+
+
+@pytest.mark.parametrize('how', ['their values', 'their names'])
+def test_more_attributes_of_the_monitored_folder_than_a_record_holds_are_left_out_of_it(job, monkeypatch, root_records, how):
+	# read whole they took their size in memory, twice; a list of names past 64 KiB failed each comparison that found nothing else
+	seed_monitor(job, {'a': 'a'})
+	os.makedirs(job.vault, exist_ok=True)
+	top = os.path.realpath(job.monitor)
+	if how == 'their values':
+		holding_attributes(monkeypatch, top)
+	else:
+		listxattr = os.listxattr
+		def listing(path=None, **kwargs):
+			if not isinstance(path, int) and os.path.realpath(path) == top:
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), path)
+			return listxattr(path, **kwargs)
+		monkeypatch.setattr(os, 'listxattr', listing)
+	meta, taken = peak_of(lambda: rv.root_meta_now(job.monitor))
+	assert (meta.xattrs, meta.xattrs_left_out, meta.mode) == ({}, True, stat.S_IMODE(os.lstat(top).st_mode)) and taken < 1 << 20
+	run_backup(job)
+	# told once, as a record that has no room for them is
+	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[0].path).xattrs_left_out is True
+	run_backup(job)
+	assert len(versions(job)) == 1

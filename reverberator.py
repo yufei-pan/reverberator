@@ -15622,7 +15622,7 @@ def entry_metadata(path:'str | int') -> tuple:
 	'''
 	What copy_file_meta() copies, except its access time and the names a driver lists of its own, of the entry at path, by lstat, never
 	followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of the kernel's namespaces
-	(xattr_names()) as sorted (name, value) pairs), so two entries with equal ones need no copy between them. The access time is left out on
+	(xattr_names()) as sorted (name, value) pairs, a long value told by its digest: xattr_told()), so two entries with equal ones need no copy between them. The access time is left out on
 	purpose: a renamed move keeps the old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A
 	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out too: on an ntfs3 vault a moved file is
 	linked, not copied. A filesystem without extended attributes has none. path may be an open file's descriptor: then the file it names, by
@@ -15645,7 +15645,11 @@ def entry_metadata(path:'str | int') -> tuple:
 	if stat.S_ISLNK(st.st_mode):
 		return ('link', st.st_uid, st.st_gid, st.st_mtime_ns)
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
-		tuple(sorted((name, os.getxattr(path, name, **no_follow)) for name in xattr_names(path))))
+		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow))) for name in xattr_names(path))))
+
+def xattr_told(value:bytes) -> 'bytes | tuple':
+	'''An extended attribute's value as two entries' are compared: a long one by its length and digest, which take less than 64 bytes, as an entry on XFS can hold thousands of 64 KiB each.'''
+	return value if len(value) <= 64 else (len(value), xxhash.xxh3_128_digest(value))
 
 # the prefixes of the kernel's extended attribute namespaces, as include/uapi/linux/xattr.h defines them (its eight XATTR_*_PREFIX strings, read on
 # 2026-12-19 in Linux 6.12.122's copy of the header, and the same eight in Linux's master by a summary of it; os2. is JFS's, which lists an OS/2
@@ -17306,7 +17310,7 @@ def xattrs_differ(monitor_entry:str, vault_entry:str) -> bool:
 			if not name.startswith(XATTR_NAMESPACES):
 				continue
 			try:
-				pairs.append((name, os.getxattr(path, name, follow_symlinks=follow)))
+				pairs.append((name, xattr_told(os.getxattr(path, name, follow_symlinks=follow))))
 			except OSError as e:
 				if e.errno != errno.ENODATA:
 					raise
@@ -18892,6 +18896,8 @@ class WrittenFolders:
 # root can read or write, so no user's attribute can pass for it. no name under ROOT_META_PREFIX is restored to a whole job's
 # top folder, which gets the record instead; any other folder keeps all its names ( restore_folder_meta() )
 ROOT_META_XATTR = 'trusted.reverberator.root'
+# the longest value an attribute takes, and the longest list of names a listing answers (include/uapi/linux/limits.h)
+XATTR_SIZE_MAX = 65536
 ROOT_META_PREFIX = 'trusted.reverberator.'
 
 # what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
@@ -19034,22 +19040,29 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	The monitored root's own metadata now, as a record keeps it (record_root_meta()): read from the folder monitor_path names (a link to
 	it is followed), its owner, mode (permission bits), times and extended attributes of the kernel's namespaces (xattr_names(): ntfs3's
 	own names on a root on ntfs3 are none), those under ROOT_META_PREFIX left out and one removed since its listing (ENODATA) too; none
-	read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
+	read with xattrs False ({}). No inner mounts. More of them than one attribute, the record's, can ever hold (XATTR_SIZE_MAX, for the names alone E2BIG) are none, xattrs_left_out True, else False. Raises OSError.
 	'''
 	real = real_path(monitor_path)
 	st = os.lstat(real)
-	found = {}
-	if xattrs:
-		for name in xattr_names(real):
+	found, room = {}, XATTR_SIZE_MAX
+	try:
+		for name in xattr_names(real) if xattrs else ():
 			if name.startswith(ROOT_META_PREFIX):
 				continue
 			try:
 				found[name] = os.getxattr(real, name, follow_symlinks=False)
+				room -= len(found[name])
 			except OSError as e:
 				# removed since it was listed
 				if e.errno != errno.ENODATA:
 					raise
-	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, False)
+			if room < 0:
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), real)
+	except OSError as e:
+		if e.errno != errno.E2BIG:
+			raise
+		found, room = {}, -1
+	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, room < 0)
 
 def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
@@ -19174,12 +19187,15 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 		except OSError:
 			kept = None
 		try:
+			if meta.xattrs_left_out:
+				# more than any attribute holds: not even read whole ( root_meta_now() )
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG))
 			if kept != record:
 				os.setxattr(version_path, ROOT_META_XATTR, record, follow_symlinks=False)
 		except OSError as e:
 			# with no room for the root's attributes, the record without them (Q20, chief's decision, 2026-11-22); a root with none
 			# has nothing to leave out: its owner, mode and times alone do not fit
-			if not meta.xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
+			if not (meta.xattrs or meta.xattrs_left_out) or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
 				raise
 			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True)), follow_symlinks=False)
 			# said only now: a trimmed write that fails too is the 'failed' error below, not this
