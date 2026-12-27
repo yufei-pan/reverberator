@@ -514,6 +514,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   after an event queue overflow (about 8 µs a folder, some 0.15 s at 17,200 folders): the full comparison that follows
   has the same blind spot. So is one whose event a running job had just taken as it found that a disk of its vault's
   mergerfs pool went, joined or was mounted again (from 0.56.4): it drops what it had taken and compares the whole tree.
+  So, from 0.56.7, is one made while the job waits for a disk, as the comparison after the wait takes the place of what was noted meanwhile.
 - **Why:** a full comparison checks size, mtime and the tail hash; utime cannot set ctime back, but ctime is not checked.
   Reading the whole file when its ctime is after the matched time would catch it, but making that check affordable
   needed three more parts, for a rare case.
@@ -524,7 +525,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   restart after an overflow: "Accept: one sentence (Recommended)"; 2026-11-13, on dropping the resume at a start: "Drop
   resume (Recommended)"; on the cut batch under a paused mount: "Add it to the rewrite entry (Recommended)"; widened to a
   disk of the vault's pool that goes, joins or is mounted again: chief's decision, 2026-12-24 (Q170 (a)); undo words:
-  "keep the events when a pool's disk comes or goes".
+  "keep the events when a pool's disk comes or goes". Widened by chief's decision, 2026-12-27 (undo: "keep what was noted during the wait").
 
 ### A file edited during a full comparison is copied twice
 
