@@ -3,13 +3,14 @@ How a restore ends: with what it could do, a line for what it could not, and nev
 '''
 import errno
 import os
+import shutil
 
 import pytest
 
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
-from tests.test_restore import destination, restore, tree
+from tests.test_restore import backup, destination, restore, tree
 from tests.test_restore_in_place import twenty_files
 
 pytestmark = pytest.mark.unit
@@ -185,3 +186,32 @@ def test_a_folder_whose_marker_could_not_be_written_is_taken_back(step, job, tmp
 		assert os.listdir(target) == [rv.RESTORE_MARKER_NAME] and stdout.splitlines()[-1] == f'Left {target} private (mode 0700), as not everything was restored'
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, err) == (0, '') and tree(target) == wanted, stdout
+
+
+# ---- the room a whole job in place needs
+
+@pytest.mark.parametrize('newest', ['holds_far_more', 'is_empty'])
+def test_a_whole_job_in_place_is_asked_for_the_room_of_the_version_it_restores(newest, job, tmp_path, capsys, monkeypatch):
+	# FAILS: [holds_far_more] exit 2, as V1, the newest, does not fit, though V0, which is asked for, does, and no flag passes that. [is_empty] V1 is what a backup of the new, empty disk made: exit 0
+	# but for a line that V0 may not fit, and the disk fills
+	size = 100_000 if newest == 'holds_far_more' else 300_000
+	seed_monitor(job, {'good.txt': 'g' * size})
+	run_backup(job)
+	if newest == 'holds_far_more':
+		seed_monitor(job, {'junk': 'j' * 400_000})
+		backup(job, ('junk', 'create'))
+	else:
+		os.remove(f'{job.monitor}/good.txt')
+		backup(job, ('good.txt', 'delete'))
+	write_rule(job)
+	shutil.rmtree(job.monitor)
+	os.mkdir(job.monitor)
+	statvfs = os.statvfs
+	small = os.statvfs_result((4096, 1, 200_000, 200_000, 200_000, 100, 50, 50, 0, 255))
+	monkeypatch.setattr(os, 'statvfs', lambda path: small if os.fspath(path) == job.monitor else statvfs(path))
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+	if newest == 'holds_far_more':
+		assert code == 0 and 'may not fit' not in err and tree(job.monitor) == {'good.txt': 'g' * size}, (stdout, err)
+	else:
+		assert (code, stdout) == (rv.EXIT_USAGE, '') and f' has {rv.show_size(200_000)} free, less than the {rv.show_size(size)} that V0 takes in the vault; ' in err, (stdout, err)
+		assert os.listdir(job.monitor) == []

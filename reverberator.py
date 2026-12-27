@@ -26368,11 +26368,10 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	disk is not mounted shows the disk under it) with its free space and what the versions holding its files took in the
 	vault, and while status shows the daemon alive and job_name not stopped, that the job will back the restore up as
 	one large change; then, unless yes, ask whether to go on. The newest version's recorded size is the whole tree, and each
-	version below it holds only what the next one changed, so a file of version is in version or one above it: less free space
-	than the newest is a CommandError when starting afresh (a restore picked up has some of it in place; where its recorded size, which can count a sparse file by
-	its length, would refuse, what its files and folders take now, summed through its forward links (vault_room(), FOLDER_BYTES), decides), and less than all of
-	them together from version up, by their recorded sizes, is said to be a restore that may not fit. No terminal on stdin to ask on is a CommandError, as
-	is any answer but yes
+	version below it holds only what the next one changed, so a file of version is in version or one above it. Where less is free than all of them took together
+	from version up, by their recorded sizes, what version's own files and folders take now is summed through its forward links (vault_room(), FOLDER_BYTES), and less free space than that
+	is a CommandError when starting afresh (a restore picked up has some of it in place). What cannot be read is left out of the sum: the restore names it. No terminal on stdin to ask on is
+	a CommandError, as is any answer but yes
 	(with EXIT_COMMAND_FAILED). stdin and stderr are sys.stdin and sys.stderr unless given (what it says is a prompt, which stays on the terminal when the output is redirected).
 	'''
 	stdin = sys.stdin if stdin is None else stdin
@@ -26386,30 +26385,22 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	except OSError as e:
 		raise CommandError(f'Cannot tell how much space {there} has: {e}', EXIT_COMMAND_FAILED)
 	free = st.f_bavail * st.f_frsize
-	whole = versions[-1]
 	# each file of version is a copy one of these made: at most all of them together
 	holders = [kept for kept in versions if kept.number >= version.number]
 	most = sum(kept.size for kept in holders)
-	if not resuming and free < whole.size:
-		# its name can count a sparse file by its length: what its files and folders take now decides, but where that cannot be told. they are summed by the restore's own
-		# walk, through the forward links, as a folder a batch left as links holds next to nothing of its own
-		newest, errors, taken = whole.size, [], 0
-		for entry_rel, walked in iter_version_entries(os.path.dirname(whole.path), whole.number, '', errors=errors):
+	if not resuming and free < most:
+		# those sizes count the other versions' files too, and can count a sparse file by its length: what version's own files and folders take now decides, by the restore's own walk
+		taken = 0
+		for entry_rel, walked in iter_version_entries(os.path.dirname(version.path), version.number, ''):
 			if walked.kind == 'file':
 				taken += vault_room(walked.st)
-			elif walked.kind == 'folder':
+			elif walked.kind == 'folder' and entry_rel:
 				# as the recorded size counts one, which leaves out the version's own
-				taken += FOLDER_BYTES if entry_rel else 0
-			elif walked.kind == 'unreadable' or not entry_rel:
-				errors.append((entry_rel, walked.detail))
-		if not errors:
-			newest = taken
-		if free < newest:
-			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(newest)} the newest kept version, V{whole.number}, takes in the vault; is the right disk mounted there? Restore into a folder instead')
+				taken += FOLDER_BYTES
+		if free < taken:
+			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(taken)} that V{version.number} takes in the vault; is the right disk mounted there? Restore into a folder instead')
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
 	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
-	if not resuming and free < most:
-		lines.append(f'V{version.number} may not fit: its files can come from any of {took}, more than the free space')
 	record = status.jobs.get(job_name)
 	if status.alive and (record is None or record['state'] != 'stopped'):
 		lines.append(f'reverberator is running job {job_name}, which will back the restore up as one large change')

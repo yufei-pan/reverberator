@@ -338,21 +338,29 @@ def size_of(number, size):
 
 
 @pytest.mark.parametrize('free, chosen, outcome', [
-	(999, 1, 'refused'), (1000, 3, 'quiet'), (1149, 1, 'warned'), (1150, 1, 'quiet'), (1049, 2, 'warned'), (1050, 2, 'quiet'),
+	(299, 1, 'refused'), (300, 1, 'measured'), (1149, 1, 'measured'), (1150, 1, 'not measured'), (1049, 2, 'measured'), (1050, 2, 'not measured'), (999, 3, 'measured'), (1000, 3, 'not measured'),
 ])
-def test_whole_job_refuses_below_the_newest_size_and_warns_below_the_sum(tmp_path, monkeypatch, free, chosen, outcome):
+def test_whole_job_is_measured_below_the_sum_and_refused_below_what_the_version_takes(tmp_path, monkeypatch, free, chosen, outcome):
 	kept = [size_of(1, 100), size_of(2, 50), size_of(3, 1000)]
 	monkeypatch.setattr(os, 'statvfs', lambda path: types.SimpleNamespace(f_bavail=free, f_frsize=1))
+	walked = []
+
+	def walk(job_vault, number, rel):
+		walked.append(number)
+		yield '', rv.Walked('folder', f'/v/V{number}', None, [])
+		yield 'a', rv.Walked('file', f'/v/V{number}/a', types.SimpleNamespace(st_size=300), [])
+	monkeypatch.setattr(rv, 'iter_version_entries', walk)
 	status = types.SimpleNamespace(alive=False, jobs={})
 	stderr = io.StringIO()
 	confirm = lambda: rv.confirm_whole_job_in_place('job', kept[chosen - 1], kept, str(tmp_path), status, True, False, None, stderr)
 	if outcome == 'refused':
 		with pytest.raises(rv.CommandError) as refused:
 			confirm()
-		assert 'V3' in refused.value.message
-		return
-	confirm()
-	assert ('may not fit' in stderr.getvalue()) == (outcome == 'warned')
+		assert f'less than the {rv.show_size(300)} that V1 takes in the vault' in refused.value.message
+	else:
+		confirm()
+		assert len(stderr.getvalue().splitlines()) == 1, stderr.getvalue()
+	assert walked == ([] if outcome == 'not measured' else [chosen])
 
 
 def test_restore_passes_over_no_file_of_a_temporary_name_on_design_r(r_job, tmp_path):
