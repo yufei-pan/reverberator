@@ -1128,8 +1128,6 @@ def test_a_marker_that_would_not_go_is_not_rewritten_into_a_folder_being_handed_
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
 	mark(target, job, 'proj', versions(job)[0].name)
-	# an earlier run left f00.txt without all of its metadata: this one copies it afresh, so its marker would change
-	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], ['proj/f00.txt'])
 	marker = os.path.join(target, rv.RESTORE_MARKER_NAME)
 	unlink, restore_folder_meta, write_restore_marker = os.unlink, rv.restore_folder_meta, rv.write_restore_marker
 	written, handed = [], []

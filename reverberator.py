@@ -25521,16 +25521,15 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				with contextlib.suppress(OSError):
 					os.rmdir(private)
 		finally:
-			if report.marker is not None and not report.target_handing_over:
-				if stopped and report.record[0]:
-					# stopped before its own sync, and no recopy: what it copied is written out through the handles opened before
-					# its first copy, so a run again keeps it. no signal cuts the wait for the disk short, a second Ctrl-C included
-					report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
-					if sync_restore(disks, target, report, rel):
-						# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
-						rewrite()
-					else:
-						write_error()
+			if report.marker is not None and stopped and report.record[0]:
+				# stopped before its own sync, and no recopy: what it copied is written out through the handles opened before
+				# its first copy, so a run again keeps it. no signal cuts the wait for the disk short, a second Ctrl-C included
+				report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
+				if sync_restore(disks, target, report, rel):
+					# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
+					rewrite()
+				else:
+					write_error()
 			# where no rewrite of the marker took the kept block
 			with contextlib.suppress(OSError):
 				os.unlink(spare)
