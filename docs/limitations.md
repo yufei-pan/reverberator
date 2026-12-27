@@ -3461,7 +3461,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disks alone: what that disk holds there is recorded as deleted, with no line, as before round 0.56.6. Where the vault is on such a pool, a backup that changes or deletes something in such a folder of the newest version can
   leave older versions without what that disk holds there, for good. Until this is mended, open the folder to that user on each disk, or run reverberator as root.
 - **Why:** a disk that refuses the user of `history` or `restore` is passed over, as the pool answers for it; a comparison goes by the same rule.
-- **Revisit when:** the release after 0.56.6.
+- **Revisit when:** the release after 0.56.7.
 
 ### A mergerfs pool that has another mergerfs pool as one of its branches
 
@@ -3471,7 +3471,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   that folder can leave older versions without what that disk holds there, for good, and a restore ends with exit 0 without it.
   Until this is mended, list the disks themselves as the outer pool's branches.
 - **Why:** the disks to ask come from the pools that hold the job's folders or are mounted inside the monitored one, not from a branch of one.
-- **Revisit when:** the release after 0.56.6.
+- **Revisit when:** the release after 0.56.7.
 
 ### history and restore --at while a disk of the vault's pool cannot list a folder
 
@@ -3481,7 +3481,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version holds a copy: name that one with `--version`.
 - **Why:** reverberator cannot tell whether that disk holds the path, so it does not take it for absent, which would hand out an older copy with no word. The version's own change list could say that the path was
   deleted.
-- **Revisit when:** the release after 0.56.6.
+- **Revisit when:** the release after 0.56.7.
 
 ### A FAT disk mounted inside the monitored folder and pulled without an unmount reads as emptied
 
@@ -3489,7 +3489,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a FAT disk mounted inside the monitored folder, a USB stick say, is pulled while it stays mounted. FAT then lists a folder it cannot read as an empty one, so what the disk held is
   recorded as deleted, and Keep N Versions or a size limit can later remove its last copies. Until this is mended, unmount such a disk before pulling it.
 - **Why:** a disk whose device is gone is looked for under the monitored folder itself, its pool and the vault, not under a mount inside the monitored folder.
-- **Revisit when:** the release after 0.56.6.
+- **Revisit when:** the release after 0.56.7.
 
 ### What one disk of a mergerfs pool does not list at the moment something is new waits for the next comparison
 
@@ -3501,7 +3501,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (README line 89). Way out: after a read error of a disk of the pool, restart reverberator once the disk reads again.
 - **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
   (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
-- **Revisit when:** the release after 0.56.6.
+- **Revisit when:** the release after 0.56.7.
 
 ### A symlink like the vault's own that a version before 0.56.7 holds
 
@@ -3570,3 +3570,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** pathspec reads such a set its own way, as in every release. To read it as git does takes a reader of sets of our own, with the 12 classes, for a kind of set that a skip list hardly holds: it belongs in pathspec.
 - **Revisit when:** someone's list holds such a set, or pathspec reads them as git does.
 - **Approved:** chief's decision, 2026-12-26; undo words: "read such sets as git does".
+
+### A program that writes on into a file whose name is gone holds its job's backups back
+
+- **Kind:** deferred.
+- **What the operator sees:** a file of the monitored folder is deleted while a program has it open, a log taken away from under its writer, say, and the program writes on: each write counts as a change at the name that is gone, so the folder
+  does not come to rest, and the change of any other file waits with it, up to the job's Maximum snapshot interval (a day by default), for as long as the program writes more often than the Minium one. (Run on XFS and on a mergerfs pool,
+  2026-12-25: with a write each 0.3 s another file's change was in no version for the 30 s of the run, and 1.2 s after the last write it was there.) Way out: have the program open its file anew (a signal, or a restart of it), or leave that
+  file's name out by the skip list, as such a file holds nothing back.
+- **Why:** the kernel can leave such events out (`IN_EXCL_UNLINK`), but then hides the changes of a file that is still there under another name as well (run). Idea: a write to a path that is no longer there counts as nothing.
+- **Revisit when:** the release after 0.56.7.
+
+### A file made and removed over and over is not counted in full in the memory that a queue of changes asks about
+
+- **Kind:** deferred.
+- **What the operator sees:** where more than 65,536 changes wait, reverberator asks whether the backup made of them would take more than a quarter of the memory that is available, and makes one full comparison in their place where it would
+  (README line 14). It counts each file and folder once there, so a journal that a database makes and removes around each write counts as one, though the backup holds some 50 bytes for each time: ten million such changes in one backup
+  take some 480 MB that nobody asked for (reckoned from runs with 200,000 and 800,000 of them). Where memory runs short all the same (under 5% of it available, or tasks that stall on it), the queue becomes one full comparison as ever. Way
+  out: a shorter Maximum snapshot interval for that job, or leave such files out by the skip list.
+- **Why:** counted by each change, a file that is written and then given its times counted three times, and a queue whose backup fits was given up. The larger of the two numbers, or 50 bytes for each change, would tell both.
+- **Revisit when:** the release after 0.56.7.
+
+### A restore of a folder passes over a version whose change list is an empty file made by hand
+
+- **Kind:** deferred.
+- **What the operator sees:** a version's change list was lost, and an empty file was made in its place, as the refusal's step says (README line 91). `restore` of a folder at a terminal, with neither `--version` nor `--at`, lists the versions
+  whose list or place tells of a change in it, and where the version before holds the folder too this one tells of none: it is not listed, nor is it in the folder's `history`. Where one version alone is left to list, that one is taken with no
+  question, the oldest kept, say, without the files that this version added (run: `The one version that differs: V0 ...`). The restore says before its first copy which version it takes. A file asked for by its own path is told right. Way out:
+  `--version N`, which takes any kept version, or `--at`.
+- **Why:** an empty list reads as one that names no change, where a list that cannot be read is said to tell nothing, and its version is listed. Idea: an empty list tells nothing either.
+- **Revisit when:** the release after 0.56.7.
