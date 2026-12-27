@@ -114,11 +114,15 @@ def test_a_batchs_entries_are_fitted_to_the_rows_in_one_transaction(job, monkeyp
 	inside, tracks, lookup = [], rv.VaultManifest.tracks, rv.VaultManifest.lookup
 	monkeypatch.setattr(rv.VaultManifest, 'tracks', lambda self, rel: inside.append(self.in_transaction) or tracks(self, rel))
 	monkeypatch.setattr(rv.VaultManifest, 'lookup', lambda self, rel: inside.append(self.in_transaction) or lookup(self, rel))
+	said = []
 	try:
 		if open_already:
 			manifest.begin()
+		manifest.conn.set_trace_callback(said.append)
 		rv.fit_to_rows(OrderedDict([event_entry(job, 'new', 'create'), event_entry(job, 'gone', 'delete')]), manifest, job.monitor)
 		assert inside == [True, True] and manifest.in_transaction is open_already
+		# one begin and one commit for all the lookups, and neither where one is open already
+		assert [statement for statement in said if statement in ('BEGIN', 'COMMIT', 'ROLLBACK')] == ([] if open_already else ['BEGIN', 'COMMIT'])
 	finally:
 		manifest.close()
 
@@ -323,8 +327,9 @@ def test_a_restore_names_an_attribute_that_its_target_refuses(job, tmp_path, mon
 	assert err.count('WARNING d/a: copied without all of its metadata: cp: setting attribute') == 1 and 'WARNING d/b' not in err
 
 
-@pytest.mark.parametrize('line, warned', [("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.", 0), ("cp: getting attribute 'user.a' of '{source}': Input/output error", 1)],
-	ids=['the loader', 'an attribute of the source'])
+@pytest.mark.parametrize('line, warned', [("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.", 0), ("cp: getting attribute 'user.a' of '{source}': Input/output error", 1),
+	("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.\ncp: getting attribute 'user.a' of '{source}': Input/output error", 1)],
+	ids=['the loader', 'an attribute of the source', 'both'])
 def test_a_copy_that_ended_well_is_warned_of_for_cps_word_on_an_attribute_alone(job, tmp_path, monkeypatch, capsys, line, warned):
 	# a library that LD_PRELOAD names and that is gone has the loader say so on each program's stderr
 	seed_monitor(job, {'a': 'a'})
@@ -834,6 +839,20 @@ def test_attributes_that_the_monitored_folder_gets_past_what_a_record_holds_make
 	assert len(versions(job)) == 2
 
 
+def test_a_list_of_names_of_the_monitored_folders_attributes_that_fails_otherwise_fails_the_reading(job, monkeypatch):
+	# a disk's error is not a list past what can be listed: read as one, it would make a version whose record lacks the attributes
+	seed_monitor(job, {'a': 'a'})
+	top, listxattr = os.path.realpath(job.monitor), os.listxattr
+	def failing(path=None, **kwargs):
+		if not isinstance(path, int) and os.path.realpath(path) == top:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return listxattr(path, **kwargs)
+	monkeypatch.setattr(os, 'listxattr', failing)
+	with pytest.raises(OSError) as raised:
+		rv.root_meta_now(job.monitor)
+	assert raised.value.errno == errno.EIO
+
+
 # a default access list, as setfacl -d -m u:1234:rwx gives a folder: version 2, then (tag, rights, id) an entry; each file made in the folder gets a list with that user in it
 DEFAULT_LIST = (2).to_bytes(4, 'little') + b''.join(tag.to_bytes(2, 'little') + rights.to_bytes(2, 'little') + number.to_bytes(4, 'little')
 	for tag, rights, number in ((1, 7, 0xffffffff), (2, 7, 1234), (4, 5, 0xffffffff), (16, 7, 0xffffffff), (32, 0, 0xffffffff)))
@@ -1028,7 +1047,9 @@ def test_each_kind_of_entry_is_asked_of_the_vault_for_itself(job, monkeypatch):
 	assert asked == ['p', 's', 'c', 'b']
 
 
-def test_a_copy_whose_access_list_could_not_be_looked_at_is_made_once_more(job, monkeypatch):
+@pytest.mark.parametrize('call, error', [('getxattr', errno.EIO), ('removexattr', errno.EIO), ('removexattr', errno.EPERM)],
+	ids=['not looked at', 'not taken off, a disk error', 'not taken off, not permitted'])
+def test_a_copy_whose_access_list_could_not_be_looked_at_or_taken_off_is_made_once_more(job, monkeypatch, call, error):
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'d/a': 'a'})
 	at = os.path.join(job.monitor, 'd')
@@ -1041,13 +1062,14 @@ def test_a_copy_whose_access_list_could_not_be_looked_at_is_made_once_more(job, 
 	write_tree(job.monitor, {'d/new': 'n'})
 	os.removexattr(path, 'system.posix_acl_access')
 	os.chmod(path, 0o640)
-	getxattr = os.getxattr
+	real = getattr(os, call)
 	def failing(where, name, *args, **kwargs):
-		if where == path and name == 'system.posix_acl_access':
-			raise OSError(errno.EIO, os.strerror(errno.EIO), where)
-		return getxattr(where, name, *args, **kwargs)
+		# the look is at the file, the removal at its finished copy
+		if name == 'system.posix_acl_access' and (where == path if call == 'getxattr' else str(where).endswith(rv.PARTIAL_COPY_SUFFIX)):
+			raise OSError(error, os.strerror(error), where)
+		return real(where, name, *args, **kwargs)
 	with monkeypatch.context() as patch:
-		patch.setattr(os, 'getxattr', failing)
+		patch.setattr(os, call, failing)
 		backup_events(job, [(False, 'create', 'd/new', None)], only_sync_attributes=False)
 	assert 'system.posix_acl_access' in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
 	run_backup(job, matched_since=time.time_ns())
