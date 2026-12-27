@@ -5123,7 +5123,7 @@ def get_fs_signatures(path:str) -> list:
 	'''
 	What a rule's cell can name the filesystem that holds path by, what an auto cell gets first: of a disk what lsblk gives of it (its UUID, its label, ...), then its device path, which alone is no name to
 	write down, as another disk can have it after a restart (parse_rules()); of any other the source its mount names. A mergerfs pool answers to mergerfs too, first where its source is the list of its disks,
-	as mergerfs names a pool with no fsname= of its own: that changes with them. [] where df gives no source.
+	as mergerfs names a pool with no fsname= of its own (one disk's alone is that disk's path): that changes with them. [] where df gives no source.
 	'''
 	# df --no-sync --output=source,ipcent,pcent,target for use percentage
 	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
@@ -5140,7 +5140,7 @@ def get_fs_signatures(path:str) -> list:
 		return [deviceName]
 	if mergerfs_mount(mount_table, path) is not None:
 		# the list is told by the mount table's source, which is whole where df's first word is cut at a blank in a disk's path
-		return ['mergerfs', deviceName] if ':' in held[1] else [deviceName, 'mergerfs']
+		return ['mergerfs', deviceName] if ':' in held[1] or held[1].startswith('/') else [deviceName, 'mergerfs']
 	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname','--',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
 		return [deviceName]
