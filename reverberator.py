@@ -15247,9 +15247,9 @@ def copy_command(source_path:str, dest_path:str) -> list:
 
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
 def read_where(path:str, st:os.stat_result, tell) -> str:
 	'''

@@ -341,7 +341,7 @@ def test_every_copy_runs_cp_by_the_same_rules(job):
 	while mcae.runningThreads:
 		mcae.wait(timeout=0.1)
 	rv.discard_copies(pending)
-	assert list(task.command)[:-2] == ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
+	assert list(task.command)[:-2] == ['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
 
 
 @pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])
