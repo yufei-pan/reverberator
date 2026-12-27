@@ -29,9 +29,11 @@ def events(job, entries):
 def compare(job, manifest, scopes, version_path=None, **kwargs):
 	'''The events compare_scopes() finds, in a transaction rolled back afterwards, as the batch's would be on a failure.'''
 	entries = OrderedDict()
+	# the version's path first: latest_version() scans the vault, which asks for the write lock
+	version_path = version_path or latest_version(job).path
 	manifest.begin()
 	try:
-		rv.compare_scopes(entries, manifest, version_path or latest_version(job).path, job.monitor, scopes, **kwargs)
+		rv.compare_scopes(entries, manifest, version_path, job.monitor, scopes, **kwargs)
 	finally:
 		manifest.rollback()
 	return events(job, entries)
@@ -161,7 +163,7 @@ def test_a_path_that_changed_kind_is_compared_as_what_it_now_is(job):
 
 
 def test_nested_scopes_are_compared_once(job):
-	_, manifest = backed_up(job, {'D/x.txt': 'x', 'D/E/y.txt': 'y', 'z.txt': 'z'})
+	v0, manifest = backed_up(job, {'D/x.txt': 'x', 'D/E/y.txt': 'y', 'z.txt': 'z'})
 	os.remove(os.path.join(job.monitor, 'D/E/y.txt'))
 	cases = (
 		# D/, D/x.txt, D/E/ and z.txt are still in the tree
@@ -172,7 +174,7 @@ def test_nested_scopes_are_compared_once(job):
 	for scopes, count in cases:
 		entries = OrderedDict()
 		manifest.begin()
-		assert rv.compare_scopes(entries, manifest, latest_version(job).path, job.monitor, scopes) == count
+		assert rv.compare_scopes(entries, manifest, v0, job.monitor, scopes) == count
 		manifest.rollback()
 		assert events(job, entries) == {'D/E/y.txt': 'delete'}
 
@@ -214,37 +216,37 @@ def test_delta_generation_is_unchanged(job):
 
 
 def test_the_root_is_never_a_path(job):
-	_, manifest = backed_up(job, {'a.txt': 'a'})
+	v0, manifest = backed_up(job, {'a.txt': 'a'})
 	os.chmod(job.monitor, 0o700)
 	entries = OrderedDict()
 	manifest.begin()
 	try:
-		assert rv.compare_scopes(entries, manifest, latest_version(job).path, job.monitor, rv.TouchedScopes([], ['', '/'])) == 0
+		assert rv.compare_scopes(entries, manifest, v0, job.monitor, rv.TouchedScopes([], ['', '/'])) == 0
 	finally:
 		manifest.rollback()
 	assert entries == {}
 
 
 def test_folders_come_before_their_contents_across_scopes(job):
-	_, manifest = backed_up(job, {'a.txt': 'a'})
+	v0, manifest = backed_up(job, {'a.txt': 'a'})
 	seed_monitor(job, {'D/x/y.txt': 'y', 'D/z.txt': 'z'})
 	entries = OrderedDict()
 	manifest.begin()
 	try:
 		# the folder only as a path, and a subtree under it
-		rv.compare_scopes(entries, manifest, latest_version(job).path, job.monitor, rv.TouchedScopes(['D/x/'], ['D/']))
+		rv.compare_scopes(entries, manifest, v0, job.monitor, rv.TouchedScopes(['D/x/'], ['D/']))
 	finally:
 		manifest.rollback()
 	assert list(events(job, entries).items()) == [('D/', 'create'), ('D/x/', 'create'), ('D/x/y.txt', 'create')]
 
 
 def test_a_path_named_both_ways_is_compared_once(job):
-	_, manifest = backed_up(job, {'X/a.txt': 'a', 'f': 'f'})
+	v0, manifest = backed_up(job, {'X/a.txt': 'a', 'f': 'f'})
 	os.chmod(os.path.join(job.monitor, 'X'), 0o700)
 	entries = OrderedDict()
 	manifest.begin()
 	try:
-		assert rv.compare_scopes(entries, manifest, latest_version(job).path, job.monitor, rv.TouchedScopes([], ['X', 'X/', 'f', 'f/'])) == 2
+		assert rv.compare_scopes(entries, manifest, v0, job.monitor, rv.TouchedScopes([], ['X', 'X/', 'f', 'f/'])) == 2
 	finally:
 		manifest.rollback()
 	assert events(job, entries) == {'X/': 'attrib'}
