@@ -100,7 +100,7 @@ def test_the_help_names_the_standard_rule_file(capsys):
 	with pytest.raises(SystemExit) as exc:
 		rv.get_args(['--help'])
 	out = ' '.join(capsys.readouterr().out.split())
-	assert exc.value.code == 0 and f'Without it, {rv.DEFAULT_RULE_PATH} where that is there.' in out and 'SUPPRESS' not in out and 'default: None' not in out
+	assert exc.value.code == 0 and f'Without it, {rv.DEFAULT_RULE_PATH} where that is there (--drop-sample-rule: reverb_rule.tsv in the folder it is typed in).' in out and 'SUPPRESS' not in out and 'default: None' not in out
 
 
 def test_hash_file_full_vs_partial(tmp_path):

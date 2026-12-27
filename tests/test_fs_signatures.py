@@ -87,11 +87,11 @@ def test_a_pool_named_by_the_list_of_its_disks_is_filled_in_as_mergerfs(job, fak
 	assert _cells(job)[1] == 'mergerfs'
 	named('1:2:3')
 	assert rv.check_fs_signature(job.vault, 'mergerfs')
+	# a row an older release filled matches while the list stands
+	assert rv.check_fs_signature(job.vault, '1:2:3') and not rv.check_fs_signature(job.vault, '1:2')
 	# a list of one disk is that disk's whole path: it grows a ':' once another joins
 	named('/mnt/disk1')
 	assert rv.get_fs_signatures(job.vault) == ['mergerfs', '/mnt/disk1']
-	# a row an older release filled matches while the list stands
-	assert rv.check_fs_signature(job.vault, '1:2:3') and not rv.check_fs_signature(job.vault, '1:2')
 	# a pool with a name of its own keeps it, and answers to both
 	named('pool')
 	assert rv.get_fs_signatures(job.vault) == ['pool', 'mergerfs']

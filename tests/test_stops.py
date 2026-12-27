@@ -3,6 +3,7 @@ What a stop of the daemon leaves, by when it comes: before the tree is handed ov
 '''
 import errno
 import os
+import re
 import threading
 import time
 from collections import OrderedDict

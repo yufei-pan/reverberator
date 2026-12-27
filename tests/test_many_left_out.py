@@ -116,6 +116,7 @@ def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file,
 def test_the_count_of_names_left_out_beside_another_says_their_cause_whole(job, capsys, in_the_log_file, monkeypatch):
 	# FAILS: the line ended "takes two names for one: another; each is named ...", as cut off
 	seed_monitor(job, {f'{n:02}': 'x' for n in range(25)})
+	os.makedirs(job.job_vault)
 	monkeypatch.setattr(rv.VaultNames, 'second_name', lambda self, name: f'{rv.NAME_TAKEN}{name} beside x')
 	names = rv.VaultNames(job.job_vault, False, job_name='job', reported=rv.Reported(), monitor_path=job.monitor)
 	names.second.update(f'{n:02}' for n in range(25))
