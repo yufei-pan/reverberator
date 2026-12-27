@@ -1,0 +1,105 @@
+'''A disk mounted inside the monitored folder that is out only for a while: its files stay in the versions, and nothing of it is copied a second time (round 0.56.7).'''
+import os
+import shutil
+import threading
+import time
+import pytest
+import reverberator as rv
+from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor, wait_until, write_fstab
+from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _recorded, fake_mount_table,
+	ONCE_VENUES)
+from tests.test_pool_pause import _at_the_start, _pool_of_folders, _told, _write, UNMOUNTED
+
+
+def _rows_under(version, folder) -> list:
+	'''The rows of version's change list at or under folder, as (event, path).'''
+	return [(row.event, row.path) for row in rv.iter_change_list(change_list_of(version)) if (row.path.rstrip('/') + '/').startswith(folder + '/')]
+
+
+# ---- a disk that /etc/fstab names ----------------------------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize('retired', ['its line taken out of fstab', 'its folder removed'])
+def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds(job, poll_fast, monkeypatch, retired):
+	# fails on 0.56.6 (V1 lacks disk/f.txt, with no line): disk/ is a disk in /etc/fstab. It is out, and a service writes log.txt into the bare folder: V1
+	# keeps the disk's files and lacks log.txt, the mount stays remembered, the matched time is held, and one NOT BACKED UP line says how to retire it.
+	# The disk back as it was: no row under disk/, so nothing of it is copied again. Retired as the line says: V2 has what the folder holds, or no folder
+	folder = os.path.join(os.path.realpath(job.monitor), 'disk')
+	write_fstab(folder)
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'disk/sub/g.txt': 'g'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	run_backup(job, matched_since=time.time_ns())
+	(_, since), _ = _recorded(job)
+	aside = os.path.join(job.root, 'the-disk')
+	def out():
+		_fake_mounts(monkeypatch, job, [])
+		os.rename(folder, aside)
+		_write(folder, 'log.txt', 'written while the disk was out')
+	out()
+	_write(job.monitor, 'a.txt', 'changed')
+	said = _told(monkeypatch)
+	v1 = run_backup(job, matched_since=time.time_ns())[1]
+	assert _read(os.path.join(v1, 'disk', 'f.txt')) == 'f' and _read(os.path.join(v1, 'disk', 'sub', 'g.txt')) == 'g', 'the files of a disk that is only out left the version'
+	assert _read(os.path.join(v1, 'a.txt')) == 'changed' and not os.path.lexists(os.path.join(v1, 'disk', 'log.txt'))
+	assert _recorded(job) == ((os.path.basename(v1), since), ['disk/'])
+	assert said == [f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(job.monitor, 'disk')}: an inner disk's folder, paused while {folder} is not mounted ({rv.FSTAB_PATH} names it), "
+		'holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, '
+		f'take its line out of {rv.FSTAB_PATH}, or remove {folder})']
+	shutil.rmtree(folder)
+	os.rename(aside, folder)
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	said.clear()
+	for version in run_backup(job)[1:]:
+		assert _rows_under(version, os.path.join(job.monitor, 'disk')) == [], 'the disk was copied a second time'
+	assert said == []
+	out()
+	if retired == 'its folder removed':
+		shutil.rmtree(folder)
+	else:
+		write_fstab()
+	newest = run_backup(job)[-1]
+	assert said == [] and _recorded(job)[1] == []
+	if retired == 'its folder removed':
+		assert not os.path.lexists(os.path.join(newest, 'disk'))
+	else:
+		assert os.listdir(os.path.join(newest, 'disk')) == ['log.txt']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('named', ['on its disk', "over the pool's path", 'by a link'])
+def test_an_inner_disk_on_a_pool_that_fstab_names_is_paused_while_its_place_holds_files(tmp_path, monkeypatch, named):
+	# fails on 0.56.6 (not paused): the pool shows d1's and d2's files in sub/, and /etc/fstab names a disk at d1's place of it (or one mounted over the pool's own
+	# path, or names d1's place by a link), which is out while d1's bare folder holds a file. It is paused, and the batch's start is told that place. Mounted there, or with
+	# d1's folder gone (as the line says to retire it), it is not
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	for folder in (place1, place2, monitor):
+		_write(folder, 'sub/f.txt')
+	point = name = os.path.join(monitor if named == "over the pool's path" else place1, 'sub')
+	if named == 'by a link':
+		os.symlink(place1, os.path.join(os.path.realpath(tmp_path), 'by-link'))
+		name = os.path.join(os.path.realpath(tmp_path), 'by-link', 'sub')
+	write_fstab(name)
+	how = f'{rv.FSTAB_PATH} names it' + ('' if name == point else f' as {name}, which leads there by a link')
+	assert _at_the_start(monitor, pool) == ({'sub/'}, {'sub/': [(point, how)]})
+	assert _at_the_start(monitor, pool, table=UNMOUNTED + [(point, ('3',))]) == (set(), {})
+	if named == 'on its disk':
+		shutil.rmtree(point)
+		assert _at_the_start(monitor, pool) == (set(), {})
+
+
+@pytest.mark.unit
+def test_a_folder_of_its_own_files_is_not_judged_while_fstab_cannot_be_read(job, poll_fast, monkeypatch):
+	# fails on 0.56.6 (V1 lacks disk/f.txt): whether /etc/fstab names the disk cannot be told, so the attempt fails with a plain reason, and nothing of it reads as deleted. A folder
+	# that is empty asks no fstab, as before
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	versions = run_backup(job)
+	_fake_mounts(monkeypatch, job, [])
+	os.rename(os.path.join(job.monitor, 'disk', 'f.txt'), os.path.join(job.monitor, 'disk', 'other.txt'))
+	os.mkdir(rv.FSTAB_PATH)
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(job)
+	assert failed.value.reason == f'{rv.FSTAB_PATH} cannot be read: Is a directory' and committed_versions(job) == versions
+	os.remove(os.path.join(job.monitor, 'disk', 'other.txt'))
+	_write(job.monitor, 'a.txt', 'changed')
+	assert os.path.lexists(os.path.join(run_backup(job)[1], 'disk', 'f.txt'))
