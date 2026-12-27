@@ -23713,7 +23713,7 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   writes); one whose named folder is not there, where the named version is above the newest listed one (finish_r_commit() raises T-B
 	   only there; at or below it nothing is raised, and a list of it that names no folder, not below the oldest version, is refused by read_job_vault()'s own line), is
 	   the scan's refusal (T-B), whose own text says that the versions before read short where they led into the missing folder, and says
-	   nothing here (silent in a refused state, as on 0.56); and a
+	   nothing here (silent in a refused state, as on 0.56); a database that this user may not read, the daemon's own user's alone, says nothing either; and a
 	   job vault past SQLite's path limit says nothing for the database: the daemon fails every backup of it at the database's open, before
 	   any write, so no commit can be cut there and the database is never warned of; a hand-over or a record cut that was left in its
 	   staging folder before the vault moved past the limit is warned of there as anywhere.
@@ -23828,7 +23828,8 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	try:
 		named = read_command_version(job_vault)
 	except (sqlite3.Error, OSError) as e:
-		if sqlite_path_too_long(database, e) is not None:
+		# one that this user may not read is its owner's alone by design (VaultManifest._open()): nothing is wrong, and a backup cut after its commit is still told by its list in a private folder
+		if sqlite_path_too_long(database, e) is not None or not os.access(database, os.R_OK, effective_ids=True):
 			return problems
 		error = e.strerror if isinstance(e, OSError) and e.strerror else e
 		# a write a kill cut leaves its journal, which a read-only open cannot roll back: it lasts until the daemon next opens the vault,

@@ -2002,6 +2002,27 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 	assert lock == 'held' or holder
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason='no file is closed to root')
+def test_a_database_closed_to_this_user_beside_a_batchs_tree_is_no_warning(job, tmp_path, capsys):
+	# FAILS on 0.56.7 as built: a user other than the daemon's, in a vault open to them, was told while a batch copied that the database, its owner's alone, cannot be read: history exit 1, and a
+	# folder's restore held. 0.56.6 says nothing of it
+	from tests.test_restore import destination, restore  # (test_restore imports this file)
+	three_versions(job)
+	write_rule(job)
+	# the folder a batch is making: no change list yet
+	os.mkdir(os.path.join(job.job_vault, 'V3--2021-01-04_00-00-00_-0800'))
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	os.chmod(database, 0)
+	try:
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+		assert (code, err) == (0, ''), (out, err)
+		into = destination(tmp_path)
+		code, out, err = restore(tmp_path, capsys, f'{job.monitor}/D', into, '--version', '0')
+		assert (code, err) == (0, ''), (out, err)
+	finally:
+		os.chmod(database, 0o600)
+
+
 # ---- round 0.56.2, spec section 11: history looks at the batch's writing lock, which a batch that only waits for a restore does not hold
 
 def a_commit_cut_beside_three_versions(job, monkeypatch):
