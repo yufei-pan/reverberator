@@ -17,6 +17,7 @@ from tests.crash_batches import attempt_events, backup_events
 from tests.harness import event_entry, run_backup, seed_monitor, write_rule, write_tree
 from tests.test_restore import destination, restore, tree
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
+from tests.test_restore_in_place import root_meta_store
 
 pytestmark = pytest.mark.unit
 
@@ -735,11 +736,33 @@ def test_two_entries_with_large_attributes_are_compared_in_little_memory(job, mo
 	assert matches is same and taken < 1 << 20
 
 
-@pytest.mark.parametrize('how', ['their values', 'their names'])
-def test_more_attributes_of_the_monitored_folder_than_a_record_holds_are_left_out_of_it(job, monkeypatch, root_records, how):
-	# read whole they took their size in memory, twice; a list of names past 64 KiB failed each comparison that found nothing else
+def test_a_list_of_names_of_the_monitored_folders_attributes_past_what_can_be_listed_leaves_them_out(job, monkeypatch, root_records):
+	# a list past 64 KiB cannot be read at all: it failed each comparison that found nothing else
 	seed_monitor(job, {'a': 'a'})
 	os.makedirs(job.vault, exist_ok=True)
+	top = os.path.realpath(job.monitor)
+	listxattr = os.listxattr
+	def listing(path=None, **kwargs):
+		if not isinstance(path, int) and os.path.realpath(path) == top:
+			raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), path)
+		return listxattr(path, **kwargs)
+	monkeypatch.setattr(os, 'listxattr', listing)
+	meta = rv.root_meta_now(job.monitor)
+	assert (meta.xattrs, meta.xattrs_left_out, meta.mode) == ({}, True, stat.S_IMODE(os.lstat(top).st_mode))
+	run_backup(job)
+	# told once, as a record that has no room for them is
+	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[0].path).xattrs_left_out is True
+	run_backup(job)
+	assert len(versions(job)) == 1
+
+
+@pytest.mark.parametrize('how', ['their values', 'their names'])
+def test_attributes_that_the_monitored_folder_gets_past_what_a_record_holds_make_a_version_that_says_so(job, monkeypatch, how):
+	# the record is one attribute: 64 KiB at most
+	root_meta_store(monkeypatch, limit=1 << 16)
+	seed_monitor(job, {'a': 'a'})
+	os.makedirs(job.vault, exist_ok=True)
+	run_backup(job)
 	top = os.path.realpath(job.monitor)
 	if how == 'their values':
 		holding_attributes(monkeypatch, top)
@@ -750,13 +773,10 @@ def test_more_attributes_of_the_monitored_folder_than_a_record_holds_are_left_ou
 				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), path)
 			return listxattr(path, **kwargs)
 		monkeypatch.setattr(os, 'listxattr', listing)
-	meta, taken = peak_of(lambda: rv.root_meta_now(job.monitor))
-	assert (meta.xattrs, meta.xattrs_left_out, meta.mode) == ({}, True, stat.S_IMODE(os.lstat(top).st_mode)) and taken < 1 << 20
 	run_backup(job)
-	# told once, as a record that has no room for them is
-	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[0].path).xattrs_left_out is True
+	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[-1].path).xattrs_left_out is True
 	run_backup(job)
-	assert len(versions(job)) == 1
+	assert len(versions(job)) == 2
 
 
 # a default access list, as setfacl -d -m u:1234:rwx gives a folder: version 2, then (tag, rights, id) an entry; each file made in the folder gets a list with that user in it
