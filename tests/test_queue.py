@@ -99,6 +99,18 @@ def test_queue_keeps_its_events_while_memory_lasts_or_below_the_floor(monkeypatc
 	assert len(small) == 20 and not small.full_scan_requested
 
 
+def test_the_same_files_written_over_and_over_stay_a_queue(monkeypatch):
+	# their batch holds each file once: what compacting drops is not held against the memory there is
+	monkeypatch.setattr(rv, 'QUEUE_KEEP_EVENTS', 20)
+	monkeypatch.setattr(rv, 'MEMORY_CHECK_SECONDS', 0)
+	# room for the batch of 30 events
+	_memory(monkeypatch, 30 * 900 * 4, 30 * 900 * 4, 0.0)
+	queue = rv.ChangeEventQueue('/m')
+	for t in range(500):
+		queue.append(_ev(t, 'modify', f'/m/f{t % 10}'))
+	assert not queue.full_scan_requested and len(queue) <= 30
+
+
 def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	proc = tmp_path / 'proc'
 	(proc / 'pressure').mkdir(parents=True)

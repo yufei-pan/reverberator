@@ -407,7 +407,7 @@ class ChangeEventQueue:
 			self._blocks.append(self._pack(self._recent))
 			self._recent = []
 		if self._load >= self._compact_at:
-			# compacting holds every distinct path it meets: check memory first. where the batch fits, so does this, which takes half of it at most
+			# compacting holds every distinct path it meets: check memory first. it takes half of what the batch does at most
 			if self._load > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
 				return
 			self.compact()
@@ -473,13 +473,16 @@ class ChangeEventQueue:
 		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._load)
 
 	def _memory_short(self) -> str:
-		'''Why memory is too short to keep queueing events, or '' when it is not.'''
+		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and asked again.'''
 		available, total, stall = read_memory_state()
 		if stall is not None and stall >= MEMORY_STALL_PERCENT:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
 				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
+			if self._load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
+				# what compacting drops is no part of the batch: without it, the same files written over and over are given up though their batch fits
+				self.compact()
 			needs = self._load * BATCH_EVENT_BYTES
 			if needs > available * QUEUE_MEMORY_SHARE:
 				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
