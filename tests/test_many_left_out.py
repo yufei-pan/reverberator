@@ -32,6 +32,8 @@ def in_the_log_file(monkeypatch):
 			seen.append(message)
 		return real(path, message, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', tee)
+	# the tests' logger writes no log file, which the count line says: here one is taken to be written
+	monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
 	return seen
 
 
@@ -92,6 +94,22 @@ def test_what_cannot_be_read_is_told_by_its_error(job, capsys, in_the_log_file):
 	assert markers(capsys, 'UNREADABLE') == []
 
 
+def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file, monkeypatch):
+	# FAILS before: each path that a pool did not show was a cause of its own, as the error's text names it, and cp's own words before an error made a second kind of it
+	reported = rv.Reported()
+	rv.log_unreadable('job', '/m', [(f'd/{n}/', OSError(f'the pool did not show /disk/d/{n}')) for n in range(21)], reported)
+	rv.log_unreadable('job', '/m', [(f'e/{n}/', OSError(errno.EACCES, 'Permission denied', f'/m/e/{n}')) for n in range(20)], reported)
+	assert len(markers(capsys, 'UNREADABLE')) == 40
+	refused = "cp: cannot open '/m/f' for reading: Permission denied"
+	rv.say_entry('job', 'UNREADABLE', '/m/f', refused, 'kept', reported, rv.unreadable_kind(refused))
+	assert markers(capsys, 'UNREADABLE') == [] and len(in_the_log_file) == 2
+	# and where no log file is written (--no_log), the count line says that the rest are named nowhere
+	monkeypatch.setattr(rv.tl.wrapped, 'noLog', True)
+	rv.say_the_rest('job', reported)
+	assert markers(capsys, 'UNREADABLE') == [f'1 more entry, 1 of them in {folder}: {cause}; each is named nowhere, as no log file is written'
+		for folder, cause in (('/m/d', 'the pool did not show'), ('/m', 'Permission denied'))]
+
+
 def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job, capsys, monkeypatch):
 	# FAILS on 0.56.6: 25 markers
 	seed_monitor(job, {f'd/{n}/f': 'f' for n in range(25)})
@@ -113,6 +131,7 @@ def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job
 		def told():
 			said.extend(markers(capsys, 'UNREADABLE'))
 			return any('more entries' in line for line in said)
+		monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
 		wait_until(told, message='the rest was not told')
 	finally:
 		control.fail('the test is over')

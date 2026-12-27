@@ -1211,7 +1211,7 @@ def install_daemon_output():
 	for name in ('stdout', 'stderr'):
 		stream = getattr(sys, name)
 		if stream is not None and not isinstance(stream, WholeLineStream):
-			# a line that the output does not take, as its reader is gone or its disk is full, is let go: the log file has it, and one that nobody can be shown ends no job
+			# a line that the output does not take, as its reader is gone or its disk is full, is let go: a log file, where one is written, has it, and one that nobody can be shown ends no job
 			wrapped = WholeLineStream(LetGoStream(stream))
 			setattr(sys, name, wrapped)
 			atexit.register(wrapped.write_held)
@@ -4997,18 +4997,25 @@ def say_the_rest(job_name:str, reported:set):
 	for (marker, cause), (_, folders) in causes.items():
 		if folders:
 			(folder, most), rest = folders.most_common(1)[0], folders.total()
-			job_log(job_name, f'{marker}: {rest:,} more {"entry" if rest == 1 else "entries"}, {most:,} of them in {folder}: {cause}; each is named in the log file')
+			job_log(job_name, f'{marker}: {rest:,} more {"entry" if rest == 1 else "entries"}, {most:,} of them in {folder}: {cause}; each is named {"nowhere, as no log file is written" if tl.noLog else "in the log file"}')
 	causes.clear()
 
 def unreadable_kind(error) -> str:
 	'''
-	What an UNREADABLE line's error (an OSError, or cp's lines) says without the path it names.
+	What an UNREADABLE line's error (an OSError, or cp's lines) says without the path it names, so that one cause is one however it was met.
 
 	Examples:
-		>>> unreadable_kind(OSError(errno.EIO, 'on /mnt/disk1/f: Input/output error', '/m/f')), unreadable_kind("cp: error reading '/m/f': Input/output error")
+		>>> unreadable_kind(OSError(errno.EIO, 'on /mnt/disk1/f: Input/output error', '/m/f')), unreadable_kind("cp: cannot open '/m/f' for reading: Input/output error")
 		('Input/output error', 'Input/output error')
+		>>> unreadable_kind(OSError('the pool did not show /mnt/disk1/f'))
+		'the pool did not show'
 	'''
-	return os.strerror(error.errno) if getattr(error, 'errno', None) else cp_error(str(error)).strip(': ')
+	if getattr(error, 'errno', None):
+		return os.strerror(error.errno)
+	if isinstance(error, OSError):
+		# one of the daemon's own, which names its path last
+		return str(error).partition(' /')[0]
+	return cp_error(str(error)).rpartition(': ')[2]
 
 def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
