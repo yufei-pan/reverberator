@@ -24,14 +24,15 @@ LISTERS = {
 	'words a refusal, or how a share lists a link': 'layout_refusal first_version_link version_entries',
 	'a name left out makes a copy in place of a link, or a vault that folds names': 'old_copy names_in',
 	'the part left at the old name after a rename, which takes two faults at once': 'part_left',
-	'a command, which changes nothing and asks the disks to warn': 'version_without_folder list_versions vault_reading walk_version newest_folder_number iter_folder_entries read_status job_view whole_lists_waiting cut_backup_problems',
+	'a command, which changes nothing and asks the disks to warn': 'version_without_folder list_versions vault_reading walk_version iter_folder_entries read_status job_view whole_lists_waiting cut_backup_problems',
 	'no vault: the monitored folder, a restore\'s target, the daemon\'s own files': 'folder_gone quiet_look inner_folder_look entries_all_drop_out remove_stale_partials holds_nothing look_apart',
 }
 
 # every call of a function with a `tell`, the question to a pool's disks, that leaves it out: {the caller: the functions it calls so}
 NOT_ASKED = {
-	# the monitored folder's walks, and the first version's writer, with no version before it
-	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter'}, 'do_reverb_backup': {'iter_tree_entries'},
+	# the monitored folder's walks, and the first version's writer, with no version before it; a backup's copies read the monitored folder, and have its question in the names they are given
+	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter', 'cp_af_copy_path'}, 'do_reverb_backup': {'iter_tree_entries'},
+	'TreeWriter.copy': {'cp_af_copy_path'},
 	'iter_scope_entries': {'iter_tree_entries'}, 'compare_scopes': {'iter_tree_entries'}, 'get_unskipped_size_inodes': {'iter_tree_entries'},
 	# the private folders named in a refusal's step, which the refusal makes anyway
 	'layout_refusal': {'private_change_lists'}, 'refused_privates': {'private_change_lists'}, 'read_job_vault': {'private_change_lists'},
@@ -42,7 +43,7 @@ NOT_ASKED = {
 	# what is there is no folder, or a restore's temp
 	'put_back_recorded': {'remove_entry'}, 'TreeWriter.discard_temp': {'remove_entry'},
 	# a writer with no version before it: a restore's, or one made by default for a caller that has none
-	'cp_af_copy_path': {'TreeWriter'}, 'discard_copies': {'TreeWriter'}, 'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
+	'discard_copies': {'TreeWriter'}, 'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
 	# commands
 	'resolve_version_entry': {'walk_folder'}, 'say_made_under': {'walk_folder'}, 'cut_backup_problems': {'walk_version', 'handed_over_to'},
 }
@@ -54,9 +55,9 @@ LOOKERS = {
 	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name give_link_text TreeWriter.ensure_real TreeWriter.unfold',
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
-	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over cp_af_copy_path staged_name remove_entry',
-	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
-		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder'),
+	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over staged_name remove_entry',
+	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('same_file put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
+		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder read_where TreeWriter.drop_given_list by_the_pool'),
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '
 		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault do_backup VaultManifest._open VaultUnit.holding command_to_close backuper read_command_version textless_link_way_out'),
 	'a command, which changes nothing': ('list_versions as_listed walk_folder followed_unchanged vault_reading vault_numbers job_view never_backed_up require_job_vault whole_lists_waiting cut_backup_problems'),

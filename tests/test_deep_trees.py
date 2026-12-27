@@ -55,8 +55,8 @@ def test_a_tree_1200_levels_deep_is_backed_up_listed_and_restored(job, tmp_path,
 	out = tmp_path / 'out'
 	out.mkdir()
 	ran = command('restore', job.monitor, str(out), '--version', '1')
-	# one that takes over 60 s writes its progress line, a line a minute (RestoreReport.progress())
-	said = [line for line in ran.stderr.splitlines() if not re.fullmatch(r'restored \d+ entries, .+', line)]
+	# the version it takes, and from one that takes over 60 s its progress line, a line a minute (RestoreReport.progress()). A version made without root has no record of the monitored folder
+	said = [line for line in ran.stderr.splitlines() if not re.fullmatch(r'Restoring V1 of .+|restored \d+ entries, .+', line) and (os.geteuid() == 0 or 'has no record of the monitored folder' not in line)]
 	assert (ran.returncode, said) == (0, []), ran.stdout
 	assert open(os.path.join(out, os.path.basename(job.monitor), rel)).read() == 'two'
 

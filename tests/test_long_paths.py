@@ -4407,7 +4407,7 @@ def test_on_a_pool_that_lists_no_disks_a_name_that_is_not_utf8_is_judged_by_the_
 	# it, lists no disks, the batch's table read: no disk of it is one that cannot store the name, so the pool's limit decides. The attempt goes no further where the
 	# pool has a problem (the test above); with none, a pool of no disks has no job vault to write in
 	state = rv.PoolState('/srv/pool', (), problem, '9')
-	names = rv.VaultNames(str(tmp_path), True, SimpleNamespace(state_of=lambda path: state), mount_table=rv.current_mount_table())
+	names = rv.VaultNames(str(tmp_path), True, SimpleNamespace(state_of=lambda path: state, tell=None), mount_table=rv.current_mount_table())
 	assert names.refused('café/文字') is None and names.refused('d/' + SHORT_NOT_UTF8) is None and names.disk is None
 	names.limit = names.threshold = 3
 	assert names.refused('d/' + SHORT_NOT_UTF8) == "a name in its path is longer than the limit of 3 the vault's filesystem reports"
@@ -5368,7 +5368,7 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 			raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src, None, dst)
 		def run_command(command, *args, **kwargs):
 			copied.append(command)
-			return 1
+			return SimpleNamespace(returncode=1, stderr=[])
 		with monkeypatch.context() as stand_in:
 			stand_in.setattr(os, 'link', link)
 			stand_in.setattr(rv.multiCMD, 'run_command', run_command)
@@ -6244,9 +6244,10 @@ def device_nodes(monkeypatch, nodes) -> list:
 	A stand-in for os.lstat (wrapping the one current at this setup) that answers for a FIFO whose name is a key of nodes, wherever it is (in the
 	monitored tree and as a version's copy alike, which cp -a makes a FIFO too, so the two read as one node, as the daemon reads both through
 	os.lstat), as for the device node nodes[name] gives: (stat.S_IFCHR or stat.S_IFBLK, its number), its permissions, owner, size and times the
-	FIFO's. The paths it answered for, so a test asserts it was reached.
+	FIFO's. The paths it answered for, so a test asserts it was reached. A node made (refused_by_vault() makes one to ask whether the vault takes its kind) is a FIFO too.
 	'''
-	real, answered = os.lstat, []
+	real, answered, mknod = os.lstat, [], os.mknod
+	monkeypatch.setattr(os, 'mknod', lambda path, mode, device=0: mknod(path, stat.S_IFIFO | stat.S_IMODE(mode)))
 	def lstat(path, *args, **kwargs):
 		st = real(path, *args, **kwargs)
 		name = os.path.basename(os.fsdecode(path))
@@ -7291,7 +7292,7 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	# its reads answered slashed: the stand-in's) counts two, l's copy's read-back and m's copy's, asked whether its text has the form of the vault's own; then a full
 	# comparison makes no version (the drop-out probe reads its probe link back, answered slashed, and unlinks it: no .link-probe- name is left in
 	# staging), l's line again. The cost, Task 11b's review (Haiku): every os.readlink at or under the monitored folder and the job vault in V0's
-	# walk is of the sources of l and m, of every copy (l's read back; ok's and m's asked whether their text has the form of the vault's own) and
+	# walk is of the sources of l and m, of their copies (l's read back; m's asked whether its text has the form of the vault's own) and
 	# the daemon's read of the text of m's copy in the version (a row's, read_vault_record()); none is of the source of ok, a regular file (a read
 	# of every copy's source would read EINVAL, which finish_copies() takes as a change of the source, so no other assertion sees it)
 	fake_pool.add_mount(job.vault, typed)
@@ -7309,7 +7310,7 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
 	assert partial_files(versions[0]) == []
 	assert reads == [('copy', 'x/y')] * 2
-	assert walked == sorted(['l', 'm', *['partial'] * 3, f'vault/{os.path.basename(versions[0])}/m']), walked
+	assert walked == sorted(['l', 'm', *['partial'] * 2, f'vault/{os.path.basename(versions[0])}/m']), walked
 	reads.clear()
 	assert shown_failure(run_backup, job) == versions
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)

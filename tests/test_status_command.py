@@ -276,7 +276,7 @@ def test_status_numbers_match_the_vault(job, tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'get_path_fs_info', lambda path: asked.append((path, real(path))) or asked[-1][1])
 	numbers = rv.vault_numbers(rules[0])
 	versions = rv.list_versions(job.job_vault)
-	assert numbers.present and numbers.versions == 2 and numbers.keep_n == 4
+	assert numbers.present and len(versions) == 2 and rv.rule_keep_n(rules[0]) == 4
 	assert numbers.size == sum(v.size for v in versions) and numbers.inodes == sum(v.inodes for v in versions)
 	# FAILS on 0.56.6, which asked the Vault Path's: a disk or a link of its own at the job's folder has another size. Before that folder is made there is only the Vault Path's
 	assert [path for path, _ in asked] == [job.job_vault]

@@ -2,7 +2,7 @@ import os
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, write_committed_version, committed_versions, tracked_manifest, run_backup, event_entry
+from tests.harness import copy_alone, seed_monitor, write_committed_version, committed_versions, tracked_manifest, run_backup, event_entry
 
 pytestmark = pytest.mark.unit
 
@@ -143,7 +143,7 @@ def test_copy_keeps_inherited_link_when_source_vanished(job):
 	dest = os.path.join(v1, 'a.txt')
 	os.symlink(os.path.join(v0, 'a.txt'), dest)
 	rv.GREEN_LIGHT.set()
-	rc = rv.cp_af_copy_path(source_path=os.path.join(job.monitor, 'a.txt'), dest_path=dest)
+	rc = copy_alone(os.path.join(job.monitor, 'a.txt'), dest)
 	assert rc is False
 	assert os.path.islink(dest)
 	assert os.path.exists(dest)

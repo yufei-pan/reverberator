@@ -2,7 +2,6 @@
 A vault whose disk is full: a backup too large for it gives back at once what it had copied, and the next attempt waits by what it took (round 0.56.7).
 '''
 import errno
-import fcntl
 import os
 import shutil
 import sqlite3
@@ -14,7 +13,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, run_backup, seed_monitor
+from tests.harness import committed_versions, create_job, run_backup, seed_monitor, shm_held
 
 pytestmark = pytest.mark.unit
 
@@ -33,13 +32,8 @@ def small():
 	'''A folder on SHM, which one test at a time fills.'''
 	if not os.path.ismount(SHM) or shutil.disk_usage(SHM).total > 128 * MIB:
 		pytest.skip(f'{SHM} is not the small filesystem of a test container')
-	lock = os.open(SHM, os.O_RDONLY | os.O_DIRECTORY)
-	try:
-		fcntl.flock(lock, fcntl.LOCK_EX)
-		with tempfile.TemporaryDirectory(dir=SHM) as folder:
-			yield folder
-	finally:
-		os.close(lock)
+	with shm_held(alone=True), tempfile.TemporaryDirectory(dir=SHM) as folder:
+		yield folder
 
 
 @pytest.fixture

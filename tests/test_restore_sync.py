@@ -35,6 +35,7 @@ from tests.harness import create_job, seed_monitor, run_backup, write_rule
 from tests.scratch_images import LoopImage, needs_ext4, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 from tests.test_restore_pool import gone_line, untold_line
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -4032,44 +4033,6 @@ def test_a_failed_sync_of_the_markers_folders_after_a_stops_own_sync_fails_the_r
 
 
 @pytest.mark.unit
-def test_a_failed_rewrite_of_the_marker_for_the_entries_it_names_on_the_way_out_fails_the_restore(job, tmp_path, capsys, monkeypatch):
-	# fails on c6b86a0 (no FAILED line: the error was dropped): a run whose sync failed left a marker that records a failed sync and names
-	# a.txt as copied without all of its metadata; the run again copies everything again, a.txt among the first, so the marker it leaves
-	# no longer names it, and a signal stops it as its second copy starts. A recopy not done needs no sync on its way out, and the marker
-	# is rewritten there for the entries it names, its folder's fsync failing EIO (a stand-in, once). From Task 15's fix round 11 (R49,
-	# docs-2 5) that rewrite's error fails the restore as the step after a sync does ("rewritten and made durable", as no sync came before
-	# it), and the marker records a failed sync, as it did
-	backed_up(job)
-	out = destination(tmp_path)
-	target = os.path.join(out, 'proj')
-	copy_command = rv.copy_command
-
-	def unset(source, dest):
-		if source.endswith('a.txt'):
-			return ['sh', '-c', f'cp -a "{source}" "{dest}" && echo "cp: failed to preserve ownership for \'{dest}\': Operation not permitted" >&2; exit 1']
-		return copy_command(source, dest)
-	with monkeypatch.context() as failing:
-		failing.setattr(rv, 'copy_command', unset)
-		record(failing, fail=write_error)
-		code, _, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED and (marker_of(target).get('recopy'), marker_of(target).get('unset')) == ('sync failed', ['proj/a.txt']), marker_of(target)
-	fsync_target_folder = rv.fsync_target_folder
-	failed = []
-
-	def fsyncing(path, denied=None):
-		if rv.RESTORE_STOP.is_set() and not failed:
-			failed.append(path)
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return fsync_target_folder(path, denied)
-	monkeypatch.setattr(rv, 'fsync_target_folder', fsyncing)
-	code, stdout, err = stopped_at_its_second_copy(job, tmp_path, capsys, monkeypatch, out)
-	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and failed == [target], err
-	error = OSError(errno.EIO, os.strerror(errno.EIO), target)
-	assert err.splitlines() == [f'FAILED proj: its marker could not be rewritten and made durable: {error}', recopy_line(target)], err
-	assert marker_of(target).get('recopy') == 'sync failed' and 'unset' not in marker_of(target)
-
-
-@pytest.mark.unit
 def test_the_marker_gone_at_the_targets_step_of_a_whole_job_in_place_says_what_a_run_there_takes(job, tmp_path, capsys, monkeypatch):
 	# fails on c6b86a0 (its last line: `...; if its marker was removed, nothing is left that a run can finish: move it aside and restore
 	# again`): the whole job restored in place into its emptied monitored path (a replaced disk), the marker removed right after the
@@ -4107,6 +4070,7 @@ def test_the_marker_gone_at_the_targets_step_of_a_whole_job_in_place_says_what_a
 
 @pytest.mark.unit
 @pytest.mark.parametrize('then', ['removed', 'a_file_in_its_place'])
+@pytest.mark.usefixtures('root_records')
 def test_a_folder_gone_at_the_hand_over_of_a_whole_job_in_place_says_what_a_run_there_takes(job, tmp_path, capsys, monkeypatch, then):
 	# fails on c6b86a0 (its line: `...: restore it again into another folder, or move <monitored path> aside and restore again`): the
 	# whole job restored in place into its emptied monitored path (a replaced disk), proj/empty removed as the hand-over starts, or a

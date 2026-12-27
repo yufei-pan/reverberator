@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import shutil
@@ -36,6 +37,25 @@ def write_fstab(*mount_points: str) -> str:
 	with open(rv.FSTAB_PATH, 'w', encoding='utf-8') as f:
 		f.write(''.join(f'/dev/fake{i} {fstab_escape(mount_point)} xfs defaults 0 0\n' for i, mount_point in enumerate(mount_points)))
 	return rv.FSTAB_PATH
+
+
+@contextlib.contextmanager
+def shm_held(alone:bool = False):
+	'''
+	/dev/shm, a tmpfs, held by one test that fills it, alone, or shared by those that keep a folder there, so that none of them finds it full: tests run side by side.
+	Where there is none, nothing is held, and the caller's own use of it skips.
+	'''
+	try:
+		fd = os.open('/dev/shm', os.O_RDONLY | os.O_DIRECTORY)
+	except FileNotFoundError:
+		fd = None
+	try:
+		if fd is not None:
+			fcntl.flock(fd, fcntl.LOCK_EX if alone else fcntl.LOCK_SH)
+		yield
+	finally:
+		if fd is not None:
+			os.close(fd)
 
 
 def write_tree(root: str, tree: dict) -> None:
@@ -182,12 +202,26 @@ def listed_folder(name) -> str:
 	return os.readlink(f'/proc/self/fd/{name}') if isinstance(name, int) else os.path.realpath(name)
 
 
+def copy_alone(source: str, dest: str):
+	"""A copy of source to dest, queued, waited for and put in place: cp's exit code, or False when nothing is copied."""
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	if rv.cp_af_copy_path(source, dest, mcae, pending) is False:
+		return False
+	while mcae.runningThreads:
+		mcae.wait(timeout=0.1)
+	copy, writer = pending[0], rv.TreeWriter(os.path.dirname(dest))
+	if copy.task.returncode == 0:
+		writer.place(copy.temp_path, os.path.basename(dest))
+	writer.discard_temp(copy.temp_path)
+	return copy.task.returncode
+
+
 def copy_now(writer, source: str, rel: str):
 	"""A copy of source to rel of the writer's tree, made and put in place now, as the replay queues and ends it: cp's exit code, or False when nothing is copied."""
 	writer.record(rel, True)
 	writer.flush_if_needed()
 	writer._folders_for_copy(source, rel)
-	return rv.cp_af_copy_path(source_path=source, dest_path=writer.path(rel))
+	return copy_alone(source, writer.path(rel))
 
 
 def seed_monitor(job: JobPaths, tree: dict) -> None:
@@ -333,6 +367,12 @@ def as_an_older_release_wrote(*kept) -> None:
 	'''The change list of each version (list_versions()) with the header that releases before 0.56.5 gave it, which names no path.'''
 	for version in kept:
 		relist(version.change_list, lambda first, rest: b'path' + CHANGE_LIST_COLUMNS + rest)
+
+
+def dated_by_their_folders(*kept) -> None:
+	'''The change list of each version (list_versions()) with the time in its folder's name, by which releases before 0.56.7 date it: a backup can end in the minute after.'''
+	for version in kept:
+		os.utime(version.change_list, (version.begun, version.begun))
 
 
 def write_committed_version(job: JobPaths, version: int, tree: dict,

@@ -836,8 +836,8 @@ def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_i
 	assert code == rv.EXIT_COMMAND_FAILED and err == f'Warning: {problem}: {job.job_vault} may be incomplete\n', (stdout, err)
 	lines = stdout.splitlines()
 	assert lines[0].startswith(f'Kept {target} as it is, restored from V0') and 'FAILED' not in stdout
-	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
-		'is fixed, restore into another folder to get them')
+	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}, and a folder of the version that '
+		"this run did not see keeps the restore's own owner and mode: once that is fixed, restore into another folder to get them")
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
 
 
@@ -887,6 +887,7 @@ def test_a_held_folder_restore_whose_walk_stopped_offers_no_accept(job, fake_poo
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
+@pytest.mark.usefixtures('root_records')
 def test_a_whole_job_restored_in_place_with_a_disk_out_of_the_list_is_held(job, fake_pool, monkeypatch, tmp_path, capsys):
 	# FAILS: c23c9c6 warns and exits 1, but hands the monitored folder over and removes the marker (0.55.8: exit 0, no warning). The whole
 	# job restored into its emptied monitored folder (a replaced disk), as tests/test_restore_in_place.py restores a whole job in place,
@@ -1217,14 +1218,14 @@ def test_a_whole_job_restore_says_when_a_disk_of_its_pool_is_not_read(job, tmp_p
 	assert (code, err) == (0, ''), stdout
 	assert given(os.path.join(first, 'monitor')) == (0o750, 6 * 10 ** 9)
 	fake_pool.drop(disks[0])
-	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own"
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change"
 	second = str(tmp_path / 'second')
 	os.mkdir(second)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and not_mounted(pool, branches[0]) in err and line not in err.splitlines(), (stdout, err)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0', '--accept')
 	assert code == rv.EXIT_COMMAND_FAILED and err.splitlines().count(line) == 1, (stdout, err)
-	assert given(os.path.join(second, 'monitor')) == own
+	assert given(os.path.join(second, 'monitor')) == (0o700, own[1])
 
 
 def test_an_inner_pool_of_marked_folders_is_judged_alike(job, fake_pool, root_records):

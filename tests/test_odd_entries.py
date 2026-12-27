@@ -17,7 +17,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.harness import deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
+from tests.harness import deep_tree, event_entry, reverberator_script, run_backup, seed_monitor, shm_held, wait_for_committed_count, write_rule
 from tests.scratch_images import SCRATCH, LoopImage, ScratchTmpfs, needs_ext4, needs_mount
 from tests.test_manifest import FOLDER_BYTES, FOLDER_ROW, file_row, manifest_of_rows
 from tests.test_restore import destination, restore
@@ -141,17 +141,18 @@ def test_the_version_before_a_cut_backup_keeps_a_folders_time_past_2262_or_the_n
 @pytest.fixture
 def on_tmpfs(job):
 	'''job with its monitored folder on the tmpfs at /dev/shm, which holds a time before 1901-12-13, as the vault's XFS or ext4 does not.'''
-	try:
-		top = tempfile.mkdtemp(prefix='reverb-old-', dir='/dev/shm')
-	except OSError as e:
-		pytest.skip(f'no folder can be made in /dev/shm: {e}')
-	try:
-		os.utime(top, ns=(OLD, OLD))
-		if os.stat(top).st_mtime_ns != OLD:
-			pytest.skip('/dev/shm does not hold a time before 1901')
-		yield job._replace(monitor=top)
-	finally:
-		shutil.rmtree(top)
+	with shm_held():
+		try:
+			top = tempfile.mkdtemp(prefix='reverb-old-', dir='/dev/shm')
+		except OSError as e:
+			pytest.skip(f'no folder can be made in /dev/shm: {e}')
+		try:
+			os.utime(top, ns=(OLD, OLD))
+			if os.stat(top).st_mtime_ns != OLD:
+				pytest.skip('/dev/shm does not hold a time before 1901')
+			yield job._replace(monitor=top)
+		finally:
+			shutil.rmtree(top)
 
 
 @pytest.mark.unit
@@ -478,8 +479,8 @@ def test_the_vault_is_asked_about_a_length_once_a_batch(job, not_read_whole, mon
 	run_backup(job, backup_size_limit='1Gi')
 	for name in ('x', 'y'):
 		long_file(os.path.join(job.monitor, name), 0)
-	real, asked = rv.file_refused_by_vault, []
-	monkeypatch.setattr(rv, 'file_refused_by_vault', lambda length, job_vault: asked.append(length) or real(length, job_vault))
+	real, asked = rv.refused_by_vault, []
+	monkeypatch.setattr(rv, 'refused_by_vault', lambda st, job_vault: asked.append(st.st_size) or real(st, job_vault))
 	write(job, 'keep', '1')
 	entries = OrderedDict(event_entry(job, rel, 'create') for rel in ('keep', 'x', 'y'))
 	run_backup(job, entries, backup_size_limit='1Gi')
@@ -495,7 +496,7 @@ def test_a_file_under_4_gib_is_not_asked_about(job, not_read_whole, monkeypatch)
 	asked, real = [], os.unlink
 	monkeypatch.setattr(os, 'unlink', lambda path, *args, **kwargs: asked.append(str(path)) or real(path, *args, **kwargs))
 	run_backup(job)
-	assert [path for path in asked if '.length-probe-' in path] == []
+	assert [path for path in asked if '.kind-probe-' in path] == []
 
 
 @pytest.mark.privileged

@@ -422,7 +422,6 @@ def test_a_finished_link_is_placed_and_one_whose_folder_became_a_link_is_left(tm
 		placed = rv.finish_copies(pending, manifest, version, 'job', writer=writer)
 		assert placed == ['d1/a'] and pending == []     # the first put in place and returned
 		assert os.lstat(os.path.join(version, 'd1/a')).st_ino == os.lstat(writer.kept_path('old/a')).st_ino and not os.path.lexists(temp_a)   # the placement is a rename of the copy name: it is gone
-		assert manifest.copies_unsynced is True
 		assert manifest.lookup('d2/b') is None           # the second left, its row dropped, not returned
 	finally:
 		manifest.rollback()
@@ -940,10 +939,10 @@ def compares(monkeypatch) -> list:
 	'''A spy on rv.same_file() that calls it: the (source, kept) of each call from now on; .blocks, the buffers each was given.'''
 	seen, real = [], rv.same_file
 	seen = SimpleNamespace(calls=seen, blocks=[])
-	def spy(source, kept, blocks, unit=1):
+	def spy(source, kept, blocks, unit=1, **more):
 		seen.calls.append((source, kept))
 		seen.blocks.append(blocks)
-		return real(source, kept, blocks, unit)
+		return real(source, kept, blocks, unit, **more)
 	monkeypatch.setattr(rv, 'same_file', spy)
 	return seen
 
@@ -1886,8 +1885,8 @@ def test_a_pool_disk_gone_during_a_compare_fails_before_the_link(job, fake_pool,
 	before = os.lstat(os.path.join(committed_versions(job)[-1], 'f.bin')).st_nlink
 	mv(job, 'f.bin', 'n/f.bin')
 	real, dropped = rv.same_file, []
-	def comparing(source, kept, blocks, unit=1):
-		answer = real(source, kept, blocks, unit)
+	def comparing(source, kept, blocks, unit=1, **more):
+		answer = real(source, kept, blocks, unit, **more)
 		fake_pool.drop(b)
 		dropped.append(kept)
 		return answer
@@ -2509,7 +2508,7 @@ def test_a_copy_name_that_cannot_be_removed_fails_the_attempt(job, monkeypatch):
 
 
 def test_a_batch_of_links_alone_flushes_as_a_batch_of_copies(job, renames, monkeypatch):
-	# FAILS: the files are not linked on the base. A spy on rv.flush_copies: a placed link sets copies_unsynced as a placed copy does, so the
+	# FAILS: the files are not linked on the base. A spy on rv.flush_copies: a placed link is on the disk before the commit as a placed copy is: the
 	# commit flushes the vault's disks before its commit point (spec 1, item 8), off and on two renames
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')

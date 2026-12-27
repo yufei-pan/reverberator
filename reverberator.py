@@ -497,19 +497,26 @@ def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.L
 	with to_process_lock:
 		to_process.append(event)
 
+# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside()). An entry whose whole name is that ending was not moved aside: it has no old name
+ASIDE_ENDING = '.before-restore-'
+ASIDE_ENDINGS = re.compile(r'(?<=[^/])(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
+
 class SkipList:
 	'''A gitignore-style list of paths below a monitored folder that are not backed up.
-	Patterns match paths relative to the monitored folder, folders carrying a trailing "/". The monitored folder itself is never skipped.'''
+	Patterns match paths relative to the monitored folder, folders carrying a trailing "/". The monitored folder itself is never skipped.
+	What a restore in place moved aside is skipped where its old name or the new one is: the program chose the new one, so a pattern that says where a folder lies goes on leaving it out.'''
 	def __init__(self, monitor_path:str, lines=(), source:str = ''):
 		self.monitor_path = monitor_path
 		self.source = source
 		try:
-			self._spec = pathspec.GitIgnoreSpec.from_lines(lines)
+			spec = pathspec.GitIgnoreSpec.from_lines(lines)
+			# the last line first, as the last that fits an entry decides
+			self._rules = [self._rule(p) for p in reversed(spec.patterns) if p.include is not None]
 		except re.error as error:
 			# a pattern pathspec accepts can still compile to a bad regex, such as the reversed range in [z-a]
 			raise ValueError(f'Invalid skip pattern: {error}') from error
 		# comments and blank lines compile to no pattern, so they never reach the fingerprint
-		self.patterns = [p.pattern for p in self._spec.patterns if p.include is not None]
+		self.patterns = [p.pattern for p in spec.patterns if p.include is not None]
 		self.fingerprint = xxhash.xxh64('\n'.join(self.patterns).encode('utf-8')).hexdigest() if self.patterns else ''
 		self.location_dependent = any(self._location_dependent(p) for p in self.patterns)
 
@@ -537,29 +544,53 @@ class SkipList:
 	def __bool__(self) -> bool:
 		return bool(self.patterns)
 
+	@staticmethod
+	def _rule(pattern) -> tuple:
+		'''What a line that pathspec compiled fits, read as git reads it: (match, whether it is asked about an entry's name alone, the line, or None for a ! line). To pathspec, made to be asked about files alone, a line that fits a
+		folder fits all that is in it, and a * outranks a later !*/. A folder is asked about here before what is in it, so a line and the entry it is held against end in a NUL, which no name holds: it fits that entry itself or not at all.'''
+		# blanks at its end count only after a backslash, a /** there is all that is in a folder and not the folder, more than two * are two, and git compares bytes, a line end like any other
+		text = re.sub(r'(?<!\\)((?:\\\\)*) +$', r'\1', pattern.pattern.removeprefix('!'))
+		text, folder = (text[:-1], '/') if text.endswith('/') else (text, '')
+		path = re.sub(r'(?<=/)\*\*$', '**/*', re.sub(r'\*{3,}', '**', text)).removeprefix('/')
+		regex = pattern.pattern_to_regex(f'/{path}\0{folder}'.encode('utf-8', 'surrogateescape'))[0]
+		# git lets no set fit a /, which a negated one or a range can take in. pathspec's own [^/] for a * or a ? stays as it is, and so does what is escaped
+		regex = re.sub(rb'\\.|\[(?!\^/\])\^?\]?[^\]]*\]', lambda part: part[0] if part[0][:1] == b'\\' else b'(?!/)' + part[0], regex, flags=re.DOTALL)
+		return re.compile(regex, re.DOTALL).match, '/' not in text, pattern.pattern if pattern.include else None
+
+	def _line_that_skips(self, rel:str) -> 'str | None':
+		'''The line that leaves out the entry at rel, asked about alone, or None: of the lines that fit it the last decides. What a restore in place moved aside is asked about by its old name too.'''
+		entry = (rel[:-1] + '\0/' if rel[-1] == '/' else rel + '\0').encode('utf-8', 'surrogateescape')
+		name = entry[entry.rfind(b'/', 0, -1) + 1:]
+		for match, name_alone, line in self._rules:
+			if match(name if name_alone else entry):
+				if line is not None:
+					return line
+				break
+		return self._line_that_skips(old) if ASIDE_ENDING in rel and (old := ASIDE_ENDINGS.sub('', rel)) != rel else None
+
 	def skips(self, rel:str) -> bool:
 		'''Whether a root-relative path (trailing "/" for folders) is skipped.
 		Callers guarantee its parent folder is not skipped, so only the entry itself is checked.'''
-		if rel in ('', '/') or not self.patterns:
-			return False
-		return self._spec.match_file(rel)
+		return bool(self.patterns) and rel not in ('', '/') and self._line_that_skips(rel) is not None
 
 	def deciding_pattern(self, rel:str, is_dir:bool) -> 'str | None':
 		'''
 		The pattern that skips a root-relative path, or the first skipped folder above it, as the walk never goes into a
 		skipped folder; None when nothing skips it.
+		>>> aside = 'www.before-restore-2026-12-26_15-00-00'
+		>>> skip = SkipList('/m', ['/www/cache/', '*.before-restore-*/'])
+		>>> [skip.deciding_pattern(rel, True) for rel in ('www/cache', f'{aside}/cache', 'x/www/cache')], SkipList('/m', ['/www/cache/']).deciding_pattern(f'{aside}-1/cache', True)
+		(['/www/cache/', '*.before-restore-*/', None], '/www/cache/')
+		>>> SkipList('/m', ['www/', '!www.before-restore-*/']).deciding_pattern(aside, True)
+		'www/'
 		>>> skip = SkipList('/m', ['build/', '*.tmp', '!keep.tmp', 'cache/', '!cache/keep'])
 		>>> [skip.deciding_pattern(rel, is_dir) for rel, is_dir in (('build/x', False), ('cache/keep', False),
 		...     ('a/b.tmp', False), ('a/keep.tmp', False), ('build', True), ('build', False), ('', True))]
 		['build/', 'cache/', '*.tmp', None, 'build/', None, None]
 		'''
 		parts = rel.strip('/').split('/') if self.patterns and rel.strip('/') else []
-		for depth in range(1, len(parts) + 1):
-			entry = '/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '')
-			result = self._spec.check_file(entry)
-			if result.include:
-				return self._spec.patterns[result.index].pattern
-		return None
+		entries = ('/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '') for depth in range(1, len(parts) + 1))
+		return next(filter(None, map(self._line_that_skips, entries)), None)
 
 	def skips_path(self, path:str, is_dir:bool) -> bool:
 		'''Like skips() for an absolute path; the root and paths outside it are never skipped.'''
@@ -1316,7 +1347,9 @@ META_RETRY_MODE = -1
 # it, or the look failed (EIO: the copy was tried, and the read-back finds out what it was), so finish_copies() reads back the copy of one
 # whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard links, already made, and by default
 # new: whether nothing stood at dest_path as the copy was queued, or nobody looked
-PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new'], defaults=(False, True))
+# read: where cp reads source_path, another path where that is a file with holes on a pool (read_where()), None for the same
+# number: (st_dev, st_ino) of source_path as the copy was queued (drop_given_list()), None where the look failed
+PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read', 'number'], defaults=(False, True, None, None))
 
 # by defualt, set the max backup threads to 2* the number of cores
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
@@ -1410,6 +1443,8 @@ MERGERFS_FSTYPE = b'fuse.mergerfs'
 MERGERFS_CONTROL_FILE = '.mergerfs'
 MERGERFS_BRANCHES_XATTR = 'user.mergerfs.srcmounts'
 MERGERFS_FORGET_XATTR = 'user.mergerfs.cmd.invalidate-all-nodes'
+# and answers for each file with its path on the disk it is read from
+MERGERFS_FULLPATH_XATTR = 'user.mergerfs.fullpath'
 # [Q118] mergerfs's branch marker: a folder that is a pool's branch, not the bare mount point a disk leaves when it is out, carries the file
 # .mergerfs.branch, or the attribute user.mergerfs.branch whatever its value. mergerfs's docs (branches-mount-timeout): "These files and
 # xattrs are used to help mergerfs know whether or not a directory happens to be a branch or is the underlying directory mount point";
@@ -1650,18 +1685,17 @@ RESTORE_WAIT_SECONDS = 0.1
 RESTORE_LEFT_DISK_SECONDS = 30
 # a restore's summary repeats this many of its failures, and of its warnings: each was written as it happened
 RESTORE_SUMMARY_LINES = 20
-# the entries a restore's marker names as kept without all of their metadata: at most this many, and this many bytes of them
-RESTORE_MARKER_UNSET_LIMIT = 1000
-RESTORE_MARKER_UNSET_BYTES = 1 << 20
+# a restore's marker is one short line, but one that 0.56.6 or an older release wrote can name up to 1 MiB of the entries it kept without all of their metadata, which is
+# passed over: more than this is no marker
+RESTORE_MARKER_BYTES = (1 << 20) + (1 << 16)
 # what cp says when a copy's contents arrived but some of its metadata could not be kept: the lines of the daemon's own command
-# (cp -af, copy.c), which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). cp's
+# (copy_command(), copy.c), which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). cp's
 # 'failed to preserve times for' and 'failed to preserve permissions for' are not here: they are printed only under --parents (cp.c's
 # re_protect()), which no command of ours passes (an earlier cut of this list had them, on a premise the VM run disproved: ruled out, 2026-12-13). The attribute
-# phrases are libattr's, kept should -a's rule change: cp -a prints no line for an extended attribute it could not keep
-# (its manual)
+# phrases are libattr's: cp names an extended attribute that it could not keep and ends with 0 where that was all
 COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve authorship', 'preserving permissions for', 'preserving times for', 'setting permissions for',
 	'setting attribute', 'getting attribute', 'listing attributes', 'extended attributes', 'security context')
-# the disk written to is full, or a quota used up
+# the disk written to is full, or a quota used up: of a backup (out_of_room()), and of a restore's copy or folder, which is made once more (restore_entry())
 NO_ROOM = (errno.ENOSPC, errno.EDQUOT)
 # what cp says when the source changed under the copy, which a later event covers
 COPY_SOURCE_REPLACED = 'replaced while being copied'
@@ -1879,6 +1913,9 @@ def main(argv:list = None):
 	# as stderr has it: a locale whose encoding is neither UTF-8 nor C's (Latin-1, say) has no character for the daemon's prefixes, nor for some names that history and a restore print. a stand-in has no such call
 	if hasattr(sys.stdout, 'reconfigure'):
 		sys.stdout.reconfigure(errors='backslashreplace')
+	# every command run from here speaks the C locale's words, which finish_copies() reads of cp, and none goes by POSIXLY_CORRECT, under which cp keeps to other rules than copy_command() counts on
+	os.environ['LC_ALL'] = 'C'
+	os.environ.pop('POSIXLY_CORRECT', None)
 	argv = sys.argv[1:] if argv is None else argv
 	if argv and argv[0] in COMMANDS:
 		sys.exit(run_command(argv))
@@ -2087,7 +2124,7 @@ def get_args(args = None):
 	lib_vers = f'inotify_simple {inotify_simple.__version__}; xxhash {xxhash.VERSION}; Tee_Logger {Tee_Logger.__version__}; multiCMD {multiCMD.__version__}; TSVZ {TSVZ.__version__}'
 	class MixedHelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter):
 		pass
-	parser = argparse.ArgumentParser(
+	parser = ShownErrorParser(
 		description=(
 			"reverberator watches source paths from a TSV rule file and creates recursive, "
 			"versioned backups in configured vault locations."
@@ -2677,10 +2714,7 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, monitor_path:str
 	(discard_change_list() of the list's own path, so both names go, whichever step failed), and the error raised, so nothing is committed.
 	private: the empty private folder the caller made earlier in the job vault (do_backup() makes it before the copies' flush, chief's
 	decision of 2026-12-16: on f2fs that flush's checkpoint covers the folder's creation, so the temporary name's fsync makes none of its own and the
-	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here, in a batch that runs
-	that flush. A batch runs it where it placed a copy, is a roll-forward or is one of two renames (a pool's, or a filesystem with no
-	RENAME_EXCHANGE); off a pool and outside a roll-forward, one that places no copy runs none, and there the folder is expected to cost what
-	it did made here, a checkpoint more than 0.56's commit: an expectation, measured in the test VM only for a batch with a copy); None: it
+	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here); None: it
 	is made here, as the tests' direct calls do. Given, it is discarded on an error as one made here is.
 	rows: any iterable of rows (entry_row()), read once, as they are written: tsvz gets MANIFEST_BATCH_SIZE of them at a time, as it holds
 	four copies of what it is given. The whole list and those copies were a large batch's peak in memory (round 0.56.4, spec E1).
@@ -3027,7 +3061,7 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		tl.info(log_text(f'Parsed rules: \n{rules}'))
 	if not rules:
 		if read_only:
-			raise RuleFileError(f'Rule file {rule_file} has no rules.')
+			raise RuleFileError(f'Rule file {rule_file} has no rules. {RULE_FILE_HOLDS}')
 		tl.teeerror(log_text(f'Error: Rule file {rule_file} appears empty after parsing.'))
 		daemon_error_log(f'rule file {rule_file} has no rules')
 		sys.exit(EXIT_ALL_STOPPED)
@@ -4177,6 +4211,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 							newDirWDs.update(wd for wd, _ in move_watches(cookie_value.path, eventPath))
 							notes.release(cookie_value.wds)
 							cookieDic[event.cookie] = cookie_value._replace(wds=())
+							if skip_list is not None and skip_list.location_dependent:
+								remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,irm,skip_list,notes.forget)
 						forget_unwatched_under(unwatched,cookie_value.path)
 					if isDir and not skipped and event.mask & (flags.CREATE | flags.MOVED_TO):
 						# the recursive copy holds this folder, but it still needs watches for later changes. a watch the walk
@@ -6414,7 +6450,7 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 	if setting is None:
 		return (f'pool {pool} does not answer ignorepponrename (a mergerfs too old for it), and its create policy {kept}: waiting for a create '
 			"policy that keeps no path (pfrd, the default since mergerfs 2.41.0)")
-	way_out = (f'setfattr -n user.mergerfs.ignorepponrename -v true {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and ignorepponrename=true '
+	way_out = (f'setfattr -n user.mergerfs.ignorepponrename -v true {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and ignorepponrename=true '
 		"in the pool's mount options")
 	if policy is not None:
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
@@ -6444,7 +6480,7 @@ def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 		mount -o remount,rw '/mnt/disk 1/inner'; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation
 	'''
 	# quoted for the shell the command is pasted into; the words after it name a disk as the list has it
-	remount = f'mount -o remount,rw {shlex.quote(disk)}'
+	remount = f'mount -o remount,rw {shell_word(disk)}'
 	if branch:
 		mode, out = ('its mode', 'the disk') if folder is None else (f'the mode of {folder}', folder)
 		return (f'{remount}, or {mode} set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
@@ -6465,7 +6501,7 @@ def action_policies_way_out(pool:str) -> str:
 		>>> print(action_policies_way_out('/mnt/my pool'))
 		setfattr -n user.mergerfs.category.action -v epall '/mnt/my pool/.mergerfs', and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default
 	'''
-	return (f'setfattr -n user.mergerfs.category.action -v epall {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and category.action=epall '
+	return (f'setfattr -n user.mergerfs.category.action -v epall {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and category.action=epall '
 		"in the pool's mount options, after any func. option of that category; epall is mergerfs's default")
 
 # [Q104] the reason of the job vault's wait on the pool's action policies
@@ -7147,18 +7183,17 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	empty, and one left stale (by an attempt that failed after its rename, an older release's commit, a cut) is written again.
 	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
 	old file or the new one, and maybe the temp, which the job's vault scan removes. The job vault's folder is synced after the
-	rename (fsync_vault_folder(): on each disk of a pool its own check listed), only when the set changes: the commit's own flush runs only when the
-	batch placed a copy, rolls a cut batch forward or makes two renames, so a commit with no differences, or a version commit of
-	deletes alone off a pool, has none to cover the rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
+	rename (fsync_vault_folder(): on each disk of a pool its own check listed), only when the set changes: the commit's own flush comes before it, and a commit with no differences has none, so
+	a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
 	file and the error, when it cannot be written, or its folder cannot be synced after the rename (said so: "cannot sync the folder
 	of ..."): the commit does not go on past a file that says another set. The folder's flush asks the pool's own check, whose PoolNotReady passes as it is, with the pool's text. Either way the rename
 	stands, and the next attempt finds the file holding the set and does not flush it again, which is no issue (round 0.56), for four
 	reasons: (1) a later step writes the folder out anyway (on a pool every hand-over syncs each disk three times; off a pool the next
-	commit that placed a copy), and the old file counts only with the vault database lost too; (2) a flush that failed on the pool's
+	version's commit), and the old file counts only with the vault database lost too; (2) a flush that failed on the pool's
 	problem still synced each disk fsync_vault_folder() reached, and one it could not reach was unmounted, or lazily unmounted while in
 	use; (3) after an I/O error a flush again proves nothing, as Linux reports a writeback error once; (4) a write a power cut lost is
 	redone with no mark: the next commit finds the old set and writes the file again. A mark of a flush owed would be state kept for
-	this alone, and a flush at every commit would cost an f2fs checkpoint per backup. From round 0.56.1 on every commit that writes a change
+	this alone. From round 0.56.1 on every commit that writes a change
 	list flushes its private folder after this file's rename (prepare_change_list() [Q105]: on f2fs a checkpoint, on ext4 and XFS a journal
 	commit, each carrying the earlier metadata of its filesystem, this rename among it where the file is on that filesystem, as off a pool),
 	so reason (1), that a later step writes the folder out anyway, holds at every such commit. A commit with no differences writes no list
@@ -7230,7 +7265,7 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	except (OSError, ValueError) as e:
 		if isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP):
 			return []
-		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {shlex.quote(newest_path)}, lets the backup go on without them)')
+		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {shell_word(newest_path)}, lets the backup go on without them)')
 	if meta.xattrs_left_out is None:
 		return [] if meta.inner_mounts is None else meta.inner_mounts
 	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {INNER_MOUNTS_WAY_OUT}')
@@ -7473,17 +7508,36 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 		if not paths:
 			del unread[parent]
 
-def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
+def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
 	'''
+	Fit a batch's entries to what the newest version holds, by its rows alone, as the watcher's events say nothing of it.
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
-	which have nothing in the vault to delete; returns how many went. Every other entry and the order stay.
+	which have nothing in the vault to delete; returns how many went.
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
+	And call a file's entry what history is to say of it: a create of a path that has a row is a modify ( a file unlinked and made again, as git and tar write one ), and a modify that came by a
+	rename of a file made in the batch, with a row at neither name, a create. The replay takes the two alike for a file; a folder's create stays, as its walk copies what is in it.
+	One lookup a create, two a new file that came by a rename. The order stays. A file that no backup could copy when it was made and that is written later stays the modify that its events say, though no version held it.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
 	'''
+	# the lookups are one transaction: outside one sqlite takes its locks and looks for a hot journal at each, a stat and a page read for each new file, on a share or a pool a round trip. one that
+	# is open already, a comparison's, is left open
+	opened = not manifest.in_transaction
+	manifest.begin()
 	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
+	def held(path):
+		return manifest.lookup(os.path.relpath(path, monitor_path)) is not None
+	for path, values in backup_entries.items():
+		if path.endswith('/'):
+			continue
+		if values.event == 'create' and held(path):
+			backup_entries[path] = values._replace(event='modify')
+		elif values.event == 'modify' and values.source_path is not None and not held(path) and not held(values.source_path):
+			backup_entries[path] = values._replace(event='create')
+	if opened:
+		manifest.commit()
 	return len(untracked)
 
 
@@ -7867,7 +7921,7 @@ def command_to_close(job_vault:str) -> str:
 		>>> top = tempfile.mkdtemp()
 		>>> vault = os.path.join(top, 'job')
 		>>> os.mkdir(vault)
-		>>> def asked(above, own): os.chmod(top, above); os.chmod(vault, own); return command_to_close(vault) == f'chmod 700 {shlex.quote(vault)}'
+		>>> def asked(above, own): os.chmod(top, above); os.chmod(vault, own); return command_to_close(vault) == f'chmod 700 {shell_word(vault)}'
 		>>> asked(0o755, 0o755), asked(0o755, 0o710), asked(0o755, 0o744), asked(0o755, 0o700), asked(0o700, 0o755)
 		(True, True, False, False, False)
 		>>> shutil.rmtree(top)
@@ -7883,7 +7937,7 @@ def command_to_close(job_vault:str) -> str:
 		folder = os.path.dirname(folder)
 	if folder != '/':
 		return ''
-	quoted = shlex.quote(job_vault)
+	quoted = shell_word(job_vault)
 	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
 
 def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
@@ -9302,7 +9356,7 @@ def do_backup(backup_entries:dict,
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
 				# a paused drop, as a move into a paused folder deletes its source, which may be untracked
-				dropped = drop_untracked_deletes(backup_entries,manifest,monitor_path)
+				dropped = fit_to_rows(backup_entries,manifest,monitor_path)
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
@@ -9538,7 +9592,7 @@ def do_backup(backup_entries:dict,
 			else:
 				# the manifest describes the newest version: a batch with entries comes after its attempt's first batch (the whole tree's comparison,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
-				# handed over, that name holds links), a roll-forward or a first version (drop_untracked_deletes())
+				# handed over, that name holds links), a roll-forward or a first version (fit_to_rows())
 				if rooms:
 					# in a transaction of its own, every prune done and over before the batch's: a store that fails (no room for it on the disk,
 					# say) loses nothing else, and one that goes through leaves no journal beside the batch's writes. A roll-forward stores none:
@@ -9654,27 +9708,21 @@ def do_backup(backup_entries:dict,
 		# Cost): on f2fs that flush is a checkpoint, which then covers the folder's creation, so the temporary name's fsync later makes no
 		# checkpoint of its own, and the folder's flush after the rename makes the one the list needs: a one-file batch off a pool makes 3
 		# checkpoints, where a folder made after the flush (inside prepare_change_list()) made 4 (measured in the test VM on a prototype of
-		# this order). the flush below runs where the batch placed a copy, is a roll-forward or is one of two renames (a pool's, or a
-		# filesystem with no RENAME_EXCHANGE): off a pool and outside a roll-forward, a batch that places no copy and makes no two renames
-		# runs none, and there the folder costs a checkpoint more than 0.56's commit (Task 19 step 17, a deletion: 3 checkpoints against 2).
+		# this order).
 		# prepare_change_list() takes it; a failure before that removes it, empty, in
 		# the handler at the end, and a cut there leaves an empty marked folder, which the next scan removes as it removes any private folder:
 		# nothing reads one as a list, and a placement takes a list only where one has its name
 		private_folder = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
-		# a commit says its copies are on the disk (spec section 2.6). they are flushed before the change list is written, as the
+		# a commit says that its version is on the disk (spec section 2.6). all of it is flushed before the change list is written, as the
 		# list's fsyncs (its temporary name's, then its private folder's [Q105]) are checkpoints, which keep a new file's size and not its
-		# data, and a list at its name says the tree it describes is complete: whenever the batch placed a copy
-		# (manifest.copies_unsynced), through the handles its unit opened before its first write, so a write error another
-		# program's sync met first is still heard. a roll-forward always flushes: it commits what the cut batch left in the tree,
-		# and nothing tells which of it is on the disk yet. so does a batch of two renames: a disk's own order says nothing of the
-		# manifest's on another, whatever the batch changed
-		if tree is not None or manifest.copies_unsynced or (writer is not None and writer.two_renames):
-			try:
-				flush_copies(job_vault,job_name,backup_folder)
-			except JobFailure:
-				manifest.rollback()
-				raise
-		manifest.copies_unsynced = False
+		# data, and a list at its name says the tree it describes is complete: at every commit, whatever the batch changed, as the database's own fsync says nothing of a rename, a removal or a
+		# mode set before it, on another disk of a pool or on a filesystem that keeps no order between them (btrfs). through the handles its unit opened before its first write, so a write error
+		# another program's sync met first is still heard
+		try:
+			flush_copies(job_vault,job_name,backup_folder)
+		except JobFailure:
+			manifest.rollback()
+			raise
 		# [Q105] the order before the commit point, which a list taken by its name alone rests on (spec Q105 (a2), section 1.4): the pool check,
 		# the file of inner mount points, the change list, the pool check again, then the manifest's commit. So wherever a list has its name,
 		# the file holds that version's set, as the commit promises, and the list is whole and flushed, written only after the tree is
@@ -9818,9 +9866,9 @@ def out_of_room(error:BaseException) -> bool:
 
 def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	'''
-	The copies of the version at version_path written out before its commit (flush_vault_disks()). On f2fs a checkpoint keeps a
+	What the batch wrote into the version at version_path, and into the one before it, written out before its commit (flush_vault_disks()). On f2fs a checkpoint keeps a
 	new file's size and not its data, and a folder's fsync in the commit is a checkpoint: a power cut within the writeback window
-	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
+	would leave its copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
 	`status --json`, outside this repo) cuts a reason short, when a sync failed: the caller commits nothing.
 	'''
 	# none for a first version: no version is before it
@@ -11489,7 +11537,7 @@ def textless_link_way_out(error:BaseException) -> str:
 	try:
 		text_of_link(path)
 	except FileNotFoundError:
-		return f'. Remove that link alone, which has no text, so that nothing reads through it: rm {shlex.quote(path)}'
+		return f'. Remove that link alone, which has no text, so that nothing reads through it: rm {shell_word(path)}'
 	return ''
 
 def give_links_back(previous:str, name:str, rels:list, guard:PoolGuard) -> bool:
@@ -12003,7 +12051,7 @@ def measure_version(version:str, seen:set, tell = None) -> tuple:
 
 def version_without_folder(job_vault:str) -> 'str | None':
 	'''The folder name of the newest version whose change list is there and whose folder is not, None when there is none. Raises OSError.'''
-	names = os.listdir(job_vault)
+	names = set(os.listdir(job_vault))
 	wanting = [parsed for parsed in map(parse_change_list_name, names) if parsed is not None and parsed[1] not in names]
 	return max(wanting)[1] if wanting else None
 
@@ -12851,7 +12899,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	under a deleted folder adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name
 	however many rows it had); only a folder lies above another entry, and the watcher and the full comparison key a folder's delete
 	with its trailing /, so a delete under a file's delete comes of no batch do_backup() hands here: the watcher's collapse can leave
-	one (a file z deleted, a folder moved to z/ and its z/x deleted), but drop_untracked_deletes() removes such a delete first, as no row
+	one (a file z deleted, a folder moved to z/ and its z/x deleted), but fit_to_rows() removes such a delete first, as no row
 	tracks it (one that came would add its name: a look, at most a compare, or a name made ambiguous, a copy). One at or above a move's source can replay behind that move ( mv d/g y; rm -r d,
 	order_backup_entries_for_replay()'s exception ), so it gives no name whichever way it replays. Two passes over the entries, no sort:
 	the first takes the deleted folders' rels and every folder at or above a move's source, the second keeps a delete by set lookups of
@@ -12872,7 +12920,7 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	# most a compare, as any wrong name does (spec 1)
 	cut = len(monitor_path.rstrip('/')) + 1
 	# the deleted folders' rels, as only a folder lies above another delete ( the watcher and the full comparison key a folder's
-	# delete with its trailing /, and drop_untracked_deletes() has removed a delete no row tracks ), and each move source's rel with every folder above it. one rel a deleted folder, not one a
+	# delete with its trailing /, and fit_to_rows() has removed a delete no row tracks ), and each move source's rel with every folder above it. one rel a deleted folder, not one a
 	# delete: on a full comparison's 1,000,000 per-row deletes of 10,000 folders the call's peak rose 0.3 MiB, where a set of every
 	# delete's rel rose it 108 MiB ( in the test container )
 	folders, blocked = set(), set()
@@ -13399,8 +13447,8 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 	'''
 	The cause of the NOT BACKED UP line of a monitored entry whose lstat is st that the job vault cannot keep for what it is; None for anything else, and with
 	names (the batch's name rule) None. Such an entry is left out before anything is counted or written for it, and a version that holds one keeps what it holds.
-	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.takes_no()), of a file of LONG_FILE_FROM or more
-	alone: a length that filesystem takes, or a full disk, answers nothing here.
+	A regular file longer than the vault's filesystem takes (FILE_TOO_LONG), by what names asks it (VaultNames.refusal()), of a file of LONG_FILE_FROM or more
+	alone: a length that filesystem takes, or a full disk, answers nothing here. A FIFO, a socket or a device node that it refuses for its kind, asked the same way.
 	[Q126] A character or block device node whose number (st_rdev) is not 0:0, where names.devices names a
 	mount at the job vault's place of a type that may not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST:
 	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a version would hold it as 0:0 after the
@@ -13408,11 +13456,11 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 	overlayfs whiteout is a real c 0:0, which reads back right), and so is every node with devices None (no table, or no such mount). On a pool
 	the disk is named after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read
 	0:0 once it is mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of
-	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, and for a file of LONG_FILE_FROM or more the answer for its length.
+	2026-12-20; the monitored half the main session's pick). Cost: two mode tests a call, for a file of LONG_FILE_FROM or more the answer for its length, and for a FIFO, a socket or a node the one for its kind.
 
 	Examples:
 		>>> from types import SimpleNamespace
-		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, takes_no=lambda length: length > 16 << 40)
+		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False, refusal=lambda st: errno.EFBIG if st.st_size > 16 << 40 else None)
 		>>> def node(kind, rdev, size=0):
 		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, size, 1, 1, 1), {'st_rdev': rdev})
 		>>> vault_cannot_keep(node(stat.S_IFCHR, os.makedev(1, 3)), names)
@@ -13423,18 +13471,25 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 		"a file longer than the vault's filesystem takes"
 		>>> [vault_cannot_keep(node(kind, rdev, size), given) for kind, rdev, size, given in ((stat.S_IFCHR, 0, 0, names), (stat.S_IFBLK, 0, 0, names),
 		...     (stat.S_IFIFO, 0, 0, names), (stat.S_IFREG, 0, 0, names), (stat.S_IFREG, 0, 1 << 40, names),
-		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, pooled=False)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
+		...     (stat.S_IFCHR, os.makedev(1, 3), 0, SimpleNamespace(devices=None, refusal=names.refusal)), (stat.S_IFCHR, os.makedev(1, 3), 0, None), (stat.S_IFREG, 0, 18 << 40, None))]
 		[None, None, None, None, None, None, None, None]
+		>>> refusing = SimpleNamespace(devices=None, refusal=lambda st: errno.EPERM)
+		>>> [vault_cannot_keep(node(kind, 0), refusing) for kind in (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFDIR, stat.S_IFLNK)]
+		["a FIFO, which the vault's filesystem refuses (Operation not permitted)", "a socket, which the vault's filesystem refuses (Operation not permitted)", None, None]
 	'''
 	if names is None:
 		return None
 	if stat.S_ISREG(st.st_mode):
-		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.takes_no(st.st_size) else None
-	if names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
+		return FILE_TOO_LONG if st.st_size >= LONG_FILE_FROM and names.refusal(st) else None
+	if stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
 		return None
-	point, fstype = names.devices
-	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
-	return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
+	node = stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)
+	if node and names.devices is not None and st.st_rdev != 0:
+		point, fstype = names.devices
+		where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
+		return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
+	refusal = names.refusal(st)
+	return f"a {'device node' if node else 'FIFO' if stat.S_ISFIFO(st.st_mode) else 'socket'}, which the vault's filesystem refuses ({os.strerror(refusal)})" if refusal else None
 
 def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
@@ -13986,14 +14041,11 @@ def make_real_folder(path:str, errors:list = None) -> bool:
 
 def replace_entry(temp_path:str, dest_path:str, vacant:bool = False, tell = None):
 	'''
-	Put temp_path in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first, as is anything a
-	folder cannot be renamed over. A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made. tell: remove_entry()'s.
+	Put temp_path, which is no folder, in dest_path's place in the version a backup writes (TreeWriter.place()). A real folder there is removed first.
+	A look that fails is never taken for nothing there (kind_in_version()). vacant: the caller has just found nothing there, so no look is made. tell: remove_entry()'s.
 	'''
-	kind = None if vacant else kind_in_version(dest_path)
-	if kind == 'd':
+	if not vacant and kind_in_version(dest_path) == 'd':
 		shutil.rmtree(dest_path) if tell is None else remove_entry(dest_path, tell)
-	elif kind is not None and kind_in_version(temp_path) == 'd':
-		os.remove(dest_path)
 	os.replace(temp_path, dest_path)
 
 def source_readable(path:str) -> bool:
@@ -14033,7 +14085,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   version keeps; and a move whose source's own path does and whose target's copy would, or whose target is gone (an lstat
 	   that fails otherwise is its UNREADABLE line, but for a target under a folder newest_path lacks: a change, as below),
 	   replayed as the delete of its source and the copy to its target. A delete or a move the rule leaves in changes the version (an untracked
-	   delete has gone already, drop_untracked_deletes(); a delete of a name the version holds nothing of has nothing to keep, and drops out
+	   delete has gone already, fit_to_rows(); a delete of a name the version holds nothing of has nothing to keep, and drops out
 	   with no line, as the replay gives none, while one of a name it holds that a rule leaves out is kept, with its line), but for a
 	   move whose source the manifest does not track: the replay
 	   renames nothing then, and copies the target, so it is the create of its target, taken as one below. The name rule
@@ -14046,7 +14098,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
 	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: an entry the vault cannot keep for what it
-	   is (vault_cannot_keep(): a file longer than its filesystem takes; a character or block device node, by vault_names' devices [Q126], round
+	   is (vault_cannot_keep(): a file longer than its filesystem takes; a FIFO, a socket or a node that it refuses; a character or block device node, by vault_names' devices [Q126], round
 	   0.56.2, spec section 7), whether or not newest_path holds it, which drops out with its NOT
 	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless its parent folder is one newest_path does not hold as a real
 	   folder (below: the replay then copies that folder whole, a change); and the attrib of a regular file or of a
@@ -14282,7 +14334,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
-		# an entry the vault cannot keep for what it is ( a device node [Q126], a file too long ): its copy is left out with its line ( cp_af_copy_path() ), so
+		# an entry the vault cannot keep for what it is ( a file too long, a FIFO, a socket or a device node ): its copy is left out with its line ( cp_af_copy_path() ), so
 		# it drops out, with that line, but under a folder the version has no row of, which the replay copies whole
 		cause = vault_cannot_keep(st, vault_names)
 		if cause is not None:
@@ -14405,6 +14457,8 @@ LINK_READ_BACK = "a symlink whose text the vault's filesystem reads back otherwi
 FILE_TOO_LONG = "a file longer than the vault's filesystem takes"
 # a file below this length is copied without asking the vault about it (vault_cannot_keep()): FAT32 takes 4 GiB, the least of the filesystems in use
 LONG_FILE_FROM = 1 << 32
+# what a filesystem answers that takes no FIFO, socket or device node (refused_by_vault()): never ENOSPC or EIO, a full disk's and a failing one's
+REFUSED_KIND_ERRORS = (errno.EPERM, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS)
 
 def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	'''
@@ -14444,30 +14498,35 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 			os.unlink(probe)
 	return None
 
-def file_refused_by_vault(length:int, job_vault:str) -> bool:
+def refused_by_vault(st:os.stat_result, job_vault:str) -> 'int | None':
 	'''
-	Whether the vault's filesystem refuses a file for its length alone (EFBIG), asked of it by doing, as link_refused_by_vault() asks for a link: an empty file in the job
-	vault's staging folder is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it with the file, which costs a
-	moment, and a vault with less room answers ENOSPC). False for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
-	create policy puts it, as a copy would, so one of mixed filesystems can leave out a file that another disk would take, with its line. Asked through
-	VaultNames.takes_no(), of a file of LONG_FILE_FROM or more alone.
+	The errno by which the vault's filesystem refuses the entry whose lstat is st for what it is, None where it takes it, asked of it by doing, as link_refused_by_vault() asks for a link, in the job
+	vault's staging folder. A file for its length alone (EFBIG): an empty file is given that length, which writes no data, and unlinked at once (ntfs3 allocates the length all the same and frees it
+	with the file, which costs a moment, and a vault with less room answers ENOSPC). A FIFO, a socket or a device node for its kind (REFUSED_KIND_ERRORS): one is made as cp makes it, by mknod.
+	None for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
+	create policy puts it, as a copy would, so one of mixed filesystems can leave out an entry that another disk would take, with its line. Asked through
+	VaultNames.refusal(), of a file of LONG_FILE_FROM or more, and of a FIFO, a socket or a device node.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
-		...     file_refused_by_vault(LONG_FILE_FROM, job_vault), os.listdir(staging_path(job_vault))
-		(False, [])
+		...     [refused_by_vault(os.stat_result((kind | 0o600, 1, 1, 1, 0, 0, LONG_FILE_FROM, 1, 1, 1), {'st_rdev': 0}), job_vault) for kind in (stat.S_IFREG, stat.S_IFIFO)], os.listdir(staging_path(job_vault))
+		([None, None], [])
 	'''
-	probe = os.path.join(staging_path(job_vault), f'.length-probe-{uuid.uuid4().hex}')
+	probe = os.path.join(staging_path(job_vault), f'.kind-probe-{uuid.uuid4().hex}')
+	is_file = stat.S_ISREG(st.st_mode)
 	try:
 		os.makedirs(staging_path(job_vault), exist_ok=True)
-		with open(probe, 'xb') as f:
-			f.truncate(length)
+		if is_file:
+			with open(probe, 'xb') as f:
+				f.truncate(st.st_size)
+		else:
+			os.mknod(probe, stat.S_IFMT(st.st_mode) | 0o600, st.st_rdev)
 	except OSError as e:
-		return e.errno == errno.EFBIG
+		return e.errno if e.errno in ((errno.EFBIG,) if is_file else REFUSED_KIND_ERRORS) else None
 	finally:
 		with contextlib.suppress(OSError):
 			os.unlink(probe)
-	return False
+	return None
 
 # the end of the NOT BACKED UP line of an entry the name rule leaves out ( VaultNames ), on UNREADABLE_END's model: true whether or
 # not a version holds the entry
@@ -14575,6 +14634,8 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 # the earliest time ext4 and XFS keep, -2**31 s in ns, 1901-12-13 20:45:52 UTC: a vault on either reads an earlier one, which a tmpfs, btrfs or ZFS holds, back as this
 # one, so times_differ() takes it for itself or any before it, else every full comparison found such an entry changed and made a version of nothing
 EARLIEST_KEPT = -(1 << 31) * 10 ** 9
+# and the latest of one whose times are 32 bits, 2**31 - 1 s in ns, 2038-01-19 03:14:07 UTC: XFS made without bigtime, ext4 with inodes of 128 bytes
+LATEST_KEPT = ((1 << 31) - 1) * 10 ** 9
 
 def row_time(ns:int) -> int:
 	'''
@@ -14598,7 +14659,7 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	and only times that differ are cut to what a row holds (row_time()) and divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns. Where the later of the two is EARLIEST_KEPT they are one: a vault that ends there holds no
-	earlier time, so a change between that very instant and a time before it is not seen.
+	earlier time, so a change between that very instant and a time before it is not seen. And so where the earlier is LATEST_KEPT, for a later time.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
@@ -14617,8 +14678,10 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		(False, True)
 		>>> times_differ(0, EARLIEST_KEPT, 100)
 		True
+		>>> times_differ(4102444800 * 10 ** 9, LATEST_KEPT, 1), times_differ(LATEST_KEPT, 0, 1), times_differ(4102444800 * 10 ** 9, 4102444801 * 10 ** 9, 1)
+		(False, True, True)
 	'''
-	return a != b and max(a, b) != EARLIEST_KEPT and row_time(a) // unit != row_time(b) // unit
+	return a != b and max(a, b) != EARLIEST_KEPT and min(a, b) != LATEST_KEPT and row_time(a) // unit != row_time(b) // unit
 
 def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 	'''
@@ -14892,8 +14955,7 @@ class VaultNames:
 	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
 	the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool (PoolGuard.covers()), guard the step's PoolGuard
 	(a pool's disks are the state it took of the pool as the step began).
-	threshold is the byte count a name passes to be refused, or asked about (None: no rule), and asks whether such a name is asked of the
-	vault itself (probe()) rather than refused by the limit. On a pool the limit refuses alone for a name of valid UTF-8, with no probe, as
+	threshold is the byte count a name passes to be refused, or, off a pool, asked about (None: no rule). On a pool the limit refuses alone for a name of valid UTF-8, with no probe, as
 	there the probe's create lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8.
 	Off a pool the vault is asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
@@ -14901,9 +14963,9 @@ class VaultNames:
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
-	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
-	staging: takes_no()). answers: the vault's answer for each name
-	asked this batch (probe()), and for each length (takes_no()).
+	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length, and a kind of entry, are asked of a pool too, in
+	staging: refusal()). answers: the vault's answer for each name
+	asked this batch (probe()), and for each length and kind of entry (refusal()).
 	disk [Q60]: (mount point, type) of the first mount, of a type of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), that cannot
 	store a name whose bytes are not UTF-8, over the places slashes reads and None where slashes has no table, state or disk to read (below).
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
@@ -14926,7 +14988,7 @@ class VaultNames:
 	not read a device node's number back once it loads the node again under a kernel before Linux 7.1, over the places slashes reads, by one
 	more unstoring_disk() call on the same table; None where no such mount is there, and where slashes has no table or state to read. Where it
 	is set, vault_cannot_keep() leaves out a character or block device node whose number is not 0:0, and, with devices set or not, a file longer
-	than the vault's filesystem takes (takes_no()), at the one door of every copy of the
+	than the vault's filesystem takes and an entry of a kind it refuses (refusal()), at the one door of every copy of the
 	monitored tree into a version (cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()), at the drop-out check
 	(entries_all_drop_out()) and in the size estimate, which charges such an entry nothing (get_unskipped_size_inodes()). job_name and
 	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
@@ -14947,6 +15009,8 @@ class VaultNames:
 		self.pooled = pooled
 		self.job_name = job_name
 		self.reported = reported
+		# read_where() asks the monitored folder's pool by it
+		self.tell = None if guard is None else guard.tell
 		self.disk = self.slashes = self.devices = None
 		self.reserved = False
 		if mount_table:
@@ -14966,15 +15030,12 @@ class VaultNames:
 		except OSError as e:
 			raise JobFailure(f'the name limit of the vault {job_vault} cannot be read: {e.strerror or e}') from e
 		self.limit = limit if limit > 0 else None
-		self.threshold, self.asks = self.limit, False
-		if not pooled:
-			if self.limit is not None and self.limit <= NAME_BYTES_WITHIN_UNITS:
-				# [Q48] a vault counting UTF-16 units reports 255 (ntfs3) and takes CJK names of up to 765 bytes: a name past the limit is asked
-				self.asks = True
-			else:
-				# [Q55] a vault reporting more than 255 (exFAT and vfat 1,530, 6 bytes a unit) or nothing (a FUSE vault) can take less than it
-				# reports: a name past 255 bytes is asked
-				self.threshold, self.asks = NAME_BYTES_WITHIN_UNITS, True
+		# [Q48] a vault counting UTF-16 units reports 255 (ntfs3) and takes CJK names of up to 765 bytes: off a pool a name past the limit is asked
+		self.threshold = self.limit
+		if not pooled and (self.limit is None or self.limit > NAME_BYTES_WITHIN_UNITS):
+			# [Q55] a vault reporting more than 255 (exFAT and vfat 1,530, 6 bytes a unit) or nothing (a FUSE vault) can take less than it
+			# reports: a name past 255 bytes is asked
+			self.threshold = NAME_BYTES_WITHIN_UNITS
 		self.answers = {}
 
 	def refused(self, rel:str, held = None, itself:bool = False) -> 'str | None':
@@ -15122,7 +15183,7 @@ class VaultNames:
 			return second
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
 		# judged by its disks' filesystem types
-		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
+		undecoded = not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
 		# [Q102] whether rel holds a backslash where the vault reads one back as a slash in its links: one substring test a rel
 		slashed = self.slashes is not None and '\\' in rel
 		if not undecoded and not vault_name_too_long(rel, self.threshold) and not (self.reserved and WINDOWS_RESERVED_ANY.search(rel)) and not slashed:
@@ -15151,7 +15212,7 @@ class VaultNames:
 								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
 			else:
 				answer = errno.ENAMETOOLONG
-				if self.asks:
+				if not self.pooled:
 					# [Q48] [Q55] [Q60] off a pool, the vault's own answer: None, taken
 					answer = self.probe(name)
 				elif unstorable:
@@ -15178,11 +15239,12 @@ class VaultNames:
 						+ (f", on the pool's disk {self.slashes[0]}" if self.pooled else ''))
 		return None
 
-	def takes_no(self, length:int) -> bool:
-		'''Whether the vault's filesystem refuses a file of length bytes (file_refused_by_vault()), asked once a length a batch.'''
-		if length not in self.answers:
-			self.answers[length] = file_refused_by_vault(length, self.job_vault)
-		return self.answers[length]
+	def refusal(self, st:os.stat_result) -> 'int | None':
+		'''refused_by_vault() of the entry whose lstat is st, asked once a batch for a length, and for a kind (its letter in ls -l).'''
+		asked = st.st_size if stat.S_ISREG(st.st_mode) else stat.filemode(st.st_mode)[0]
+		if asked not in self.answers:
+			self.answers[asked] = refused_by_vault(st, self.job_vault)
+		return self.answers[asked]
 
 	def second_name(self, rel:str, held = None) -> 'str | None':
 		'''
@@ -15275,28 +15337,50 @@ class VaultNames:
 
 def copy_command(source_path:str, dest_path:str) -> list:
 	'''
-	The cp command copying source_path to dest_path, run with the C locale so it reports in the words finish_copies() reads, and without POSIXLY_CORRECT, under
-	which cp keeps to other rules than the ones below.
+	The cp command copying source_path to dest_path, which speaks the C locale's words, those finish_copies() reads (main() sets the environment).
 
 	With -T and --remove-destination cp removes what stands at dest_path (never a folder, where it fails) and makes the file itself: it writes through no link
 	and into no file or folder it did not make, at no system call more (coreutils 9.7: one lstat in place of the open that asked whether the name is a folder).
+	-dR --preserve=all is what -a stands for, but for one thing: it names an extended attribute that it could not keep, which -a leaves out in silence (one that the filesystem has no
+	place for at all, ENOTSUP, neither names).
 
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None,fresh:bool = False):
+def read_where(path:str, st:os.stat_result, tell) -> str:
 	'''
-	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
-	the copy succeeded, so a failed copy never loses what the version held there. look is how the destination's side is looked at:
-	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
-	(TreeWriter.copy()): a look that fails is never taken for nothing there. fresh: the caller knows what is at dest_path, so no look is made at it (a restore
-	into its own folder).
+	Where path, whose lstat is st, is read: path itself, but for a regular file with holes on a mergerfs pool, which is read at its place on the disk that holds it. mergerfs answers no question for holes
+	(SEEK_DATA), so through the pool cp and same_file() read such a file at its whole length, however little it holds (20 GiB of nothing: 28 s, and 0.01 s on its disk; the test VM, mergerfs 2.42.0).
+	tell: PoolGuard.tell or vault_tell, of the side path is on, None where no pool is asked: then nothing is. mergerfs names the place, which counts only where it is one of path's own on the disks
+	(disk_places()), as an answer from another filesystem mounted in the pool's folder says nothing, and where one lstat there shows the size and mtime of st. A file that one read takes whole (COMPARE_BLOCK_BYTES, cp's too) is not asked about: small ones that a
+	disk keeps compressed or in their inode have fewer blocks than their length too.
 
-	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is
-	returned, with nothing read back (no production caller copies so: the tests' harness alone). On mcae it is queued, appended to pending as a
+	Examples:
+		>>> read_where(__file__, os.lstat(__file__), None) == __file__
+		True
+	'''
+	if tell is not None and stat.S_ISREG(st.st_mode) and st.st_size > COMPARE_BLOCK_BYTES and st.st_blocks * 512 < st.st_size:
+		with contextlib.suppress(OSError):
+			place = os.fsdecode(os.getxattr(path, MERGERFS_FULLPATH_XATTR, follow_symlinks=False))
+			folder, name = os.path.split(path)
+			if place in [os.path.join(disk, name) for disk in disk_places(real_path(folder), **tell.keywords)]:
+				# and only where it shows what the pool shows: not a disk closed to this process, a write that is in the pool's cache alone, or another disk's file of the name
+				there = os.lstat(place)
+				if (there.st_size, there.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+					return place
+	return path
+
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None,tell = None):
+	'''
+	Copy source_path to dest_path with copy_command(), written under partial_copy_path(dest_path): dest_path stays as it is until
+	the copy succeeded, so a failed copy never loses what the version held there. Its folder is there: a version's walk or TreeWriter.copy() has just made it or looked at it, and so has a
+	restore. Nothing on the destination's side is looked at, as the copy is a new name (a uuid4) and takes its place by a rename, but dest_path where names says that the vault takes two names for
+	one (finish_copies() asks then whether something stands there since).
+
+	The copy is queued on mcae, appended to pending as a
 	PendingCopy and its task returned; finish_copies() puts it in place. The PendingCopy's link says whether the source was a symlink, from the
 	one lstat this makes of it (monitored_stat()), so finish_copies() reads back the copy of a symlink whose text holds a backslash (spec
 	section 3): every copy of the monitored tree into a version is queued here (V0's walk, TreeWriter.copy()). A restore's copies carry it too,
@@ -15304,17 +15388,14 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, neither it nor the source being a link, a subpath of the source; or, with names (the batch's VaultNames, which a
+	was), or is a folder by now, which cp would copy whole, by none of the batch's rules (the next backup takes it as one); or, with names (the batch's VaultNames, which a
 	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is an entry the vault
-	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
+	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a FIFO, a socket or a device node), logged once a
 	batch with its NOT BACKED UP line
 	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
-	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
-	through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
+	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)).
+	tell: a restore's, PoolGuard.tell of the vault, which cp reads (read_where()); a backup's is in names.
 	'''
-	global DEBUG
-	if mcae is not ... and pending is None:
-		raise ValueError(f'copying {source_path} on an executor needs a pending list to finish the copy from')
 	# a source that cannot be looked at ( EACCES, EIO ) is tried: its failure is the copy's to say
 	seen = monitored_stat(source_path)
 	if seen is False:
@@ -15325,6 +15406,9 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	if seen is not True:
+		if stat.S_ISDIR(seen.st_mode):
+			backuperTeeLogToTl(path=source_path,message=f'Not copying {source_path} to {dest_path}: a folder has taken its place')
+			return False
 		# what the vault cannot keep for what it is: left out with its line, before any write
 		cause = vault_cannot_keep(seen, names)
 		if cause is not None:
@@ -15333,38 +15417,12 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
-	held = None if fresh else look(dest_path)
-	if held is not None:
-		if dest_path == '/':
-			backuperTeeLogToTl(path=source_path,error=True,message='Cannot copy as root directory')
-			return False
-		# a symlink there is replaced, never followed: realpath follows the link (e.g.
-		# .venv/bin/python3.13 -> python3 -> /usr/bin/python3), so dest and source
-		# can resolve to the same path and falsely trip the subpath guard. a link is copied as itself, wherever it leads ( a folder above the vault )
-		if held != 'l' and not link and is_subpath(dest_path,source_path):
-			backuperTeeLogToTl(path=source_path,error=True,message=f'Cannot copy {source_path} to {dest_path} as it is a subpath of the source')
-			return False
-	dest_parent = os.path.dirname(dest_path)
-	if dest_parent and look(dest_parent, follow=True) != 'd':
-		os.makedirs(dest_parent, exist_ok=True)
+	new = names is None or not names.folds or kind_in_version(dest_path) is None
 	temp_path = partial_copy_path(dest_path)
-	while look(temp_path) is not None:
-		# only this copy ever removes or renames its partial file, so it never takes over a path already there
-		temp_path = partial_copy_path(dest_path)
-	command = copy_command(source_path,temp_path)
-	if mcae is not ...:
-		task = mcae.run_command(command)
-		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, held is None))
-		return task
-	writer = TreeWriter(os.path.dirname(dest_path))
-	try:
-		returncode = multiCMD.run_command(command,quiet=True,return_code_only=True,wait_for_return=True)
-		if returncode == 0:
-			writer.place(temp_path, os.path.relpath(dest_path, writer.tree))
-	finally:
-		# gone once it took dest_path's place; a failed or interrupted copy leaves no partial file
-		writer.discard_temp(temp_path)
-	return returncode
+	read = source_path if seen is True else read_where(source_path, seen, tell if names is None else names.tell)
+	task = mcae.run_command(copy_command(read,temp_path))
+	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new, None if read == source_path else read, None if seen is True else (seen.st_dev, seen.st_ino)))
+	return task
 
 def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = None):
 	'''
@@ -15418,7 +15476,7 @@ def cp_error(line:str) -> str:
 def copy_metadata_failure(line:str, temp_name:str) -> bool:
 	'''
 	Whether a line cp wrote only says some metadata of the copy written to the partial file named temp_name (a base
-	name) could not be kept: it names that file, and cp's message says so.
+	name) could not be kept: it names that file, and cp's message says so. With temp_name '' the file it names is not asked: a copy that ended with 0 is warned of where any line says so, one that names the source too.
 
 	Examples:
 		>>> name = '.0f.reverberator-partial'
@@ -15426,6 +15484,9 @@ def copy_metadata_failure(line:str, temp_name:str) -> bool:
 		True
 		>>> copy_metadata_failure(f"cp: error writing '/v/failed to preserve ownership/{name}': No space left on device", name)
 		False
+		>>> # with exit 0: cp's line on an attribute of the source counts, another program's line (the loader's) does not
+		>>> [copy_metadata_failure(line, '') for line in ("cp: getting attribute 'user.a' of '/m/a': Input/output error", "ERROR: ld.so: object '/gone.so' cannot be preloaded: ignored.")]
+		[True, False]
 		>>> # cp's --parents lines, which the daemon's command never prints, are no metadata failure of ours
 		>>> copy_metadata_failure(f"cp: failed to preserve times for '/v/{name}': Operation not permitted", name)
 		False
@@ -15446,30 +15507,36 @@ def cp_shown_prefix(path:str) -> str:
 			return path[:index]
 	return path
 
-def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
+def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = None) -> str:
 	'''
 	Where a failed copy of source_path into temp_path failed, from the lines cp wrote: 'vanished' when the source is
-	gone (or was replaced under the copy), 'source' when it could not be read, and 'vault' when writing the copy failed.
+	gone (or was replaced under the copy) or is a folder by now, whatever cp met in it, 'source' when it could not be read, and 'vault' when writing the copy failed.
 	cp names the path it failed on, and only what no file name can forge counts: a line naming this copy's own partial
 	file is the vault's, whether or not the source is still there; any other naming the source (or what is under it, as
 	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
 	the source is tried, and what cannot be told apart is the vault's. A source that cannot be looked at (EACCES, EIO:
 	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
+	read: the path that cp was given and names, where it is another (PendingCopy.read).
 
 	Examples:
-		>>> temp = '/v/.0f.reverberator-partial'
-		>>> copy_failure_side('/', temp, [f"cp: cannot create regular file '{temp}': No such file or directory"])
+		>>> temp, there = '/v/.0f.reverberator-partial', os.path.abspath(__file__)
+		>>> copy_failure_side(there, temp, [f"cp: cannot create regular file '{temp}': No such file or directory"])
 		'vault'
-		>>> copy_failure_side('/', temp, ["cp: error reading '/': Input/output error"])
+		>>> copy_failure_side(there, temp, [f"cp: error reading '{there}': Input/output error"])
 		'source'
-		>>> copy_failure_side('/', temp, ["cp: cannot stat '/': No such file or directory"]), copy_failure_side('/nowhere/gone', temp, [])
+		>>> copy_failure_side(there, temp, [f"cp: cannot stat '{there}': No such file or directory"]), copy_failure_side('/nowhere/gone', temp, [])
 		('vanished', 'vanished')
 		>>> copy_failure_side('/nowhere/gone', temp, [f"cp: error writing '{temp}': No space left on device"])
 		'vault'
+		>>> copy_failure_side('/', temp, [f"cp: cannot create directory '{temp}/a': File name too long"])
+		'vanished'
 	'''
+	seen = monitored_stat(source_path)
+	if not isinstance(seen, bool) and stat.S_ISDIR(seen.st_mode):
+		return 'vanished'
 	vault = source = vanished = False
 	temp_name = os.path.basename(temp_path)
-	shown_source = cp_shown_prefix(source_path)
+	shown_source = cp_shown_prefix(read or source_path)
 	for line in lines:
 		if copy_metadata_failure(line, temp_name):
 			continue
@@ -15484,7 +15551,7 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	if vault:
 		return 'vault'
 	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
-	if not monitored_there(source_path):
+	if seen is False:
 		return 'vanished'
 	if source:
 		return 'source'
@@ -15579,19 +15646,25 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 			return LINK_UNSTORED
 	return None
 
+def by_the_pool(copy:PendingCopy) -> PendingCopy:
+	'''copy, which has ended; one that failed as its file is gone from the disk of the pool that it was read on (PendingCopy.read), where a mover took it to another since, made once more by the path the pool shows it at.'''
+	if copy.read is None or copy.task.returncode == 0 or os.path.lexists(copy.read):
+		return copy
+	return copy._replace(task=multiCMD.run_command(copy_command(copy.source_path, copy.temp_path), quiet=True, return_object=True), read=None)
+
 def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_name:str, reported:set = None, unsynced:list = None, writer:'TreeWriter' = None) -> list:
 	'''
 	Put the copies of pending in place once the executor has finished them, and empty pending. An entry with no task is a link already
 	made (TreeWriter.link_kept()): it has no lines and succeeded, and is put in place, or left, as a finished copy is.
 
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
-	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
+	file it could not keep (a warning says so, with cp's exit 0 too: an extended attribute the vault refuses): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
 	be copied, is not put in place (one lstat a copy): it goes, the destination stays as it was, with its row where it holds something, and the next backup takes the folder as one. One that
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
 	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
 	before each batch, as feed_unread() says (never for ENAMETOOLONG). A destination holding nothing then stops being tracked in
-	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
+	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata, cp's exit not 0, is appended to unsynced,
 	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry, a file's, folder's or 'o' row ( do_backup(), VaultManifest.mark_meta_retry(),
 	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
@@ -15602,8 +15675,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
 	a copy that succeeded of a source that was a link, or whose look failed (its PendingCopy's link) has the source's text read (one readlink), and where that
-	holds a backslash the copy's (one more), and every copy placed has its own text read besides (TreeWriter.keep_link_text(): one readlink, a file's copy too); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
-	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
+	holds a backslash the copy's (one more), and every copy placed that is a link has its own text read besides (TreeWriter.keep_link_text(): one readlink); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
+	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR, and ELOOP or ENAMETOOLONG for a folder above it that changed) or no longer a link
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
 	the next attempt copying the link again; a look at the version that fails otherwise than as an absence VersionLookError (spec 7), and the
@@ -15618,6 +15691,11 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	copied = []
 	try:
 		for copy in pending:
+			rel = os.path.relpath(copy.dest_path, version_path)
+			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
+			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
+			if real:
+				copy = by_the_pool(copy)
 			if copy.task is None:
 				# a link already made (TreeWriter.link_kept()): placed, or left, as a finished copy is
 				lines, error, succeeded = [], '', True
@@ -15626,14 +15704,12 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				error = '; '.join(lines)
 				succeeded = copy.task.returncode == 0
 			temp_name = os.path.basename(copy.temp_path)
-			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None:
+			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None):
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
-				succeeded = True
-				if unsynced is not None:
+				# an extended attribute that the vault refuses alone (exit 0) is refused again: said, not tried again
+				if unsynced is not None and not succeeded:
 					unsynced.append(copy.source_path)
-			rel = os.path.relpath(copy.dest_path, version_path)
-			# the folders of its partial file are its destination's. a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
-			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
+				succeeded = True
 			# where the vault takes two names for one ( VaultNames.second_name() ), the place of a copy that nothing stood at as it was queued is looked at again: the other of two new names can be there since.
 			# the name that stands there, None for nothing, '' where it is not asked
 			stands = listed_name(*os.path.split(copy.dest_path)) if manifest.folds and copy.new and real else ''
@@ -15654,7 +15730,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				# made in ( a missing one took it along, and fails the copy as before )
 				manifest.discard(rel)
 				backuperTeeLogToTl(path=copy.source_path,error=True,message=f'Not putting the copy of {copy.source_path} in place at {copy.dest_path}: a folder above it in the version is not a real folder; not tracking it')
-			elif succeeded and kind_in_version(copy.temp_path) == 'd':
+			elif succeeded and (made := kind_in_version(copy.temp_path)) == 'd':
 				# a folder that took the file's place while it was about to be copied: cp took all in it, by none of the batch's rules. it goes as the copy of a source that is gone does, and the next
 				# backup takes the folder as one. what the version holds at the place stays, with its row
 				writer.discard_temp(copy.temp_path)
@@ -15662,7 +15738,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					manifest.discard(rel)
 			elif succeeded:
 				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
-				# such a text ( keep_link_text() below reads every copy's own text once more ). the text the copy took is the source's now, read after the copy
+				# such a text ( keep_link_text() below reads the copy's own text once more ). the text the copy took is the source's now, read after the copy
 				text = back = None
 				if copy.link:
 					try:
@@ -15671,8 +15747,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						# gone (ENOENT, ENOTDIR) or no longer a link (EINVAL): the source changed since its copy, which is placed as now, its event
 						# the next batch's. any other error (EIO, EACCES) is a look that failed, no answer: it fails the attempt, as the copy's own
 						# failed readlink below does, and the next attempt copies the link again, so a source that stays unreadable fails its copy,
-						# which says what it is
-						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+						# which says what it is. a folder above it that is a loop of links by now, or leads on to a path too long (ELOOP, ENAMETOOLONG), is a change too
+						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ELOOP, errno.ENAMETOOLONG):
 							raise JobFailure(f'reading the text of {copy.source_path} to read its copy back failed: {e}; the next attempt goes on with it') from e
 				if text is not None and '\\' in text:
 					try:
@@ -15683,8 +15759,14 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if e.errno != errno.EINVAL:
 							raise VersionLookError(copy.temp_path, e) from e
 				refused = LINK_READ_BACK if back is not None and back == text.replace('\\', '/') else None
-				if refused is None and not writer.keep_link_text(copy.temp_path):
+				if refused is None and made == 'l' and not writer.keep_link_text(copy.temp_path):
 					refused = LINK_TOO_LONG
+				if made != 'l' and copy.task is not None:
+					try:
+						writer.drop_given_list(copy.source_path, copy.temp_path, copy.number)
+					except OSError:
+						if unsynced is not None:
+							unsynced.append(copy.source_path)
 				if refused is not None:
 					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash), or takes none so long: left out as a refused link is,
 					# its folders just found real above. any other difference is a source changed since its copy, placed as now, its
@@ -15730,7 +15812,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					report_link_refused(job_name, copy.source_path, cause, reported)
 					done += 1
 					continue
-				side = copy_failure_side(copy.source_path, copy.temp_path, lines)
+				side = copy_failure_side(copy.source_path, copy.temp_path, lines, copy.read)
 				if side == 'vault':
 					if failure is None:
 						cause = error or f'cp exited with {copy.task.returncode}'
@@ -15758,8 +15840,6 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					if not real or kind_in_version(copy.dest_path) is None:
 						manifest.discard(rel)
 			done += 1
-		if copied:
-			manifest.copies_unsynced = True
 	finally:
 		# an error above leaves no partial file of the copies it did not reach
 		rest = pending[done:]
@@ -15831,7 +15911,7 @@ def entry_metadata(path:'str | int') -> tuple:
 	'''
 	What copy_file_meta() copies, except its access time and the names a driver lists of its own, of the entry at path, by lstat, never
 	followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of the kernel's namespaces
-	(xattr_names()) as sorted (name, value) pairs), so two entries with equal ones need no copy between them. The access time is left out on
+	(xattr_names()) as sorted (name, value) pairs, a long value told by its digest: xattr_told()), so two entries with equal ones need no copy between them. The access time is left out on
 	purpose: a renamed move keeps the old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A
 	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out too: on an ntfs3 vault a moved file is
 	linked, not copied. A filesystem without extended attributes has none. path may be an open file's descriptor: then the file it names, by
@@ -15854,7 +15934,11 @@ def entry_metadata(path:'str | int') -> tuple:
 	if stat.S_ISLNK(st.st_mode):
 		return ('link', st.st_uid, st.st_gid, st.st_mtime_ns)
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
-		tuple(sorted((name, os.getxattr(path, name, **no_follow)) for name in xattr_names(path))))
+		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow))) for name in xattr_names(path))))
+
+def xattr_told(value:bytes) -> 'bytes | tuple':
+	'''An extended attribute's value as two entries' are compared: a long one by its length and digest, which take less than 64 bytes, as an entry on XFS can hold thousands of 64 KiB each.'''
+	return value if len(value) <= 64 else (len(value), xxhash.xxh3_128_digest(value))
 
 # the prefixes of the kernel's extended attribute namespaces, as include/uapi/linux/xattr.h defines them (its eight XATTR_*_PREFIX strings, read on
 # 2026-12-19 in Linux 6.12.122's copy of the header, and the same eight in Linux's master by a summary of it; os2. is JFS's, which lists an OS/2
@@ -15934,7 +16018,7 @@ def copy_new_folder_meta(source_folder:str, backup_folder_path:str, st, failed:l
 	from the start, which writes its own lines and appends to failed as ever. So on a monitored ntfs3 tree, whose folders each list
 	$LXUID, $LXGID and $LXMOD, no new folder takes the fast path: each goes to copy_file_meta(), as on 0.56.1.
 	'''
-	if st and os.name == 'posix':
+	if st:
 		try:
 			if not xattr_names(source_folder, whole=True) and not xattr_names(backup_folder_path):
 				os.chown(backup_folder_path, st.st_uid, st.st_gid, follow_symlinks=False)
@@ -15971,15 +16055,14 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 			# a user's symlink backed up as one can lead anywhere, out of the vault say
 			st = os.lstat(source)
 			owned = True
-			if os.name == 'posix':
-				# a vault that refuses the owner (a non-root daemon's link of another owner, EPERM; ntfs-3g keeps none and raises nothing here) still
-				# gets the link's times: a link is compared by its text and owner alone, so a time left stale would be repaired by nothing. The
-				# refusal is the file branch's line
-				try:
-					os.lchown(entry, st.st_uid, st.st_gid)
-				except OSError as e:
-					owned = False
-					backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
+			# a vault that refuses the owner (a non-root daemon's link of another owner, EPERM; ntfs-3g keeps none and raises nothing here) still
+			# gets the link's times: a link is compared by its text and owner alone, so a time left stale would be repaired by nothing. The
+			# refusal is the file branch's line
+			try:
+				os.lchown(entry, st.st_uid, st.st_gid)
+			except OSError as e:
+				owned = False
+				backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
 			os.utime(entry, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 			return owned
 		if os.path.islink(source):
@@ -15992,12 +16075,11 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 		# 0.44, and the whole is reported failed
 		st = os.stat(source_file)
 		owned = True
-		if os.name == 'posix':
-			try:
-				os.chown(backup_file_path, st.st_uid, st.st_gid)
-			except OSError as e:
-				owned = False
-				backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
+		try:
+			os.chown(backup_file_path, st.st_uid, st.st_gid)
+		except OSError as e:
+			owned = False
+			backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
 		# before copystat's mode, which can make the entry read-only. an attribute refused is kept, not raised at once (spec
 		# section 17, step 4): copystat() sets the times, then the extended attributes, then the mode, so its error would skip
 		# the chmod and leave the copy at the mode it was made with (mkdir's, for a new folder), unlike its row at every
@@ -16405,9 +16487,6 @@ class VaultManifest:
 
 	def __init__(self, job_vault:str):
 		self.path = os.path.join(job_vault, MANIFEST_FILE_NAME)
-		# whether a copy placed in the version being written may not be on the disk yet: finish_copies() and a record made by a copy set it, and the
-		# commit's flush (do_backup()) clears it. a batch commits only copies that are on the disk
-		self.copies_unsynced = False
 		# the vault's time unit in ns (vault_time_unit()), at which a comparison takes a monitored time against one the vault keeps (times_differ()):
 		# set once a batch from the batch's mount table, by do_backup() and compare_scanned_folders(); 1, exact, until then
 		self.time_unit = 1
@@ -17581,7 +17660,7 @@ def xattrs_differ(monitor_entry:str, vault_entry:str) -> bool:
 			if not name.startswith(XATTR_NAMESPACES):
 				continue
 			try:
-				pairs.append((name, os.getxattr(path, name, follow_symlinks=follow)))
+				pairs.append((name, xattr_told(os.getxattr(path, name, follow_symlinks=follow))))
 			except OSError as e:
 				if e.errno != errno.ENODATA:
 					raise
@@ -17905,6 +17984,12 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
 			drop_entries_under(backup_entries, [os.path.join(monitor_path, rel).rstrip('/') + '/' for rel in kept])
 			deleted = [rel for rel in deleted if rel not in kept and kept.isdisjoint(scope_folders(rel))]
+		# what the newest version holds and the list leaves out now is not gone from the tree: the list, or how it is read, changed, and its lines below would not tell
+		left_out = {rel for rel in deleted if given_skip is not None and given_skip(rel)}
+		skipped = [rel for rel in deleted if rel in left_out or inside_folders(rel, left_out)]
+		if skipped:
+			more, it = (f' and {len(skipped) - 1:,} more', 'them') if skipped[1:] else ('', 'it')
+			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'The skip list leaves out {os.path.join(monitor_path,skipped[0])}{more}, which the newest version holds: the next version is made without {it}, and older ones keep {it}')
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
@@ -18268,7 +18353,7 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None':
+def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None)) -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
 	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
@@ -18281,7 +18366,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 	after the open is one after the take, and a file replaced at its path after the open is not read. One BACKUP_SEMAPHORE
 	permit is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
 	copies, and it is given back before this returns. Where both files are sparse, a range that is a hole in both is skipped,
-	as cp --sparse=always copies by data.
+	as cp --sparse=always copies by data. tells: PoolGuard.tell and vault_tell, for a file with holes on a pool to be read on its disk (read_where()), where one more look at each finds
+	what the pool shows: kept's number is the pool's then.
 	'''
 	permit = BACKUP_SEMAPHORE
 	if not GREEN_LIGHT.is_set():
@@ -18292,6 +18378,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 		if not GREEN_LIGHT.is_set():
 			return None
 	try:
+		shown = [None if tell is None else os.lstat(path) for path, tell in zip((source, kept), tells)]
+		source, kept = (path if st is None else read_where(path, st, tell) for path, st, tell in zip((source, kept), shown, tells))
 		with open(source, 'rb', buffering=0, opener=no_follow_opener) as a, open(kept, 'rb', buffering=0, opener=no_follow_opener) as b:
 			stats = []
 			for f in (a, b):
@@ -18320,7 +18408,8 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None
 				if read_block(b, kept_block) != n:
 					return None
 				if n == 0:
-					return stats[1].st_dev, stats[1].st_ino
+					held = shown[1] or stats[1]
+					return held.st_dev, held.st_ino
 				# == of two bytearrays is a memcmp; a memoryview's goes item by item, about 70 times slower in a probe
 				if not (source_block == kept_block if n == len(source_block) else source_block[:n] == kept_block[:n]):
 					return None
@@ -18378,7 +18467,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
 	out (vault_names.refused(), spec 5; None: no name rule), asked first, and an entry the copy leaves out (vault_cannot_keep() with
-	vault_names: a device node [Q126], a file too long), so a batch's estimate prunes no version for a copy that never comes.
+	vault_names: a file too long, a FIFO, a socket or a device node), so a batch's estimate prunes no version for a copy that never comes.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -19184,6 +19273,8 @@ class WrittenFolders:
 # root can read or write, so no user's attribute can pass for it. no name under ROOT_META_PREFIX is restored to a whole job's
 # top folder, which gets the record instead; any other folder keeps all its names ( restore_folder_meta() )
 ROOT_META_XATTR = 'trusted.reverberator.root'
+# the longest value an attribute takes (include/uapi/linux/limits.h), so the most a record can ever hold
+XATTR_SIZE_MAX = 65536
 ROOT_META_PREFIX = 'trusted.reverberator.'
 
 # what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
@@ -19279,15 +19370,16 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
 	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
 	Linux answers for trusted.*; ENOTSUP, EINVAL: a filesystem without extended attributes) is passed over; so is a record that cannot be
-	decoded or read otherwise, the first of those, in the pool's order, told to warn(why) (warn None: told to none) only where no place
-	gives a record. Where no place gives one, none failed and a listed disk was passed over (no mount id: not mounted, a folder with no
-	marker included, failed, or unreadable), warn is told that a disk of the pool is not read, as it may hold the only record (round 0.56.2, spec section
-	9, [Q118]): one line a restore either way. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
+	decoded or read otherwise. Only where no place gives a record is warn(why) told (warn None: told to none), one line a restore: the first of those, in the pool's order; else that a
+	listed disk was passed over (no mount id: not mounted, a folder with no
+	marker included, failed, or unreadable), as it may hold the only record (round 0.56.2, spec section
+	9, [Q118]); else that there is none; and what the restored folder gets then. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
 	table alone) and one getxattr, on a pool one per mounted disk at most, on a whole-job restore once for each disk's part of its top folder and once through the pool.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
-		...     version_root_record(folder, print) is None
+		...     version_root_record(folder, lambda why: print(why.partition(';')[0])) is None
+		its version has no record of the monitored folder that this user can read
 		True
 	'''
 	real = real_path(folder)
@@ -19309,11 +19401,13 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 				first = e
 	if warn is None:
 		return None
+	why = 'its version has no record of the monitored folder that this user can read'
 	if first is not None:
-		warn(f"its version folder's record of the monitored root cannot be read: {first}; it gets the version folder's own")
+		why = f"its version folder's record of the monitored root cannot be read: {first}"
 	# [Q118] a listed disk passed over (no mount id: not mounted, a folder with no marker included, failed, or unreadable) may hold the only record
 	elif pool is not None and any(mount_id is None for _, mount_id in pool.ids):
-		warn("a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own")
+		why = 'a disk of its pool is not read, and the record of the monitored root may be on it'
+	warn(f"{why}; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change")
 	return None
 
 # the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the
@@ -19326,30 +19420,38 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	The monitored root's own metadata now, as a record keeps it (record_root_meta()): read from the folder monitor_path names (a link to
 	it is followed), its owner, mode (permission bits), times and extended attributes of the kernel's namespaces (xattr_names(): ntfs3's
 	own names on a root on ntfs3 are none), those under ROOT_META_PREFIX left out and one removed since its listing (ENODATA) too; none
-	read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
+	read with xattrs False ({}). No inner mounts. More of them than one attribute, the record's, can ever hold are none, xattrs_left_out True, else False: values that take more than XATTR_SIZE_MAX in all, which are not
+	read past it, and one, or a list of names, too long to be read at all (E2BIG). Raises OSError.
 	'''
 	real = real_path(monitor_path)
 	st = os.lstat(real)
-	found = {}
-	if xattrs:
-		for name in xattr_names(real):
+	found, room = {}, XATTR_SIZE_MAX
+	try:
+		for name in xattr_names(real) if xattrs else ():
 			if name.startswith(ROOT_META_PREFIX):
 				continue
 			try:
 				found[name] = os.getxattr(real, name, follow_symlinks=False)
+				room -= len(found[name])
 			except OSError as e:
 				# removed since it was listed
 				if e.errno != errno.ENODATA:
 					raise
-	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, False)
+			if room < 0:
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), real)
+	except OSError as e:
+		if e.errno != errno.E2BIG:
+			raise
+		found, room = {}, -1
+	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, room < 0)
 
 def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
 	Whether the monitored root as read now (root_meta_now()) differs from the record kept, the one rule a batch judges its root by:
 	owner, mode, the mtime when mtime says the batch compares it (a full comparison does, as it does every folder's; a batch that
 	names changes by their events leaves every folder's mtime out, a create in a folder moving it), and the extended attributes
-	unless the record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them). Never the atime,
-	which relatime moves.
+	unless the record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them). Ones that no record can hold,
+	not read whole (now.xattrs_left_out), differ from those a record holds. Never the atime, which relatime moves.
 
 	Examples:
 		>>> kept = RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'1'}, None, False)
@@ -19362,7 +19464,7 @@ def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
 	if (now.uid, now.gid, now.mode) != (kept.uid, kept.gid, kept.mode) or (mtime and now.mtime_ns != kept.mtime_ns):
 		return True
-	return not kept.xattrs_left_out and now.xattrs != kept.xattrs
+	return not kept.xattrs_left_out and (now.xattrs_left_out or now.xattrs != kept.xattrs)
 
 def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:RootMeta = None, mtime:bool = True) -> bool:
 	'''
@@ -19466,12 +19568,15 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 		except OSError:
 			kept = None
 		try:
+			if meta.xattrs_left_out:
+				# more than any attribute holds: not even read whole ( root_meta_now() )
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG))
 			if kept != record:
 				os.setxattr(version_path, ROOT_META_XATTR, record, follow_symlinks=False)
 		except OSError as e:
 			# with no room for the root's attributes, the record without them (Q20, chief's decision, 2026-11-22); a root with none
 			# has nothing to leave out: its owner, mode and times alone do not fit
-			if not meta.xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
+			if not (meta.xattrs or meta.xattrs_left_out) or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
 				raise
 			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True)), follow_symlinks=False)
 			# said only now: a trimmed write that fails too is the 'failed' error below, not this
@@ -19521,8 +19626,9 @@ def link_or_copy(source:str, dest:str) -> bool:
 	except OSError as e:
 		if e.errno not in NO_HARD_LINK_ERRNOS:
 			raise
-		if multiCMD.run_command(copy_command(source, dest),quiet=True,return_code_only=True,wait_for_return=True) != 0:
-			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed')
+		task = multiCMD.run_command(copy_command(source, dest),quiet=True,return_object=True)
+		if task.returncode != 0:
+			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed: ' + ('; '.join(line.strip() for line in task.stderr if line.strip()) or f'cp exited with {task.returncode}'))
 		return False
 
 def rename_exchange(a:str, b:str, flag:int = RENAME_EXCHANGE) -> None:
@@ -20014,7 +20120,7 @@ class TreeWriter:
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
 	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for what the vault cannot keep for what it is
-	(vault_cannot_keep(): a device node [Q126], a file too long); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	(vault_cannot_keep(): a file too long, a FIFO, a socket or a device node); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	tell, the batch's PoolGuard.vault_tell, is what each folder of the tree is listed with (whole_listing()) that is made real in the previous version, kept there by hard links or removed.
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None, tell = None):
@@ -20039,6 +20145,8 @@ class TreeWriter:
 		self.recorded = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
+		# the folder of the version that drop_given_list() asked last, and whether it gives each new entry an access list: the copies end in the walk's order, and a table of every folder of a first version would grow with the tree
+		self.gives_lists = (None, False)
 		self.pooled = bool(pooled)
 		self.tell = tell
 		if previous is not None:
@@ -20331,10 +20439,6 @@ class TreeWriter:
 		'''The file or link at source of the tree, held at dest on its way to rel in the previous version (link_or_copy()), and counted. A file the tree shares counts when the tree lets it go.'''
 		st = os.lstat(source)
 		linked = link_or_copy(source, dest)
-		if not linked and self.manifest is not None:
-			# a copy where hard links are refused is written like any copy: the commit's flush puts it on the disk (spec section 2.6).
-			# record(), hl_record(), unfold() and hard_link_tree() all come through here
-			self.manifest.copies_unsynced = True
 		if stat.S_ISLNK(st.st_mode):
 			self.sizes.record_dropped(0, 1)
 		elif linked:
@@ -20575,7 +20679,7 @@ class TreeWriter:
 		self.record(rel, True)
 		self.flush_if_needed()
 		self._folders_for_copy(source, rel)
-		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version,names=self.vault_names)
+		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,names=self.vault_names)
 
 	def link_kept(self, kept_rel:str, source:str, rel:str, pending:list, kept:tuple) -> bool:
 		'''
@@ -20592,7 +20696,7 @@ class TreeWriter:
 		keeps from happening but for a setting changed during a batch, after that wait: docs/limitations.md, "A vault's pool set to keep
 		paths during a backup can fail the attempt or break the pool"): False,
 		with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP,
-		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError),
+		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush),
 		and when the copy name cannot be removed, as that name of the kept inode would be committed beside the copy that follows;
 		NotARealFolder as copy() does. Needs a previous version: a first one has no names to link from.
 		'''
@@ -20606,9 +20710,6 @@ class TreeWriter:
 		self._folders_for_copy(source, rel)
 		dest = self.path(rel)
 		temp = partial_copy_path(dest)
-		while kind_in_version(temp) is not None:
-			# as cp_af_copy_path() takes one: never a path already there
-			temp = partial_copy_path(dest)
 		made = False
 		try:
 			os.link(self.kept_path(kept_rel), temp, follow_symlinks=False)
@@ -20647,6 +20748,36 @@ class TreeWriter:
 				return False
 			raise JobFailure(f'keeping the text of the link copied to {temp} failed: {e}; the next attempt goes on with it') from e
 		return True
+
+	def drop_given_list(self, source:str, temp:str, number:tuple) -> None:
+		'''
+		Take off the finished copy at temp the access list that its folder gave it as it was made, where source has none: cp does not (coreutils 9.7). Asked of a folder with a default list alone, which is
+		asked for that once for the copies that follow one another in it. The list goes alone (system.posix_acl_access), and only where what is at source is still what was copied (number, its st_dev and st_ino as the copy was queued), has no list
+		and has the copy's mode: else the copy keeps what cp gave it. Raises OSError.
+		'''
+		folder = os.path.dirname(temp)
+		if folder != self.gives_lists[0]:
+			try:
+				self.gives_lists = folder, bool(os.getxattr(folder, 'system.posix_acl_default', follow_symlinks=False))
+			except OSError:
+				# none (ENODATA), or a filesystem that keeps none
+				self.gives_lists = folder, False
+		if self.gives_lists[1]:
+			# the list first, the look after it: what had none is then what the look shows
+			try:
+				os.getxattr(source, 'system.posix_acl_access', follow_symlinks=False)
+				return
+			except OSError as e:
+				if e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.ENOSYS):
+					raise
+			now = os.lstat(source)
+			if (now.st_dev, now.st_ino) == number and now.st_mode == os.lstat(temp).st_mode:
+				try:
+					os.removexattr(temp, 'system.posix_acl_access', follow_symlinks=False)
+				except OSError as e:
+					# the folder gave it none ( ENODATA ), or one that this filesystem keeps
+					if e.errno not in (errno.ENODATA, errno.ENOTSUP):
+						raise
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
@@ -21177,7 +21308,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
 		try:
 			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
-			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit)
+			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell))
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -21292,9 +21423,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# never with a trailing /, which makes rm follow a link in the entry's place
 		vault_real_path = vault_real_path.rstrip('/')
 		relative_path = relative_path.rstrip('/')
-		if relative_path in ('', '.'):
-			backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove the version itself, skipping')
-			return
 		if left_out(relative_path,isDir,kept=True,line=not under_gone(relative_path)):
 			# its removal by path would fail: the tree keeps the entry, and its row. under a folder the batch deletes it has no line, as that
 			# folder's removal takes it, or, past the limit itself, keeps it with its own line, which covers all under it
@@ -21317,10 +21445,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		held = kind_in_version(vault_real_path)
 		if isDir:
 			# we just remove the folder
-			if os.path.abspath(vault_real_path) == '/':
-				# we cannot remove root
-				backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove root, skipping')
-			elif held == 'd':
+			if held == 'd':
 				# an entry of another kind in its place is another row's ( a link that replaced the folder ), and stays
 				writer.remove_queued(relative_path,True,mcae,removals)
 			elif held not in (None, 'l'):
@@ -21566,6 +21691,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 							continue
 						written.wrote_in(event_relative_path)
 						queued.add(event_relative_path)
+						if record is not None and record.kind is not None:
+							copied_anew[event_source_real_path] = contents(record)
 					if vouched:
 						# the commit records it from the record's hash, reading no data from the vault
 						manifest.mark_vouched(event_relative_path)
@@ -21574,10 +21701,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			elif event_values.event == 'move':
 				link_source_relative_path = os.path.relpath(event_values.source_path,monitor_path)
 				link_target_relative_path = event_relative_path
-				if isDir and os.path.abspath(file_vault_target_path) == '/':
-					# we cannot remove root
-					backuperTeeLogToTl(path=file_vault_target_path,error=True,message='Attempting to move root, skipping')
-					continue
 				# we need to wait for copy threads to finish to allow rename, and the copies they made are recorded under
 				# the names they were made for before those rows move
 				wait_for_async_commands(mcae)
@@ -21674,9 +21797,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
 					if not delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
 						refused.add(event_source_real_path)
-				except JobFailure:
-					# a record that failed, a disk that dropped, or a look at the version that failed: no copy instead, as the next attempt
-					# finishes it
+				except (JobFailure, sqlite3.Error):
+					# a record that failed, a disk that dropped, a look at the version that failed, or rows that could not be written (a full disk): no copy instead, which would copy a whole
+					# folder for a rename that is made, as the next attempt finishes it
 					raise
 				except NotRenamed:
 					# its source or the folder it goes into is not in the version, as the batch's collapse cannot tell ( a copy
@@ -21893,6 +22016,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# applied is listed as the move, but for False, the create of its target ( the version holds its source still ); one not applied is the delete of
 	# its source for True, and names nothing for False or None
 	fallen_back = {}
+	# for each attrib that made a copy ( its entry's path ) what the row it replaced said of the contents, one number for it: the change list names one whose copy holds others a modify, as a
+	# write whose own event only the next batch has can come before the copy
+	copied_anew = {}
+	def contents(record):
+		return hash((record.size, record.hash, record.link))
 	# the rels ( no trailing / ) of the folders the batch deletes, for delete_path()'s lines, with those of the verification's deletes once it
 	# finds them ( verify() ): only a folder lies above another entry, so a deleted file is held only while the growth scan is due, which asks for each
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete' and (growth is not None or path.endswith('/'))}
@@ -21967,6 +22095,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if manifest.lookup(as_folder_entry(rel)) is not None:
 			manifest.add(as_folder_entry(rel),dirty=True)
 	record_dirty_entries(manifest,backup_folder)
+	for rows in (applied, verified) if copied_anew else ():
+		for at, (path, values) in enumerate(rows or ()):
+			if values.event == 'attrib' and path in copied_anew and (record := manifest.lookup(os.path.relpath(path,monitor_path))) is not None and contents(record) != copied_anew[path]:
+				rows[at] = path, values._replace(event='modify')
 	# the rows of the folders given the monitored ones' times record the monitored mtime, read from the vault or not, for
 	# full comparisons ( compare_monitor_entry() ): a vault whose filesystem keeps coarser times holds another
 	manifest.set_folder_mtimes(written.settled)
@@ -21993,9 +22125,9 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 	The rule monitoring path, and path relative to its monitored path: (rule, rel), rel '' for the monitored path
 	itself, with no leading or trailing slash. A relative path is relative to the working folder, or to the job's
 	monitored path when job_name names the job. Of the jobs whose monitored path holds the path (on a folder
-	boundary), the one with the longest monitored path is taken. A path under none is looked for again with the links
+	boundary), the one with the longest monitored path is taken, but where a link of one's own on the way leads into another job's folder, that one: its files are there. A path under none is looked for again with the links
 	on its folders followed, and then, where each link on it is one's own, with its last name followed too, as a row can
-	name its job by such a link. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
+	name its job by such a link. Each other job in whose folder the path lies is named on stderr, with the words that ask it. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
 	is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
 	A path that goes through more than 40 links leads nowhere: only its text can put it under one.
 
@@ -22027,27 +22159,38 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 			if (path == mon_path or path.startswith(mon_path + '/')) and (best is None or len(mon_path) > len(best[1])):
 				best = (rule, mon_path)
 		return best
-	best = holder(path)
-	if best is None and path != '/':
+	best, typed = holder(path), path
+	if path != '/':
 		# typed through a symlink above a monitored path: the path with the longest folder of it that exists resolved
 		# (the name itself is kept, as a monitored symlink is backed up as one)
 		folder, reason = resolve_through_own_links(os.path.dirname(path))
 		resolved = os.path.join(folder, os.path.basename(path))
-		best = holder(resolved)
-		if best is not None and reason is not None and restoring:
+		led = holder(resolved)
+		if best is None and led is not None and reason is not None and restoring:
 			raise CommandError(f'{path}: {reason}; give it by its real path, {resolved}, once you have looked that it is the one you mean')
-		if best is None:
+		if best is None and led is None:
 			# the job's own path, as its row has it where it is a link of one's own: nothing is backed up under that name, so it is followed too
 			resolved, reason = resolve_through_own_links(path)
-			best = holder(resolved) if reason is None else None
-		if best is not None:
-			path = resolved
+			led = holder(resolved) if reason is None else None
+		if led is not None and (best is None or reason is None and led[0] is not best[0]):
+			best, path = led, resolved
 	if best is None:
 		where = f"job {job_name}'s monitored path ({candidates[0].mon_path})" if job_name is not None else f"any job's monitored path ({', '.join(rule.mon_path for rule in rules if rule.job_name)})"
 		raise CommandError(f'{path} is not under {where}')
+	for rule in candidates:
+		mon_path = rule.mon_path.rstrip('/')
+		# by where the links lead first: a job holds a link of its tree as one, so what it keeps of a path through it is there
+		named = next((name for name in (path, typed) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
+		if named is not None:
+			print(shown(f"{named} lies in the folder of job {rule.job_name} too: for what that one keeps of it, {job_words(rule, named[len(mon_path) + 1:] or '.')}"), file=sys.stderr)
 	return best[0], path[len(best[1]) + 1:]
 
-KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list'])
+def job_words(rule:ReverbRule, rel:str) -> str:
+	'''The words of a command that ask for rel in rule's job, for a shell. One that begins with a - would be read as an option.'''
+	return f'--job {rule.job_name} {shell_word("./" + rel if rel.startswith("-") else rel)}'
+
+# timestamp: when its backup ended, as far as that can be told (list_versions()); begun: when that began, the time in the folder's name
+KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'])
 
 def parse_change_list_name(name:str):
 	'''
@@ -22083,7 +22226,11 @@ def list_versions(job_vault:str) -> list:
 	The versions job_vault keeps, oldest first, as KeptVersion. A version is kept when its folder and its change list are
 	both there, the folder a folder and not a link, and the list a regular file, as read_job_vault() and version_change_list() take
 	them (a link named like a version folder is refused there, and a folder or a link named like a list is no list); one without the
-	other, such as an unfinished backup, is left out and left alone.
+	other, such as an unfinished backup, is left out and left alone. One whose folder cannot be looked at is kept: each look into it says why.
+	A version's timestamp, the one time that every command goes by, is when its backup ended: a backup cut on Monday and finished on Thursday holds Thursday's files in a folder with Monday's
+	name. That is the time of its change list, which is written last and only renamed after, where the list is not empty and that time lies after the folder's and not after the next version's folder's, and where the same
+	is so of the newest one before it whose list is not empty; else the folder's. So a vault copied without its times reads by its folders, the lists of its older versions being all later than the next one's folder, but the oldest one kept whose list is not empty, which can
+	show the time of the copy where it was the newest at the copy or the only one (docs/limitations.md).
 	'''
 	versions = []
 	try:
@@ -22094,18 +22241,36 @@ def list_versions(job_vault:str) -> list:
 					continue
 				number, folder_name, timestamp, size, inodes = parsed
 				path = os.path.join(job_vault, folder_name)
-				if os.path.isdir(path) and not os.path.islink(path):
-					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name)))
+				with contextlib.suppress(OSError):
+					if kind_at(path) != 'd':
+						continue
+				versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name), timestamp))
 	except (FileNotFoundError, NotADirectoryError):
 		return []
-	return sorted(versions, key=lambda version: version.number)
+	versions.sort(key=lambda version: version.number)
+	told_before = True
+	for index, version in enumerate(versions):
+		ended = 0.0
+		# a list renamed since the listing, or one that cannot be looked at, tells nothing
+		with contextlib.suppress(OSError):
+			st = os.lstat(version.change_list)
+			# an empty list is no backup's: one made by hand, as a refusal's step says to, or left by an older release's failed write. it has no say, about the version after it either
+			if not st.st_size:
+				continue
+			# in whole seconds, as the folder's name has them
+			ended = float(int(st.st_mtime))
+		told = version.begun <= ended and (index + 1 == len(versions) or ended <= versions[index + 1].begun)
+		if told and told_before:
+			versions[index] = version._replace(timestamp=ended)
+		told_before = told
+	return versions
 
 ResolvedEntry = namedtuple('ResolvedEntry', ['kind', 'path', 'detail'])
 
 # where a walk through a version ended. kind: 'file' (anything that is neither folder nor link), 'folder', 'symlink' (a user's;
 # detail is its text), 'missing' or 'unreadable' (detail says why). path: the
-# entry, in the version holding it. st: its lstat, None when there is none. followed: [(link path, text)], every link the walk went through
-Walked = namedtuple('Walked', ['kind', 'path', 'st', 'followed', 'detail'], defaults=[''])
+# entry, in the version holding it. st: its lstat, None when there is none. followed: [(link path, text)], every link the walk went through, the last `checked` of them on another walk, which it went on by
+Walked = namedtuple('Walked', ['kind', 'path', 'st', 'followed', 'detail', 'checked'], defaults=['', 0])
 
 def forward_name(text:str, rel:str, number:int) -> 'str | None':
 	'''
@@ -22150,7 +22315,7 @@ def as_listed(version_path:str, rel:str, listed:dict) -> str:
 		held = os.path.join(held, name)
 	return '/'.join(parts)
 
-def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tell = None) -> Walked:
+def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tell = None, last:dict = None, above:dict = None) -> Walked:
 	'''
 	Where rel of the version in folder_name is (walk_version()). Each hop moves one version on, forward only, so it ends by itself at
 	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
@@ -22160,6 +22325,8 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 	under the name that is listed, if any: the kernel's client of a share, which has seen that nothing is at one spelling, goes on saying so for as long as it holds the folder's listing, half a minute or more,
 	though an entry stands there by another since (read in the source of 7.0).
 	tell: PoolGuard.tell of the job vault, or None: what is not there is 'unreadable', not 'missing', where a disk of the vault's pool cannot tell that, or holds it.
+	last: None, or {(version folder, rel): the Walked of it}: a link that leads there ends as that walk did, so a caller that goes from the newest version down walks one version at a time, not each one up to the newest.
+	above: None, or {(version folder, rel of a folder there): the Walked of it}, filled here, for a caller that walks each entry of a folder: the way to that folder is walked once, not once an entry, and its links are not in followed.
 	'''
 	vault = os.path.abspath(job_vault)
 	rel = os.path.normpath(rel) if rel else '.'
@@ -22170,16 +22337,26 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 	def nowhere(detail:str = None) -> Walked:
 		return Walked('missing', os.path.join(vault, name, *parts), None, followed, detail or f'{"/".join(parts)} is not in {name}')
 	while True:
-		number = vault_version_number(name)
-		path = os.path.join(vault, name)
-		prefix = ''
+		path, prefix, begin = os.path.join(vault, name), '', 0
 		hop = False
 		try:
-			st = os.lstat(path)
-			if not stat.S_ISDIR(st.st_mode):
-				return nowhere()
-			for index, part in enumerate(parts):
-				last = index == len(parts) - 1
+			if above is not None and len(parts) > 1:
+				folder = '/'.join(parts[:-1])
+				held = above.get((name, folder)) or above.setdefault((name, folder), walk_folder(vault, name, folder, listed, tell))
+				if held.kind == 'unreadable':
+					return held
+				path, begin = held.path, len(parts) - 1
+				name, _, prefix = path[len(vault) + 1:].partition('/')
+				if held.kind != 'folder':
+					return nowhere()
+				parts[:-1] = prefix.split('/')
+			else:
+				st = os.lstat(path)
+				if not stat.S_ISDIR(st.st_mode):
+					return nowhere()
+			number = vault_version_number(name)
+			for index, part in enumerate(parts[begin:], begin):
+				at_end = index == len(parts) - 1
 				path = f'{path}/{part}'
 				prefix = f'{prefix}/{part}' if prefix else part
 				try:
@@ -22205,16 +22382,19 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 						following = forward_name(text, '/'.join(parts[:index + 1]), number)
 					if following is not None:
 						followed.append((path, text))
+						known = last.get((following, '/'.join(parts))) if last else None
+						if known is not None:
+							return known._replace(followed=followed + known.followed, checked=len(known.followed))
 						name, hop = following, True
 						break
-					if last:
+					if at_end:
 						# a record can put a user's link in a forward link's place after the lstat: st must be of the link read
 						if not same_inode(st, os.lstat(path)):
 							hop = True
 							break
 						return Walked('symlink', path, st, followed, given_link_text(text))
 					return nowhere(f'{part} is a symlink in {name}')
-				if not last and not stat.S_ISDIR(st.st_mode):
+				if not at_end and not stat.S_ISDIR(st.st_mode):
 					return nowhere()
 		except (FileNotFoundError, NotADirectoryError):
 			# the first disk that holds the name, or cannot tell
@@ -22296,22 +22476,16 @@ def versions_of_a_batch(job_vault:str, job:'str | None', state_dir:str = None) -
 	while backup_is_running(job, state_dir):
 		wanting = version_without_folder(job_vault)
 		if wanting is None or (versions and vault_version_number(wanting) < versions[0].number):
-			break
+			# the second rename can have come between the two looks
+			return list_versions(job_vault)
 		wait_for_backup(job, state_dir)
 		versions = list_versions(job_vault)
 	return versions
 
-def newest_folder_number(job_vault:str) -> 'int | None':
-	'''The highest number of a version folder in job_vault, one with no change list yet included; None with none, or when it cannot be listed.'''
-	try:
-		with os.scandir(job_vault) as entries:
-			return max((vault_version_number(entry.name) for entry in entries if is_version_folder_name(entry.name)), default=None)
-	except OSError:
-		return None
-
 # how a command that holds no lock a batch needs reads a vault. job, state_dir: read_walked()'s, so a read waits for that job's batch
 # when it has to. listed: None, or where the vault's filesystem takes names that differ in case alone for one, what as_listed() keeps of the folders listed. tell: walk_folder()'s
-VaultReading = namedtuple('VaultReading', ['job', 'state_dir', 'listed', 'tell'], defaults=[None, None])
+# newest: the highest number of a version folder there, one with no change list yet included, None with none. last: walk_folder()'s, of read_walked()'s last read alone
+VaultReading = namedtuple('VaultReading', ['job', 'state_dir', 'listed', 'tell', 'newest', 'last'], defaults=[None] * 4)
 
 def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultReading:
 	'''
@@ -22329,12 +22503,14 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
 	if refusal is not None:
 		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
-	asked = next((name for name in sorted(os.listdir(job_vault)) if name == MANIFEST_FILE_NAME or parse_change_list_name(name)), None)
-	return VaultReading(job, state_dir, {} if asked is not None and kind_at(os.path.join(job_vault, asked.upper())) is not None else None, PoolGuard([job_vault]).tell)
+	names = sorted(os.listdir(job_vault))
+	asked = next((name for name in names if name == MANIFEST_FILE_NAME or parse_change_list_name(name)), None)
+	return VaultReading(job, state_dir, {} if asked is not None and kind_at(os.path.join(job_vault, asked.upper())) is not None else None, PoolGuard([job_vault]).tell,
+		max((vault_version_number(name) for name in names if is_version_folder_name(name)), default=None), {})
 
-def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
+def read_walked(job_vault:str, folder_name:str, rel:str, reading:VaultReading) -> Walked:
 	'''
-	walk_version() of rel in the version numbered number, right while a batch records under the walk, as the reader holds no lock
+	walk_folder() of rel in the version in folder_name, right while a batch records under the walk, as the reader holds no lock
 	a batch needs. It is returned once the links followed still read as they did: a batch only turns a link into a real entry, so
 	what the links led to was the version's all along. Else it walks again. An entry missing (one that a disk of the vault's pool shows by the time it is asked, too) or a link leading nowhere while
 	reading.job's batch writes (backup_is_running()) can be a pool's two renames: it waits for the batch to end, whatever the wait
@@ -22342,19 +22518,24 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	version folder there, as a batch touches only the two newest, and most paths are missing from some old version. The Walked holds
 	the entry's lstat, and nothing opens the entry: no caller reads inside it. A reader holding the restore lock passes no job: no
 	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2
-	such a batch holds no writing lock).
+	such a batch holds no writing lock). Each version's walk goes on by the one read before it (reading.last), whose links were looked at again then.
 	'''
-	job, state_dir, listed, tell = reading
+	# newest is as the pass began: one that is stale by now can only make the read wait more
+	job, state_dir, listed, tell, newest, last = reading
 	while True:
-		# listed before the walk: one that is stale by then can only make the read wait more
-		newest = None if job is None else newest_folder_number(job_vault)
-		walked = walk_version(job_vault, number, rel, listed, tell)
+		walked = walk_folder(job_vault, folder_name, rel, listed, tell, last)
 		if (walked.kind == 'missing' or walked.kind == 'unreadable' and tell) and backup_is_running(job, state_dir):
 			ended = vault_version_number(os.path.relpath(walked.path, job_vault).partition('/')[0])
 			if newest is None or ended is None or ended + 2 > newest:
 				wait_for_backup(job, state_dir)
+				# it is of before that wait
+				if last:
+					last.clear()
 				continue
-		if followed_unchanged(walked.followed):
+		if followed_unchanged(walked.followed[:len(walked.followed) - walked.checked]):
+			if last is not None:
+				last.clear()
+				last[folder_name, rel] = walked
 			return walked
 
 def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:list, listed:dict = None, tell = None):
@@ -22364,14 +22545,18 @@ def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:l
 	1,000 frames sets no depth; a walk the caller stops early closes every listing it holds. With tell (walk_folder()'s), a folder that a disk of
 	the vault's pool cannot list, or that holds a name there which the pool did not list, is one that cannot be listed, once what the pool did list of it was given.
 	'''
-	# the folders the walk is in, the deepest last, each [its rel, the version folder its walk landed in, its path there, its
+	# the folders the walk is in, the deepest last, each [its rel, the version folder its walk landed in, walk_folder()'s above for its entries, its
 	# listing, the entries left of it, the names it listed, kept for tell alone]: the listing is None until the folder is opened, which is when the caller asks for what
 	# comes after its yield
-	stack = [[rel, os.path.relpath(folder.path, job_vault).partition('/')[0], folder.path, None, None, set()]]
+	def begun(folder_rel:str, folder:Walked) -> list:
+		name = os.path.relpath(folder.path, job_vault).partition('/')[0]
+		return [folder_rel, name, {(name, folder_rel): folder}, None, None, set()]
+	stack = [begun(rel, folder)]
 	try:
 		while stack:
 			frame = stack[-1]
-			folder_rel, name, path, listing, entries, shown = frame
+			folder_rel, name, above, listing, entries, shown = frame
+			path = above[name, folder_rel].path
 			try:
 				if listing is None:
 					listing = frame[3] = os.scandir(path)
@@ -22380,10 +22565,10 @@ def iter_folder_entries(job_vault:str, folder:Walked, rel:str, refused, errors:l
 					entry_rel = os.path.join(folder_rel, entry.name)
 					if tell:
 						shown.add(entry.name)
-					walked = walk_folder(job_vault, name, entry_rel, listed, tell)
+					walked = walk_folder(job_vault, name, entry_rel, listed, tell, above=above)
 					yield entry_rel, walked
 					if walked.kind == 'folder' and entry_rel not in refused:
-						stack.append([entry_rel, os.path.relpath(walked.path, job_vault).partition('/')[0], walked.path, None, None, set()])
+						stack.append(begun(entry_rel, walked))
 						break
 				else:
 					if tell:
@@ -22477,6 +22662,11 @@ def iter_change_list(path:str):
 
 # --- the commands: status here, history and restore behind the same front door ---
 
+class ShownErrorParser(argparse.ArgumentParser):
+	'''A parser whose error lines print what was typed as every other line does (shown()): a pattern that the shell filled in brings names with it.'''
+	def error(self, message:str):
+		super().error(shown(message))
+
 def get_command_args(argv:list) -> argparse.Namespace:
 	'''
 	Parse a command's arguments: argv[0] is the command.
@@ -22488,8 +22678,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 		(True, False)
 		>>> get_command_args(['history', '/a/b', '--files']).files
 		True
-		>>> get_command_args(['restore', '/a/b', '--version', '3', '--yes']).version
-		3
+		>>> [get_command_args(['restore', '/a/b', '--version', text, '--yes']).version for text in ('3', 'V3')]
+		[3, 3]
 	'''
 	common = argparse.ArgumentParser(add_help=False)
 	common.add_argument('--rule', metavar='PATH', default=None, help='The rule file; by default the one the running (or last run) daemon recorded')
@@ -22497,7 +22687,7 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	where = argparse.ArgumentParser(add_help=False)
 	where.add_argument('path', help='A file or folder under a monitored path')
 	where.add_argument('--job', metavar='NAME', default=None, help='The job, when the path is relative to its monitored path')
-	parser = argparse.ArgumentParser(prog='reverberator.py', description='Look at what the daemon backs up, and restore it')
+	parser = ShownErrorParser(prog='reverberator.py', description='Look at what the daemon backs up, and restore it')
 	commands = parser.add_subparsers(dest='command', required=True)
 	status = commands.add_parser('status', parents=[common], help='Show the daemon and each job')
 	status.add_argument('--json', action='store_true', help='Print it as one JSON object, made from the same data as the text')
@@ -22505,8 +22695,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	history.add_argument('--files', action='store_true', help='For a folder, list each changed file')
 	restore = commands.add_parser('restore', parents=[common, where], help='Copy a path back from a version')
 	restore.add_argument('dest', nargs='?', default=None, help='Where to restore to')
-	restore.add_argument('--version', type=int, default=None, help='The version number to restore from')
-	restore.add_argument('--at', default=None, help='Restore the newest version at or before this time')
+	restore.add_argument('--version', type=version_number, default=None, help='The version to restore from, by its number: 7 or V7')
+	restore.add_argument('--at', default=None, help='Restore the newest version whose backup had ended by this time, YYYY-MM-DD [HH:MM[:SS]] in local time: a date alone is the start of that day, a minute its end')
 	restore.add_argument('--in-place', dest='in_place', action='store_true', help='Restore at the original path, moving what is there aside first')
 	restore.add_argument('--threads', type=int, default=DEFAULT_RESTORE_THREADS, help=f'Copies to run at once (default {DEFAULT_RESTORE_THREADS})')
 	restore.add_argument('--yes', action='store_true', help='Do not ask for confirmation')
@@ -22549,13 +22739,17 @@ def read_status(state_dir:str) -> DaemonStatus:
 
 JOB_STATES = ('starting', 'running', 'waiting', 'retrying', 'stopped')
 
+# for a machine that has the vault alone. A row of three cells is whole: the rest take their defaults
+RULE_FILE_HOLDS = ('A rule file holds a first line, which is not read, and a line for each job, with a tab between its cells: the name of its folder in the vault, the path it backed up '
+	'(the first line of a change list, or its rows, show it), and the folder that its folder is in')
+
 def command_rule_path(args, status:DaemonStatus) -> str:
 	'''The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError.'''
 	if args.rule:
 		return args.rule
 	if status.record is not None and status.record.get('rule_path'):
 		return status.record['rule_path']
-	raise CommandError('No running daemon recorded a rule file here: give the rule file with --rule PATH')
+	raise CommandError(f'No running daemon recorded a rule file here: give the rule file with --rule PATH. {RULE_FILE_HOLDS}')
 
 def load_command_rules(rule_path:str, looks:bool = True) -> list:
 	'''The rules in the rule file for a command, read without changing anything and without printing anything. looks: parse_rules()'s.'''
@@ -22568,10 +22762,10 @@ def load_command_rules(rule_path:str, looks:bool = True) -> list:
 	except (OSError, ValueError) as e:
 		raise CommandError(f'Cannot read rule file {rule_path}: {e}')
 	if not rules:
-		raise CommandError(f'Rule file {rule_path} has no jobs')
+		raise CommandError(f'Rule file {rule_path} has no jobs. {RULE_FILE_HOLDS}')
 	return rules
 
-VaultNumbers = namedtuple('VaultNumbers', ['present', 'versions', 'size', 'inodes', 'size_limit', 'inode_limit', 'keep_n'])
+VaultNumbers = namedtuple('VaultNumbers', ['present', 'size', 'inodes', 'size_limit', 'inode_limit'])
 
 def rule_keep_n(rule:ReverbRule) -> int:
 	'''
@@ -22591,8 +22785,7 @@ def vault_numbers(rule:ReverbRule, versions:list = None) -> VaultNumbers:
 	if versions is None:
 		versions = list_versions(job_vault)
 	size_limit, inode_limit = get_backup_limits_from_str(rule.backup_size_limit, *get_path_fs_info(job_vault if present else rule.vault_path))
-	return VaultNumbers(present, len(versions), sum(v.size for v in versions),
-		sum(v.inodes for v in versions), size_limit, inode_limit, rule_keep_n(rule))
+	return VaultNumbers(present, sum(v.size for v in versions), sum(v.inodes for v in versions), size_limit, inode_limit)
 
 def show_size(size:int, limit:int = None) -> str:
 	'''
@@ -22621,6 +22814,17 @@ def show_count(count:int, limit:int = None) -> str:
 def show_time(epoch:float, clock_only:bool = False) -> str:
 	'''A local time for people: date and minute, or only the minute of the day.'''
 	return time.strftime('%H:%M' if clock_only else '%Y-%m-%d %H:%M', time.localtime(epoch))
+
+def show_version_time(version:KeptVersion) -> str:
+	'''
+	A version's time for people: when its backup ended, and where it began more than a minute before, when that was too, as the version folder is named by it.
+	>>> version = KeptVersion(1, '/v/V1', 'V1', 1000.0, 0, 0, '/v/V1.nsv', 1000.0)
+	>>> [show_version_time(version._replace(begun=begun)).replace(show_time(1000), 'ENDED') for begun in (1000.0, 940.0)]
+	['ENDED', 'ENDED']
+	>>> show_version_time(version._replace(begun=939.0)) == f'{show_time(1000)} (begun {show_time(939)})'
+	True
+	'''
+	return show_time(version.timestamp) + (f' (begun {show_time(version.begun)})' if version.timestamp - version.begun > 60 else '')
 
 def log_text(text) -> str:
 	'''
@@ -22695,6 +22899,17 @@ def shown(text) -> str:
 		pieces.append(f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
 	return ''.join(pieces)
 
+def shell_word(text:str) -> str:
+	'''
+	text as one word of a command that is printed to be pasted: shlex.quote()'s, or, where shown() would print a character of it otherwise (a tab, a line end, a byte that is not UTF-8), $'...', in
+	which bash reads such a character by its bytes. shown() leaves either as it is, so what is pasted names what was meant.
+	>>> print(shell_word('/srv/it is'), shell_word("/srv/it's\\tone\\udcff"))
+	'/srv/it is' $'/srv/it\\'s\\x09one\\xff'
+	'''
+	if shown(text) == text:
+		return shlex.quote(text)
+	return "$'" + ''.join('\\' + c if c in "\\'" else c if shown(c) == c else ''.join(f'\\x{byte:02x}' for byte in os.fsencode(c)) for c in text) + "'"
+
 def record_number(record, key:str):
 	'''
 	The number a status record holds at key, or None when it has no record or no number there.
@@ -22764,7 +22979,7 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	One job as the status command shows it, from its status record (None when it has none) and its vault: its state
 	(unknown with no record), the phrase status prints for it (job_state_phrase()) and whether that is only the last
 	known state, the record's detail, failures, retry_at and since; the number and time of the newest kept version
-	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; since when its
+	(last_backup, list_versions()'s time) and of the oldest one, None when there is none; since when its
 	first backup is being made (first_backup_since, None where none is); how many
 	versions are kept and the limit (keep, 0 for none); and the vault: its path, whether it is mounted, its size and
 	inodes with their limits (0 for none, None where status prints no vault line), or the error that kept it from
@@ -22875,7 +23090,7 @@ HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'co
 # what a change list row can record, as a folder's history counts them
 CHANGE_EVENTS = ('create', 'modify', 'attrib', 'move', 'delete')
 
-PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'recopied', 'made_above'])
+PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'made_above'])
 
 def follow_moves(name:str, moves:list) -> 'str | None':
 	'''
@@ -22921,8 +23136,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	to (moved_to), else None; whether a row makes a folder above it (made_above); and for a folder, how many rows lie below it by event (counts) and each one's
 	(event, path below the folder) in the list's order, folders keeping their trailing '/' (files; None unless
 	list_files, and where the counts have 'elsewhere', below). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
-	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
-	neither the path's row nor counted, and only sets recopied. For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
+	('moved_away', the path it left). For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
 	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
 	older: None, or where the vault takes names that differ in case alone for one, path as the version below holds it. What lies below the folder is then told under either name, in any case: a batch
 	that renames the folder in case, or in how an accent is written, names entries by both, and a row can name it by a third spelling.
@@ -22946,13 +23160,9 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	deleted_at = above_at = above = None
 	counts = dict.fromkeys(CHANGE_EVENTS, 0) if folder else None
 	files = [] if folder and list_files else None
-	recopied = False
 	made_above = False
 	for row in iter_change_list(change_list):
 		its_own = row.path.rstrip('/') == own
-		if row.event == 'recopy':
-			recopied = recopied or its_own
-			continue
 		if row.event == 'delete' and deleted_at is None and its_own:
 			deleted_at = len(move_rows)
 		elif row.event == 'delete' and above_at is None and row.path.endswith('/') and prefix.startswith(row.path):
@@ -22985,7 +23195,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 		deleted_at = above_at
 	moved_from = follow_moves(own, move_rows[::-1])
 	moved_to = follow_moves(own, [(source, path) for path, source in move_rows[:deleted_at]])
-	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied, made_above)
+	return PathChanges(row_found, moved_from, moved_to, counts, files, made_above)
 
 def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReading):
 	'''
@@ -23018,29 +23228,34 @@ def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'lis
 def same_landing(first:Walked, second:Walked) -> bool:
 	'''
 	Whether two versions hold one entry at a path, as their walks say (plan S8): the walks land on one inode. A forward link lands
-	there by construction, and a migrated version or a record by hard link by sharing the inode.
+	there by construction, and a migrated version or a record by hard link by sharing the inode. Where what the second, the older, holds
+	cannot be read, they are one only where the first is that same place, so a version that holds it well above one that cannot be read has its own row.
 	'''
+	if second.kind == 'unreadable':
+		return first.path == second.path
 	return first.st is not None and second.st is not None and same_inode(first.st, second.st)
 
-def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
+def held_event(changes:PathChanges, walked:Walked, before:str) -> tuple:
 	'''
-	(event, source) for a version that holds a path and changed it: its change list row's event when that fits a path
-	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, or
-	'changed'. An entry that cannot be read is 'changed' unless its row says more. An attrib row of an entry
+	(event, source) for a version that holds a path and changed it (before: the kind the walk of the version below ended with): 'unreadable', with the error for a source, where what it holds cannot be read; else its change list row's event when that fits a path
+	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, 'held' where what that one holds cannot be read, or
+	'changed'. A create row of a file that the version below held is a modify: a file is replaced so by git, tar and many editors. An attrib row of an entry
 	that a move brought there in the same version (mv e d, then a chmod of d/f or of a folder in d) reads as that move,
 	from where it came: the row says what the batch applied to the entry, not how it arrived. A folder's history reads
 	its own row so too.
 	'''
 	row = changes.row
+	if walked.kind == 'unreadable':
+		return 'unreadable', walked.detail
 	if row is not None and row.event == 'attrib' and changes.moved_from is not None:
 		return 'move', changes.moved_from
+	if row is not None and row.event == 'create' and before in ('file', 'symlink') and changes.counts is None:
+		return 'modify', None
 	if row is not None and row.event in ('create', 'modify', 'attrib', 'move'):
 		return row.event, changes.moved_from if row.event == 'move' else None
-	if walked.kind == 'unreadable':
-		return 'changed', None
 	if changes.moved_from is not None:
 		return 'move', changes.moved_from
-	return ('changed' if held_before else 'create'), None
+	return {'missing': 'create', 'unreadable': 'held'}.get(before, 'changed'), None
 
 def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False, unread:list = None):
 	'''
@@ -23055,18 +23270,18 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
-	unread, when given, gets the line that says so for each version where what the path is cannot be read: history's, of a vault on a mergerfs pool, one of whose disks may hold it.
+	unread, when given, gets the line that says so for each version where what the path is cannot be read, or whose change list cannot: history's.
 	'''
 	if not versions:
 		return
 	if reading is None:
 		reading = vault_reading(job_vault)
-	def walked_by_name(number:int, rel:str) -> tuple:
+	def walked_by_name(version:KeptVersion, rel:str) -> tuple:
 		# (the walk of rel in that version, the name the version lists for it), walked under that name: a client of a share gives an entry another inode number under each name, and same_landing() goes by it
-		walked = read_walked(job_vault, number, rel, reading)
+		walked = read_walked(job_vault, version.name, rel, reading)
 		name = rel if walked.kind == 'missing' else name_held(job_vault, walked, rel, reading)
-		return (walked if name == rel else read_walked(job_vault, number, name, reading)), name
-	typed, (below, older) = rel, walked_by_name(versions[-1].number, rel)
+		return (walked if name == rel else read_walked(job_vault, version.name, name, reading)), name
+	typed, (below, older) = rel, walked_by_name(versions[-1], rel)
 	for index in range(len(versions) - 1, -1, -1):
 		version = versions[index]
 		# walking down, the entry of the version below is the next one's own, and so is its name
@@ -23074,7 +23289,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		held = walked.kind != 'missing'
 		size = walked.st.st_size if walked.kind == 'file' and not folder else None
 		if index:
-			below, older = walked_by_name(versions[index - 1].number, name)
+			below, older = walked_by_name(versions[index - 1], name)
 		held_before = bool(index) and below.kind != 'missing'
 		if walked.kind == 'unreadable' and unread is not None:
 			unread.append(f'Warning: what V{version.number} holds of {os.path.join(monitor_path, rel)} cannot be read: {walked.detail}')
@@ -23089,24 +23304,31 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		made_as = None if monitor_path in (then, *also) else path
 		if not index:
 			# not a change: what it changed from is no longer kept, so no more of its change list is read
-			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
+			event, source = ('unreadable', walked.detail) if walked.kind == 'unreadable' else ('oldest', None)
+			yield HistoryRow(version, event, size, source, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
 				[] if folder and list_files else None, made_as)
 			continue
-		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
+		try:
+			changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
+		except OSError as e:
+			# it says nothing: the walks still tell whether a file changed, and of a folder it is said that nothing tells
+			changes = PathChanges(None, None, None, {'unread': 1} if folder else None, None, False)
+			if unread is not None:
+				unread.append(f'Warning: the change list of V{version.number} cannot be read: {e}')
 		if held:
-			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault. A folder is changed by its rows, and where a folder above it was made anew or moved into its
+			# a file is unchanged when it is the entry the version below holds. A folder is changed by its rows, and where a folder above it was made anew or moved into its
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
 			# the same name any move brought another, and under another name all but the move from that very name did, no move at all among them
 			came = changes.moved_from != (None if name == older else os.path.join(then, older))
-			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
-				or (not folder and not same_landing(walked, below) and not changes.recopied))
+			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came or 'unreadable' in (walked.kind, below.kind) and walked.path != below.path))
+				or (not folder and not same_landing(walked, below)))
 			if changed:
-				event, source = held_event(changes, walked, held_before)
+				event, source = held_event(changes, walked, below.kind)
 				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
 		else:
 			# where the vault takes the two for one, moved to the path written another way, with nothing there by that name, is gone: a rename of a folder above took it there before its delete. The version is
 			# asked, as a server can hold the two apart (Strasse beside Straße)
-			event = 'delete' if changes.moved_to is None or reading.listed is not None and letters(changes.moved_to) == letters(path) and read_walked(job_vault, version.number, os.path.relpath(changes.moved_to, then), reading).kind == 'missing' else 'moved_away'
+			event = 'delete' if changes.moved_to is None or reading.listed is not None and letters(changes.moved_to) == letters(path) and read_walked(job_vault, version.name, os.path.relpath(changes.moved_to, then), reading).kind == 'missing' else 'moved_away'
 			yield HistoryRow(version, event, None, changes.moved_to if event == 'moved_away' else None, changes.counts, changes.files, made_as)
 
 def path_kind(job_vault:str, versions:list, rel:str, reading:VaultReading = None) -> str:
@@ -23120,7 +23342,7 @@ def path_kind(job_vault:str, versions:list, rel:str, reading:VaultReading = None
 		reading = vault_reading(job_vault)
 	found = None
 	for version in reversed(versions):
-		kind = read_walked(job_vault, version.number, rel, reading).kind
+		kind = read_walked(job_vault, version.name, rel, reading).kind
 		if kind == 'folder':
 			return 'folder'
 		if kind == 'unreadable':
@@ -23154,12 +23376,12 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
 
 HISTORY_LABELS = {'create': 'created', 'modify': 'modified', 'attrib': 'attributes changed', 'delete': 'deleted',
-	'changed': 'changed', 'oldest': 'oldest kept copy'}
+	'changed': 'changed', 'oldest': 'oldest kept copy', 'held': 'held; what the version before it holds cannot be read'}
 
 def history_label(row:HistoryRow) -> str:
 	'''
 	What happened to the path in a row's version, for people.
-	>>> version = KeptVersion(1, '/v/V1', 'V1', 0.0, 0, 0, '/v/V1.nsv')
+	>>> version = KeptVersion(1, '/v/V1', 'V1', 0.0, 0, 0, '/v/V1.nsv', 0.0)
 	>>> [history_label(HistoryRow(version, event, None, source, None, None)) for event, source in (
 	...     ('modify', None), ('move', '/m/a'), ('moved_away', '/m/b'), ('oldest', None))]
 	['modified', 'moved from /m/a', 'moved to /m/b', 'oldest kept copy']
@@ -23168,6 +23390,8 @@ def history_label(row:HistoryRow) -> str:
 		return f'moved from {row.source}' if row.source else 'moved'
 	if row.event == 'moved_away':
 		return f'moved to {row.source}'
+	if row.event == 'unreadable':
+		return f'cannot be read in the vault: {row.source}'
 	return HISTORY_LABELS.get(row.event, row.event)
 
 def counts_phrase(counts:dict) -> str:
@@ -23178,6 +23402,8 @@ def counts_phrase(counts:dict) -> str:
 	>>> counts_phrase({'create': 0, 'modify': 0, 'attrib': 0, 'move': 0, 'delete': 0, 'elsewhere': 2})
 	'what changed, if anything, cannot be told: its change list names the files under another path'
 	'''
+	if 'unread' in counts:
+		return 'what changed, if anything, cannot be told: its change list cannot be read'
 	if 'elsewhere' in counts:
 		return 'what changed, if anything, cannot be told: its change list names the files under another path'
 	phrase = f'{counts["create"]} created, {counts["modify"]} modified, {counts["delete"]} deleted'
@@ -23189,10 +23415,10 @@ def counts_phrase(counts:dict) -> str:
 
 def format_history_row(row:HistoryRow, kind:str) -> str:
 	'''
-	A version's line in a history: its number and time, then for a file what happened and the size of the copy, for a
+	A version's line in a history: its number and time (show_version_time()), then for a file what happened and the size of the copy, for a
 	folder the counts of what changed under it, after what happened to the folder itself if anything did ('changed' alone where there is nothing to count); last, made_as.
 	'''
-	line = f'V{row.version.number}  {show_time(row.version.timestamp)}  '
+	line = f'V{row.version.number}  {show_version_time(row.version)}  '
 	if kind != 'folder':
 		line += history_label(row) + ('' if row.size is None else f'  {show_size(row.size)}')
 	elif row.event == 'changed' and any(row.counts.values()):
@@ -23212,10 +23438,6 @@ def history_lines(rule:ReverbRule, job_vault:str, rows, kind:str, show_files:boo
 			for event, rel in row.files:
 				yield shown(f'    {event} {rel}')
 
-def format_history(rule:ReverbRule, job_vault:str, rows:list, kind:str, show_files:bool) -> str:
-	'''The history command's text: history_lines() joined.'''
-	return '\n'.join(history_lines(rule, job_vault, rows, kind, show_files))
-
 def warn_past_limit(versions:list, path:str, rel:str) -> None:
 	'''
 	One line on stderr of a command that reads path (rel, in the vault) from versions, where rel's path in the newest of them passes PATH_LIMIT: no look reaches
@@ -23225,13 +23447,21 @@ def warn_past_limit(versions:list, path:str, rel:str) -> None:
 		print(shown(f'Warning: the path of {path} in V{versions[-1].number} is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a version that holds it there '
 			'reads as one without it, and a shorter path of the vault shows it'), file=sys.stderr)
 
-def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool = False) -> str:
+def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool, versions:list, reading:'VaultReading | None') -> str:
 	'''
-	Say the path at rel was never backed up, naming the pattern that skips it when the job's skip list reads and has one.
-	A folder is what the live tree says, or what the path was typed as (typed_folder: it ended with a slash), as a
+	Say that no kept version (versions, oldest first) holds the path at rel: never backed up where the job's first version is still kept, else as from when the versions are, as
+	an older one can have held it. With the pattern that skips it when the job's skip list reads and has one. A
+	folder is what the live tree says, or what the path was typed as (typed_folder: it ended with a slash), as a
 	folder skipped and since removed has no live tree; no kept version holds the path, so none can tell.
+	A path that goes through a link of the monitored folder is at no place of a version: it says that first, then where the link leads, which a job may or may not back up.
 	'''
 	path = os.path.join(rule.mon_path, rel) if rel else rule.mon_path
+	parts = rel.split('/')
+	for depth in range(1, len(parts) if versions else 0):
+		above = walk_folder(job_vault_path(rule), versions[-1].name, '/'.join(parts[:depth]), reading.listed, reading.tell)
+		if above.kind == 'symlink':
+			link = os.path.join(rule.mon_path, *parts[:depth])
+			return shown(f'no kept version holds {path}: {link} is a link, which is backed up as one; ask for {os.path.normpath(os.path.join(os.path.dirname(link), above.detail, *parts[depth:]))}, where it leads, if a job backs that up')
 	skip_list_path = resolve_skip_list_path(rule.skip_list_file, rule_path)
 	pattern = None
 	if skip_list_path is not None:
@@ -23241,7 +23471,10 @@ def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool =
 			skip_list = None
 		if skip_list is not None:
 			pattern = skip_list.deciding_pattern(rel, typed_folder or (os.path.isdir(path) and not os.path.islink(path)))
-	message = f'{path} was never backed up'
+	if versions and not versions[0].number:
+		message = f'{path} was never backed up'
+	else:
+		message = f'no kept version holds {path}: ' + (f'the oldest is V{versions[0].number} of {show_version_time(versions[0])}' if versions else f'there is none in {job_vault_path(rule)}')
 	return shown(message if pattern is None else f'{message}; it matches the skip pattern {pattern}')
 
 # what each lock does, for the error of a command that cannot take it
@@ -23700,7 +23933,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, its device is gone, or its f2fs checkpoint reports an error), is read-only and holds part of the job vault, cannot list the job vault, or holds a version that the pool did not show; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told. [Q129] Also 1 (round 0.56.2, spec section 12; 0.56.1 exited 0 there) where the job's status record keeps the daemon's last refusal of the vault (vault_refusal, until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job), whether or not a batch writes: its text, the time of that refusal and how to have the daemon look again, warned after any cut's problems (daemon_refusal_problem()); the command judges no refusal state itself, so before the daemon, by a scan or by a batch's own check of the vault, has refused it says nothing of one. Also 1 (round 0.56.6) where a disk of the vault's pool cannot tell what a version holds of the path (walk_folder()'s tell), warned after the output: such a path is not said to be never backed up; and where a disk of it holds a version that the pool did not show (unshown_warning()).'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, its device is gone, or its f2fs checkpoint reports an error), is read-only and holds part of the job vault, cannot list the job vault, or holds a version that the pool did not show; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told. [Q129] Also 1 (round 0.56.2, spec section 12; 0.56.1 exited 0 there) where the job's status record keeps the daemon's last refusal of the vault (vault_refusal, until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job), whether or not a batch writes: its text, the time of that refusal and how to have the daemon look again, warned after any cut's problems (daemon_refusal_problem()); the command judges no refusal state itself, so before the daemon, by a scan or by a batch's own check of the vault, has refused it says nothing of one. Also 1 where what a version holds of the path cannot be read, as where a disk of the vault's pool cannot tell it (walk_folder()'s tell), or a version's change list cannot (from round 0.56.7, on any vault), warned after the output: such a path is not said to be never backed up; and where a disk of the vault's pool holds a version that the pool did not show (unshown_warning()).'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -23723,7 +23956,7 @@ def history_command(args) -> int:
 			if kind is not None:
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
 				# so pruning waits for the output to be read (in a pager, say)
-				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True, unread=unread if reading.tell else None)
+				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True, unread=unread)
 				lines = history_lines(rule, job_vault, rows, kind, args.files)
 				# an OSError from the next line is the vault's; one from writing it is the reader's going away
 				for line in lines:
@@ -23747,7 +23980,7 @@ def history_command(args) -> int:
 		return EXIT_COMMAND_FAILED
 	if kind is None:
 		# the header alone, then why there is nothing to show
-		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
+		print(*history_lines(rule, job_vault, [], 'file', False), never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading), sep='\n')
 	# once, after the output: a cut the daemon's next scan finishes, unless a batch of the job writes (its writing lock), as the reads
 	# above waited for one; and [Q129] the daemon's last refusal of the vault its status record keeps, whether or not a batch writes
 	try:
@@ -23756,7 +23989,7 @@ def history_command(args) -> int:
 		raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 	if unread:
 		# the newest version's: those before it lead there, or have a reason like it
-		print(shown(unread[0]), file=sys.stderr)
+		print(shown(unread[0] + (f' (and {len(unread) - 1} more)' if unread[1:] else '')), file=sys.stderr)
 	return EXIT_COMMAND_FAILED if incomplete or cut or unread else 0
 
 # --- restore: a file, a folder or a whole job copied out of a kept version ---
@@ -23771,18 +24004,30 @@ PARTIAL_COPY_NAME = re.compile(r'\.[0-9a-f]{32}' + re.escape(PARTIAL_COPY_SUFFIX
 def parse_at_time(text:str) -> float:
 	'''
 	The time --at names, as an epoch: YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS (a T in place of the space too)
-	in local time, or a version folder's time with its offset. Anything else is a CommandError.
+	in local time, or a version folder's time with its offset. A date alone is the start of that day; a minute is the last second of it, as history prints a version's time to the minute.
+	Anything else is a CommandError.
 	>>> parse_at_time('2021-01-01_00-00-00_-0800')
 	1609488000.0
 	'''
 	text = text.strip()
 	for time_format in (VAULT_TIMESTAMP_FORMAT,) + AT_TIME_FORMATS:
 		try:
-			# a time without an offset is a naive one, which timestamp() takes as local
-			return datetime.datetime.strptime(text, time_format).timestamp()
+			# a time without an offset is a naive one, which timestamp() takes as local: in the hour that comes twice, the later of the two. timestamp() looks a day further on for that one, past the calendar's end from its last day, so it is not asked in the last year
+			return max(at.replace(fold=fold).timestamp() for at in [datetime.datetime.strptime(text, time_format)] for fold in (0, int(at.year < datetime.MAXYEAR))) + (59 if time_format.endswith('%M') else 0)
 		except ValueError:
 			continue
 	raise CommandError(f"Cannot read the time {text}: give YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS in local time, or a version folder's time such as 2021-01-01_00-00-00_-0800")
+
+def version_number(text:str) -> int:
+	'''
+	The number of a version as it is typed: by itself, or as history prints it, or by the name of the version's folder.
+	>>> [version_number(text) for text in ('7', 'V7', ' v7\\n', 'V7--2021-01-01_00-00-00_-0800')]
+	[7, 7, 7, 7]
+	'''
+	number = re.fullmatch('V?([0-9]+)(--.*)?', text.strip(), re.IGNORECASE)
+	if number is None:
+		raise argparse.ArgumentTypeError(f'{text.strip()} is no version: give its number as history has it, 7 or V7')
+	return int(number[1])
 
 def version_ranges(numbers) -> str:
 	'''
@@ -23807,34 +24052,6 @@ def restore_candidates(job_vault:str, versions:list, monitor_path:str, rel:str, 
 		rows = file_history(job_vault, versions, monitor_path, rel, reading)
 	return [row for row in rows if row.event not in ('delete', 'moved_away')]
 
-def pick_refused(versions:list, holds, version:int = None, at:str = None) -> bool:
-	'''
-	Whether choose_version() refuses the version asked for from versions (oldest first): number version not kept, or kept and not holding
-	the path (holds(KeptVersion), as choose_version()'s), or no kept version holding it from the time at or before. A cut the daemon's next
-	scan or backup finishes can be why (a version whose list is not placed yet, a prune cut after its rename that moved the path out), so
-	restore_command() warns of one first (round 0.56.2; Task 7's leftovers for the last two). False where both or neither are given, and
-	for a time that does not parse: choose_version() refuses those for what they are, after the target is looked at.
-
-	Examples:
-		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 1000.0 * number, 0, 0, None) for number in (1, 2)]
-		>>> holds = lambda kept_version: kept_version.number == 2
-		>>> [pick_refused(kept, holds, number) for number in (0, 1, 2)], pick_refused(kept, holds), pick_refused(kept, holds, 2, 'x')
-		([True, True, False], False, False)
-		>>> [pick_refused(kept, holds, at=at) for at in ('1970-01-01_00-16-40_+0000', '1970-01-01_00-33-20_+0000', 'not a time')]
-		[True, False, False]
-	'''
-	# choose_version()'s three refusals of a version asked for, restated: change both places
-	if version is not None and at is None:
-		chosen = next((kept for kept in versions if kept.number == version), None)
-		return chosen is None or not holds(chosen)
-	if at is not None and version is None:
-		try:
-			limit = parse_at_time(at)
-		except CommandError:
-			return False
-		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
-	return False
-
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
 	rel, at which walked found an entry, by the name that the version walked lists: each part as the first link followed that names it has it, and for the rest what the version where the walk ended lists
@@ -23852,6 +24069,10 @@ def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> st
 def say_held_as(version:KeptVersion, held:str, rel:str) -> None:
 	'''One line on stderr of a history or a restore of rel: version holds the entry there under another name, held (name_held()), as the vault's filesystem takes the two for one. So it says whose entry is shown or restored.'''
 	print(shown(f"V{version.number} holds {held} there, not {rel}: the vault's filesystem takes both names for one"), file=sys.stderr)
+
+def say_picked(version:KeptVersion) -> None:
+	'''One line on stderr of a restore before its first copy: the version it takes and of what time, whichever way it was picked, as a number or a time typed from habit can be another's than the one meant.'''
+	print(f'Restoring V{version.number} of {show_version_time(version)}', file=sys.stderr)
 
 def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str, in_place:bool, reading:VaultReading) -> None:
 	'''
@@ -23874,39 +24095,44 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 		then = names[0]
 		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
 		if walk_folder(job_vault, version.name, place, reading.listed).kind != 'missing':
-			# a place that begins with a - would be read as an option
-			line += f'; its {typed} is --job {rule.job_name} {shlex.quote("./" + place if place.startswith("-") else place)}'
+			line += f'; its {typed} is {job_words(rule, place)}'
 			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
 		print(shown(line), file=sys.stderr)
 
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
-	path: number version; else the newest from at or before the time at; else the only one of candidates (as
-	restore_candidates() gives them), named on stderr; else the one the user picks from a numbered list of them, asked
+	path: number version; else the one whose folder has the time at in its name, else the newest from at or before that time; else the only one of candidates (as
+	restore_candidates() gives them), named on stderr; else the one the user picks from a list of them by its own number, any kept version that holds the path, asked
 	on stdin, which must be a terminal. The list and the question go to stderr, which stays on the terminal when the
-	restore's own output is redirected. A version not kept or not holding the path, no version at or before at and no
-	terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
+	restore's own output is redirected. With at, stderr also says where a newer version from that time or before does not hold the path, as an older one is then taken. A version not
+	kept or not holding the path, no version at or before at and no terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
 	stdin and stderr are sys.stdin and sys.stderr unless given.
 	'''
 	stdin = sys.stdin if stdin is None else stdin
 	stderr = sys.stderr if stderr is None else stderr
-	holding = lambda: version_ranges(kept.number for kept in versions if holds(kept))
-	# the three refusals of a version asked for below, restated by pick_refused(), which restore_command() asks first: change both places
-	if version is not None and at is not None:
-		raise CommandError('Give --version or --at, not both')
-	if version is not None:
-		chosen = next((kept for kept in versions if kept.number == version), None)
+	# from the newest down, so that each walk goes on by the one before (read_walked())
+	holding = lambda: version_ranges(reversed([kept.number for kept in reversed(versions) if holds(kept)]))
+	named = lambda kept: f'V{kept.number} of {show_version_time(kept)}'
+	def numbered(number:int) -> KeptVersion:
+		chosen = next((kept for kept in versions if kept.number == number), None)
 		if chosen is None:
-			raise CommandError(f'V{version} is not kept; the kept versions are {version_ranges(kept.number for kept in versions)}')
+			raise CommandError(f'V{number} is not kept; the kept versions are {version_ranges(kept.number for kept in versions)}')
 		if not holds(chosen):
-			raise CommandError(f'V{version} does not hold that path; the kept versions holding it are {holding()}')
+			raise CommandError(f'V{number} does not hold that path; the kept versions holding it are {holding()}')
 		return chosen
+	if version is not None:
+		return numbered(version)
 	if at is not None:
-		limit = parse_at_time(at)
-		for kept in reversed(versions):
-			if kept.timestamp <= limit and holds(kept):
-				return kept
+		limit, without = parse_at_time(at), None
+		# the version that has that time in its folder's name first, whatever the others' times say: it is the way out where a clock was set back
+		for kept in reversed([kept for kept in versions if kept.timestamp <= limit] + [kept for kept in versions if kept.name.endswith(f'--{at.strip()}')]):
+			if not holds(kept):
+				without = without or kept
+				continue
+			if without is not None:
+				print(f'{named(without)} does not hold that path: {named(kept)} is the newest from {shown(at)} or before that does', file=stderr)
+			return kept
 		raise CommandError(f'No kept version holding that path is from {at} or before; the kept versions holding it are {holding()}')
 	if stdin is None or not stdin.isatty():
 		raise CommandError('Choose the version to restore with --version N or --at TIME (the history command lists them): there is no terminal to ask on')
@@ -23915,25 +24141,24 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	# a folder's rows count what changed under it
 	kind = 'file' if candidates[0].counts is None else 'folder'
 	if len(candidates) == 1:
-		print(f'Restoring the one version that differs: {format_history_row(candidates[0], kind)}', file=stderr)
+		print(f'The one version that differs: {format_history_row(candidates[0], kind)}', file=stderr)
 		return candidates[0].version
-	width = len(str(len(candidates)))
 	print('The versions that differ, newest first:', file=stderr)
-	for number, row in enumerate(candidates, 1):
-		print(f'  {number:>{width}}  {format_history_row(row, kind)}', file=stderr)
+	for row in candidates:
+		print(f'  {format_history_row(row, kind)}', file=stderr)
 	while True:
-		print(f'Restore which version? [1-{len(candidates)}, q to cancel] ', end='', file=stderr, flush=True)
+		print(f'Restore which version? [V{candidates[-1].version.number} to V{candidates[0].version.number}, q to cancel] ', end='', file=stderr, flush=True)
 		answer = stdin.readline()
 		# nothing at all is the end of stdin, unlike an empty line
 		if not answer or answer.strip().lower() == 'q':
 			raise CommandError('Cancelled', EXIT_COMMAND_FAILED)
+		# Enter alone asks again
+		if not answer.strip():
+			continue
 		try:
-			number = int(answer.strip())
-		except ValueError:
-			number = 0
-		if 1 <= number <= len(candidates):
-			return candidates[number - 1].version
-		print(f'Enter a number from 1 to {len(candidates)}, or q to cancel', file=stderr)
+			return numbered(version_number(answer))
+		except (CommandError, argparse.ArgumentTypeError) as e:
+			print(shown(e), file=stderr)
 
 def unfinished_note(target:str) -> str:
 	'''
@@ -24008,8 +24233,6 @@ class RestoreReport:
 		self.look_lines = set()
 		self.warnings = []
 		self.warned = 0
-		# the entries (rels, in the order they came) kept or restored without all of their metadata, as far as a marker records
-		self.unset = {}
 		self.left_private = False
 		# the "unsynced" and the "recopy" of the marker this run leaves now (restore_entry(), accept_restore())
 		self.record = (False, None)
@@ -24037,8 +24260,6 @@ class RestoreReport:
 		# the first line comes a period after the start, so a quick restore writes none
 		self.progress_at = time.monotonic()
 		self.progress_width = 0
-		# set once a write of the progress fails (a closed pipe, a hung-up terminal): it is not tried again
-		self.progress_failed = False
 
 	@property
 	def recopy(self) -> 'str | None':
@@ -24063,14 +24284,10 @@ class RestoreReport:
 
 	def say(self, line:str) -> None:
 		'''Write line on stderr now, starting a line of its own where a progress line is being rewritten.'''
-		try:
-			if self.progress_width and sys.stderr.isatty():
-				sys.stderr.write('\r' + ' ' * self.progress_width + '\r')
-			sys.stderr.write(shown(line) + '\n')
-			sys.stderr.flush()
-		except (OSError, ValueError):
-			# nowhere to write it: the summary has the first of the failures and warnings
-			pass
+		if self.progress_width and sys.stderr.isatty():
+			sys.stderr.write('\r' + ' ' * self.progress_width + '\r')
+		sys.stderr.write(shown(line) + '\n')
+		sys.stderr.flush()
 
 	def fail(self, rel:str, reason:str, rerun:bool = True, error:OSError = None) -> None:
 		'''
@@ -24104,11 +24321,6 @@ class RestoreReport:
 			self.unsynced_folders.add(folder)
 			self.warn(rel, f'could not sync {folder}: {error}; what was restored there is not known to be on disk')
 
-	def note_unset(self, rel:str) -> None:
-		'''Remember rel as an entry without all of its metadata, for the marker, up to RESTORE_MARKER_UNSET_LIMIT of them.'''
-		if len(self.unset) < RESTORE_MARKER_UNSET_LIMIT:
-			self.unset[rel] = None
-
 	def entry_rel(self, path:str) -> str:
 		'''The path below the monitored path that path, in the target, restores.'''
 		below = os.path.relpath(path, self.target)
@@ -24121,8 +24333,6 @@ class RestoreReport:
 		Write the progress line on stream: rewritten in place on a terminal, at most every RESTORE_PROGRESS_TERMINAL_SECONDS,
 		and a line every RESTORE_PROGRESS_LINE_SECONDS anywhere else. done ends a terminal's line once the restore is over.
 		'''
-		if self.progress_failed:
-			return
 		terminal = stream.isatty()
 		if done and not (terminal and self.progress_width):
 			return
@@ -24131,17 +24341,13 @@ class RestoreReport:
 			return
 		self.progress_at = now
 		line = f'restored {self.restored} entries, {show_size(self.bytes)}'
-		try:
-			if terminal:
-				# padded over what a longer line before it left
-				stream.write('\r' + line.ljust(self.progress_width) + ('\n' if done else ''))
-				self.progress_width = max(self.progress_width, len(line))
-			else:
-				stream.write(line + '\n')
-			stream.flush()
-		except (OSError, ValueError):
-			# a broken pipe, or EIO once the terminal hung up: the restore carries on without progress lines
-			self.progress_failed = True
+		if terminal:
+			# padded over what a longer line before it left
+			stream.write('\r' + line.ljust(self.progress_width) + ('\n' if done else ''))
+			self.progress_width = max(self.progress_width, len(line))
+		else:
+			stream.write(line + '\n')
+		stream.flush()
 
 	def summary(self) -> str:
 		'''What was restored, from which version to where, then each entry restored without all of its metadata and each one not restored.'''
@@ -24154,8 +24360,8 @@ class RestoreReport:
 		elif self.accepted:
 			head = f'Kept {self.target} as it is, restored from V{self.version.number}: gave {self.handed_over} folders their own metadata, copied nothing'
 			if self.failed:
-				# the sync after the hand-over failed, or a folder was not where the restore made it (hand_over_folders()): each line says
-				# which
+				# the sync after the hand-over failed, a folder was not where the restore made it (hand_over_folders()), or a folder of the version
+				# could not be listed (accept_restore()): each line says which
 				head += ', but with the failures below'
 		else:
 			head = f'Restored {self.restored} entries ({show_size(self.bytes)})'
@@ -24194,7 +24400,7 @@ class RestoreReport:
 			accept = '' if self.walk_stopped else ', or again with --accept to keep the result as it is'
 			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: {back}run the same restore again once that is fixed, which goes on from here{accept}. {unfinished_note(self.target)}. {held_way_out(self.target, self.made, self.version.number)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
-			# its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at, at a look: a run
+			# at a look, its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at: a run
 			# again goes on from there, where --accept would keep a part as the whole
 			lines.append(f'The restore stopped before it finished: run the same restore again to go on. {unfinished_note(self.target)}')
 		elif self.failed > self.final and self.marker is not None:
@@ -24234,7 +24440,7 @@ class RestoreReport:
 		if self.accepted and self.vault_incomplete:
 			# --accept keeps what the earlier runs restored, and no hold speaks for it: the walk of those runs may not have met what a disk
 			# out of the vault's view holds, which a run again at the target does not walk for
-			lines.append(f'The vault may be incomplete: {self.vault_incomplete}. So entries no run of this restore met may be missing from {self.target}: once that is fixed, restore into another folder to get them')
+			lines.append(f'The vault may be incomplete: {self.vault_incomplete}. So entries no run of this restore met may be missing from {self.target}, and a folder of the version that this run did not see keeps the restore\'s own owner and mode: once that is fixed, restore into another folder to get them')
 		# the paths, details and cp's messages can quote monitored names
 		return '\n'.join(shown(line) for line in lines)
 
@@ -24341,15 +24547,16 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	try:
 		for copy in pending:
 			rel = report.entry_rel(copy.dest_path)
+			copy = by_the_pool(copy)
 			lines = [line.strip() for line in copy.task.stderr if line.strip()]
 			error = '; '.join(lines)
 			succeeded = copy.task.returncode == 0
 			# the OSError that put the finished copy in place and failed, when one did; and whether a run again would meet the same failure
 			raised, refused_again = None, False
 			temp_name = os.path.basename(copy.temp_path)
-			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
+			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path)):
 				report.warn(rel, f'copied without all of its metadata: {error}')
-				report.note_unset(rel)
+				narrow_a_copy(copy.source_path, copy.temp_path)
 				succeeded = True
 			if succeeded and copy.link:
 				# read back before it is placed (putting it in place takes the temporary copy away): neither failure below sets
@@ -24422,10 +24629,12 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again, as is a file longer than the target's filesystem takes: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
-				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
+				# refused again by a run again, as is a file longer than the target's filesystem takes, and an entry of a kind that it has not (a link, a FIFO, a socket or a device node on FAT or exFAT: EPERM;
+				# on a share: EOPNOTSUPP): the failure is cp's own words, and counted final (a step into place that failed has the OSError's
+				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8 or one that Windows reserves)
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
-					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
+					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG)
+					or copy_refused(copy.temp_path, lines, (errno.EPERM, errno.EOPNOTSUPP)) and (copy.link or not os.path.isfile(copy.source_path)))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
 			done += 1
@@ -24450,19 +24659,58 @@ def restore_failure(resolved:ResolvedEntry, version:KeptVersion):
 		return f'not in V{version.number}: {resolved.detail}'
 	return None
 
-def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
+# an entry's access list (setfacl): where it has one, the group's bits of its mode are the list's mask, not what the list gives the owning group
+ACCESS_LIST = 'system.posix_acl_access'
+
+def mode_without_list(mode:int, value:bytes) -> int:
+	'''
+	The mode an entry gets where its access list, value, is not taken: the group's bits no wider than what the list gives the owning group itself, as without the list they are that group's alone,
+	nor than what it gives each named user, and the others' no wider than what it gives each named user and group: without its list an entry is given no more than each of those had.
+
+	Examples:
+		>>> acl = lambda *entries: bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 255, 255, 255, 255)) for tag, rights in entries)
+		>>> value = acl((1, 7), (2, 7), (4, 5), (16, 7), (32, 0))
+		>>> oct(mode_without_list(0o770, value)), oct(mode_without_list(0o710, value)), oct(mode_without_list(0o770, b''))
+		('0o750', '0o710', '0o700')
+		>>> oct(mode_without_list(0o775, acl((1, 7), (2, 0), (4, 5), (8, 7), (16, 7), (32, 5)))), oct(mode_without_list(0o755, acl((1, 7), (8, 7), (4, 5), (16, 5), (32, 5))))
+		('0o700', '0o755')
+		>>> # what a named entry gets is bounded by the mask, a named group's and a named user's alike
+		>>> [oct(mode_without_list(0o747, acl((1, 7), (tag, 7), (4, 5), (16, 4), (32, 7)))) for tag in (2, 8)]
+		['0o744', '0o744']
+		>>> # a named group with less takes nothing from the owning group: a member of both gets the more of the two by the list as well
+		>>> oct(mode_without_list(0o770, acl((1, 7), (4, 7), (8, 0), (16, 7), (32, 0))))
+		'0o770'
+	'''
+	# entries of 8 bytes after a header of 4: the kind in two bytes (2 a named user, 4 the owning group, 8 a named group, 16 the mask, which bounds what each of those gets), then its rights in two (linux/posix_acl_xattr.h)
+	entries = [(value[at], value[at + 2]) for at in range(4, len(value) - 7, 8)]
+	rights = dict(entries)
+	def least(*tags):
+		return functools.reduce(int.__and__, (given & rights.get(16, 7) for tag, given in entries if tag in tags), 7)
+	return mode & (~0o077 | (rights.get(4, 0) & least(2)) << 3 | least(2, 8))
+
+def narrow_a_copy(source:str, copy:str) -> None:
+	'''mode_without_list() for copy, cp's copy of the vault file source that could not be given all of its metadata, not followed: where source has an access list and copy ends without one.'''
+	with contextlib.suppress(OSError):
+		value = os.getxattr(source, ACCESS_LIST, follow_symlinks=False)
+		fd = os.open(copy, os.O_PATH | os.O_NOFOLLOW)
+		try:
+			held = f'/proc/self/fd/{fd}'
+			# one on a filesystem that lists no attributes holds none either (xattr_names())
+			if ACCESS_LIST not in xattr_names(copy):
+				os.chmod(held, mode_without_list(stat.S_IMODE(os.fstat(fd).st_mode), value))
+		finally:
+			os.close(fd)
+
+def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, reached:bool = False):
 	'''
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
 	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
-	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). With top, dest is a whole job's top folder and source
+	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()), but with reached, a mergerfs pool's own call once dest's parts on its disks were given it all: no mode is then given. With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
-	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
+	trusted.reverberator.* names; source's own when it holds no record, its mode, which is the daemon's, cut to 0700: whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
-	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
-	once, before that fallback, and so is a listed disk of the pool that was not read (not mounted, failed or unreadable), where no place
-	gives one and none failed: it may hold the only record, and the version folder's own is what the top folder gets (round 0.56.2,
-	spec section 9); a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
+	that decodes (version_root_record()); where no place gives one, why is told to warn(why), once, before that fallback; a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
 	wrote of a root on ntfs3 holds ntfs3's own names and reads back with none of them), so that is what the top folder gets from it. Any other
 	folder of a restore is a monitored folder's own and gets all its names, a copy of a vault inside the monitored tree
 	included. All of it is done on dest as
@@ -24506,7 +24754,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 		# the record by its name, on a pool from each disk's place: ntfs-3g leaves it out of the listing, and a pool can show a part without it
 		meta = version_root_record(source, warn) if top else None
 		if meta is None:
-			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode), held.st_atime_ns, held.st_mtime_ns, None)
+			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, None)
 		for name in names if meta.xattrs is None else meta.xattrs:
 			if top and name.startswith(ROOT_META_PREFIX):
 				continue
@@ -24521,9 +24769,12 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 			except FileNotFoundError:
 				raise
 			except OSError as e:
-				if e.errno not in passed and first is None:
+				if (e.errno not in passed or name == ACCESS_LIST) and first is None:
 					first = e
-		for step in (lambda: os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
+				if name == ACCESS_LIST:
+					# each part has its own mode, narrowed where its disk took no list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses it through the pool)
+					meta = meta._replace(mode=None if reached else mode_without_list(meta.mode, value))
+		for step in (lambda: meta.mode is None or os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
 			try:
 				step()
 			except FileNotFoundError:
@@ -24543,8 +24794,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 
 def read_restore_marker(target:str):
 	'''
-	What the marker of an unfinished folder restore at the top of target holds, {"job", "path", "version"}, "unset" when
-	it names any: the rels of the entries kept without all of their metadata, "unsynced" (True) when its copies are not
+	What the marker of an unfinished folder restore at the top of target holds, {"job", "path", "version"}, "unsynced" (True) when its copies are not
 	known to be on disk, whatever value the marker holds, and "recopy" when everything has to be copied again:
 	'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1 has neither, and reads as before), and "made"
 	(True) when a restore made the target folder, which a marker of 0.55.1 never says (so it is never told to be moved
@@ -24594,8 +24844,7 @@ def read_restore_marker(target:str):
 			opened = os.fstat(fd)
 			if (opened.st_dev, opened.st_ino) != (held.st_dev, held.st_ino):
 				raise ValueError('it was replaced while being read')
-			# a marker is a short line, and a long list of rels: more than this is no marker
-			data = os.read(fd, RESTORE_MARKER_UNSET_BYTES + (1 << 16))
+			data = os.read(fd, RESTORE_MARKER_BYTES)
 		finally:
 			os.close(fd)
 		record = json.loads(data.decode('utf-8'))
@@ -24604,10 +24853,6 @@ def read_restore_marker(target:str):
 	if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in ('job', 'path', 'version')):
 		raise unreadable('it does not name a job, a path and a version')
 	found = {key: record[key] for key in ('job', 'path', 'version')}
-	if 'unset' in record:
-		if not isinstance(record['unset'], list) or not all(isinstance(rel, str) for rel in record['unset']):
-			raise unreadable('its list of entries without all of their metadata is not a list of paths')
-		found['unset'] = record['unset']
 	if 'unsynced' in record:
 		# its value says nothing more
 		found['unsynced'] = True
@@ -24625,13 +24870,11 @@ def read_restore_marker(target:str):
 # copies was killed or cut before any sync of them succeeded (restore_entry())
 RESTORE_RECOPY_REASONS = ('sync failed', 'cut')
 
-def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unset:list = (), unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
+def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
 	'''
 	Mark target, the folder a restore of rel of job_name from version writes into, or its place on a disk of its pool
 	(marker_places()), as the restore's own unfinished output, and return the marker's path. It is written under a partial name, readable by this user alone, and renamed into place,
-	so the marker is there whole or not at all. unset, the rels of the entries kept without all of their metadata, is
-	written as far as RESTORE_MARKER_UNSET_LIMIT of them and RESTORE_MARKER_UNSET_BYTES go; written again, the marker
-	replaces the one before. unsynced records that its copies are not known to be on disk yet ("unsynced": true);
+	so the marker is there whole or not at all; written again, it replaces the one before. unsynced records that its copies are not known to be on disk yet ("unsynced": true);
 	recopy, one of RESTORE_RECOPY_REASONS, that a run again copies everything again and --accept is refused
 	(restore_entry() says when each is written and dropped). made, that a restore made target (this run, or the one whose
 	marker this carries on), is recorded ("made": true). The marker's name is made durable with it: target is fsynced after
@@ -24647,14 +24890,6 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	temp = partial_copy_path(marker)
 	# ASCII, a name that is not UTF-8 included
 	record = {'job': job_name, 'path': rel, 'version': version.name}
-	listed, size = [], 0
-	for entry in unset:
-		size += len(json.dumps(entry)) + 2
-		if len(listed) >= RESTORE_MARKER_UNSET_LIMIT or size > RESTORE_MARKER_UNSET_BYTES:
-			break
-		listed.append(entry)
-	if listed:
-		record['unset'] = listed
 	if unsynced:
 		record['unsynced'] = True
 	if recopy is not None:
@@ -24684,7 +24919,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 def move_aside(path:str) -> str:
 	'''
 	Rename path out of the way of a restore in place, to <path>.before-restore-<YYYY-MM-DD_HH-MM-SS> next to it (-1, -2
-	... added while that is taken), and return the new path. It is only renamed, never copied: a symlink is moved as it is.
+	... added while that is taken), and return the new path. A name that would be too long with that is cut before it, at a whole character. It is only renamed, never copied: a symlink is
+	moved as it is.
 	>>> top = tempfile.mkdtemp()
 	>>> os.symlink('nowhere', os.path.join(top, 'a'))
 	>>> aside = move_aside(os.path.join(top, 'a'))
@@ -24693,13 +24929,19 @@ def move_aside(path:str) -> str:
 	>>> shutil.rmtree(top)
 	'''
 	stamp = time.strftime('%Y-%m-%d_%H-%M-%S')
-	aside = f'{path}.before-restore-{stamp}'
+	folder, name = os.path.split(path)
+	def named(number:str = '') -> str:
+		kept = name
+		while len(os.fsencode(kept + ASIDE_ENDING + stamp + number)) > NAME_BYTES_WITHIN_UNITS:
+			kept = kept[:-1]
+		return os.path.join(folder, kept + ASIDE_ENDING + stamp + number)
+	aside = named()
 	number = 0
 	# the restored path's folder is one only root or this user can write in (unsafe_folder_on_path()), or a sticky one
 	# where another user could only take this name for an entry of their own, which the rename would replace
 	while os.path.lexists(aside):
 		number += 1
-		aside = f'{path}.before-restore-{stamp}-{number}'
+		aside = named(f'-{number}')
 	os.rename(path, aside)
 	return aside
 
@@ -25106,7 +25348,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				# the marker stays. what else is moved may be this restore's own copies, which --accept would keep the folder without: a run without it copies them
 				but = f', but for {RESTORE_MARKER_NAME}' if marked else ''
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
-					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
+					f'written and run chmod go-w on {shell_word(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
 					f'option), and move away what it holds, hidden names too{but}: others could write there until now. Then run the restore again{kept()}', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
@@ -25269,8 +25511,9 @@ def place_replaced(held:str, branch:str, then) -> 'str | None':
 
 def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) -> None:
 	'''
-	A restore's look once a batch of its copies (RESTORE_COPY_BATCH), or the one copy of a file's restore, is made, before they are put in place, so that what would
-	fail its sync, or could take the place of what a disk holds, stops it there with none of them in place; at the end of a folder's walk, for the folders made since;
+	A restore's look once a batch of its copies (RESTORE_COPY_BATCH of them, or fewer where a folder that finds no room ends it), or the one copy of a file's restore, is made, before they are put in place, so that what would
+	fail its sync, or could take the place of what a disk holds, stops it there with none of them in place; again for each copy that found no room beside others, which goes through a batch of its own, made once more or, after one found none again, only named (restore_entry());
+	at the end of a folder's walk, for the folders made since;
 	and, where no hand-over follows a folder restore's sync that went through, once more after the marker's rewrite (not after a stop, nor in a recopy held for the vault), for a disk that came as the last batch went in place. RestoreStopped once the failure is said;
 	whoever catches it hands nothing over. A state that came and went before the look is not seen (docs/limitations.md). folder is the restore's (the folder holding a file target).
 	- folder must still be on the filesystem the run opened it on (restore_moved(), else say_moved()): a pool unmounted, or its mergerfs dead (ENOTCONN), fails here.
@@ -25505,7 +25748,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	be listed, where a disk is there now that was not there or not listed at the claim, or one of whose disks the claim recorded with an identity is unmounted or replaced since, or cannot be looked
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
-	came as the last batch went in place is named, and nothing else changes. Once
+	came as the last batch went in place is named, and nothing else changes. What found no room at the target is tried once more, once its batch is in place and what the refused copies wrote is gone:
+	each copy alone, as a batch of its own, the one that takes least first, until one finds none again, and a folder where the walk meets it. So a file too large for the disk refuses nothing that fits beside it
+	where the room is the same for every folder and a copy takes what the vault shows of it (vault_room()): under a quota on one folder, on a pool that keeps a folder on its full disk, or from a vault that compresses,
+	ending at the first that finds none again can leave out one that fits. Nothing is asked of the disk but the copies themselves. As the walk ends the vault's pool is
+	asked once more (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
@@ -25528,16 +25775,15 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	already there as restoring it leaves it (already_restored()) is kept and partial files a killed run left are removed; in a run
 	again of this restore (marked) anything else in its place is replaced by a copy, where a whole job's first run leaves what
 	appeared there meanwhile and fails it. With marked, the folder target was found holding this
-	restore's marker: it is read again once the target is locked, and a CommandError when it has gone meanwhile; the
-	entries it names as kept without all of their metadata come back as warnings when they are kept again, and the
-	marker a run leaves names those it knows of (RESTORE_MARKER_UNSET_LIMIT at most).
+	restore's marker: it is read again once the target is locked, and a CommandError when it has gone meanwhile.
 	Every sync of the run goes through the handles open_restore_disks() opened once, before the first copy, and closed
 	when the run ends: off a mergerfs pool the target as claimed, or a file target's folder, opened before the copy; on a
 	pool an fd of each filesystem holding the target's place on a branch, or its nearest existing parent, opened at the
 	claim (or before a file target's copy). A sync through an
 	fd opened after a writeback error may not hear of it, as another sync of the disk (the daemon's own vault flush) may
 	have met it first; one opened before always does. The marker's record of what is on disk lives as follows. Written at
-	the claim, before any copy, it holds "unsynced". Once a sync of the target succeeds after the copies, the marker is
+	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps one block, which goes right before each rewrite of the marker, and as the run ends, so copies that fill the disk
+	leave the rewrite its block. Once a sync of the target succeeds after the copies, the marker is
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
@@ -25566,15 +25812,13 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice. listed: walk_folder()'s.
 	'''
 	report.version, report.rel, report.target, report.aside = version, rel, target, aside
-	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(max(1, threads)), quiet=True)
+	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(threads), quiet=True)
+	vault_tell = PoolGuard([job_vault]).tell
 	pending = []
 	# (vault folder, restored folder, rel) in walk order: each folder before what is in it
 	folders = []
 	# the folder target's fd, holding the lock that keeps another run of this restore out until this one is done
 	lock = None
-	# what an earlier run's marker names as kept without all of its metadata, less what this run has met again
-	earlier = {}
-	written = []
 	# why this run copies everything again, keeping nothing already there (marker_recopy()), or None
 	recopy = None
 	# whether a restore made the target folder: this run does, unless it picks up a marker, which says
@@ -25583,28 +25827,30 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	folder_fd = None
 	# the handles every sync goes through (open_restore_disks()), once opened
 	disks = None
+	# the folder that a FIFO, a socket or a device node restored alone is made in, where its own is not private
+	private = None
 	# set once a signal stopped the run
 	stopped = False
+	# a file beside the marker, kept for its block: the marker's rewriting takes it on a disk that the copies filled
+	spare = ''
 
 	def mark(unsynced:bool = False, recopy:str = None, new:bool = False):
-		# the marker as this run leaves it now: what it knows of, what it did not get to meet again, and what is on disk.
-		# new: the first, by the run that made the target
-		nonlocal written
+		# the marker as this run leaves it now: what is on disk. new: the first, by the run that made the target
 		if report.moved:
 			# the target's path leads to another filesystem now: nothing is written there, and the claim's marker stays as it is
 			return
-		unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
+		with contextlib.suppress(OSError):
+			os.unlink(spare)
 		denied = []
 		try:
 			# the claim's through the pool, each of whose disks it just asked; each one after it on the disk that holds it
 			for place in marker_places(target, disks) if report.marker is not None else [target]:
-				write_restore_marker(place, os.path.basename(job_vault), rel, version, unset, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
+				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
 		finally:
 			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, whose error
 			# fails this step as their own fsync's would
 			sync_denied_folders(disks, denied)
 		report.marker = os.path.join(target, RESTORE_MARKER_NAME)
-		written = unset
 		# copies not known to be on disk are copied again by a run again
 		report.record = (unsynced, recopy)
 
@@ -25615,28 +25861,39 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		with contextlib.suppress(OSError):
 			mark(recopy='sync failed')
 
-	def rewrite(step:str, *record) -> bool:
-		# the marker rewritten after the claim's (after the sync, after a stop's own sync, or for the entries it names on the way out):
-		# an error of that step, before its rename or of its folders' sync after it (a folder's fsync, or the syncfs of a handle whose
+	def rewrite() -> bool:
+		# the marker rewritten after the claim's (after the sync, or after a stop's own sync): an error of that step, before its rename or of its folders' sync after it (a folder's fsync, or the syncfs of a handle whose
 		# later syncs will not report it again: sync_denied_folders()), fails the restore, and a marker in place saying synced, though
 		# the error was reported once, to this run, records a failed sync, as a sync's own error does (write_error()), so a run again
 		# copies everything again. False when it failed
 		try:
-			mark(*record)
+			mark()
 		except OSError as e:
-			report.fail(rel, f'its marker could not be {step}: {e}', rerun=False)
+			report.fail(rel, f'its marker could not be rewritten and made durable after the sync: {e}', rerun=False)
 			write_error()
 			report.left_private = True
 			return False
 		return True
 
-	def finish_batch():
+	def found_no_room(copy:PendingCopy) -> bool:
+		# lines on metadata alone leave a copy that counts as made (finish_restore_copies())
+		lines = [line.strip() for line in copy.task.stderr if not copy_metadata_failure(line, os.path.basename(copy.temp_path))]
+		return copy.task.returncode != 0 and copy_refused(copy.temp_path, lines, NO_ROOM)
+
+	def finish_batch() -> bool:
+		# whether a copy of it found no room, at first
 		while mcae.runningThreads:
 			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier once every copy has ended; 1.51 gave
 			# the time to each thread)
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
 			check_stop()
 			report.progress(sys.stderr)
+		# a copy that found no room held what it had written until here, and so refused what fits beside it. that goes now, and once the rest are in place, which gives back what they replace, each is copied
+		# once more, alone, the one that takes least first (a sparse file its blocks), until one finds none again: the others fail with what cp said of them. one that was copied alone had all there is
+		no_room = sorted(filter(found_no_room, pending), key=lambda copy: isinstance(seen := monitored_stat(copy.source_path), os.stat_result) and vault_room(seen))
+		again = no_room if len(pending) > 1 else []
+		pending[:] = [copy for copy in pending if copy not in again]
+		discard_copies(again[:])
 		if disks is not None and (pending or folders) and not report.walk_stopped:
 			try:
 				# before these copies are put in place, and once at the end of a folder's walk, whose folders alone may be new: the folder they go into still on its
@@ -25650,13 +25907,20 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		finish_restore_copies(pending, report, marked, disks is None or disks.pool is not None or isinstance(disks.handles, OSError))
 		# the executor keeps every task it ran, which for a whole job would add up
 		mcae.cleanup(timeout=0)
+		full = False
+		for copy in again:
+			if report.walk_stopped:
+				break
+			pending.append(copy if full else copy._replace(task=mcae.run_command(copy_command(copy.read or copy.source_path, copy.temp_path))))
+			full = finish_batch()
+		return bool(no_room)
 
 	def restore_one(resolved:ResolvedEntry, entry_rel:str, dest:str):
 		reason = restore_failure(resolved, version)
 		# no look at a name in the target's folder before its copy: a run's own folder is new, and a run again has looked (below). On an SMB share it is worse than wasted: its client takes a name it
 		# was once told is missing for missing as long as it holds a listing of the folder (another program lists it), also where a name that differs in case alone
 		# came meanwhile, and so the look that place_new_entry() makes as the copy goes in place (run on Samba in the test VM)
-		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending, fresh=bool(folders)) is False:
+		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending, tell=vault_tell) is False:
 			reason = f'{resolved.path} is gone from the vault'
 		if reason is not None:
 			# on a vault missing a disk a run again may find it
@@ -25677,7 +25941,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			else:
 				disks = open_restore_disks(os.path.dirname(target), folder_fd, report, rel)
 			try:
-				restore_one(resolved, rel, target)
+				if resolved.kind == 'file' and not stat.S_ISREG(top.st.st_mode) and os.stat(os.path.dirname(target)).st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+					# cp holds a file open as it gives it its owner and mode, but these by their name
+					private = partial_copy_path(target)
+					os.mkdir(private, 0o700)
+				restore_one(resolved, rel, target if private is None else os.path.join(private, os.path.basename(target)))
+				pending[:] = [copy._replace(dest_path=target) for copy in pending]
 			except OSError as e:
 				report.fail(rel, str(e), error=e)
 		else:
@@ -25694,10 +25963,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						raise target_exists(target)
 				def look_again():
 					# the run whose output this was may have finished while this one waited for the lock
-					nonlocal earlier, written, recopy
+					nonlocal recopy
 					marker = held_marker(target, os.path.basename(job_vault), rel, version)
-					earlier = dict.fromkeys(marker.get('unset', ()))
-					written = list(earlier)
 					recopy = marker_recopy(marker)
 					report.made = marker.get('made', False)
 					report.disks = marker.get('disks')
@@ -25706,6 +25973,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				report.fail(rel, str(e), error=e)
 				return
 			disks = open_restore_disks(target, lock, report, rel)
+			# the pool of the vault as the walk begins, for one question once it ended
+			vault_pool = PoolGuard([job_vault])
 			try:
 				parts = claim_parts(target, lock, disks, marked, report, resume and not marked)
 			except CommandError as e:
@@ -25725,27 +25994,57 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			except OSError as e:
 				report.fail(rel, f'cannot write its marker and make it durable: {e}')
 				report.left_private = True
+				if not resume:
+					# made by this run, and empty, but where the marker is there and its folder's sync failed: a run again would find it taken
+					with contextlib.suppress(OSError):
+						os.rmdir(target)
+						report.restored, report.left_private = 0, False
 				return
 			# what an earlier run left is there only for a run again: a first run, into a job's empty folder too, has nothing to look for
 			if marked:
 				remove_stale_partials(target, resolved.path, report, rel)
+			with contextlib.suppress(OSError):
+				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. one block, as the marker is written in one: a job, a path, a version and a pool's disks
+				spare = partial_copy_path(os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME))
+				fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+				try:
+					os.posix_fallocate(fd, 0, 4096)
+				finally:
+					os.close(fd)
 			for entry_rel, walked in walk:
+				if len(pending) >= RESTORE_COPY_BATCH:
+					finish_batch()
+				if report.walk_stopped:
+					break
 				below = entry_rel[len(rel):].lstrip('/')
 				dest = os.path.join(target, below)
 				try:
-					if os.path.basename(below) == RESTORE_MARKER_NAME:
+					# a marker is a file: a folder or a link of its name is somebody's own
+					own = walked.kind in ('folder', 'symlink')
+					if below == RESTORE_MARKER_NAME and own:
+						report.fail(entry_rel, "this restore's own marker has that place: restore that entry alone into another folder", rerun=False)
+						refused.add(entry_rel)
+					elif os.path.basename(below) == RESTORE_MARKER_NAME and not own:
 						# backed up while a restore into the monitored path was under way: this restore's own stays in its
 						# place, and one deeper down marks an unfinished restore that is none of this one's
 						report.warn(entry_rel, 'not restored: it is the marker of a restore under way when this version was taken')
 						refused.add(entry_rel)
 					elif walked.kind == 'folder':
-						raised = None
-						try:
-							reason = make_restore_folder(dest)
-						except OSError as e:
-							reason, raised = str(e), e
+						while True:
+							try:
+								reason, raised = make_restore_folder(dest), None
+							except OSError as e:
+								reason, raised = str(e), e
+							# once more where a copy found no room too, as what that held is given back
+							if getattr(raised, 'errno', None) not in NO_ROOM or not finish_batch() or report.walk_stopped:
+								break
 						if reason is not None:
-							report.fail(entry_rel, f'{reason}: nothing in it was restored', error=raised)
+							there = os.lstat(dest) if marked and raised is None else None
+							# its version's owner has it: only a hand-over gives it that, and all in it was restored by then
+							handed = there is not None and stat.S_ISDIR(there.st_mode) and (there.st_uid, there.st_gid) == (walked.st.st_uid, walked.st.st_gid)
+							# a recopy refuses --accept (refuse_accept_unsynced()): there the target goes aside
+							way = ', which --accept finishes' if not recopy else f': move {target} aside and restore it fresh' if report.made else ': restore into a new folder instead'
+							report.fail(entry_rel, f'{reason}: ' + (f'an earlier run was stopped as it gave the folders their owners{way}' if handed else 'nothing in it was restored'), error=raised)
 							refused.add(entry_rel)
 						else:
 							if marked:
@@ -25766,20 +26065,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							report.fail(entry_rel, 'a folder is in its place, which is left as it is')
 						elif there is not None and not recopy and restore_failure(entry, version) is None and already_restored(entry.path, dest):
 							report.kept += 1
-							if entry_rel in earlier:
-								del earlier[entry_rel]
-								report.warn(entry_rel, 'kept as an earlier run restored it, which could not set all of its metadata')
-								report.note_unset(entry_rel)
 						else:
-							earlier.pop(entry_rel, None)
 							restore_one(entry, entry_rel, dest)
 				except OSError as e:
 					report.fail(entry_rel, str(e), error=e)
 				check_stop()
-				if len(pending) >= RESTORE_COPY_BATCH:
-					finish_batch()
-					if report.walk_stopped:
-						break
 				report.progress(sys.stderr)
 			for entry_rel, error in errors:
 				report.fail(entry_rel, f'unreadable in the vault: {error}')
@@ -25793,6 +26083,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				else:
 					sync_restore(disks, folder, report, rel)
 			return
+		# a disk of the vault's pool that went since the command asked (vault_pool_warning()) took what it holds along, with no error: an unmounted disk has no folder there
+		report.vault_incomplete = report.vault_incomplete or vault_pool.problem()
 		# the copies on disk before the marker goes: a crash after must not leave a finished-looking target with empty files.
 		# synced, the marker says so before anything is handed over, so a run stopped among the hand-over can be finished;
 		# a recopy is done only once every entry was copied again
@@ -25810,7 +26102,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.held_for_vault = True
 			report.left_private = True
 			return
-		if (not recopy or report.failed == report.final) and not rewrite('rewritten and made durable after the sync'):
+		if (not recopy or report.failed == report.final) and not rewrite():
 			return
 		if report.vault_incomplete or report.failed > report.final:
 			# no hand-over follows, whose first look names a disk that came as the last batch went in place: one look for it here, which only says it. after the
@@ -25843,20 +26135,22 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			# (a copy that outlives stop_copies()'s wait was signalled to die and has its temporary name unlinked: no partial file is expected, and
 			# the restore's logger says nothing of it)
 			stop_copies(mcae, pending, None)
+			if private is not None:
+				with contextlib.suppress(OSError):
+					os.rmdir(private)
 		finally:
-			if report.marker is not None and not report.target_handing_over:
-				if stopped and report.record[0]:
-					# stopped before its own sync, and no recopy: what it copied is written out through the handles opened before
-					# its first copy, so a run again keeps it. no signal cuts the wait for the disk short, a second Ctrl-C included
-					report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
-					if sync_restore(disks, target, report, rel):
-						# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
-						rewrite('rewritten and made durable after the sync')
-					else:
-						write_error()
-				unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
-				if unset != written:
-					rewrite('rewritten and made durable', *report.record)
+			if report.marker is not None and stopped and report.record[0]:
+				# stopped before its own sync, and no recopy: what it copied is written out through the handles opened before
+				# its first copy, so a run again keeps it. no signal cuts the wait for the disk short, a second Ctrl-C included
+				report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
+				if sync_restore(disks, target, report, rel):
+					# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
+					rewrite()
+				else:
+					write_error()
+			# where no rewrite of the marker took the kept block
+			with contextlib.suppress(OSError):
+				os.unlink(spare)
 			close_restore_disks(disks, folder_fd if lock is None else lock)
 			if lock is not None:
 				os.close(lock)
@@ -25907,7 +26201,7 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 			for part in parts:
 				with contextlib.suppress(FileNotFoundError, NotADirectoryError):
 					errors.append(restore_folder_meta(source, os.path.normpath(os.path.join(part, below)), top=entry_rel == ''))
-			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why))
+			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why), reached=bool(errors))
 			# given part by part, the pool's own call may fail all the same (a part on a disk of mode RO alone): its error counts only where no part was reached
 			errors = errors or [shown]
 		except (FileNotFoundError, NotADirectoryError) as e:
@@ -25948,15 +26242,14 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	look too. Stopped in the walk, nothing is handed over, whatever the sync finds; stopped among the folders, those handed over keep what they
 	were given, the target, handed over last, keeps its marker, and the summary says to finish it with --accept once the cause is put right.
 	A signal stops it at such a call too (noting_stops()), before the next folder and never between the marker's removal and the target's own metadata, so --accept again finishes it.
+	As its walk ends the vault's pool is asked once more, as restore_entry() asks it (report.vault_incomplete): a disk of it that went meanwhile is said, and fails it.
 	'''
 	report.version, report.rel, report.target, report.accepted = version, rel, target, True
 	report.marker = os.path.join(target, RESTORE_MARKER_NAME)
-	unset = []
 	def look_again():
 		# the run whose output this was may have finished while this one waited for the lock
 		marker = held_marker(target, os.path.basename(job_vault), rel, version, accept=True)
 		refuse_accept_unsynced(target, marker)
-		unset.extend(marker.get('unset', ()))
 		report.made = marker.get('made', False)
 		report.disks = marker.get('disks')
 	lock = claim_restore_target(target, look_again)
@@ -25964,10 +26257,10 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	try:
 		disks = open_restore_disks(target, lock, report, rel)
 		parts = claim_parts(target, lock, disks, True, report)
-		for entry_rel in unset:
-			report.warn(entry_rel, 'kept without all of its metadata: an earlier run could not set it')
 		refused = set()
 		errors = []
+		# the pool of the vault as the walk begins, for one question once it ended, as restore_entry() asks
+		vault_pool = PoolGuard([job_vault])
 		# on design R alone, as the command read it (vault_reading())
 		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
@@ -26000,7 +26293,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 					report.warn(entry_rel, f'{e}: left as it is')
 					continue
 				reason = folder_refusal(st)
-				if reason is None and os.path.basename(below) != RESTORE_MARKER_NAME:
+				if reason is None and below != RESTORE_MARKER_NAME:
 					look()
 					remove_stale_partials(dest, walked.path, report, entry_rel)
 					folders.append((walked.path, dest, entry_rel))
@@ -26024,8 +26317,9 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		except RestoreStopped:
 			# a look stopped it: the sync below still judges the disks, and records one that is gone, but a part of the folders is never handed over as the whole
 			stopped = True
+		report.vault_incomplete = report.vault_incomplete or vault_pool.problem()
 		for entry_rel, error in errors:
-			report.warn(entry_rel, f'unreadable in the vault: {error}; what could not be read there keeps what the restore gave it')
+			report.fail(entry_rel, f'unreadable in the vault: {error}; what could not be read there keeps what the restore gave it', rerun=False)
 		# a 0.55.1 run's copies may still be dirty, and the metadata of folders a run stopped in its hand-over gave them: on
 		# disk before the marker goes
 		if not sync_restore(disks, target, report, rel):
@@ -26036,7 +26330,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 			denied = []
 			try:
 				for place in marker_places(target, disks):
-					write_restore_marker(place, os.path.basename(job_vault), rel, version, unset, recopy='sync failed', made=report.made, denied=denied, disks=report.disks)
+					write_restore_marker(place, os.path.basename(job_vault), rel, version, recopy='sync failed', made=report.made, denied=denied, disks=report.disks)
 				report.record = (False, 'sync failed')
 			except OSError as e:
 				report.fail(rel, f'the failed sync could not be recorded in its marker ({e}): move {target} out of the way and restore again', rerun=False)
@@ -26264,11 +26558,14 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
 		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')
 	for rule in rules:
-		if is_subpath(target, rule.vault_path):
-			raise CommandError(f'{target} is inside the vault {rule.vault_path}: restore somewhere else')
-		if dest is None and is_subpath(rule.vault_path, target):
-			# moved aside, the vault would go with it
-			raise CommandError(f'Not restoring in place: {target} holds the vault {rule.vault_path}; restore into a folder instead')
+		# the job's own folder in the vault too, as it can be a link elsewhere; each by where it leads and as written, as a link on its way can be what is moved aside. target as it is: its
+		# folder is resolved, and a link at its own name is moved aside as a link, wherever it leads
+		for vault in [way(path) for path in (rule.vault_path, job_vault_path(rule)) for way in (real_path, os.path.normpath)]:
+			if target == vault or lies_below(target, vault):
+				raise CommandError(f'{target} is inside the vault {vault}: restore somewhere else')
+			if dest is None and lies_below(vault, target):
+				# moved aside, the vault would go with it
+				raise CommandError(f'Not restoring in place: {target} holds the vault {vault}; restore into a folder instead')
 	return target
 
 def holds_nothing(folder:str, but:str = None) -> bool:
@@ -26315,7 +26612,7 @@ def require_empty_root(root:str):
 		if not stat.S_ISDIR(st.st_mode):
 			raise CommandError(f'{root} is not a folder: {instead}')
 		if st.st_uid != os.geteuid():
-			raise CommandError(f'{root} belongs to uid {st.st_uid}: not restoring into it; {instead}')
+			raise CommandError(f'{root} belongs to uid {st.st_uid}: not restoring into it; make it yours first (chown {os.geteuid()} {shell_word(root)}), as the restore gives it the owner that the version has, or {instead}')
 		empty = holds_nothing(root)
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
@@ -26355,7 +26652,8 @@ def refuse_accept_unsynced(target:str, marker:dict) -> None:
 def check_marker_matches(target:str, marker:dict, job_name:str, rel:str, version:KeptVersion = None) -> None:
 	'''A CommandError unless marker, which read_restore_marker() read at target, is the one of a restore of rel of job_name (from version, once it is picked).'''
 	if (marker['job'], marker['path']) != (job_name, rel) or (version is not None and marker['version'] != version.name):
-		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or move it out of the way')
+		# a mount point cannot be moved, and a bind mount of the same filesystem is not told as one: one line that holds for both
+		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or move it out of the way (of a mount point, all it holds, hidden names too)')
 
 def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:bool = False) -> dict:
 	'''
@@ -26373,8 +26671,8 @@ def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:b
 
 class LetGoStream:
 	'''
-	A command's stdout or stderr where what cannot be written ends nothing: a write or a flush that fails (a pipe whose reader ended, a full disk) is let go, and a write's text goes to other,
-	where one is given. So no restore ends half way, with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
+	A command's stdout or stderr, or the daemon's (install_daemon_output()), where what cannot be written ends nothing: a write or a flush that fails (a pipe whose reader ended, a full disk) is let go, and a write's text goes to other,
+	where one is given. So no command ends half way, a restore with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
 	fileno, ...) is the wrapped stream's.
 
 	Examples:
@@ -26439,7 +26737,7 @@ def move_target_aside(target:str):
 	finally:
 		if lock is not None:
 			os.close(lock)
-	print(shown(f'Moved {target} aside to {aside}'), flush=True)
+	print(shown(f'Moved {target} aside to {aside}'))
 	return aside
 
 def target_pool(target:str, table:list) -> 'str | None':
@@ -26464,10 +26762,10 @@ def taken_out_way_out(target:str, pool:str, out:list) -> str:
 		or, if the pool has another disk that takes new files (mode RW), take them out of the pool's list until the pool is mounted again (setfattr -n user.mergerfs.branches -v '-/mnt/c\\\\d:/mnt/disk [[]1]' /mnt/pool/.mergerfs) and run the restore again, but what the disks still hold of /mnt/pool/x shows again once they are back, beside what is restored or in place of it
 	'''
 	many = len(out) > 1
-	# read by the shell (shlex.quote()), then by setfattr, which stores two backslashes as one, then by mergerfs, which takes out every branch a name
+	# read by the shell (shell_word()), then by setfattr, which stores two backslashes as one, then by mergerfs, which takes out every branch a name
 	# matches as an fnmatch(3) pattern, where a backslash escapes too
 	names = ':'.join(glob.escape(name.replace('\\', '\\\\')) for name in out).replace('\\', '\\\\')
-	command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + names)} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
+	command = f'setfattr -n user.mergerfs.branches -v {shell_word("-" + names)} {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
 	return (f"or, if the pool has another disk that takes new files (mode RW), take {'them' if many else 'it'} out of the pool's list until the pool is mounted "
 		f'again ({command}) and run the restore again, but what {"the disks still hold" if many else "the disk still holds"} of {target} shows again once '
 		f'{"they are" if many else "it is"} back, beside what is restored or in place of it')
@@ -26754,23 +27052,31 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
 				'there by hand before that')
 
-def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:
+def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False, held:dict = None) -> str:
 	'''
 	What restoring rel of job_name (from version, once it is picked) to target does with what is there: 'new' when
 	nothing is, as the filesystem says (there_now()), 'resume' when an earlier run of this same restore left its
-	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is,
-	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). A CommandError
+	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is, a marker that does not count too,
+	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). With 'resume', held is filled with the marker's record. A CommandError
 	otherwise: the marker of another restore, or a destination's name already taken. With accept, whatever is there
 	but a marker is nothing to accept (nothing_to_accept()): the marker is read once, here, and 'resume' is the only
 	answer that goes on. A look at the target that fails (an OSError: EIO, EACCES on its folder, say) is a CommandError naming the
-	target, never the vault, at either of restore_command()'s two looks, not a traceback.
+	target, never the vault, at each of restore_command()'s looks, not a traceback.
 	'''
 	try:
-		marker = read_restore_marker(target)
+		try:
+			marker = read_restore_marker(target)
+		except CommandError:
+			if accept or not in_place or not rel:
+				raise
+			# no run can go on from it: it goes aside with the folder it lies in
+			marker = None
 		if marker is not None:
 			check_marker_matches(target, marker, job_name, rel, version)
 			if accept:
 				refuse_accept_unsynced(target, marker)
+			if held is not None:
+				held.update(marker)
 			return 'resume'
 		if accept:
 			raise nothing_to_accept(target)
@@ -26787,18 +27093,42 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 	except OSError as e:
 		raise CommandError(f'{target} cannot be looked at: {e}', EXIT_COMMAND_FAILED) from e
 
+def backs_up(status:DaemonStatus, job_name:str) -> bool:
+	'''Whether status shows the daemon alive and job_name not stopped, so that it backs up what a restore in place changes.'''
+	record = status.jobs.get(job_name)
+	return status.alive and (record is None or record['state'] != 'stopped')
+
+def keep_n_warning(rule:ReverbRule, version:KeptVersion, versions:list, status:DaemonStatus) -> 'str | None':
+	'''
+	The line that a restore in place from version says where Keep N Versions takes it within two backups: this restore makes one, and the next piece that is restored so another,
+	so a tree brought back piece by piece would lose the version it comes from on the way. None where it stays longer, with no such limit, or where no backup comes (backs_up()).
+	versions: the kept ones. A Backup Size Limit can take it too, and nothing tells when.
+
+	Examples:
+		>>> rule = lambda keep: ReverbRule('j', '/m', '/v', *[''] * 5, keep, *[''] * 3)
+		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, 0, 0, None, 0.0) for number in range(4)]
+		>>> said = lambda number, keep, alive=True: keep_n_warning(rule(keep), kept[number], kept, DaemonStatus({}, alive, {}))
+		>>> said(2, '3')
+		'V2 goes within the next two backups, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it'
+		>>> said(0, '3').split(',')[0], said(3, '1').split(',')[0], said(3, '3'), said(1, '0'), said(1, '3', False)
+		('V0 goes within the next two backups', 'V3 goes within the next two backups', None, None, None)
+	'''
+	keep = rule_keep_n(rule)
+	if not keep or keep - sum(kept.number > version.number for kept in versions) > 2 or not backs_up(status, rule.job_name):
+		return None
+	return f'V{version.number} goes within the next two backups, and what a restore in place changes is backed up (Keep N Versions {keep}): to restore more of it, stop reverberator until you have it'
+
 def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list, root:str, status:DaemonStatus, yes:bool, resuming:bool, stdin = None, stderr = None):
 	'''
 	Before the whole job is restored in place into root from version, one of versions (the kept ones, oldest first): say
-	which filesystem that writes to (the mount holding root as the mount table has it, so an empty mount point whose
+	the version and its time, which filesystem that writes to (the mount holding root as the mount table has it, so an empty mount point whose
 	disk is not mounted shows the disk under it) with its free space and what the versions holding its files took in the
 	vault, and while status shows the daemon alive and job_name not stopped, that the job will back the restore up as
 	one large change; then, unless yes, ask whether to go on. The newest version's recorded size is the whole tree, and each
-	version below it holds only what the next one changed, so a file of version is in version or one above it: less free space
-	than the newest is a CommandError when starting afresh (a restore picked up has some of it in place; where its recorded size, which can count a sparse file by
-	its length, would refuse, what its files and folders take now, summed through its forward links (vault_room(), FOLDER_BYTES), decides), and less than all of
-	them together from version up, by their recorded sizes, is said to be a restore that may not fit. No terminal on stdin to ask on is a CommandError, as
-	is any answer but yes
+	version below it holds only what the next one changed, so a file of version is in version or one above it. Where less is free than all of them took together
+	from version up, by their recorded sizes, what version's own files and folders take now is summed through its forward links (vault_room(), FOLDER_BYTES), and less free space than that
+	is a CommandError when starting afresh (a restore picked up has some of it in place). What cannot be read is left out of the sum: the restore names it. No terminal on stdin to ask on is
+	a CommandError, as is any answer but yes
 	(with EXIT_COMMAND_FAILED). stdin and stderr are sys.stdin and sys.stderr unless given (what it says is a prompt, which stays on the terminal when the output is redirected).
 	'''
 	stdin = sys.stdin if stdin is None else stdin
@@ -26812,32 +27142,23 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 	except OSError as e:
 		raise CommandError(f'Cannot tell how much space {there} has: {e}', EXIT_COMMAND_FAILED)
 	free = st.f_bavail * st.f_frsize
-	whole = versions[-1]
 	# each file of version is a copy one of these made: at most all of them together
 	holders = [kept for kept in versions if kept.number >= version.number]
 	most = sum(kept.size for kept in holders)
-	if not resuming and free < whole.size:
-		# its name can count a sparse file by its length: what its files and folders take now decides, but where that cannot be told. they are summed by the restore's own
-		# walk, through the forward links, as a folder a batch left as links holds next to nothing of its own
-		newest, errors, taken = whole.size, [], 0
-		for entry_rel, walked in iter_version_entries(os.path.dirname(whole.path), whole.number, '', errors=errors):
+	if not resuming and free < most:
+		# those sizes count the other versions' files too, and can count a sparse file by its length: what version's own files and folders take now decides, by the restore's own walk
+		taken = 0
+		for entry_rel, walked in iter_version_entries(os.path.dirname(version.path), version.number, ''):
 			if walked.kind == 'file':
 				taken += vault_room(walked.st)
-			elif walked.kind == 'folder':
+			elif walked.kind == 'folder' and entry_rel:
 				# as the recorded size counts one, which leaves out the version's own
-				taken += FOLDER_BYTES if entry_rel else 0
-			elif walked.kind == 'unreadable' or not entry_rel:
-				errors.append((entry_rel, walked.detail))
-		if not errors:
-			newest = taken
-		if free < newest:
-			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(newest)} the newest kept version, V{whole.number}, takes in the vault; is the right disk mounted there? Restore into a folder instead')
+				taken += FOLDER_BYTES
+		if free < taken:
+			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(taken)} that V{version.number} takes in the vault; is the right disk mounted there? Restore into a folder instead')
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
-	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
-	if not resuming and free < most:
-		lines.append(f'V{version.number} may not fit: its files can come from any of {took}, more than the free space')
-	record = status.jobs.get(job_name)
-	if status.alive and (record is None or record['state'] != 'stopped'):
+	lines = [f'Restoring the whole job into {root} from V{version.number} of {show_version_time(version)}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
+	if backs_up(status, job_name):
 		lines.append(f'reverberator is running job {job_name}, which will back the restore up as one large change')
 	if not yes and (stdin is None or not stdin.isatty()):
 		raise CommandError(f'{"; ".join(lines)}: give --yes to go on, as there is no terminal to ask on')
@@ -26855,7 +27176,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()); with --accept, which copies nothing, neither is said. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept: with no version given, it goes on with the one that its marker names. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()); with --accept, which copies nothing, neither is said. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
@@ -26890,10 +27211,10 @@ def restore_command(args) -> int:
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
 	is kept and does not hold the path ("V0 does not hold that path; ..."), or a time --at gives that no kept version holding the path is
-	from or before (pick_refused()), said (by choose_version(), so after a refusal of the target, which is looked at first) after the same
-	warning and wait, which come before the target is looked at, from the versions listed again there: a version that backup committed is
+	from or before, said after a refusal of the target, which is looked at first, and after the same
+	warning and wait, from the versions listed again there: a version that backup committed is
 	kept, and restored (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it; Task 4's leftovers: the
-	list taken again, and the warning before the target; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
+	list taken again; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
 	cut after its rename moves the path out of a kept version). So each of those refusals waits for a running backup first (Waiting for
 	reverberator to finish a backup of <job>), and behind a backup that waits for a restore, for that restore's copy too, where 0.56.1
 	refused at once: the restore lock is kept for them, one pattern with a version not kept, as a pick that is not refused waits for the
@@ -26901,11 +27222,17 @@ def restore_command(args) -> int:
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
+	# a restore goes on whatever its output takes (LetGoStream, on stderr for every command): what stdout does not take goes to stderr
+	sys.stdout = LetGoStream(sys.stdout, sys.stderr)
 	if args.in_place and args.dest is not None:
 		raise CommandError('Give a destination folder or --in-place, not both')
 	if not args.in_place and args.dest is None:
 		raise CommandError('Give the folder to restore into, or --in-place')
-	if args.threads is None or args.threads < 1:
+	if args.version is not None and args.at is not None:
+		raise CommandError('Give --version or --at, not both')
+	if args.at is not None:
+		parse_at_time(args.at)
+	if args.threads < 1:
 		raise CommandError('--threads must be at least 1')
 	# judged as it was typed, and resolved once: the typed path is not looked at again, whatever its symlinks point to later
 	dest, reason = (None, None) if args.in_place else resolve_through_own_links(args.dest)
@@ -26948,41 +27275,53 @@ def restore_command(args) -> int:
 					# lock was held waits for this lock while it holds that one, so a read that waited for the batch would wait for a batch
 					# that waits for it (so on 0.56.1, which asked the backup lock; from round 0.56.2 a waiting batch holds no writing lock, and no batch
 					# writes while this lock is held)
-					kind = path_kind(job_vault, versions, rel, reading._replace(job=None)) if versions else None
+					kind = path_kind(job_vault, versions, rel, reading._replace(job=None, last={})) if versions else None
 					if kind is None:
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 				if kind is None:
-					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-			holds = lambda version: read_walked(job_vault, version.number, rel, reading).kind != 'missing'
-			if pick_refused(versions, holds, args.version, args.at):
-				# a version asked for that choose_version() refuses below (pick_refused()): not kept, or not holding the path, or none holding it
-				# at or before the time --at gives. A cut the daemon's next scan or backup finishes can be why: a commit's version whose list is
-				# not in place, or a whole list that waits in a private folder (not kept yet), or a prune cut after its rename, which moved the
-				# path out of the version asked for to the staging folder (Task 7's leftovers, ruling R-T7-2: --version of a kept version and
-				# --at too). So it is warned of first, under the restore lock, as for a path no version shows, before the target is looked at
-				# (waiting for a batch running); the list taken again there is the one the version is picked from, so a version the batch it
-				# waited for committed is kept, and restored. Read there with no job, as read_walked() asks of a reader holding the restore lock
-				with command_restore_locks(rule.job_name, args.state_dir):
-					versions = list_versions(job_vault)
-					locked = reading._replace(job=None)
-					if pick_refused(versions, lambda version: read_walked(job_vault, version.number, rel, locked).kind != 'missing', args.version, args.at):
-						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
+					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading))
 			# refused before a version is picked, and again under the restore lock below, as picking can take a while
 			target = restore_target(rules, dest, rel, monitor_path, args.dest)
-			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
+			# the same restore run again, with no version given: its marker, filled here, names the version it goes on with, whatever versions were made since
+			marker = {}
+			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept, held=marker if args.version is None and args.at is None else None)
 			if first == 'move aside':
 				refuse_pool_split(target)
+			number = vault_version_number(marker['version']) if marker else args.version
 			# only the picker shows them, and for a whole job they come from every change list
-			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
+			picking = number is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
-			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
+			holds = lambda version: read_walked(job_vault, version.name, rel, reading).kind != 'missing'
+			try:
+				version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
+			except CommandError:
+				if number is None and args.at is None:
+					raise
+				# a version asked for that cannot be had: a cut that the daemon's next scan or backup finishes can be why (a list not in place or waiting in a private
+				# folder, a prune cut after its rename), --version of a kept version and --at too. So it is picked once more under the restore lock, a running batch
+				# waited for, from the list taken again there, and a cut is warned of before the refusal. Read there with no job, as read_walked() asks of a reader
+				# holding that lock
+				with command_restore_locks(rule.job_name, args.state_dir):
+					versions, unlocked, reading = list_versions(job_vault), reading, reading._replace(job=None, last={})
+					try:
+						version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
+					except CommandError as e:
+						cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
+						# a version that is only away comes back: that no run can finish is said only where nothing says that the vault may be incomplete
+						if marker and incomplete is None and cut is None:
+							raise CommandError(f'{target} holds the unfinished restore of V{number}, and no run can finish it: {e.message}. '
+								+ (f'Move {target} aside and restore it fresh' if marker.get('made') else 'Restore into a new folder instead'))
+						raise
+				reading = unlocked
 			if not args.accept:
 				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
-				if reading.listed is not None and (held := name_held(job_vault, read_walked(job_vault, version.number, rel, reading), rel, reading)) != rel:
+				if reading.listed is not None and (held := name_held(job_vault, read_walked(job_vault, version.name, rel, reading), rel, reading)) != rel:
 					say_held_as(version, held, rel)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:
+			# the question is about this version: the marker of another one refuses before it is asked, not after its answer
+			check_target(target, rule.job_name, rel, args.in_place, version)
 			# the daemon as it is now, not before the picking; asked before the monitored path is looked at for the last
 			# time, as an answer can take a while
 			confirm_whole_job_in_place(rule.job_name, version, versions, target, read_status(state_dir_path(args.state_dir)), args.yes, first == 'resume', sys.stdin, sys.stderr)
@@ -27022,8 +27361,13 @@ def restore_command(args) -> int:
 					refuse_pool_split(target)
 				# past the refusals above (claim_parts() can still refuse after it) and before the first change, so it is said whatever comes of the restore
 				warn_left_copies(target, args.state_dir)
+				if args.in_place and not args.accept and (warning := keep_n_warning(rule, version, versions, read_status(state_dir_path(args.state_dir)))):
+					print(shown(f'Warning: {warning}'), file=sys.stderr)
 				if found == 'move aside':
 					aside = move_target_aside(target)
+			# after the refusals above, a marker of another version among them, and before the first copy; the claim of the target can still refuse after it (claim_restore_target(), another run's lock among them, and claim_parts())
+			if not args.accept:
+				say_picked(version)
 			report = RestoreReport(vault_incomplete=incomplete)
 			try:
 				with noting_stops():
@@ -27046,11 +27390,15 @@ def restore_command(args) -> int:
 			finally:
 				report.progress(sys.stderr, done=True)
 	print(report.summary())
-	return EXIT_COMMAND_FAILED if report.failed or incomplete else 0
+	return EXIT_COMMAND_FAILED if report.failed or report.vault_incomplete else 0
 
 def run_command(argv:list) -> int:
 	'''Run the command argv names and return its exit status; a CommandError prints its message on stderr.'''
 	global tl
+	# closed by whoever ran the command (2>&-): nowhere to write, which ends nothing half way
+	sys.stdout, sys.stderr = (open(os.devnull, 'w') if stream is None else stream for stream in (sys.stdout, sys.stderr))
+	# and so does a stderr that takes nothing: a warning on it would end a command with nothing shown or restored
+	sys.stderr = LetGoStream(sys.stderr)
 	args = get_command_args(argv)
 	old_tl = tl
 	# library logging stays off the output
@@ -27061,6 +27409,12 @@ def run_command(argv:list) -> int:
 		# it can quote a typed or a monitored path
 		print(shown(e.message), file=sys.stderr)
 		return e.code
+	except FileNotFoundError as e:
+		if e.filename is not None:
+			raise
+		# os.getcwd()'s, for a relative path
+		print('The folder this command runs in is gone: give whole paths', file=sys.stderr)
+		return EXIT_USAGE
 	except KeyboardInterrupt:
 		print('Interrupted', file=sys.stderr)
 		return EXIT_COMMAND_FAILED

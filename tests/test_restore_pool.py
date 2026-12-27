@@ -19,6 +19,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, event_entry, fstab_escape, recording_renames, run_backup, seed_monitor, write_fstab, write_rule, write_tree
 from tests.test_restore import tree
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -790,7 +791,7 @@ def test_a_restore_onto_a_pool_with_a_listed_disk_not_mounted_is_refused_and_eac
 		return
 	assert code == 0, (code, out, err)
 	# the whole job says on stderr where it writes, as before
-	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, on the filesystem mounted at {pool.pool} ')
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target} from V') and f', on the filesystem mounted at {pool.pool} ' in err
 	assert_restored(form, target)
 
 
@@ -2123,6 +2124,7 @@ HANDED_OVER = {'a_destination': 'a_destination', 'the_whole_job': 'the_whole_job
 
 @pytest.mark.parametrize('function', ['func.setxattr', 'func.chmod', 'func.utimens', 'func.chown'])
 @pytest.mark.parametrize('form', HANDED_OVER)
+@pytest.mark.usefixtures('root_records')
 def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_policies(form, function, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: refused in each. One of the four calls that hand a folder over acts on one disk alone (epmfs): exit 0 with no word, no policy read (but rename's, for
 	# a folder moved aside), and the pool, and each disk's part of each folder, show what the version gives it
@@ -2146,7 +2148,7 @@ def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
 	assert code == 0, (code, out, err)
-	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, ') and err.count('\n') == 1, err
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target} from V') and err.count('\n') == 1, err
 	assert [option for _, option in fake_pool.option_reads] == (['func.rename'] * 2 if form == 'over_a_folder' else [])
 	assert_restored(HANDED_OVER[form], target)
 	folders = {'the_whole_job': ['.', 'proj', 'proj/sub'], 'accepted': ['.']}.get(form, ['.', 'sub'])
@@ -2253,6 +2255,7 @@ def test_an_unfinished_restore_with_part_of_its_folder_on_a_disk_of_mode_ro_goes
 
 @pytest.mark.parametrize('listed', ['first', 'last'])
 @pytest.mark.parametrize('form', ['first_run', 'first_run_private_root', 'picked_up', 'accepted'])
+@pytest.mark.usefixtures('root_records')
 def test_a_whole_job_goes_on_beside_a_disk_kept_read_only_with_one_warning(form, listed, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: [picked_up, accepted] refused in the wait's words, though a job's first run went on; [first_run, first_run_private_root] exit 0 with no word. A disk of
 	# the pool kept read-only on purpose holds the monitored root alone, empty and 0755 (or 0700, with no unfinished restore there), as the restore did not
@@ -2377,6 +2380,7 @@ def test_a_link_at_a_disks_place_of_a_folder_is_not_followed(at, job, tmp_path, 
 
 
 @pytest.mark.parametrize('form', ['the_whole_job', 'picked_up', 'a_part_made_while_it_is_copied'])
+@pytest.mark.usefixtures('root_records')
 def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: refused, and on 0.56.2 a's root stays 0755. The pool's chmod acts on one disk.
 	# [the_whole_job] The monitored root was there before the restore, 0755 on both disks: other users could look in there while the job is copied, or put
@@ -2624,6 +2628,7 @@ LEFT = {
 
 
 @pytest.mark.parametrize('case', LEFT)
+@pytest.mark.usefixtures('root_records')
 def test_a_restore_says_what_a_disk_out_of_the_list_holds_at_its_place(case, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS, each case: exit 0 with no line. Disk b taken out of the pool's list while mounted, as the daemon's record tells, with a copy of the target: the
 	# restore goes on, exit 0, and says once where that copy is, which it leaves as it was. [a_folder_moved_aside] The listed disk's part alone is moved;
@@ -2817,6 +2822,7 @@ def test_two_listed_branches_whose_folders_are_gone_are_said_one_line_each(job, 
 
 
 @pytest.mark.parametrize('form', ['a_link', 'a_file', 'a_destination', 'the_whole_job'])
+@pytest.mark.usefixtures('root_records')
 def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS, each form: exit 0 with no line. A disk the pool lists answers EIO to every look, as a shut-down XFS that is still mounted does: mergerfs counts a path
 	# as there only where its lstat answers, so a copy there is hidden from the restore, and shows again once the disk is mounted anew. Whether it holds one
@@ -2838,6 +2844,7 @@ def test_a_listed_disk_whose_look_fails_is_said(form, job, tmp_path, capsys, fak
 	assert place in met
 
 
+@pytest.mark.usefixtures('root_records')
 def test_a_listed_disk_whose_root_answers_and_cannot_be_listed_is_said(job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS: exit 0 with no line. The whole job into the pool's own root, a listed disk b's root answering its lstat, as ext4 and btrfs answer it from memory, and
 	# failing its listing with EIO, its blocks to be read from a device that is gone: mergerfs's listing passes over it, so the root reads empty and the restore
@@ -4227,6 +4234,7 @@ def test_a_disk_that_takes_no_mode_holding_copies_of_the_restore_ends_whole_as_i
 
 
 @pytest.mark.parametrize('listed', ['first', 'last'])
+@pytest.mark.usefixtures('root_records')
 def test_a_whole_job_beside_a_read_only_disk_no_other_user_can_write_goes_on_with_its_one_warning(listed, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# pin beside the refusal above: a disk kept read-only at 0755 goes on as before, the whole job's own folder on it named once
 	pool, a, b = two_disks_of_modes(job, fake_pool)
@@ -4305,6 +4313,21 @@ def test_the_marker_accept_writes_after_a_failed_sync_names_the_disks(job, tmp_p
 	# written on the disk that holds it
 	pool.show()
 	assert sorted(marker_record(target)['disks']) == sorted([a, b]) and marker_record(target)['recopy'] == 'sync failed'
+
+
+def test_the_block_kept_for_the_marker_lies_on_the_disk_that_holds_it(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS where it is made through the pool, which can put it on another disk: the marker is rewritten on the disk that holds it, which would have no block given back
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	kept, fallocate = [], os.posix_fallocate
+
+	def allocating(fd, *args):
+		kept.append(os.readlink(f'/proc/self/fd/{fd}'))
+		return fallocate(fd, *args)
+	monkeypatch.setattr(os, 'posix_fallocate', allocating)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert [os.path.dirname(path) for path in kept] == [os.path.join(a, 'out', 'proj')], (kept, target)
 
 
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])

@@ -30,6 +30,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   bit of the folder it is made in;
 - so is a restore's marker written again after its claim, from round 0.56.4 (`marker_places()`): on the disk that holds it, under the live pool, so that it stays
   on a disk the restore began on (not run on a real mergerfs);
+- read, on a file and not on the control file, from round 0.56.7: `user.mergerfs.fullpath`, the file's own path on the disk that holds it, for a file larger than 256 KiB that has holes (`read_where()`).
+  mergerfs answers no question for holes: of a file of 20 GiB of nothing `SEEK_DATA` gives 0 and `SEEK_HOLE` its end, so `cp` read all of it through the pool, 28 s, and nothing on its disk, 0.01 s
+  (2.42.0, the test VM, 2026-12-25). A pool with `xattr=nosys` or `noattr` does not answer, and the file is read through it;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
   the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and
@@ -276,9 +279,12 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
 
 ## One line each
 
-- **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. `SkipList` compiles a job's Skip List
-  File with `GitIgnoreSpec.from_lines()`, git's own reading of a gitignore file; a pattern it accepts can still fail as a
-  regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
+- **pathspec** (`>=0.12.1`; run on 1.1.1, and the reading of a list on 0.12.1, 1.0.0, 1.0.4 and 1.1.0 too): the usual gitignore matcher for Python. `SkipList` has it say which lines of a job's Skip List File are patterns and which are
+  invalid (`GitIgnoreSpec.from_lines()`), and make a regular expression of each (`pattern_to_regex()`), and asks those itself, the last line first. Its own `match_file()` is made for files alone: a line that fits a folder fits all that is in
+  it, and a `*` outranks a later `!*/`, so asked about a folder it leaves out what git keeps. A line and an entry are held against each other with a NUL at their end, so that the line fits that entry itself or not at all, and as bytes, as
+  git does it: `?` and a set such as `[é]` stand for one byte, and no `?` fits é. A pattern it accepts can still fail as a regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern. A set that holds a
+  backslash, a class or a slash (`[a\]b]`, `[[:digit:]]`, `[a/b]`) it reads otherwise than git (run on 1.1.1). `SkipList` puts a mark before each set in the expression that pathspec makes, so it leans on how pathspec writes one: after an
+  update of pathspec run `tests/test_skip_list.py` where git is installed, whose random lists are held against git (`REVERB_SKIP_LISTS=20000` for a long run).
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
   so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
   last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode, `full_hash`, is called by its
@@ -325,10 +331,9 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
-  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`) or where a copy runs alone
-  (`cp_af_copy_path()` with no executor), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
+  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
   limits.
-- `AsyncExecutor`, for a backup's or a restore's copies (`cp -af -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT) and
+- `AsyncExecutor`, for a backup's or a restore's copies (`cp -dR --preserve=all -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs) and
   removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
   executors take their permits from the one semaphore every job shares (`BACKUP_SEMAPHORE`: twice the CPU count, or
   `--threads`), so it bounds the copies running at once across jobs.

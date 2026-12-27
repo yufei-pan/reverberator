@@ -256,7 +256,7 @@ def test_folder_history_counts_and_files(job):
 	assert root[0].files == [('create', 'proj/sub/'), ('attrib', 'proj/a.py')]
 	assert [row.files for row in folder_hist(job, 'proj', list_files=False)] == [None, None, None]
 	rule = rv.ReverbRule(*rule_row(job))
-	assert rv.format_history(rule, job.job_vault, rows, 'folder', True).split('\n') == [
+	assert list(rv.history_lines(rule, job.job_vault, rows, 'folder', True)) == [
 		f'job {job.job_name}, vault {job.job_vault}',
 		f'V3  {at(job, 3)}  1 created, 0 modified, 0 deleted, 1 attributes changed',
 		'    create sub/',
@@ -267,7 +267,7 @@ def test_folder_history_counts_and_files(job):
 		'    delete b.py',
 		f'V0  {at(job, 0)}  oldest kept copy',
 	]
-	assert rv.format_history(rule, job.job_vault, rows, 'folder', False).split('\n')[1:] == [
+	assert list(rv.history_lines(rule, job.job_vault, rows, 'folder', False))[1:] == [
 		f'V3  {at(job, 3)}  1 created, 0 modified, 0 deleted, 1 attributes changed',
 		f'V1  {at(job, 1)}  1 created, 1 modified, 1 deleted',
 		f'V0  {at(job, 0)}  oldest kept copy',
@@ -351,7 +351,7 @@ def test_a_version_whose_list_names_files_outside_the_jobs_path_is_shown(job):
 	for rel, lines in (('sub', every), ('', every), ('new', [f'V2  {at(job, 2)}  created; {untold}']),
 			('gone', [f'V2  {at(job, 2)}  deleted; {untold}', f'V1  {at(job, 1)}  {untold}', f'V0  {at(job, 0)}  oldest kept copy'])):
 		# with --files no paths are listed under such a version either: V1 changed b/z, which lies under the job's path
-		assert rv.format_history(rule, job.job_vault, folder_hist(now, rel), 'folder', True).split('\n')[1:] == lines, rel
+		assert list(rv.history_lines(rule, job.job_vault, folder_hist(now, rel), 'folder', True))[1:] == lines, rel
 	# a file is told by its copies
 	assert events(hist(now, 'sub/a')) == [(1, 'changed'), (0, 'oldest')]
 
@@ -389,7 +389,7 @@ def test_folder_created_moved_and_deleted_whole(job):
 	assert moves(hist(job, 'moved/sub/g')) == [(4, 'delete', None), (2, 'move', f'{m}/proj/sub/g')]
 	assert moves(hist(job, 'proj/sub/g')) == [(2, 'moved_away', f'{m}/moved/sub/g'), (1, 'create', None)]
 	rule = rv.ReverbRule(*rule_row(job))
-	assert rv.format_history(rule, job.job_vault, moved, 'folder', True).split('\n')[1:] == [
+	assert list(rv.history_lines(rule, job.job_vault, moved, 'folder', True))[1:] == [
 		f'V4  {at(job, 4)}  deleted',
 		f'V3  {at(job, 3)}  attributes changed',
 		f'V2  {at(job, 2)}  moved from {m}/proj',
@@ -643,7 +643,7 @@ def test_history_command_output(job, tmp_path, capsys):
 
 
 def test_history_labels():
-	version = rv.KeptVersion(7, '/v/V7', 'V7', 0.0, 0, 0, '/v/V7.nsv')
+	version = rv.KeptVersion(7, '/v/V7', 'V7', 0.0, 0, 0, '/v/V7.nsv', 0.0)
 	labels = [rv.history_label(rv.HistoryRow(version, event, None, source, None, None)) for event, source in (
 		('create', None), ('modify', None), ('attrib', None), ('move', '/m/old'), ('moved_away', '/m/new'),
 		('delete', None), ('changed', None), ('oldest', None))]
@@ -741,11 +741,11 @@ def test_history_says_when_the_vault_is_not_there(job, tmp_path, capsys):
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
 	assert err == f'The vault {job.job_vault} is not there (is its disk mounted?)\n'
-	# a vault that is there with no versions yet: nothing was backed up
+	# a vault that is there with no versions yet, or shows none
 	os.makedirs(job.job_vault)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
 	assert (code, err) == (0, '')
-	assert out.split('\n')[1] == f'{job.monitor}/a.txt was never backed up'
+	assert out.split('\n')[1] == f'no kept version holds {job.monitor}/a.txt: there is none in {job.job_vault}'
 
 
 def test_folder_history_counts_what_moved_out_as_deleted(job):
@@ -760,7 +760,7 @@ def test_folder_history_counts_what_moved_out_as_deleted(job):
 	assert [(row.counts['delete'], row.files) for row in rows[:2]] == [(1, [('moved_away', 'sub/')]), (1, [('moved_away', 'a')])]
 	assert [(row.counts['move'], row.files) for row in folder_hist(job, 'other')[:2]] == [(1, [('move', 'sub/')]), (1, [('move', 'a')])]
 	rule = rv.ReverbRule(*rule_row(job))
-	assert rv.format_history(rule, job.job_vault, rows, 'folder', True).split('\n')[1:5] == [
+	assert list(rv.history_lines(rule, job.job_vault, rows, 'folder', True))[1:5] == [
 		f'V2  {at(job, 2)}  0 created, 0 modified, 1 deleted',
 		'    moved_away sub/',
 		f'V1  {at(job, 1)}  0 created, 0 modified, 1 deleted',
@@ -832,12 +832,12 @@ def test_history_reads_only_change_lists_next_to_the_path_and_resolves_each_vers
 	read, walked = [], []
 	real_changes, real_walk = rv.path_changes, rv.read_walked
 	monkeypatch.setattr(rv, 'path_changes', lambda change_list, *args, **kwargs: read.append(change_list) or real_changes(change_list, *args, **kwargs))
-	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walked.append(number) or real_walk(job_vault, number, *args))
+	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, name, *args: walked.append(name) or real_walk(job_vault, name, *args))
 	rows = hist(job, 'x.txt')
 	assert events(rows) == [(5, 'delete'), (2, 'create')]
 	# V2 to V5 hold the file or lost it; V0, V1 and V6 never meet it
 	assert sorted(read) == sorted(v.change_list for v in versions(job) if 2 <= v.number <= 5)
-	assert sorted(walked) == sorted(v.number for v in versions(job))
+	assert sorted(walked) == sorted(v.name for v in versions(job))
 
 
 def test_history_files_prints_each_row_as_it_is_produced(job, tmp_path, capsys, monkeypatch):
@@ -921,9 +921,13 @@ def test_history_on_a_closed_output_stops_quietly(job, tmp_path, capsys, monkeyp
 def test_history_vault_error_part_way_is_still_the_vault(job, tmp_path, capsys, monkeypatch):
 	a_txt_lifetime(job)
 	write_rule(job)
-	def failing(change_list, *args, **kwargs):
-		raise OSError(5, 'Input/output error')
-	monkeypatch.setattr(rv, 'path_changes', failing)
+	# the first version's, asked once the others are printed
+	real = rv.read_walked
+	def failing(job_vault, name, *args):
+		if name == versions(job)[1].name:
+			raise OSError(5, 'Input/output error')
+		return real(job_vault, name, *args)
+	monkeypatch.setattr(rv, 'read_walked', failing)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
 	assert code == rv.EXIT_COMMAND_FAILED and f'The vault {job.job_vault} cannot be read' in err
 
@@ -1047,7 +1051,7 @@ def test_a_move_whose_target_the_rule_leaves_out_reads_as_the_delete_of_its_sour
 	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
 	source = listed_changes(job, 'x')
 	assert (source.row.event, source.row.source_path, source.moved_to) == ('delete', None, None)
-	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False, False)
+	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False)
 
 
 def test_a_batch_of_only_left_out_entries_makes_no_version(job):
@@ -1385,9 +1389,9 @@ def gone_at_its_copy(monkeypatch, job, rel):
 
 
 def lists_no_create_of(job, path):
-	'''V1's list names the create of the folder d/ and the modify of a, and no create of path ( d/f ).'''
+	'''V1's list names the create of the folder d/ and the modify of a, and neither for path ( d/f ).'''
 	rows = listed_rows(job)
-	assert ('create', path) not in rows
+	assert ('create', path) not in rows and ('modify', path) not in rows
 	assert ('create', os.path.join(job.monitor, 'd/')) in rows and ('modify', os.path.join(job.monitor, 'a')) in rows
 
 
@@ -1434,13 +1438,13 @@ def test_a_file_made_again_in_a_folder_made_again_whose_copy_fails_reads_as_no_c
 		assert f.read() == 'f'
 
 
-def test_a_file_the_walk_of_a_folder_made_again_copies_reads_as_a_create(job):
-	# pin: d/f is made again and readable, so the walk's copy lands and the entry the prune left to d/'s create is applied: V1 lists the create of d/f,
+def test_a_file_the_walk_of_a_folder_made_again_copies_reads_as_a_modify(job):
+	# pin: d/f is made again and readable, so the walk's copy lands and the entry the prune left to d/'s create is applied: V1 lists the modify of d/f, which V0 held,
 	# and the version holds the new contents ( the rule that makes the three above read as no change must not make a landed copy read as one )
 	events = folder_made_again_over_a_held_one(job)
 	assert len(backup_as_the_daemon(job, *events)) == 2
 	path = os.path.join(job.monitor, 'd/f')
-	assert ('create', path) in listed_rows(job) and ('create', os.path.join(job.monitor, 'd/')) in listed_rows(job)
+	assert ('modify', path) in listed_rows(job) and ('create', os.path.join(job.monitor, 'd/')) in listed_rows(job)
 	with open(os.path.join(versions(job)[-1].path, 'd/f'), encoding='utf-8') as f:
 		assert f.read() == 'f2'
 
@@ -2372,7 +2376,7 @@ def test_a_whole_list_the_daemon_refuses_before_any_scan_is_warned_of(job, tmp_p
 	assert refused.value.reason.startswith(refusal), refused.value.reason
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, fourth_rule(number, [private]))), (code, out, err)
-	assert out.split('\n')[1:] == [f'{job.monitor}/{rel} was never backed up', '']
+	assert out.split('\n')[1:] == [f'{job.monitor}/{rel} was never backed up' if case != 'pool_lone_v0_database_removed' else f'no kept version holds {job.monitor}/{rel}: there is none in {vault}', '']
 
 
 def test_the_fourth_rule_beside_a_database_that_is_no_database_gives_both_lines(job, tmp_path, capsys, root_records):
