@@ -1,4 +1,5 @@
 import os
+import types
 from collections import OrderedDict
 import pytest
 import reverberator as rv
@@ -166,3 +167,21 @@ def test_a_job_that_keeps_older_versions_within_its_limit_warns_of_nothing(job, 
 	said = _warnings(monkeypatch)
 	run_backup(job, _modify(job, '3' * HALF_MIB), **options)
 	assert len(committed_versions(job)) == left and said == []
+
+
+@pytest.mark.parametrize('own, beside, left', [(1 << 40, 1 << 20, 4), (1 << 20, 1 << 40, 2)], ids=['a_large_disk_of_its_own', 'a_small_disk_of_its_own'])
+def test_a_percentage_is_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_path, monkeypatch, own, beside, left):
+	# FAILS on 0.56.6, which took it of the disk that holds the Vault Path: with the job's folder on a large disk of its own every older version went (2 left), and on a small one nothing did (4)
+	seed_monitor(job, {'a.txt': '0' * HALF_MIB})
+	disk = tmp_path / 'disk' / 'job'
+	disk.mkdir(parents=True)
+	os.symlink(disk, job.job_vault)
+	real = os.statvfs
+	def statvfs(path):
+		st = real(path)
+		size = own if os.path.realpath(path).startswith(str(disk)) else beside
+		return types.SimpleNamespace(**{name: getattr(st, name) for name in dir(st) if name.startswith('f_')} | {'f_blocks': size // st.f_frsize})
+	monkeypatch.setattr(os, 'statvfs', statvfs)
+	for n in range(4):
+		run_backup(job, _modify(job, str(n) * HALF_MIB) if n else None, backup_size_limit='5%')
+	assert len(committed_versions(job)) == left

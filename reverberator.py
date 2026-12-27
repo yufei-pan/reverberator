@@ -9188,7 +9188,8 @@ def do_backup(backup_entries:dict,
 			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes,leaving = leaving,vault_names = vault_names)
 			backuperTeeLogToTl(job_name,f'Estimated backup size {estimated_backup_size} and estimated backup inodes {estimated_backup_inode}')
 			this_version_number = latest_version_info.version_number + 1
-			vault_fs_size, vault_fs_inode = get_path_fs_info(vault_path)
+			# of the disk that holds the job's own folder: a disk of its own can be mounted there, or a link lead to another, and each is what fills
+			vault_fs_size, vault_fs_inode = get_path_fs_info(job_vault)
 			backuperTeeLogToTl(job_name,f'Got vault fs size {vault_fs_size} and vault fs inode {vault_fs_inode}')
 			backup_limit_size, backup_limit_inode = get_backup_limits_from_str(backup_size_limit=backup_size_limit,vault_fs_size=vault_fs_size,vault_fs_inode=vault_fs_inode)
 			backuperTeeLogToTl(job_name,f'Calculated backup size limit {backup_limit_size} and backup inode limit {backup_limit_inode}')
@@ -22216,10 +22217,12 @@ def rule_keep_n(rule:ReverbRule) -> int:
 
 def vault_numbers(rule:ReverbRule, versions:list = None) -> VaultNumbers:
 	'''What a job's vault holds and what limits it: sizes summed from its versions (list_versions() unless given), limits as the backuper works them out.'''
+	job_vault = job_vault_path(rule)
+	present = os.path.isdir(job_vault)
 	if versions is None:
-		versions = list_versions(job_vault_path(rule))
-	size_limit, inode_limit = get_backup_limits_from_str(rule.backup_size_limit, *get_path_fs_info(rule.vault_path))
-	return VaultNumbers(os.path.isdir(job_vault_path(rule)), len(versions), sum(v.size for v in versions),
+		versions = list_versions(job_vault)
+	size_limit, inode_limit = get_backup_limits_from_str(rule.backup_size_limit, *get_path_fs_info(job_vault if present else rule.vault_path))
+	return VaultNumbers(present, len(versions), sum(v.size for v in versions),
 		sum(v.inodes for v in versions), size_limit, inode_limit, rule_keep_n(rule))
 
 def show_size(size:int, limit:int = None) -> str:

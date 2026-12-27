@@ -278,8 +278,11 @@ def test_status_numbers_match_the_vault(job, tmp_path, monkeypatch):
 	versions = rv.list_versions(job.job_vault)
 	assert numbers.present and numbers.versions == 2 and numbers.keep_n == 4
 	assert numbers.size == sum(v.size for v in versions) and numbers.inodes == sum(v.inodes for v in versions)
-	assert [path for path, _ in asked] == [job.vault]
+	# FAILS on 0.56.6, which asked the Vault Path's: a disk or a link of its own at the job's folder has another size. Before that folder is made there is only the Vault Path's
+	assert [path for path, _ in asked] == [job.job_vault]
 	assert (numbers.size_limit, numbers.inode_limit) == rv.get_backup_limits_from_str('5%,i5%', *asked[0][1])
+	rv.vault_numbers(rules[0]._replace(job_name='new'))
+	assert asked[1][0] == job.vault
 
 
 @pytest.mark.unit
