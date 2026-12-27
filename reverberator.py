@@ -22930,7 +22930,9 @@ def job_state_phrase(record, daemon_alive:bool, daemon) -> str:
 	if state == 'waiting':
 		phrase = f'waiting since {show_time(number("since"))}: {detail}'
 	elif state == 'retrying':
-		phrase = f'retrying at {show_time(number("retry_at"), True)} after {int(number("failures"))} failed attempts: {detail}'
+		# the day too where it is not today's: the wait after a full disk can be a day long
+		at = number("retry_at")
+		phrase = f'retrying at {show_time(at, time.localtime(at)[:3] == time.localtime()[:3])} after {int(number("failures"))} failed attempts: {detail}'
 	elif state == 'stopped':
 		phrase = f'stopped: {detail}'
 	else:

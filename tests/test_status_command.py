@@ -230,8 +230,11 @@ def test_status_state_phrases(job, tmp_path, capsys):
 	two_versions(job)
 	write_state(tmp_path, 'daemon.json', daemon_record(job))
 	at = time.mktime((2026, 10, 19, 8, 40, 0, 0, 0, -1))
+	now = time.time()
 	cases = [
-		(dict(state='retrying', detail='boom', failures=3, retry_at=at), 'retrying at 08:40 after 3 failed attempts: boom'),
+		(dict(state='retrying', detail='boom', failures=3, retry_at=now), f'retrying at {time.strftime("%H:%M", time.localtime(now))} after 3 failed attempts: boom'),
+		# FAILS before this: the time alone, which for a wait of a day reads as today's
+		(dict(state='retrying', detail='boom', failures=3, retry_at=at), 'retrying at 2026-10-19 08:40 after 3 failed attempts: boom'),
 		(dict(state='waiting', detail='/mnt/x: not mounted', since=at), 'waiting since 2026-10-19 08:40: /mnt/x: not mounted'),
 		(dict(state='stopped', detail='skip list lost'), 'stopped: skip list lost'),
 		(dict(state='starting'), 'starting'),
