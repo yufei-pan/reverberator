@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -2093,6 +2094,108 @@ def test_a_lost_change_list_and_a_folder_that_is_no_versions_get_a_step_each(tmp
 	v1, v5 = os.path.basename(folder_of(job, 1)), os.path.basename(write_incomplete_version(job, 5, {'x': 'y'}))
 	refused_at_both_doors(job, f'{v1}, {v5} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is '
 		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move {v5} out of the job vault, keeping it{GOES_ON})')
+
+
+def steps_followed(job):
+	"""
+	Each refusal of the scan's followed as printed until a scan takes the vault, by a person who does not know whether a folder was committed:
+	the numbers of the version folders moved out of the job vault, to a folder beside it.
+	"""
+	vault, out = job.job_vault, os.path.join(job.root, 'moved out')
+	os.makedirs(out, exist_ok=True)
+	for _ in range(5):
+		rv.VAULTS_WITH_VERSIONS.clear()
+		try:
+			rv.get_vault_info(vault)
+			return sorted(int(name[1:].partition('--')[0]) for name in os.listdir(out) if os.path.isdir(os.path.join(out, name)) and name.startswith('V'))
+		except rv.VaultScanError as e:
+			reason = e.reason
+		if 'Unless you know' in reason:
+			moved = [reason.partition(f' in {vault} ')[0]]
+		else:
+			moved = [name for part in re.findall(r'\bmove ([^;]+?) out of the job vault', reason) for name in os.listdir(vault) if name in part]
+			for path in re.findall(r'/[^ ,;]+?\.nsv', reason.partition('make an empty file ')[2]):
+				open(path, 'x').close()
+		for name in dict.fromkeys(moved):
+			shutil.move(os.path.join(vault, name), os.path.join(out, name))
+	raise AssertionError(f'still refused: {reason}')
+
+
+# V0 to V3, then: the versions whose lists are lost, how V4 was cut beside them ('' for no V4, 'cut' before its list is written, 'listed' with its
+# list whole in its private folder), the number of a folder made by hand, whether the database is emptied, and the folders the steps move out
+STEPS_KEEP = {
+	# the cut one lies two past the newest version listed
+	'the_newest_list_lost_beside_a_cut_backup': ((3,), 'cut', None, True, []),
+	'every_list_lost': ((0, 1, 2, 3), '', None, False, []),
+	'every_list_lost_beside_a_cut_backup_with_no_database': ((0, 1, 2, 3), 'cut', None, True, []),
+	'two_lists_lost_and_a_folder_past_a_gap': ((0, 2), '', 7, False, [7]),
+	# the private folder says which is the cut one
+	'a_cut_backup_whose_list_waits_and_a_folder_after_it': ((), 'listed', 5, False, [5]),
+	'the_newest_list_lost_a_cut_backup_and_a_folder_after_it': ((3,), 'cut', 5, False, [5]),
+}
+
+
+@pytest.mark.parametrize('state', STEPS_KEEP)
+def test_the_steps_followed_keep_every_version_and_move_no_cut_backup(tmp_path, monkeypatch, root_records, state):
+	# FAILS on 0.56.6 (each): a step moved out versions that an empty list keeps, or the cut backup. Followed to the end, only what was made by hand
+	# goes; every version reads as before, and after the next backup too
+	lost, beside, stray, emptied, moved = STEPS_KEEP[state]
+	job = create_job(str(tmp_path))
+	expected = versions_to(job, 3)
+	if beside:
+		put_text(job.monitor, 'b/y.txt', 'changed in 4')
+		def cut(*args, **kwargs):
+			raise rv.JobFailure('cut')
+		with monkeypatch.context() as patched, pytest.raises(rv.JobFailure, match='cut'):
+			patched.setattr(rv, 'prepare_change_list', cut) if beside == 'cut' else patched.setattr(rv.VaultManifest, 'set_rule_count', cut)
+			run_backup(job)
+	for number in lost:
+		os.remove(os.path.join(job.job_vault, list_of(job, number)))
+	if stray:
+		write_incomplete_version(job, stray, {'x': 'y'})
+	if emptied:
+		empty_manifest(job)
+	assert steps_followed(job) == moved
+	assert set(range(4)) <= set(rv.get_vault_info(job.job_vault).vault_info_dict)
+	assert kept_versions_wrong(job, expected) == []
+	run_backup(job)
+	assert kept_versions_wrong(job, expected) == []
+	# an empty list says 0 bytes of its version
+	view_truth.WRONG.clear()
+
+
+def test_with_no_version_listed_the_step_keeps_each_folder_but_the_last(tmp_path, root_records):
+	# FAILS on 0.56.6, which moved all four out: every list lost and the database emptied, so no version is listed and the folders follow on from V0
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	versions_to(job, 3)
+	folders = [os.path.basename(folder_of(job, number)) for number in range(4)]
+	for number in range(4):
+		os.remove(os.path.join(vault, list_of(job, number)))
+	empty_manifest(job)
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	assert refused.value.reason == (f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is '
+		f'there, make an empty file {", ".join(os.path.join(vault, zero_list(folder)) for folder in folders[:3])}, which keeps those versions, one each (history then shows of them only what the version folders tell){GOES_ON})'), refused.value.reason
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'stand_in_pool'])
+def test_the_one_version_left_is_kept_by_an_empty_list_where_nothing_names_it(tmp_path, root_records, fake_pool, pooled):
+	# FAILS on 0.56.6, which moved it out: V3 alone, V0 to V2 removed as a prune does, its list lost and the database emptied. A lone folder is named,
+	# as with no version before it there is no backup it could be the cut of
+	job = create_job(str(tmp_path))
+	if pooled:
+		fake_pool.add(job.vault, ['a', 'b'])
+	versions_to(job, 3)
+	for number in range(3):
+		folder = folder_of(job, number)
+		os.remove(os.path.join(job.job_vault, list_of(job, number)))
+		shutil.rmtree(folder)
+	os.remove(os.path.join(job.job_vault, list_of(job, 3)))
+	empty_manifest(job)
+	assert steps_followed(job) == []
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [3]
+	view_truth.WRONG.clear()
 
 
 def test_a_gap_below_a_version_whose_list_is_lost_is_still_one(tmp_path, root_records):
