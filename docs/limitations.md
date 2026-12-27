@@ -949,7 +949,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** on a vault on a mergerfs pool of f2fs disks, a power cut while a start of a release before 0.56.7 mended a cut backup could leave one link of the version before with no text:
   lstat says link, readlink answers ENOENT, and fsck.f2fs does not see it (docs/deps.md). Each start of this release then fails, with `cannot make the tree <folder> ready for its roll-forward: [Errno 2] No such
   file or directory: '<link>'; ...`. Removing that link by hand, and nothing else, is enough: the next start gives it back. No start of this release leaves one, as each link a start gives back is made in staging
-  and hard linked in. Until the link is removed, a restore or history reads the entry there, and all under it, as not in that version, nor in an older one that forwards to it.
+  and hard linked in. Until the link is removed, a restore of that entry, or of a folder it is in, says `FAILED <path>: unreadable in the
+  vault: the pool did not show ...`, and `history` warns that what the version holds there cannot be read; both exit 1.
 - **Why:** the fault is the kernel's, and the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21. A start could write such a link again only with code that replaces what stands at a
   link's place, for a state that no start of this release leaves.
 - **Revisit when:** a kernel carries the fix: then what only takes a link with no text for what it is can go (docs/deps.md).
@@ -991,7 +992,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     filesystem can't hold is left out" says; its restore is in this entry, above.
   - A symlink whose text the vault's filesystem reads back otherwise (round 0.56.1): the copy of a symlink whose text holds a
     backslash is read back, on any vault (one readlink of the source for each link copied, one more of the copy where its text
-    holds a backslash, and from 0.56.7 one readlink more of every copy, a file's too), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
+    holds a backslash, and from 0.56.7 one readlink and one lstat more of every copy, a file's too), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
     2026-12-15, with and without `windows_names`, the two measured: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`,
     `../V1--x/a/b` and `x//y/z`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
     whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version`, its partial
