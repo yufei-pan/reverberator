@@ -972,7 +972,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a symlink in the monitored tree whose text the vault cannot hold, as below, is left out of the version written (a version
-  that held such a link keeps it). Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch
+  that held such a link keeps it). Each backup that meets one logs its NOT BACKED UP line once, which alerts (of one cause the first 20 of a backup do, and one line counts the rest: README line 93), and the rest of the batch is backed up; a batch
   or full comparison that meets only such entries makes no version.
   - A symlink whose text is longer than the vault's filesystem takes: on an XFS vault, a link text of 1,024 bytes and up
     (ext4 and f2fs take up to 4,095), with `reverberator job <name> NOT BACKED UP: <path>: a symlink whose text or path
@@ -1056,7 +1056,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** a regular file longer than the vault's filesystem takes, a sparse image of 17 TiB on a vault on ext4, say, which ends at 16 TiB (f2fs
   at 3.94 TiB, both with 4 KiB blocks), is left out: each batch that meets it logs `reverberator job <name> NOT BACKED UP: <path>: a file longer than the vault's
-  filesystem takes; the vault keeps what it holds of it, and this version adds nothing of it`, which alerts, and everything else is backed up. A file a version holds
+  filesystem takes; the vault keeps what it holds of it, and this version adds nothing of it`, which alerts (the first 20 of a backup: README line 93), and everything else is backed up. A file a version holds
   that grows past that length keeps its last copy.
 - **Why:** the vault's filesystem has no room for its length, however little is in it, and a version holds a file as itself, to be browsed. A vault on XFS takes it.
 - **Revisit when:** somebody's vault meets it and cannot move.
@@ -1066,8 +1066,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A FIFO, a socket or a device node that the vault's filesystem refuses is left out
 
 - **Kind:** known limitation.
-- **What the operator sees:** a FIFO, a socket or a device node that the vault's filesystem refuses (a Windows share, sshfs) is left out, with one NOT BACKED UP line a backup; a version that holds one keeps
-  it.
+- **What the operator sees:** a FIFO, a socket or a device node that the vault's filesystem refuses (a Windows share, sshfs) is left out, with its NOT BACKED UP line at each backup that meets it, which alerts (the first 20 of a kind:
+  README line 93); a version that holds one keeps it.
 - **Why:** a version holds an entry as itself, to be browsed.
 - **Revisit when:** somebody needs such entries kept on a vault that refuses their kind.
 - **Approved:** chief's decision, 2026-12-26; undo words: "the job waits until such an entry is removed or skipped".
@@ -1084,7 +1084,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** an entry whose path in the vault Linux would refuse, as below, is left out of the version written (a version that held it
   keeps it). Each backup
-  that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch or full
+  that meets one logs its NOT BACKED UP line once, which alerts (the first 20 of a backup do, and one line counts the rest: README line 93), and the rest of the batch is backed up; a batch or full
   comparison that meets only such entries makes no version.
   - Any entry whose path in the vault would pass Linux's 4,095 bytes (4,096 with its terminating NUL), whatever the
     filesystem: a file, a link or an entry of another kind, or a folder with everything under it, with `reverberator job
@@ -1228,7 +1228,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** an entry with a name in its path that the vault's filesystem cannot hold, as below, is left out
   of the version written (a version that held it keeps it). Each backup that meets one logs its NOT BACKED UP line once,
-  which alerts, and the rest of the batch is backed up, but in the three cases of the third bullet below, where a write
+  which alerts (of one cause the first 20 of a backup do, and one line counts the rest: README line 93), and the rest of the batch is backed up, but in the three cases of the third bullet below, where a write
   fails the attempt with no NOT BACKED UP line; a batch or full comparison that meets only such entries makes no version.
   - Any entry with a name in its path, its own or a folder's above it, that the vault's filesystem does not take (too long,
     or holding bytes that are not UTF-8, which it cannot store), or that on a mergerfs pool is past the limit the pool
@@ -1325,7 +1325,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     The vault's filesystem decides which names are one: of two that the server tells apart (`straße` and `STRASSE`) both are held. The one that the newest version holds already stays, a file saved
     by way of a second one (the old one moved aside, a new one made) too; of two new ones the one that the backup puts there first is held: a folder, made at once, before a file or a link whose copy is not yet in place (copies are put in place 10,000 at a time, and at a batch's end). A new one that cannot be read, and one that the skip list leaves out, takes no place. `reverberator job <name> NOT BACKED UP: <path>: the vault's
     filesystem takes two names for one: sub beside Sub; the vault keeps what it holds of it, and this version adds nothing of it; renamed, or on a vault whose filesystem tells the two apart, it is
-    backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>`. Way out: rename one of the two, or remove
+    backed up at its next change or the next full comparison` comes at each backup that meets it, a start among them, once for each name left out, `<path>` (past the first 20 in the log file alone: README line 93). Way out: rename one of the two, or remove
     it, and the next backup holds what is there then, each entry as it is, with no restart. `history` and `restore` of the name left out show and give the other one's entry, and say so on stderr (`V5
     holds Makefile there, not makefile: the vault's filesystem takes both names for one`), as they do of a version made before a rename in case alone (`mv readme README`). Such a rename copies
     nothing, but on a share that shows other modes or owners than the monitored files have, where what is renamed is copied again whole, as at every rename there ("A vault on a CIFS share keeps no owners"; run in the
@@ -1434,7 +1434,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** on a vault on a mergerfs pool, an entry with a name in its path that the pool's rule below
   refuses is left out of the version written (a version that held it keeps it), and so is a symlink whose text is not UTF-8
   where cp's copy onto the disk the create policy picks is refused (below). Each backup that meets one logs its NOT BACKED UP
-  line once, which alerts, and the rest of the batch is backed up, but for the second bullet's case, where a write fails the
+  line once, which alerts (of one cause the first 20 of a backup do: README line 93), and the rest of the batch is backed up, but for the second bullet's case, where a write fails the
   attempt with no such line; a batch or full comparison that meets only such files and folders makes no version; a symlink
   left out so makes one that changes nothing ("A batch whose only changes are left out can still commit a version").
   - On a mergerfs pool the reported limit decides alone for a name of valid UTF-8 (but one holding a backslash, which a pool with an ntfs3 disk at the job vault's place leaves out at any length from round 0.56.1: "A name the vault's filesystem can't hold is left out"), as the try's create would land on the
