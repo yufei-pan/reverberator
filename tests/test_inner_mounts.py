@@ -2628,11 +2628,11 @@ def _refuses_looks(monkeypatch, point, error=errno.EACCES, calls=('lstat',)):
 def _served_as_a_pool(fake_pool, monkeypatch, point, uid, answers=False, number=900, error=errno.EACCES) -> str:
 	'''
 	A FUSE mount at point that uid serves, typed fuse.mergerfs as any user can have one typed (fusermount3 -o subtype=mergerfs); its real path.
-	Unless answers, root's look at it (_refuses_looks()) and at its list of disks fails with error, EACCES as for a mount made without allow_other.
+	One that answers is made with allow_other. Without, root's look at it (_refuses_looks()) and at its list of disks fails with error, EACCES as the kernel has it.
 	'''
 	point = os.path.realpath(point)
 	os.makedirs(point, exist_ok=True)
-	fake_pool.lines.append((point, f'{number} 22 0:{number} / {fstab_escape(point)} rw,nosuid,nodev - fuse.mergerfs x rw,user_id={uid},group_id={uid}\n',
+	fake_pool.lines.append((point, f'{number} 22 0:{number} / {fstab_escape(point)} rw,nosuid,nodev - fuse.mergerfs x rw,user_id={uid},group_id={uid}{",allow_other" * answers}\n',
 		number, number * 10))
 	if not answers:
 		fake_pool.unreadable_pools[point] = error
@@ -2701,34 +2701,26 @@ def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_de
 @pytest.mark.unit
 @pytest.mark.parametrize('error', [errno.EACCES, errno.EIO, errno.ENOTCONN], ids=errno.errorcode.get)
 def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_root(tmp_path, monkeypatch, error):
-	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. [EIO, ENOTCONN] the one
-	# that refuses root a look waited for, as only a PermissionError left it out: its server can have root's look answer EIO, or it died. Four mounts of the
-	# type inside <m>, two served by uid 1234 (one root cannot look at, as one made without allow_other; one answers), one by this user and one by root,
-	# and a plain disk: the batch waits for all but the refusing one. pools_among() looks at no mount but uid 1234's. With no mount of the type below <m> (one
-	# elsewhere, as a vault's pool), other users' mounts are not read
+	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. Four mounts of the
+	# type inside <m>, two served by uid 1234 (one made without allow_other, so that root cannot look at it; one with), one by this user and one by root,
+	# and a plain disk: the batch waits for all but the refusing one, whatever error a look at it gives. The table alone tells: pools_among() looks at no mount
 	monitor = os.path.realpath(tmp_path / 'm')
 	theirs, answering, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'ours', 'roots', 'usb'))
 	lines = ['22 1 8:1 / / rw - ext4 /dev/sda1 rw']
-	for number, (point, uid) in enumerate(((theirs, 1234), (answering, 1234), (ours, os.geteuid()), (roots, 0)), 30):
+	for number, (point, uid, more) in enumerate(((theirs, 1234, ''), (answering, 1234, ',allow_other'), (ours, os.geteuid(), ''), (roots, 0, ',allow_other')), 30):
 		os.makedirs(point)
-		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}')
+		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}{more}')
 	lines.append(f'40 22 8:17 / {fstab_escape(usb)} rw - xfs /dev/sdb1 rw')
 	table_file = tmp_path / 'mountinfo'
 	table_file.write_text('\n'.join(lines) + '\n')
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table_file))
 	_refuses_looks(monkeypatch, theirs, error)
 	assert rv.batch_inner_pools(rv.read_mount_table(), monitor) == sorted([answering, ours, roots])
+	mounts = rv.watched_inner_mounts(rv.read_mount_table(), monitor, pool=None)
 	looked, real = [], os.lstat
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: looked.append(os.fsdecode(path)) or real(path, *args, **kwargs))
-		mounts = {point: (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE) for point in (theirs, answering, ours, roots)}
-		assert rv.pools_among(mounts, {point: point for point in mounts}) == [answering, ours, roots]
-	assert looked == [theirs, answering]
-	read = []
-	monkeypatch.setattr(rv, 'other_users_mounts', lambda: read.append(True) or {})
-	ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
-	pool = (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE)
-	assert rv.batch_inner_pools([('/', ext4), ('/srv/vault', pool), (usb, xfs)], monitor) == [] and read == []
+		assert rv.pools_among(mounts) == sorted([answering, ours, roots]) and looked == []
 
 
 @pytest.mark.unit

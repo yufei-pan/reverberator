@@ -1,0 +1,148 @@
+'''
+A FUSE mount made without allow_other inside the monitored folder, as sshfs, gocryptfs and rclone make one: the kernel lets its own user alone look into it, and refuses root too. It is no disk of the job's,
+and what it covers is a folder that cannot be read: its rows stay, it is said, it is looked at again, and everybody else's backup goes on (round 0.56.7).
+'''
+import errno
+import os
+import time
+import pytest
+import reverberator as rv
+from tests.harness import committed_versions, run_backup, seed_monitor
+from tests.test_inner_mounts import _AnInnerPoolsWatcher, _lines, _mount_line, _read, _recorded, _refuses_looks, fake_mount_table
+from tests.test_io_errors import _Batches
+from tests.test_pool_pause import _told
+from tests.test_pool_short_listing import Disks, rows
+
+pytestmark = pytest.mark.unit
+
+THEIRS = 'rw,nosuid,nodev,relatime - fuse.{} {} rw,user_id=1234,group_id=1234'
+LOOKS = ('lstat', 'stat', 'scandir', 'listdir', 'open', 'getxattr', 'listxattr')
+
+
+def _line(point, kind='sshfs', number=60) -> str:
+	'''The mount table's line of such a mount of uid 1234's at point.'''
+	return f'{number} 22 0:{number} / {os.path.realpath(point)} {THEIRS.format(kind, kind)}\n'
+
+
+def _refused(point, error=errno.EACCES) -> pytest.MonkeyPatch:
+	'''Every look at point and below it fails with error from now on, as another user's at such a mount: until undo() of what is returned.'''
+	refusal = pytest.MonkeyPatch()
+	_refuses_looks(refusal, point, error, calls=LOOKS)
+	access = os.access
+	refusal.setattr(os, 'access', lambda path, *args, **kwargs: not (os.fsdecode(path) + '/').startswith(point + '/') and access(path, *args, **kwargs))
+	return refusal
+
+
+@pytest.fixture
+def theirs():
+	'''theirs(table, folder, kind): such a mount made at folder, a line of table (fake_mount_table) and the kernel's refusal of each look at it or below it; what it returns unmounts it.'''
+	made = []
+	def mount(table, folder, kind='sshfs'):
+		refusal = _refused(folder)
+		made.append(refusal)
+		table.write(_line(folder, kind))
+		def unmount():
+			refusal.undo()
+			table.write()
+		return unmount
+	yield mount
+	for refusal in reversed(made):
+		refusal.undo()
+
+
+def _unreadable(capsys) -> list:
+	out = capsys.readouterr()
+	return [line[line.index('UNREADABLE'):] for line in (out.out + out.err).splitlines() if 'UNREADABLE' in line]
+
+
+@pytest.mark.parametrize('kind', ['sshfs', 'mergerfs'])
+def test_a_users_mount_is_not_remembered_as_a_disk_of_the_job(job, fake_mount_table, theirs, capsys, monkeypatch, poll_fast, kind):
+	# fails on 0.56.6 (ann/remote/ is remembered; once it is unmounted, its empty folder is paused in each backup from then on, with its line, and the matched time stays held for good):
+	# ann has a folder of another machine at ann/remote while V1 is made. V1 has everybody's changes, and one UNREADABLE line says the folder. Unmounted, it is a folder as others are
+	seed_monitor(job, {'bob.txt': 'b', 'ann/notes.txt': 'n', 'ann/remote/': None})
+	run_backup(job, matched_since=time.time_ns())
+	unmount = theirs(fake_mount_table, os.path.join(job.monitor, 'ann', 'remote'), kind)
+	seed_monitor(job, {'bob.txt': 'changed', 'ann/notes.txt': 'changed'})
+	capsys.readouterr()
+	v1 = run_backup(job, matched_since=time.time_ns())[1]
+	assert _read(os.path.join(v1, 'bob.txt')) == 'changed' and _read(os.path.join(v1, 'ann', 'notes.txt')) == 'changed' and os.path.isdir(os.path.join(v1, 'ann', 'remote'))
+	assert rows(v1, 'delete') == [] and [line.split(': ')[1] for line in _unreadable(capsys)] == [os.path.join(job.monitor, 'ann', 'remote')]
+	assert _recorded(job)[1] == [], 'the mount is remembered as a disk of the job'
+	unmount()
+	seed_monitor(job, {'bob.txt': 'again', 'ann/remote/own.txt': 'o'})
+	lines, now = _lines(monkeypatch), time.time_ns()
+	v2 = run_backup(job, matched_since=now)[2]
+	assert _read(os.path.join(v2, 'ann', 'remote', 'own.txt')) == 'o' and not [line for line in lines if line.startswith('Inner mounts not mounted')]
+	assert _recorded(job)[0] == (os.path.basename(v2), now)
+
+
+def test_what_a_users_mount_covers_stays_and_is_backed_up_once_it_is_gone(job, fake_mount_table, theirs, capsys, poll_fast):
+	# pin: ann/work, which V0 holds, is covered as the job starts, and a file below it was changed just before. The start's comparison and the batches after it keep what the vault holds of it, said once, and back
+	# up everybody else; the first batch after it is unmounted has the change, whatever that batch is of
+	seed_monitor(job, {'bob.txt': 'b', 'ann/work/own.txt': 'o', 'ann/work/sub/deep.txt': 'd'})
+	run_backup(job)
+	seed_monitor(job, {'bob.txt': '1', 'ann/work/own.txt': 'changed'})
+	unmount = theirs(fake_mount_table, os.path.join(job.monitor, 'ann', 'work'), 'gocryptfs')
+	capsys.readouterr()
+	batches = _Batches(job)
+	try:
+		seed_monitor(job, {'bob.txt': '2'})
+		batches.batch((False, 'modify', 'bob.txt'))
+		versions = committed_versions(job)
+		assert [_read(os.path.join(version, 'bob.txt')) for version in versions] == ['b', '1', '2'] and [line.split(': ')[1] for line in _unreadable(capsys)] == [os.path.join(job.monitor, 'ann', 'work')]
+		assert [rows(version, 'delete') for version in versions[1:]] == [[], []]
+		assert _read(os.path.join(versions[-1], 'ann', 'work', 'own.txt')) == 'o' and _read(os.path.join(versions[-1], 'ann', 'work', 'sub', 'deep.txt')) == 'd'
+		unmount()
+		seed_monitor(job, {'bob.txt': '3'})
+		batches.batch((False, 'modify', 'bob.txt'))
+		newest = committed_versions(job)[-1]
+		assert _read(os.path.join(newest, 'bob.txt')) == '3' and _read(os.path.join(newest, 'ann', 'work', 'own.txt')) == 'changed'
+	finally:
+		batches.stop()
+
+
+@pytest.mark.parametrize('where', ['on the pool', 'on a disk of it'])
+def test_a_users_mount_on_a_pool_pauses_no_folder_that_others_work_in(job, fake_pool, monkeypatch, poll_fast, where):
+	# fails on 0.56.6 (shared/ is remembered as an inner disk; d2 holds an empty copy of it, so it stays paused for good once the mount is gone, and nothing of anybody's in it is backed up any more).
+	# pin, on a disk of it: what d1 holds in shared/ is in no listing of the pool while the mount covers it there, and stays in the version; bob's change on d2 is in it
+	disks = Disks(fake_pool, job.monitor, monkeypatch, 'd1', 'd2')
+	disks.put('d1', {'shared/bob.txt': 'b', 'top.txt': 't'})
+	disks.put('d2', {'shared/': None, 'other/x.txt': 'x'})
+	run_backup(job)
+	point = os.path.join(disks.top, 'shared') if where == 'on the pool' else disks.at('d1', 'shared')
+	fake_pool.lines.append((point, _line(point), 60, 600))
+	fake_pool.write()
+	disks.put('d2', {'other/x.txt.new': 'n'})
+	if where == 'on a disk of it':
+		disks.hide('d1', 'shared')
+	refusal = _refused(point)
+	try:
+		v1 = run_backup(job)[1]
+		assert _read(os.path.join(v1, 'shared', 'bob.txt')) == 'b' and rows(v1, 'delete') == [] and os.path.lexists(os.path.join(v1, 'other', 'x.txt.new'))
+	finally:
+		refusal.undo()
+	assert _recorded(job)[1] == [], 'the mount is remembered as a disk of the job'
+	fake_pool.lines = [line for line in fake_pool.lines if line[0] != point]
+	fake_pool.write()
+	disks.show('d1')
+	for folder in (disks.at('d1'), disks.top):
+		os.unlink(os.path.join(folder, 'shared', 'bob.txt'))
+	disks.put('d1', {'shared/bob.txt': 'changed'})
+	said = _told(monkeypatch)
+	assert _read(os.path.join(run_backup(job)[2], 'shared', 'bob.txt')) == 'changed' and said == []
+
+
+def test_a_mount_only_its_user_sees_is_told_by_the_mount_table_alone(tmp_path, monkeypatch):
+	# fails on 0.56.6 (waited for as a pool, where one look at it happens to answer, as while it is mounted anew): root and the daemon's user aside, the word of the table decides, and no look at the mount: one made with allow_other is an inner
+	# mount as any other, and so is one of root's, or of the daemon's user, without it
+	monitor = os.path.realpath(tmp_path / 'm')
+	points = {}
+	lines = ['22 1 8:1 / / rw - ext4 /dev/sda1 rw']
+	for number, (name, options) in enumerate((('theirs', 'user_id=1234,group_id=1234'), ('open', 'user_id=1234,group_id=1234,default_permissions,allow_other'), ('mine', f'user_id={os.geteuid()},group_id=0'),
+			('disk', None)), 30):
+		points[name] = os.path.join(monitor, name)
+		os.makedirs(points[name])
+		lines.append(f'{number} 22 0:{number} / {points[name]} rw - ' + ('xfs /dev/sdb1 rw' if options is None else f'fuse.mergerfs x rw,{options}'))
+	table = rv.parse_mount_table(('\n'.join(lines) + '\n').encode())
+	assert rv.inner_mount_rels(table, monitor, pool=None) == {'open/', 'mine/', 'disk/'}
+	assert rv.batch_inner_pools(table, monitor) == [points['mine'], points['open']]

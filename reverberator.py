@@ -5065,7 +5065,7 @@ def parse_mount_table(mountinfo:bytes) -> list:
 	Parse /proc/self/mountinfo content into (mount_point, fingerprint) pairs in kernel order.
 
 	The fingerprint (mount id, device, fs root, source, fstype, and for a FUSE filesystem the user that serves it, its super
-	option user_id) changes whenever the mount is replaced, and later entries stack on top of earlier ones at the same mount point.
+	option user_id, and b'private' where it lacks the option allow_other: private_mount()) changes whenever the mount is replaced, and later entries stack on top of earlier ones at the same mount point.
 
 	Examples:
 		>>> table = parse_mount_table(b'22 1 8:1 / / rw shared:1 - ext4 /dev/sda1 rw\n'
@@ -5091,10 +5091,25 @@ def parse_mount_table(mountinfo:bytes) -> list:
 			fstype, source = fields[separator + 1], fields[separator + 2]
 		except (ValueError, IndexError):
 			fstype = source = b''
-		user = [option[8:] for option in fields[-1].split(b',') if option.startswith(b'user_id=')][:1] if fstype.startswith(b'fuse') else []
+		options = fields[-1].split(b',') if fstype.startswith(b'fuse') else []
+		user = [option[8:] for option in options if option.startswith(b'user_id=')][:1]
+		if user and b'allow_other' not in options:
+			user.append(b'private')
 		# mountinfo octal-escapes space, tab, newline and backslash
 		mount_table.append((os.fsdecode(unescape_octal(fields[4])), (fields[0], fields[2], fields[3], source, fstype, *user)))
 	return mount_table
+
+def private_mount(fingerprint:tuple) -> bool:
+	'''
+	Whether a mount (its fingerprint, parse_mount_table()) is a FUSE mount that another user than this process's made without allow_other, as sshfs, gocryptfs and rclone make one: the kernel lets that
+	user alone look into it, and refuses everybody else, root too, with no question to its server. So nothing on it can be backed up, and what it covers is a folder that cannot be read: it is no inner mount
+	of a job to remember, and to pause once it is gone (inner_mount_rels()), and no pool to wait for, whatever type it gives itself (pools_among()).
+
+	Examples:
+		>>> [private_mount(parse_mount_table(b'40 22 0:42 / /m/x rw - fuse.sshfs h:/ rw,' + options)[0][1]) for options in (b'user_id=1234567', b'user_id=1234567,allow_other', b'user_id=%d' % os.geteuid())]
+		[True, False, False]
+	'''
+	return b'private' in fingerprint[6:] and int(fingerprint[5]) != os.geteuid()
 
 def other_users_mounts(mount_table:list = None) -> dict:
 	'''
@@ -6688,33 +6703,22 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 			points[followed] = mount_point
 	return mounts
 
-def pools_among(mounts:dict, points:dict) -> list:
+def pools_among(mounts:dict) -> list:
 	'''
 	The paths of mounts (as watched_inner_mounts() gives them: {the path an inner mount is followed at: its fingerprint}) whose mount is a
 	mergerfs pool to wait for and to ask, in mounts' order: the one rule for which followed inner mounts are pools, the watcher's
 	(watched_inner_pools()) and each batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point
 	(mount_fingerprint()): no mount is asked. That type is text a user writes (fusermount3 takes subtype= from anyone, and a mergerfs a user
-	runs has it anyway), so a mount that another user serves at its mount point (points, {the followed path: the mount point};
-	other_users_mounts()) and that root cannot look at (its lstat fails, in any way: a FUSE mount without allow_other answers every other user
-	PermissionError, and its server can have root's look answer EIO instead) is no pool here: none of it is backed up, so there is nothing to
-	wait for. One that answers root is waited for, or a disk out of such a pool would read as files deleted. The table of other users' mounts
-	is read only where a mount of the type is followed, and no mount but another user's is looked at.
+	runs has it anyway), so a mount that only its own user can look into (private_mount()) is no pool here: none of it is backed up, so there is nothing to
+	wait for. One made with allow_other is waited for, or a disk out of such a pool would read as files deleted.
 
 	Examples:
 		>>> mounts = {'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
-		...     '/m/gone': None}
-		>>> pools_among(mounts, {'/m/inner': '/tmp/reverb_doctest/m/inner'})
+		...     '/m/ann': (b'4', b'0:43', b'/', b'x', MERGERFS_FSTYPE, b'1234567', b'private'), '/m/gone': None}
+		>>> pools_among(mounts)
 		['/m/inner']
 	'''
-	pools = [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)]
-	served = other_users_mounts() if pools else {}
-	def refused(point:str) -> bool:
-		try:
-			os.lstat(point)
-		except OSError:
-			return True
-		return False
-	return [followed for followed in pools if points[followed] not in served or not refused(points[followed])]
+	return [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,) and not private_mount(fingerprint)]
 
 def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 	'''
@@ -6744,7 +6748,7 @@ def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -> dict:
 	'''
 	The list of each inner mount a watcher follows that is a mergerfs pool to ask (mounts, as
-	watched_inner_mounts() gives them; pools_among(): no other mount is asked, nor one another user serves that refuses root): {the path it is followed at: watched_pool() of its real mount point
+	watched_inner_mounts() gives them; pools_among(): no other mount is asked, nor one that only its own user can look into): {the path it is followed at: watched_pool() of its real mount point
 	(points, as watched_inner_mounts() fills it)}. The real mount point, not the path it is followed at: under the disk of a pool holding
 	the monitored path, that path is the outer pool's, whose list it would give. last holds the lists the table before gave, by the same
 	paths: a list that cannot be read keeps its last, a pool first read with none has no disks (watched_pool()). One getxattr a pool.
@@ -6761,7 +6765,7 @@ def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -
 		>>> [(followed, state.pool, state.ids) for followed, state in lists.items()]
 		[('/srv/pool/m/inner', '/tmp/reverb_doctest/d1/m/inner', ())]
 	'''
-	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed in pools_among(mounts, points)}
+	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed in pools_among(mounts)}
 
 def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' = None) -> list:
 	'''
@@ -6775,8 +6779,7 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 	monitored folder's own pool, or one a mount above the path sits on), none of which can be inside it: one type compare per mount, first
 	(the path is resolved for it, os.path.realpath(), once any mergerfs mount is in the table). Past that only a mount of the type fuse.mergerfs
 	that the skip list leaves in is looked at (lstat): the skip list and the type are judged by string work first (watched_inner_mounts()'s
-	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not. A mount of the type that another user serves and that
-	refuses root a look is then left out (pools_among()); its lstat is made, as the watcher and the batch's walk make it of every inner mount.
+	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not. One of the type that only its own user can look into is then left out (pools_among()).
 
 	Examples:
 		>>> ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
@@ -6794,7 +6797,7 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 		return []
 	points = {}
 	followed = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=watched_pool(real, mount_table, None), points=points, pools_only=True)
-	return sorted(points[shown] for shown in pools_among(followed, points))
+	return sorted(points[shown] for shown in pools_among(followed))
 
 def skips_folder_or_parent(skip, rel:str) -> bool:
 	'''
@@ -6816,7 +6819,7 @@ def skips_folder_or_parent(skip, rel:str) -> bool:
 def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'PoolState | None', resolved:bool = False) -> set:
 	'''
 	The inner mount points in mount_table, as folder rels of monitor_path, but those skip leaves out or that are in a
-	folder it leaves out. With pool, those under a disk of the pool too (inner_mount_points()). With resolved, monitor_path
+	folder it leaves out, and those of the mounts that only their own user can look into (private_mount()). With pool, those under a disk of the pool too (inner_mount_points()). With resolved, monitor_path
 	is resolved already, and only string work is done (inner_mount_points()).
 
 	Examples:
@@ -6827,6 +6830,7 @@ def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'P
 		['disk/']
 	'''
 	real_root = monitor_path if resolved else real_path(monitor_path)
+	mount_table = [mount for mount in mount_table if not private_mount(mount[1])]
 	rels = {os.path.relpath(mount_point, real_root) + '/' for mount_point in inner_mount_points(mount_table, real_root, pool=pool, resolved=True)}
 	return {rel for rel in rels if not skips_folder_or_parent(skip, rel)}
 

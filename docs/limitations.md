@@ -3381,8 +3381,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a job backs nothing up, with a `FAILED: waiting` line that names the mount, for as long as a user who can mount inside its monitored folder keeps one of three mounts there: one of a pool's type that gives no
-  list of its disks (`the disks of pool <pool> cannot be listed: <error>`), one over root's own pool, or one that lists a disk that is not there (run in the container on the running backuper; 0.56.2 too). A user's mount that root
-  cannot look at is left out (README line 82). Unmount it, or leave its folder out by the job's skip list and restart reverberator.
+  list of its disks (`the disks of pool <pool> cannot be listed: <error>`), one over root's own pool, or one that lists a disk that is not there (run in the container on the running backuper; 0.56.2 too). A user's mount made
+  without allow_other is left out (README line 82). Unmount it, or leave its folder out by the job's skip list and restart reverberator.
 - **Why:** whatever such a mount is asked, that user answers. Going on where it gives no list was tried: over root's own pool the next version then records every file of that pool as deleted, with no line (run). A job waits as a whole.
 - **Revisit when:** a job meets it.
 - **Approved:** chief's decision, 2026-12-23 (Q159 (a)); undo words: "another user's mount must never hold a job".
