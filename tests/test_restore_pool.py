@@ -4315,6 +4315,21 @@ def test_the_marker_accept_writes_after_a_failed_sync_names_the_disks(job, tmp_p
 	assert sorted(marker_record(target)['disks']) == sorted([a, b]) and marker_record(target)['recopy'] == 'sync failed'
 
 
+def test_the_block_kept_for_the_marker_lies_on_the_disk_that_holds_it(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS where it is made through the pool, which can put it on another disk: the marker is rewritten on the disk that holds it, which would have no block given back
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	kept, fallocate = [], os.posix_fallocate
+
+	def allocating(fd, *args):
+		kept.append(os.readlink(f'/proc/self/fd/{fd}'))
+		return fallocate(fd, *args)
+	monkeypatch.setattr(os, 'posix_fallocate', allocating)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert [os.path.dirname(path) for path in kept] == [os.path.join(a, 'out', 'proj')], (kept, target)
+
+
 @pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
 def test_the_marker_keeps_the_name_of_a_disk_out_for_one_run(form, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# FAILS where a run names only the disks the pool lists: that disk's own copies are refused once it is back
