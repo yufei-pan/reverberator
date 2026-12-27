@@ -130,6 +130,8 @@ def test_a_small_backup_beside_one_that_fills_the_disk_does_not_queue_behind_it(
 	image(big, 'b.img', 40 * MIB)
 	# a large copy takes until the small backup is made; one that waited 10 s for it in vain notes that with a line more
 	real, began, made = rv.copy_command, tmp_path / 'began', tmp_path / 'made'
+	# a set for all jobs as small as one job's, so that a job that took its permits there would wait
+	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(2))
 	def command(source, dest):
 		slow = ['sh', '-c', 'echo >> "$0"; for i in $(seq 100); do [ -e "$1" ] && break; sleep 0.1; done; [ -e "$1" ] || echo >> "$0"; shift; exec "$@"', str(began), str(made)] if source.endswith('.img') else []
 		return slow + real(source, dest)
