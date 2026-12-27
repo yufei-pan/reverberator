@@ -466,8 +466,6 @@ def wrong_versions(job, wanted):
 		missing = [rel for rel, walked in rv.iter_version_entries(job.job_vault, version.number, '') if walked.kind == 'missing']
 		if missing:
 			wrong.append((version.name, missing))
-	# what the ground truth found is of the same links
-	view_truth.WRONG.clear()
 	return wrong
 
 
