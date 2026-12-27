@@ -11733,10 +11733,12 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}: {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
 		except ValueError as e:
 			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
+		manifest.begin()
 		if mounts is not None:
-			manifest.begin()
 			manifest.set_inner_mounts(mounts)
-			manifest.commit()
+		# and the time that a folder no batch could read held back: only the commit would have carried it, so the next comparison looks at every entry's extended attributes
+		manifest.record_matched(orphan, 0)
+		manifest.commit()
 		link = current_version_name(job_vault)
 		linked = None if link is None else vault_version_number(link)
 		if link is None or (linked is not None and linked < vault_version_number(name)):
@@ -11801,6 +11803,11 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	number = vault_version_number(name)
 	new_name = handed_over_to(job_vault, name, guard.vault_tell)
 	if new_name is None:
+		return False
+	# an empty part of a skeleton is what a finished hand-over can leave in staging (hand_over()): the old name's folder holds what the batch recorded by now, which must not go into the tree
+	waiting = []
+	on_vault_branches(job_vault, lambda branch: waiting.extend(os.listdir(os.path.join(staging_path(branch), SKELETON_PREFIX + name))))
+	if not waiting:
 		return False
 	changed = []
 	def finish(branch:str) -> None:
@@ -16350,7 +16357,7 @@ class VaultManifest:
 		self._set_meta('inner_mounts', json.dumps([storable_name(rel) for rel in rels]))
 
 	# matched, JSON [version folder name, wall clock ns]: from when the vault is known to match the whole tree, as that
-	# version holds it ( full_comparison_since() ). written only by do_backup()'s commits, in their transaction, and by the
+	# version holds it ( full_comparison_since() ). written only by do_backup()'s commits, in their transaction, by the scan that places a cut backup's list ( 0 ), and by the
 	# backuper's batch after a lost root, which stores 0, the void (the folder now at the path may not be the one the time was recorded
 	# for: every full comparison's and scan's cutoff is 0 until a full comparison with nothing held commits, spec 14, C-n), never by the commit
 	# delta_generate_backup_entries() makes of what it read; the vault scan does not delete it when it names a version folder the scan

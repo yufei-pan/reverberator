@@ -649,6 +649,7 @@ def test_a_tree_renamed_on_one_disk_only_gets_its_name_on_the_other(split_vault,
 	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
 	on_disk(a, f'{V2}/here')
 	on_disk(b, f'{V1}/there/x')
+	skeleton_part(a, 'here')
 	manifest = rv.VaultManifest(job_vault)
 	try:
 		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
@@ -669,6 +670,7 @@ def test_a_disk_gone_before_a_tree_is_renamed_fails_the_repair_and_renames_nothi
 	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
 	on_disk(a, f'{V2}/here')
 	on_disk(b, f'{V1}/there/x')
+	skeleton_part(a, 'here')
 	manifest = rv.VaultManifest(job_vault)
 	try:
 		guard = rv.PoolGuard([job_vault])

@@ -13,6 +13,7 @@ from tests.harness import (a_mode_other_than, reads_the_file_before, scripted_wa
 from tests.test_inner_mounts import _fake_mounts
 from tests.test_io_errors import _marked_rows
 from tests.test_moves_then_changes import user_xattrs_or_skip
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 from tests.test_verify_replay import start_backuper, stop_backuper
 from tests.vault_oracle import version_number
 
@@ -164,6 +165,28 @@ def test_an_attempt_that_met_an_unreadable_folder_carries_the_time_forward(job, 
 	v0 = rv.list_versions(job.job_vault)[-1].path
 	run_backup(job, matched_since=200)                      # a full comparison that could not read bad/
 	assert matched(job) == (name(v0), 100)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('mounts', [True, False], ids=['with_the_file_of_inner_mounts', 'with_none'])
+def test_a_cut_backups_placed_list_voids_the_time_held_back(job, root_records, mounts):
+	# FAILS on 0.56.6: V2 names a folder that no batch could read since the time 7, V3 is cut once its change list has its name, and its commit would have carried that time. The scan places the list, and the next
+	# comparison took V2's own time, later than an extended attribute changed under that folder: no comparison looked at it again
+	from tests.test_r_scan import cut_once_its_list_has_its_name, folder_of
+	cut_once_its_list_has_its_name(job)
+	manifest = rv.VaultManifest(job.job_vault)
+	manifest.begin()
+	manifest.record_matched(folder_of(job, 2), 7)
+	manifest.commit()
+	manifest.close()
+	if not mounts:
+		os.remove(os.path.join(job.job_vault, rv.INNER_MOUNTS_FILE_NAME))
+	info = rv.get_vault_info(job.job_vault)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and matched(job) == (name(folder_of(job, 3)), 0)
+	assert rv.full_comparison_since(info.vault_info_dict, matched(job)) == 0
+	# a whole comparison with nothing held records its own time over it
+	run_backup(job, matched_since=9)
+	assert matched(job)[1] == 9
 
 
 @pytest.mark.inotify

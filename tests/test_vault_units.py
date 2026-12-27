@@ -2368,6 +2368,25 @@ def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, 
 
 
 @pytest.mark.unit
+def test_an_empty_part_of_a_skeleton_left_in_staging_moves_no_record_into_the_tree(tmp_path, fake_pool, monkeypatch):
+	# FAILS on 0.56.6: a hand-over that finished can leave an empty part of its skeleton in staging (hand_over()'s look lists entries alone), and the batch then records into the version before, here a file on disk a.
+	# The repair took that folder for a tree whose rename missed the disk, and renamed it to the new version's name: what the version before kept was in the tree, and gone from it
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault = str(tmp_path / 'vault')
+	part = os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)
+	for folder in (old, new, part):
+		os.makedirs(os.path.join(job_vault, folder))
+	a, b = fake_pool.add(job_vault, ['a', 'b'])
+	put_text(os.path.join(b, new), 'g', 'the new text')
+	put_text(os.path.join(a, old), 'g', 'the text before')
+	os.makedirs(os.path.join(a, part))
+	disks = snapshot_tree(a), snapshot_tree(b)
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: [])
+	rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
+	assert (snapshot_tree(a), snapshot_tree(b)) == disks
+
+
+@pytest.mark.unit
 def test_the_renames_a_forked_child_made_are_read_back_from_the_file_noted(tmp_path, monkeypatch):
 	# a crash run's retry is a forked child, whose lists recording_renames() fills out of the parent's sight: with noted, each record is also a
 	# line in a file. Names as the crash batches have them, one with a newline and one that is no UTF-8

@@ -3067,11 +3067,11 @@ def test_an_inner_disk_first_remembered_by_a_placed_version_and_unmounted_is_pau
 
 
 @pytest.mark.unit
-def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_records, monkeypatch):  # test 5 (c)
+def test_a_placement_whose_set_matches_the_database_writes_the_voided_time_alone(job, root_records, monkeypatch):  # test 5 (c)
 	# pin: the cost (probe S5), on Task 1's commit too, whose placement writes no set: an inner disk at d2/ from V0 on, so the job vault's file holds
 	# V3's set ['d2/'], the one the database holds, V2's; V3 cut once its list has its name and placed through a vault database the test
-	# opened: its Connection.total_changes is the same after the scan as before it (the companion's begin, set and commit write nothing where
-	# the set is the database's: _set_meta()), the set still ['d2/']
+	# opened: its Connection.total_changes is one more after the scan than before it, the matched time's void (round 0.56.7: tests/test_matched_time.py), as the companion's set writes nothing where
+	# it is the database's (_set_meta()), the set still ['d2/']
 	vault = job.job_vault
 	_cut_with_inner_disks(job, monkeypatch, ['d2/'])
 	assert _named_and_set(job)[1] == ['d2/'] and rv.read_inner_mounts_file(vault) == ['d2/']
@@ -3079,7 +3079,7 @@ def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_rec
 	try:
 		before = manifest.conn.total_changes
 		_placed(job, rv.get_vault_info(vault, manifest))
-		assert manifest.conn.total_changes == before and manifest.inner_mounts == ['d2/']
+		assert manifest.conn.total_changes == before + 1 and manifest.inner_mounts == ['d2/'] and manifest.matched[1] == 0
 	finally:
 		manifest.close()
 
