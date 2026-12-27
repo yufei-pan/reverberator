@@ -409,6 +409,13 @@ def test_a_folder_renamed_while_the_first_walk_runs_is_heard_at_its_new_name(job
 		rv.GREEN_LIGHT.set()
 
 
+@pytest.mark.unit
+def test_a_folder_is_shown_by_the_innermost_mount_that_holds_it():
+	# a disk mounted below a folder that a bind mount shows from deep in its filesystem: below the disk's mount point, it is the disk's root that counts
+	mounts = {'/m/a': (b'2', b'8:17', b'/srv/data'), '/m/a/disk': (b'3', b'8:33', b'/')}
+	assert [rv.shown_from(path, mounts) for path in ('/m/a/x', '/m/a/disk/x', '/m/a/disk')] == [9, 1, 1]
+
+
 def _inotify_fds():
 	fds = set()
 	for fd in os.listdir('/proc/self/fd'):

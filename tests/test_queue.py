@@ -166,13 +166,14 @@ def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 29}\nfile {(2 << 30) + (1 << 29)}\ninactive_anon 0\ninactive_file {2 << 30}\nactive_file {1 << 29}\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == (3 << 30, 4 << 30, 12.0)
 	# and so is what the kernel keeps of the files and folders that were looked up, a walk of the whole tree's
-	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon 0\nfile {(2 << 30) + (1 << 29)}\ninactive_file {2 << 30}\nslab {1 << 29}\nslab_reclaimable {1 << 29}\n')
+	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon 0\nfile {(2 << 30) + (1 << 29)}\ninactive_file {2 << 30}\nslab {3 << 28}\nslab_reclaimable {1 << 29}\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == ((3 << 30) + (1 << 29), 4 << 30, 12.0)
 	assert rv.read_memory_state(str(tmp_path / 'missing'), str(tmp_path / 'missing')) == (None, None, None)
 
 
-def test_memory_short_at_a_compaction_point_gives_up_the_queue_before_compacting(monkeypatch):
-	# compacting holds every distinct path it meets: it must not run when memory is already short
+@pytest.mark.parametrize('short', [(8 << 30, 16 << 30, 50.0), (20 * 900 * 4, 16 << 30, 0.0)], ids=['stalled', 'under 5% available'])
+def test_memory_short_at_a_compaction_point_gives_up_the_queue_before_compacting(monkeypatch, short):
+	# compacting holds every distinct path it meets: it must not run when memory is already short, the batch too large for it too or not
 	monkeypatch.setattr(rv, 'QUEUE_KEEP_EVENTS', 20)
 	monkeypatch.setattr(rv, 'QUEUE_COMPACT_EVENTS', 30)
 	monkeypatch.setattr(rv, 'MEMORY_CHECK_SECONDS', 10**6)
@@ -182,7 +183,7 @@ def test_memory_short_at_a_compaction_point_gives_up_the_queue_before_compacting
 	queue.append(_ev(0, 'create', '/m/first'))
 	for t in range(1, 21):
 		queue.append(_ev(t, 'create', f'/m/f{t}'))
-	_memory(monkeypatch, 8 << 30, 16 << 30, 50.0)
+	_memory(monkeypatch, *short)
 	for t in range(21, 30):
 		queue.append(_ev(t, 'create', f'/m/f{t}'))
 	assert queue.full_scan_requested
@@ -222,13 +223,16 @@ def test_a_long_path_counts_as_more_events(monkeypatch):
 
 def test_a_path_counts_by_the_bytes_it_takes():
 	# a name in Chinese takes 2 bytes a character in memory and one with an emoji 4, and the batch holds them so
-	for char, weight in (('x', 4), ('\u4e2d', 7), ('\U0001f600', 14)):
+	for char, weight, renamed in (('x', 4, 4), ('\u4e2d', 7, 8), ('\U0001f600', 14, 14)):
 		queue = rv.ChangeEventQueue('/m')
 		for t in range(3):
 			queue.append(_ev(t, 'modify', '/m/' + char * 1000))
 		assert queue._load == 3 * weight, weight
 		queue.compact()
 		assert queue._load == weight
+		# and a rename by the path it came from too
+		queue.append(_ev(3, 'move', '/m/b', moved_from='/m/' + char * 1000))
+		assert queue._load == weight + renamed
 
 
 def test_what_compacting_drops_counts_no_more(monkeypatch):
