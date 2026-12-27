@@ -15386,7 +15386,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	made (TreeWriter.link_kept()): it has no lines and succeeded, and is put in place, or left, as a finished copy is.
 
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
-	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that
+	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
+	be copied, is not put in place (one lstat a copy): it goes, the destination stays as it was, with its row where it holds something, and the next backup takes the folder as one. One that
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
 	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
@@ -15454,6 +15455,12 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				# made in ( a missing one took it along, and fails the copy as before )
 				manifest.discard(rel)
 				backuperTeeLogToTl(path=copy.source_path,error=True,message=f'Not putting the copy of {copy.source_path} in place at {copy.dest_path}: a folder above it in the version is not a real folder; not tracking it')
+			elif succeeded and kind_in_version(copy.temp_path) == 'd':
+				# a folder that took the file's place while it was about to be copied: cp took all in it, by none of the batch's rules. it goes as the copy of a source that is gone does, and the next
+				# backup takes the folder as one. what the version holds at the place stays, with its row
+				writer.discard_temp(copy.temp_path)
+				if kind_in_version(copy.dest_path) is None:
+					manifest.discard(rel)
 			elif succeeded:
 				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
 				# such a text. the text the copy took is the source's now, read after the copy

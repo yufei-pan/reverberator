@@ -197,6 +197,49 @@ def test_a_file_that_is_a_link_by_the_time_cp_reads_it(tmp_path, one_time, monke
 	assert len(versions) == 3 and (entry.kind, entry.detail) == ('symlink', forward('swap', 2))
 
 
+@pytest.mark.parametrize('case', ['first', 'new', 'held', 'held, by events', 'held, on a pool'])
+def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fake_pool, monkeypatch, capsys, case):
+	# the folder is left to the next backup, which takes it as a folder: cp took all in it, by none of the rules for names, lengths and links
+	job = create_job(str(tmp_path)) if case == 'first' else fresh_job(tmp_path)
+	path = os.path.join(job.monitor, 'swap')
+	if case.endswith('pool'):
+		on_a_pool(job, fake_pool)
+	put(path, 'a file')
+	if case.startswith('held'):
+		run_backup(job)
+		put(path, 'a file changed')
+	put(os.path.join(job.monitor, 'beside'), 'b')
+	made = {'first': 0, 'new': 1}.get(case, 2)
+	text = forward('swap/l', made + 1)
+	entries = OrderedDict([event_entry(job, 'swap', 'modify'), event_entry(job, 'beside', 'create')]) if case.endswith('events') else None
+	real, turned = rv.copy_command, []
+	def copy_command(source, dest):
+		# after the last look at the file
+		if source == path and not turned:
+			turned.append(source)
+			os.unlink(path)
+			os.mkdir(path)
+			os.symlink(text, os.path.join(path, 'l'))
+		return real(source, dest)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', copy_command)
+		run_backup(job, entries)
+	assert turned and latest(job).number == made and rows_match_vault(job.job_vault) == []
+	# what the version held at the place stays
+	held = os.path.join(latest(job).path, 'swap')
+	if case.startswith('held'):
+		with open(held) as f:
+			assert f.read() == 'a file'
+	else:
+		assert not os.path.lexists(held)
+	assert links_of(latest(job).path) == {}
+	run_backup(job)
+	assert latest(job).number == made + 1 and links_of(latest(job).path) == {'swap/l': './' + text} and rows_match_vault(job.job_vault) == []
+	write_rule(job)
+	for number in range(made + 2):
+		assert restored(tmp_path, capsys, job.monitor, number) == ({'swap/l': text} if number == made + 1 else {})
+
+
 # --- what stands in a batch's way ---
 
 
