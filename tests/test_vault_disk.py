@@ -601,6 +601,60 @@ def test_a_job_that_waits_holds_no_file_on_its_vaults_disk_and_then_compares_the
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('renamed', ['while it waits for the disk', 'while its scan after the wait waits for a restore'])
+def test_a_folder_renamed_while_the_job_waits_for_its_vaults_disk_is_not_copied_again(job, fake_pool, poll_fast, monkeypatch, renamed):
+	# fails with the queue left as it is (both cases), and with it taken before the scan that follows the wait (the second): a third version, its big2/data a second copy. A batch waits for the vault's disk; the scan and the comparison of the whole
+	# tree follow, the scan after a restore that reads the vault. big/ is renamed big2/ meanwhile: the comparison makes big2/ from V0's copy by a hard link, so the queued move goes with it
+	from tests.test_jobs import IdleFlag
+	from tests.test_pool_pause import _control, _run_backuper, _stop
+	write_fstab(job.vault)
+	fake_pool.add_mount(job.vault)
+	seed_monitor(job, {'a.txt': 'a', 'big/data': 'x' * 1000})
+	control = _control(job)
+	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag()
+	def queued(*event):
+		with lock:
+			queue.append(rv.ChangeEvent(time.monotonic(), *event))
+		flag.set()
+	def waits(what) -> bool:
+		with control._lock:
+			return any(what in why for _, _, why, _ in control._waits)
+	# where the locks a scan and a restore share are
+	os.makedirs(rv.state_dir_path(), exist_ok=True)
+	restore = rv.BackupLocks(job.job_name)
+	thread = _run_backuper(job, control, queue, lock, flag)
+	try:
+		first = os.lstat(os.path.join(wait_for_committed_count(job, 1)[0], 'big', 'data')).st_ino
+		assert flag.idle.wait(10)
+		# its batch meets the disk before the monitor does
+		rv.FS_SIGNATURE_MONITOR.mountinfo_path = os.path.join(job.root, 'absent')
+		fake_pool.fail_disk(job.vault)
+		seed_monitor(job, {'a.txt': 'changed'})
+		queued(False, 'modify', os.path.join(job.monitor, 'a.txt'), None)
+		wait_until(lambda: waits('cannot be read'), message='the job never waited for the disk')
+		def back():
+			fake_pool.drop(job.vault)
+			fake_pool.recover(job.vault)
+			fake_pool.mount(job.vault)
+		if renamed != 'while it waits for the disk':
+			assert restore.take()
+			back()
+			wait_until(lambda: waits('a restore of'), message='the scan never waited for the restore')
+		os.rename(os.path.join(job.monitor, 'big'), os.path.join(job.monitor, 'big2'))
+		flag.idle.clear()
+		queued(True, 'move', os.path.join(job.monitor, 'big2'), os.path.join(job.monitor, 'big'))
+		if renamed == 'while it waits for the disk':
+			back()
+		restore.release()
+		assert flag.idle.wait(10), 'the job did not get back to idle'
+		versions = committed_versions(job)
+		assert len(versions) == 2 and os.lstat(os.path.join(versions[1], 'big2', 'data')).st_ino == first, 'copied a second time'
+	finally:
+		restore.release()
+		_stop(control, thread)
+
+
+@pytest.mark.unit
 def test_a_vaults_disk_that_goes_right_after_its_wait_gets_no_backup_on_the_disk_below(job, poll_fast, monkeypatch):
 	# fails on 0.56.6 (the job's folder and V0, the whole tree, are made in the bare mount point): the disk of the Vault Path is unmounted lazily between a first batch's waits and its
 	# backup. The attempt fails, and nothing is made; the next one's wait looks for the disk

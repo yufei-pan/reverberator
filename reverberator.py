@@ -8048,6 +8048,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					manifest.close()
 				waited = False
 				manifest, vaultInfo, full_comparison = None, scan(), True
+				# what is queued by now is in the tree that comparison walks, so it is taken after the scan, as an attempt's first batch does: a move left in the queue would be replayed over what the comparison made
+				with to_process_lock:
+					to_process.take()
+				to_process_flag.clear()
 				continue
 			if job is not None and job.lost_roots():
 				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path

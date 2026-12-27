@@ -2707,6 +2707,34 @@ def test_an_inner_pools_disk_listed_again_ends_the_wait(job, fake_pool, poll_fas
 
 
 @pytest.mark.unit
+def test_a_folder_renamed_while_an_inner_pool_is_waited_for_is_not_copied_again(job, fake_pool, poll_fast, monkeypatch):
+	# fails with the queue left as it is (a third version, its big2/data a second copy, counted toward the size limit): the batch waits for an inner pool's disk, and big/ is renamed big2/ meanwhile, the move queued. The
+	# comparison of the whole tree after the wait makes big2/ from V0's copy by a hard link, so the queued move goes with it: replayed after it, it would remove big2/ and copy it all again
+	from tests.test_jobs import IdleFlag
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.flag = IdleFlag()
+	seed_monitor(job, {'big/data': 'x' * 1000})
+	setup.start()
+	try:
+		first = os.lstat(os.path.join(setup.committed(1)[0], 'big', 'data')).st_ino
+		setup.out()
+		setup.change('inner/on_a.txt', 'a2')
+		setup.held_or_committed(1)
+		assert setup.waiting()
+		os.rename(os.path.join(job.monitor, 'big'), os.path.join(job.monitor, 'big2'))
+		with setup.lock:
+			setup.queue.append(rv.ChangeEvent(time.monotonic(), True, 'move', os.path.join(job.monitor, 'big2'), os.path.join(job.monitor, 'big')))
+		setup.flag.idle.clear()
+		setup.flag.set()
+		setup.back()
+		assert setup.flag.idle.wait(10), 'the job did not get back to idle'
+		versions = committed_versions(job)
+		assert len(versions) == 2 and os.lstat(os.path.join(versions[1], 'big2', 'data')).st_ino == first, 'copied a second time'
+	finally:
+		setup.stop()
+
+
+@pytest.mark.unit
 def test_an_inner_pool_under_a_disk_of_the_monitored_pool_is_waited_for(job, fake_pool, poll_fast, monkeypatch):
 	# FAILS: the monitored folder on a pool over d1 and d2, the inner pool mounted at <d1>/inner, which the monitored pool shows at <m>/inner
 	# ( pool_inner_mounts() ): the batch waits for it at its real mount point, <d1>/inner, whose list is the inner pool's (the path the
