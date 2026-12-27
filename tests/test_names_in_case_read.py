@@ -916,8 +916,8 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_
 	walks.clear()
 	got, _ = restored('d/Link1', '--version', '0')
 	assert got == {'Link1': ('->', forward_text('d/link1', version_name(3)))} and found == {None: 1}
-	# what the path is, asked of the newest version, and whether V0 holds it, asked twice
-	assert walks == [2, 0, 0]
+	# what the path is, asked of the newest version, and whether V0 holds it
+	assert walks == [2, 0]
 	found.clear()
 	got, _ = restored('d', '--version', '0')
 	# the folder is listed by the walk alone

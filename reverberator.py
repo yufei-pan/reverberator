@@ -22746,7 +22746,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
-	unread, when given, gets the line that says so for each version where what the path is cannot be read: history's.
+	unread, when given, gets the line that says so for each version where what the path is cannot be read, or whose change list cannot: history's.
 	'''
 	if not versions:
 		return
@@ -22784,7 +22784,13 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			yield HistoryRow(version, event, size, source, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
 				[] if folder and list_files else None, made_as)
 			continue
-		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
+		try:
+			changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
+		except OSError as e:
+			# it says nothing: the walks still tell whether a file changed, and of a folder it is said that nothing tells
+			changes = PathChanges(None, None, None, {'unread': 1} if folder else None, None, False)
+			if unread is not None:
+				unread.append(f'Warning: the change list of V{version.number} cannot be read: {e}')
 		if held:
 			# a file is unchanged when it is the entry the version below holds. A folder is changed by its rows, and where a folder above it was made anew or moved into its
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
@@ -22872,6 +22878,8 @@ def counts_phrase(counts:dict) -> str:
 	>>> counts_phrase({'create': 0, 'modify': 0, 'attrib': 0, 'move': 0, 'delete': 0, 'elsewhere': 2})
 	'what changed, if anything, cannot be told: its change list names the files under another path'
 	'''
+	if 'unread' in counts:
+		return 'what changed, if anything, cannot be told: its change list cannot be read'
 	if 'elsewhere' in counts:
 		return 'what changed, if anything, cannot be told: its change list names the files under another path'
 	phrase = f'{counts["create"]} created, {counts["modify"]} modified, {counts["delete"]} deleted'
@@ -23520,34 +23528,6 @@ def restore_candidates(job_vault:str, versions:list, monitor_path:str, rel:str, 
 		rows = file_history(job_vault, versions, monitor_path, rel, reading)
 	return [row for row in rows if row.event not in ('delete', 'moved_away')]
 
-def pick_refused(versions:list, holds, version:int = None, at:str = None) -> bool:
-	'''
-	Whether choose_version() refuses the version asked for from versions (oldest first): number version not kept, or kept and not holding
-	the path (holds(KeptVersion), as choose_version()'s), or no kept version holding it from the time at or before. A cut the daemon's next
-	scan or backup finishes can be why (a version whose list is not placed yet, a prune cut after its rename that moved the path out), so
-	restore_command() warns of one first (round 0.56.2; Task 7's leftovers for the last two). False where both or neither are given, and
-	for a time that does not parse: choose_version() refuses those for what they are, after the target is looked at.
-
-	Examples:
-		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 1000.0 * number, 0, 0, None) for number in (1, 2)]
-		>>> holds = lambda kept_version: kept_version.number == 2
-		>>> [pick_refused(kept, holds, number) for number in (0, 1, 2)], pick_refused(kept, holds), pick_refused(kept, holds, 2, 'x')
-		([True, True, False], False, False)
-		>>> [pick_refused(kept, holds, at=at) for at in ('1970-01-01_00-16-40_+0000', '1970-01-01_00-33-20_+0000', 'not a time')]
-		[True, False, False]
-	'''
-	# choose_version()'s three refusals of a version asked for, restated: change both places
-	if version is not None and at is None:
-		chosen = next((kept for kept in versions if kept.number == version), None)
-		return chosen is None or not holds(chosen)
-	if at is not None and version is None:
-		try:
-			limit = parse_at_time(at)
-		except CommandError:
-			return False
-		return not any((kept.timestamp <= limit or kept.name.endswith(f'--{at.strip()}')) and holds(kept) for kept in reversed(versions))
-	return False
-
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
 	'''
 	rel, at which walked found an entry, by the name that the version walked lists: each part as the first link followed that names it has it, and for the rest what the version where the walk ended lists
@@ -23617,9 +23597,6 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 		if not holds(chosen):
 			raise CommandError(f'V{number} does not hold that path; the kept versions holding it are {holding()}')
 		return chosen
-	# the three refusals of a version asked for below, restated by pick_refused(), which restore_command() asks first: change both places
-	if version is not None and at is not None:
-		raise CommandError('Give --version or --at, not both')
 	if version is not None:
 		return numbered(version)
 	if at is not None:
@@ -26544,7 +26521,7 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()); with --accept, which copies nothing, neither is said. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	kept as it is by running it again with --accept: with no version given, it goes on with the one that its marker names. A version made while the job went by another path is said to be one (say_made_under()). So is one that holds the path under another name, which the vault takes for the same (say_held_as()); with --accept, which copies nothing, neither is said. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
 	now can bring back at the target is said on stderr once this command's own refusals have passed, in any form (claim_parts() can
 	still refuse after it), and changes no exit code (warn_left_copies(),
 	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
@@ -26579,10 +26556,10 @@ def restore_command(args) -> int:
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
 	is kept and does not hold the path ("V0 does not hold that path; ..."), or a time --at gives that no kept version holding the path is
-	from or before (pick_refused()), said (by choose_version(), so after a refusal of the target, which is looked at first) after the same
-	warning and wait, which come before the target is looked at, from the versions listed again there: a version that backup committed is
+	from or before, said after a refusal of the target, which is looked at first, and after the same
+	warning and wait, from the versions listed again there: a version that backup committed is
 	kept, and restored (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it; Task 4's leftovers: the
-	list taken again, and the warning before the target; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
+	list taken again; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
 	cut after its rename moves the path out of a kept version). So each of those refusals waits for a running backup first (Waiting for
 	reverberator to finish a backup of <job>), and behind a backup that waits for a restore, for that restore's copy too, where 0.56.1
 	refused at once: the restore lock is kept for them, one pattern with a version not kept, as a pick that is not refused waits for the
@@ -26594,6 +26571,10 @@ def restore_command(args) -> int:
 		raise CommandError('Give a destination folder or --in-place, not both')
 	if not args.in_place and args.dest is None:
 		raise CommandError('Give the folder to restore into, or --in-place')
+	if args.version is not None and args.at is not None:
+		raise CommandError('Give --version or --at, not both')
+	if args.at is not None:
+		parse_at_time(args.at)
 	if args.threads is None or args.threads < 1:
 		raise CommandError('--threads must be at least 1')
 	# judged as it was typed, and resolved once: the typed path is not looked at again, whatever its symlinks point to later
@@ -26642,29 +26623,43 @@ def restore_command(args) -> int:
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 				if kind is None:
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading))
-			holds = lambda version: read_walked(job_vault, version.name, rel, reading).kind != 'missing'
-			if pick_refused(versions, holds, args.version, args.at):
-				# a version asked for that choose_version() refuses below (pick_refused()): not kept, or not holding the path, or none holding it
-				# at or before the time --at gives. A cut the daemon's next scan or backup finishes can be why: a commit's version whose list is
-				# not in place, or a whole list that waits in a private folder (not kept yet), or a prune cut after its rename, which moved the
-				# path out of the version asked for to the staging folder (Task 7's leftovers, ruling R-T7-2: --version of a kept version and
-				# --at too). So it is warned of first, under the restore lock, as for a path no version shows, before the target is looked at
-				# (waiting for a batch running); the list taken again there is the one the version is picked from, so a version the batch it
-				# waited for committed is kept, and restored. Read there with no job, as read_walked() asks of a reader holding the restore lock
-				with command_restore_locks(rule.job_name, args.state_dir):
-					versions = list_versions(job_vault)
-					locked = reading._replace(job=None, last={})
-					if pick_refused(versions, lambda version: read_walked(job_vault, version.name, rel, locked).kind != 'missing', args.version, args.at):
-						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 			# refused before a version is picked, and again under the restore lock below, as picking can take a while
 			target = restore_target(rules, dest, rel, monitor_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
 			if first == 'move aside':
 				refuse_pool_split(target)
+			number, marker = args.version, {}
+			if first == 'resume' and number is None and args.at is None:
+				# the same restore run again: its marker names the version it goes on with, whatever versions were made since
+				marker = read_restore_marker(target) or {}
+				number = vault_version_number(marker.get('version', ''))
 			# only the picker shows them, and for a whole job they come from every change list
-			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
+			picking = number is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
-			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
+			holds = lambda version: read_walked(job_vault, version.name, rel, reading).kind != 'missing'
+			try:
+				version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
+			except CommandError:
+				if number is None and args.at is None:
+					raise
+				# a version asked for that is not kept, or does not hold the path, or none holding it at or before the time --at gives. A cut
+				# the daemon's next scan or backup finishes can be why: a commit's version whose list is
+				# not in place, or a whole list that waits in a private folder (not kept yet), or a prune cut after its rename, which moved the
+				# path out of the version asked for to the staging folder (Task 7's leftovers, ruling R-T7-2: --version of a kept version and
+				# --at too). So it is picked once more under the restore lock, as for a path no version shows (waiting for a batch running), from
+				# the list taken again there: a version the batch it waited for committed is kept, and restored; and a cut is warned of before the refusal.
+				# Read there with no job, as read_walked() asks of a reader holding the restore lock
+				with command_restore_locks(rule.job_name, args.state_dir):
+					versions, unlocked, reading = list_versions(job_vault), reading, reading._replace(job=None, last={})
+					try:
+						version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
+					except CommandError as e:
+						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
+						if marker:
+							raise CommandError(f'{target} holds the unfinished restore of V{number}, and no run can finish it without: {e.message}. '
+								+ (f'Move {target} aside and restore it fresh' if marker.get('made') else 'Restore into a new folder instead'))
+						raise
+				reading = unlocked
 			if not args.accept:
 				say_picked(version)
 				say_made_under(rule, job_vault, version, rel, args.in_place, reading)
@@ -26751,6 +26746,12 @@ def run_command(argv:list) -> int:
 		# it can quote a typed or a monitored path
 		print(shown(e.message), file=sys.stderr)
 		return e.code
+	except FileNotFoundError as e:
+		if e.filename is not None:
+			raise
+		# os.getcwd()'s, for a relative path
+		print('The folder this command runs in is gone: give whole paths', file=sys.stderr)
+		return EXIT_USAGE
 	except KeyboardInterrupt:
 		print('Interrupted', file=sys.stderr)
 		return EXIT_COMMAND_FAILED

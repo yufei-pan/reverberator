@@ -212,12 +212,16 @@ def test_a_change_list_renamed_mid_read_is_listed_again(r_job):
 	assert events(rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt')) == want
 
 
-def test_a_change_list_gone_for_good_is_an_error(r_job):
+def test_a_change_list_gone_for_good_is_one_that_says_nothing(r_job):
 	stacked_job(r_job)
 	listed = versions(r_job)
+	want = events(rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt'))
 	os.remove(listed[2].change_list)
-	with pytest.raises(FileNotFoundError):
-		rv.file_history(r_job.job_vault, listed, r_job.monitor, 'top.txt')
+	unread = []
+	rows = rv.path_history(r_job.job_vault, listed, r_job.monitor, 'top.txt', False, unread=unread)
+	# the walks tell that the version holds another one, not how it came
+	assert events(rows) == [(number, 'changed' if number == 2 else event) for number, event in want] and (2, 'modify') in want
+	assert unread == [f"Warning: the change list of V2 cannot be read: [Errno 2] No such file or directory: '{listed[2].change_list}'"]
 
 
 def test_a_folder_history_counts_an_attribute_change_below_a_forwarded_folder(r_job):

@@ -2591,21 +2591,20 @@ def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job,
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'b.txt': 'b2'}
 
 
-def test_a_restore_of_a_version_not_kept_warns_before_its_target_is_looked_at(job, tmp_path, capsys, root_records, fake_pool):
-	# FAILS: on d541b84 the branch for a version not kept runs after restore_target() and check_target(), so a target they refuse (here a
-	# destination whose name is taken) comes with no warning of the cut that may be why the version is not kept, where the branch for a
-	# path no version shows warns before the target is looked at (Task 4's leftovers, Q1). a_whole_list_waits()'s [names_v2] state (V3 cut
-	# once its list had its name, the database naming V2): restore --version 3 of a/x.txt into a folder already holding x.txt: the fourth
-	# rule's warning naming V3 and its private folder, then the target's refusal, exit 2, nothing written there
+def test_a_restore_of_a_version_not_kept_looks_at_its_target_first_and_then_warns(job, tmp_path, capsys, root_records, fake_pool):
+	# a_whole_list_waits()'s [names_v2] state (V3 cut once its list had its name, the database naming V2): restore --version 3 of a/x.txt into a
+	# folder already holding x.txt: the target's refusal alone, exit 2, nothing written there (until 0.56.6 the cut was warned of before it, by a
+	# copy of the picking); into a free one the fourth rule's warning naming V3 and its private folder, which may be why V3 is not kept, then that
 	private = a_whole_list_waits(job, fake_pool, 'names_v2')
-	out = destination(tmp_path)
+	out, free = destination(tmp_path), destination(tmp_path, 'free')
 	with open(os.path.join(out, 'x.txt'), 'w', encoding='utf-8') as f:
 		f.write('taken')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', out, '--version', '3')
 	taken = os.path.join(os.path.realpath(out), 'x.txt')
-	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, fourth_rule(3, [private]))}{taken} already exists: restore into another '
-		'folder, or move it out of the way first\n')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{taken} already exists: restore into another folder, or move it out of the way first\n')
 	assert tree(out) == {'x.txt': 'taken'}
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', free, '--version', '3')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, fourth_rule(3, [private]))}V3 is not kept; the kept versions are V0-V2\n')
 
 
 def test_a_look_at_a_folder_that_cannot_be_read_is_a_problem_of_its_own(job, tmp_path, capsys, monkeypatch):

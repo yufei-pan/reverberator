@@ -524,3 +524,94 @@ def test_a_hand_over_that_ends_between_the_two_looks_shows_its_version(job, monk
 	monkeypatch.setattr(rv, 'version_without_folder', looking)
 	monkeypatch.setattr(rv, 'backup_is_running', lambda *args: True)
 	assert [version.number for version in rv.versions_of_a_batch(job.job_vault, job.job_name)] == [3, 4, 5, 6, 7]
+
+
+@pytest.mark.parametrize('error', ['EIO', 'gone'])
+def test_a_change_list_that_cannot_be_read_says_nothing_and_stops_nothing(error, job, tmp_path, capsys, monkeypatch):
+	# one bad block in V5's list, and history ended there and the picker did not open: `The vault ... cannot be read`
+	path = five_versions(job)
+	five = versions(job)[2]
+	real = rv.iter_change_list
+	def rows(change_list):
+		if change_list == five.change_list:
+			raise OSError(5, 'Input/output error', change_list) if error == 'EIO' else FileNotFoundError(2, 'No such file or directory', change_list)
+		return real(change_list)
+	monkeypatch.setattr(rv, 'iter_change_list', rows)
+	why = '[Errno 5] Input/output error' if error == 'EIO' else '[Errno 2] No such file or directory'
+	code, out, err = command(capsys, tmp_path, 'history', path)
+	# the walks tell that V5 holds another one
+	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V7', 'modified  8 B'], ['V5', 'changed  8 B'], ['V3', 'oldest kept copy  8 B']]
+	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read: {why}: '{five.change_list}'\n")
+	code, out, err = command(capsys, tmp_path, 'history', job.monitor)
+	assert (code, [line.split('  ', 2)[2] for line in out.splitlines() if line.startswith('V5')]) == (1, ['what changed, if anything, cannot be told: its change list cannot be read'])
+	found, err = picked(capsys, tmp_path, monkeypatch, path, '5\n')
+	assert found == 'as in V5' and '\n  V5  ' in err
+
+
+def an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch):
+	'''Of the whole job, into the folder returned, every copy of it failed.'''
+	five_versions(job)
+	out = tmp_path / 'back'
+	out.mkdir()
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		assert command(capsys, tmp_path, 'restore', job.monitor, str(out), '--version', '5')[0] == 1
+	return out
+
+
+@pytest.mark.parametrize('how', ['again', 'accept', 'another_version', 'at_a_terminal'])
+def test_the_same_restore_run_again_goes_on_with_the_version_its_marker_names(how, job, tmp_path, capsys, monkeypatch):
+	# it asked for the version once more, and refused any other pick, though the marker names it
+	out = an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch)
+	top = out / os.path.basename(job.monitor)
+	write(job, 'a.txt', 'as in V8')
+	backup(job, ('a.txt', 'modify'))
+	monkeypatch.setattr(sys, 'stdin', Terminal('8\n') if how == 'at_a_terminal' else None)
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *{'accept': ['--accept'], 'another_version': ['--version', '6']}.get(how, []))
+	if how == 'another_version':
+		assert code == rv.EXIT_USAGE and 'holds the unfinished restore of' in err
+		return
+	assert code == 0 and not (top / rv.RESTORE_MARKER_NAME).exists() and 'Restore which version?' not in err
+	if how == 'accept':
+		assert not (top / 'a.txt').exists() and err == ''
+	else:
+		assert read(top / 'a.txt') == 'as in V5' and err == f'Restoring V5 of {rv.show_version_time(versions(job)[2])}\n'
+
+
+def test_a_restore_whose_version_was_pruned_says_that_no_run_can_finish_it(job, tmp_path, capsys, monkeypatch):
+	out = an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch)
+	for number in (8, 9, 10):
+		write(job, 'tick', str(number))
+		backup(job, ('tick', 'modify'), keep_n_versions=3)
+	top = out / os.path.basename(job.monitor)
+	for accept in ((), ('--accept',)):
+		code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *accept)
+		assert (code, err) == (rv.EXIT_USAGE, f'{top} holds the unfinished restore of V5, and no run can finish it without: V5 is not kept; the kept versions are V8-V10. Move {top} aside and restore it fresh\n')
+	# as it says
+	top.rename(tmp_path / 'aside')
+	assert command(capsys, tmp_path, 'restore', job.monitor, str(out), '--version', '8')[0] == 0
+
+
+def test_what_the_command_line_alone_tells_to_be_wrong_is_told_first(job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	(tmp_path / 'a.txt').write_text('there')
+	real, locked = rv.command_restore_locks, []
+	monkeypatch.setattr(rv, 'command_restore_locks', lambda *args: locked.append(args) or real(*args))
+	refused = lambda *how: command(capsys, tmp_path, 'restore', path, *how)[2]
+	for how, said in ((('--version', '7', '--at', TUESDAY), 'Give --version or --at, not both\n'), (('--at', 'noon'), 'Cannot read the time noon: ')):
+		assert refused(str(tmp_path), *how).startswith(said), how
+	# then the target, and then a version that a running batch could still make, which is waited for
+	assert refused(str(tmp_path), '--version', '1').startswith(f'{tmp_path}/a.txt already exists') and locked == []
+	(tmp_path / 'out').mkdir()
+	assert refused(str(tmp_path / 'out'), '--version', '1') == 'V1 is not kept; the kept versions are V3-V7\n' and len(locked) == 1
+
+
+@pytest.mark.parametrize('argv', [('history', 'a.txt'), ('restore', 'a.txt', '/', '--version', '7'), ('restore', '{path}', '.', '--version', '7')])
+def test_a_relative_path_in_a_folder_that_is_gone_is_told_so(argv, job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	monkeypatch.chdir(tmp_path)
+	os.mkdir('gone')
+	os.chdir('gone')
+	os.rmdir(tmp_path / 'gone')
+	assert command(capsys, tmp_path, *(word.format(path=path) for word in argv)) == (rv.EXIT_USAGE, '', 'The folder this command runs in is gone: give whole paths\n')
+	assert command(capsys, tmp_path, 'history', path)[0] == 0

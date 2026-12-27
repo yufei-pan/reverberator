@@ -921,9 +921,13 @@ def test_history_on_a_closed_output_stops_quietly(job, tmp_path, capsys, monkeyp
 def test_history_vault_error_part_way_is_still_the_vault(job, tmp_path, capsys, monkeypatch):
 	a_txt_lifetime(job)
 	write_rule(job)
-	def failing(change_list, *args, **kwargs):
-		raise OSError(5, 'Input/output error')
-	monkeypatch.setattr(rv, 'path_changes', failing)
+	# the first version's, asked once the others are printed
+	real = rv.read_walked
+	def failing(job_vault, name, *args):
+		if name == versions(job)[1].name:
+			raise OSError(5, 'Input/output error')
+		return real(job_vault, name, *args)
+	monkeypatch.setattr(rv, 'read_walked', failing)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
 	assert code == rv.EXIT_COMMAND_FAILED and f'The vault {job.job_vault} cannot be read' in err
 

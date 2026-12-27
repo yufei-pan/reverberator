@@ -830,9 +830,9 @@ def test_a_list_that_cannot_be_read_stops_no_command_that_went_on_before(failing
 		monkeypatch.setattr(module, 'open', opened, raising=False)
 	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub')
 	theirs = said_by(release_0564, new, tmp_path, capsys, 'history', f'{new.monitor}/sub')
-	assert (code, err) == (theirs[0], theirs[2]) and code == (rv.EXIT_COMMAND_FAILED if failing else 0)
-	if not failing:
-		assert told(out)[0] == ('oldest kept copy', [])
+	# where 0.56.4's ends at that list, this one names it, and goes on
+	assert (code, err) == (theirs[0], f"Warning: the change list of V1 cannot be read: [Errno 5] Input/output error: '{lost}'\n" if failing else theirs[2]) and code == (rv.EXIT_COMMAND_FAILED if failing else 0)
+	assert told(out)[0] == ('oldest kept copy' + (f'  (as {old.monitor}/sub)' if failing else ''), [])
 	ours, theirs = (restored_by(module, new, tmp_path, capsys, f'{new.monitor}/sub', '--version', str(failing)) for module in (rv, release_0564))
 	(code, out, err), left = theirs
 	assert ours == ((code, out, unsaid(failing, f'{new.monitor}/sub') + err), left) and code == 0
