@@ -21857,7 +21857,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# write whose own event only the next batch has can come before the copy
 	copied_anew = {}
 	def contents(record):
-		return hash((record.kind, record.size, record.hash, record.link))
+		return hash((record.size, record.hash, record.link))
 	# the rels ( no trailing / ) of the folders the batch deletes, for delete_path()'s lines, with those of the verification's deletes once it
 	# finds them ( verify() ): only a folder lies above another entry, so a deleted file is held only while the growth scan is due, which asks for each
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete' and (growth is not None or path.endswith('/'))}

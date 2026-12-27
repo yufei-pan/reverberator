@@ -889,3 +889,35 @@ def test_a_backup_compares_a_moved_file_with_holes_of_a_pool_on_its_disk(job, fa
 	# as the watcher sees such a move: a delete of the old place, a create of the new folder
 	backup_events(job, [(False, 'delete', 'image', None), (True, 'create', 'n', None)])
 	assert place in opened and os.path.join(job.monitor, 'n', 'image') not in opened and given == []
+
+
+@pytest.mark.parametrize('change', ['grown', 'another kind'])
+def test_an_attribute_change_of_a_file_that_grew_or_changed_its_kind_is_listed_as_modified(job, change):
+	# the last bytes are all zeros before and after: only the size tells them apart. an empty file and a FIFO differ in that one has bytes to hash
+	path = os.path.join(job.monitor, 'a')
+	with open(path, 'wb') as f:
+		f.truncate(1 << 17 if change == 'grown' else 0)
+	run_backup(job)
+	if change == 'grown':
+		os.truncate(path, 1 << 18)
+	else:
+		os.remove(path)
+		os.mkfifo(path, 0o644)
+	os.chmod(path, 0o640)
+	backup_events(job, [(False, 'attrib', 'a', None)], only_sync_attributes=True)
+	assert rows(job) == {'a': 'modify'}
+
+
+def test_an_attribute_that_the_verification_syncs_with_other_contents_is_listed_as_modified(job, monkeypatch):
+	# the batch lost the chmod's event, and a write whose own event only the next batch has came before the copy that the verification makes
+	seed_monitor(job, {'D/a': 'a' * 100})
+	run_backup(job)
+	move(job, 'D', 'E')
+	os.chmod(os.path.join(job.monitor, 'E', 'a'), 0o600)
+	copy_command = rv.copy_command
+	def command(source, temp):
+		write_tree(job.monitor, {'E/a': 'c' * 100})
+		return copy_command(source, temp)
+	monkeypatch.setattr(rv, 'copy_command', command)
+	backup_events(job, [(True, 'move', 'E', 'D')], only_sync_attributes=False)
+	assert rows(job) == {'E/': 'move', 'E/a': 'modify'}
