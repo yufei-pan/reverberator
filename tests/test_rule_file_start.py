@@ -99,8 +99,10 @@ def test_two_jobs_that_back_up_each_others_vault_are_told_once_with_the_patterns
 		assert _entangled(capsys.readouterr().out) == []
 
 
-@pytest.mark.parametrize('where, told', [({'b_vault': 'elsewhere'}, 0), ({'a_vault': 'b', 'b_vault': 'a'}, 1), ({'a_list': '*.tmp'}, 1), ({'a_list': 'vaults/'}, 0), ({'a_list': '[z-a]'}, 1), ({'b_vault': 'way/vaults'}, 1), ({'a_list': '/vaults/b/**'}, 0), ({'b_list': '/vaults/a/**'}, 0)],
-	ids=['one_way_alone', 'right_below', 'another_pattern', 'a_folder_above_it', 'a_list_that_cannot_be_read', 'a_vault_path_through_a_link', 'all_in_it', 'all_in_the_other'])
+@pytest.mark.parametrize('where, told', [({'b_vault': 'elsewhere'}, 0), ({'a_vault': 'b', 'b_vault': 'a'}, 1), ({'a_list': '*.tmp'}, 1), ({'a_list': 'vaults/'}, 0), ({'a_list': '[z-a]'}, 1), ({'b_vault': 'way/vaults'}, 1), ({'a_list': '/vaults/b/**'}, 0), ({'b_list': '/vaults/a/**'}, 0),
+	({'a_list': '/vaults/b/*/'}, 1), ({'a_list': '/vaults/b/V*'}, 1), ({'a_list': 'V*/'}, 1), ({'a_list': '/vaults/b/'}, 0), ({'a_list': '/vaults/b/*'}, 0), ({'a_list': '/vaults/**/'}, 0)],
+	ids=['one_way_alone', 'right_below', 'another_pattern', 'a_folder_above_it', 'a_list_that_cannot_be_read', 'a_vault_path_through_a_link', 'all_in_it', 'all_in_the_other',
+		'the_folders_in_it', 'its_version_folders', 'version_folders_anywhere', 'the_folder_itself', 'each_entry_of_it', 'every_folder_below_one_above_it'])
 def test_only_jobs_that_go_round_are_told(where, told, tmp_path, capsys):
 	# 'way' is a link to a's folder: the real paths decide, as the daemon watches them
 	os.symlink('a', tmp_path / 'way')

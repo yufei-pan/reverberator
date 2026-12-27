@@ -3176,8 +3176,8 @@ def warn_of_entangled_vaults(rules:list, rule_path:str) -> None:
 			rel, skip_list = vault[len(folder.rstrip('/')) + 1:], resolve_skip_list_path(rule.skip_list_file, rule_path)
 			# a list that cannot be read is said at the job's start
 			with contextlib.suppress(OSError, ValueError):
-				# asked about a version's folder in the other's, which a line on that folder decides, and one on all that is in it
-				if skip_list is not None and SkipList.load(folder, skip_list).deciding_pattern(f'{rel}/V0', True) is not None:
+				# asked about current_version in the other's folder, as it changes at each backup: a line on that folder decides it, and one on all that is in it
+				if skip_list is not None and SkipList.load(folder, skip_list).deciding_pattern(f'{rel}/current_version', False) is not None:
 					break
 			pattern = re.sub(r'([\\*?[\]])', r'\\\1', rel)
 			ways.append(f'/{pattern}/ in that of {rule.job_name}')
