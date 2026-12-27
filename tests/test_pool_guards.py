@@ -836,8 +836,8 @@ def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_i
 	assert code == rv.EXIT_COMMAND_FAILED and err == f'Warning: {problem}: {job.job_vault} may be incomplete\n', (stdout, err)
 	lines = stdout.splitlines()
 	assert lines[0].startswith(f'Kept {target} as it is, restored from V0') and 'FAILED' not in stdout
-	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
-		'is fixed, restore into another folder to get them')
+	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}, and a folder of the version that '
+		"this run did not see keeps the restore's own owner and mode: once that is fixed, restore into another folder to get them")
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
 
 
