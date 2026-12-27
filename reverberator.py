@@ -14000,7 +14000,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
 	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: an entry the vault cannot keep for what it
-	   is (vault_cannot_keep(): a file longer than its filesystem takes; a character or block device node, by vault_names' devices [Q126], round
+	   is (vault_cannot_keep(): a file longer than its filesystem takes; a FIFO, a socket or a node that it refuses; a character or block device node, by vault_names' devices [Q126], round
 	   0.56.2, spec section 7), whether or not newest_path holds it, which drops out with its NOT
 	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless its parent folder is one newest_path does not hold as a real
 	   folder (below: the replay then copies that folder whole, a change); and the attrib of a regular file or of a
@@ -14236,7 +14236,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
-		# an entry the vault cannot keep for what it is ( a device node [Q126], a file too long ): its copy is left out with its line ( cp_af_copy_path() ), so
+		# an entry the vault cannot keep for what it is ( a file too long, a FIFO, a socket or a device node ): its copy is left out with its line ( cp_af_copy_path() ), so
 		# it drops out, with that line, but under a folder the version has no row of, which the replay copies whole
 		cause = vault_cannot_keep(st, vault_names)
 		if cause is not None:
@@ -15291,7 +15291,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pe
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
 	was), or is a folder by now, which cp would copy whole, by none of the batch's rules (the next backup takes it as one); or, with names (the batch's VaultNames, which a
 	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is an entry the vault
-	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
+	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a FIFO, a socket or a device node), logged once a
 	batch with its NOT BACKED UP line
 	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
 	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)).
@@ -18331,7 +18331,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
 	out (vault_names.refused(), spec 5; None: no name rule), asked first, and an entry the copy leaves out (vault_cannot_keep() with
-	vault_names: a device node [Q126], a file too long), so a batch's estimate prunes no version for a copy that never comes.
+	vault_names: a file too long, a FIFO, a socket or a device node), so a batch's estimate prunes no version for a copy that never comes.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -19965,7 +19965,7 @@ class TreeWriter:
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
 	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for what the vault cannot keep for what it is
-	(vault_cannot_keep(): a device node [Q126], a file too long); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	(vault_cannot_keep(): a file too long, a FIFO, a socket or a device node); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	tell, the batch's PoolGuard.vault_tell, is what each folder of the tree is listed with (whole_listing()) that is made real in the previous version, kept there by hard links or removed.
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None, tell = None):
