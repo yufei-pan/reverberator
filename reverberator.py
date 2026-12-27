@@ -497,9 +497,9 @@ def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.L
 	with to_process_lock:
 		to_process.append(event)
 
-# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside())
+# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside()). An entry whose whole name is that ending was not moved aside: it has no old name
 ASIDE_ENDING = '.before-restore-'
-ASIDE_ENDINGS = re.compile(r'(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
+ASIDE_ENDINGS = re.compile(r'(?<=[^/])(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
 
 class SkipList:
 	'''A gitignore-style list of paths below a monitored folder that are not backed up.
@@ -509,12 +509,14 @@ class SkipList:
 		self.monitor_path = monitor_path
 		self.source = source
 		try:
-			self._spec = pathspec.GitIgnoreSpec.from_lines(lines)
+			spec = pathspec.GitIgnoreSpec.from_lines(lines)
+			# the last line first, as the last that fits an entry decides
+			self._rules = [self._rule(p) for p in reversed(spec.patterns) if p.include is not None]
 		except re.error as error:
 			# a pattern pathspec accepts can still compile to a bad regex, such as the reversed range in [z-a]
 			raise ValueError(f'Invalid skip pattern: {error}') from error
 		# comments and blank lines compile to no pattern, so they never reach the fingerprint
-		self.patterns = [p.pattern for p in self._spec.patterns if p.include is not None]
+		self.patterns = [p.pattern for p in spec.patterns if p.include is not None]
 		self.fingerprint = xxhash.xxh64('\n'.join(self.patterns).encode('utf-8')).hexdigest() if self.patterns else ''
 		self.location_dependent = any(self._location_dependent(p) for p in self.patterns)
 
@@ -542,14 +544,34 @@ class SkipList:
 	def __bool__(self) -> bool:
 		return bool(self.patterns)
 
+	@staticmethod
+	def _rule(pattern) -> tuple:
+		'''What a line that pathspec compiled fits, read as git reads it: (match, whether it is asked about an entry's name alone, the line, or None for a ! line). To pathspec, made to be asked about files alone, a line that fits a
+		folder fits all that is in it, and a * outranks a later !*/. A folder is asked about here before what is in it, so a line and the entry it is held against end in a NUL, which no name holds: it fits that entry itself or not at all.'''
+		# blanks at its end count only after a backslash, a /** there is all that is in a folder and not the folder, more than two * are two, and git compares bytes, a line end like any other
+		text = re.sub(r'(?<!\\)((?:\\\\)*) +$', r'\1', pattern.pattern.removeprefix('!'))
+		text, folder = (text[:-1], '/') if text.endswith('/') else (text, '')
+		path = re.sub(r'(?<=/)\*\*$', '**/*', re.sub(r'\*{3,}', '**', text)).removeprefix('/')
+		regex = pattern.pattern_to_regex(f'/{path}\0{folder}'.encode('utf-8', 'surrogateescape'))[0]
+		# git lets no set fit a /, which a negated one or a range can take in. pathspec's own [^/] for a * or a ? stays as it is, and so does what is escaped
+		regex = re.sub(rb'\\.|\[(?!\^/\])\^?\]?[^\]]*\]', lambda part: part[0] if part[0][:1] == b'\\' else b'(?!/)' + part[0], regex, flags=re.DOTALL)
+		return re.compile(regex, re.DOTALL).match, '/' not in text, pattern.pattern if pattern.include else None
+
+	def _line_that_skips(self, rel:str) -> 'str | None':
+		'''The line that leaves out the entry at rel, asked about alone, or None: of the lines that fit it the last decides. What a restore in place moved aside is asked about by its old name too.'''
+		entry = (rel[:-1] + '\0/' if rel[-1] == '/' else rel + '\0').encode('utf-8', 'surrogateescape')
+		name = entry[entry.rfind(b'/', 0, -1) + 1:]
+		for match, name_alone, line in self._rules:
+			if match(name if name_alone else entry):
+				if line is not None:
+					return line
+				break
+		return self._line_that_skips(old) if ASIDE_ENDING in rel and (old := ASIDE_ENDINGS.sub('', rel)) != rel else None
+
 	def skips(self, rel:str) -> bool:
 		'''Whether a root-relative path (trailing "/" for folders) is skipped.
 		Callers guarantee its parent folder is not skipped, so only the entry itself is checked.'''
-		if rel in ('', '/') or not self.patterns:
-			return False
-		# a line end in a name is a character like any other to git; to a pattern's . and $ here it is not, and no line of a list can hold one of the two (load())
-		rel = rel.replace('\n', '\r')
-		return self._spec.match_file(rel) or ASIDE_ENDING in rel and self._spec.match_file(ASIDE_ENDINGS.sub('', rel))
+		return bool(self.patterns) and rel not in ('', '/') and self._line_that_skips(rel) is not None
 
 	def deciding_pattern(self, rel:str, is_dir:bool) -> 'str | None':
 		'''
@@ -559,20 +581,16 @@ class SkipList:
 		>>> skip = SkipList('/m', ['/www/cache/', '*.before-restore-*/'])
 		>>> [skip.deciding_pattern(rel, True) for rel in ('www/cache', f'{aside}/cache', 'x/www/cache')], SkipList('/m', ['/www/cache/']).deciding_pattern(f'{aside}-1/cache', True)
 		(['/www/cache/', '*.before-restore-*/', None], '/www/cache/')
+		>>> SkipList('/m', ['www/', '!www.before-restore-*/']).deciding_pattern(aside, True)
+		'www/'
 		>>> skip = SkipList('/m', ['build/', '*.tmp', '!keep.tmp', 'cache/', '!cache/keep'])
 		>>> [skip.deciding_pattern(rel, is_dir) for rel, is_dir in (('build/x', False), ('cache/keep', False),
 		...     ('a/b.tmp', False), ('a/keep.tmp', False), ('build', True), ('build', False), ('', True))]
 		['build/', 'cache/', '*.tmp', None, 'build/', None, None]
 		'''
-		# line ends as in skips()
-		parts = rel.replace('\n', '\r').strip('/').split('/') if self.patterns and rel.strip('/') else []
-		for depth in range(1, len(parts) + 1):
-			entry = '/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '')
-			for name in (entry, ASIDE_ENDINGS.sub('', entry)):
-				result = self._spec.check_file(name)
-				if result.include:
-					return self._spec.patterns[result.index].pattern
-		return None
+		parts = rel.strip('/').split('/') if self.patterns and rel.strip('/') else []
+		entries = ('/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '') for depth in range(1, len(parts) + 1))
+		return next(filter(None, map(self._line_that_skips, entries)), None)
 
 	def skips_path(self, path:str, is_dir:bool) -> bool:
 		'''Like skips() for an absolute path; the root and paths outside it are never skipped.'''
@@ -4179,6 +4197,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 							newDirWDs.update(wd for wd, _ in move_watches(cookie_value.path, eventPath))
 							notes.release(cookie_value.wds)
 							cookieDic[event.cookie] = cookie_value._replace(wds=())
+							if skip_list is not None and skip_list.location_dependent:
+								remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,irm,skip_list,notes.forget)
 						forget_unwatched_under(unwatched,cookie_value.path)
 					if isDir and not skipped and event.mask & (flags.CREATE | flags.MOVED_TO):
 						# the recursive copy holds this folder, but it still needs watches for later changes. a watch the walk
@@ -17865,6 +17885,12 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
 			drop_entries_under(backup_entries, [os.path.join(monitor_path, rel).rstrip('/') + '/' for rel in kept])
 			deleted = [rel for rel in deleted if rel not in kept and kept.isdisjoint(scope_folders(rel))]
+		# what the newest version holds and the list leaves out now is not gone from the tree: the list, or how it is read, changed, and its lines below would not tell
+		left_out = {rel for rel in deleted if given_skip is not None and given_skip(rel)}
+		skipped = [rel for rel in deleted if rel in left_out or inside_folders(rel, left_out)]
+		if skipped:
+			more, it = (f' and {len(skipped) - 1:,} more', 'them') if skipped[1:] else ('', 'it')
+			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'The skip list leaves out {os.path.join(monitor_path,skipped[0])}{more}, which the newest version holds: the next version is made without {it}, and older ones keep {it}')
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']

@@ -279,10 +279,12 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
 
 ## One line each
 
-- **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. Its patterns are regular expressions compiled without flags, so a line end in a name is no `.` and ends a name for `$`, where git takes it as any character:
-  `SkipList` gives such a name with a carriage return in its place, which no pattern read from a file can hold. `SkipList` compiles a job's Skip List
-  File with `GitIgnoreSpec.from_lines()`, git's own reading of a gitignore file; a pattern it accepts can still fail as a
-  regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
+- **pathspec** (`>=0.12.1`; run on 1.1.1, and the reading of a list on 0.12.1, 1.0.0, 1.0.4 and 1.1.0 too): the usual gitignore matcher for Python. `SkipList` has it say which lines of a job's Skip List File are patterns and which are
+  invalid (`GitIgnoreSpec.from_lines()`), and make a regular expression of each (`pattern_to_regex()`), and asks those itself, the last line first. Its own `match_file()` is made for files alone: a line that fits a folder fits all that is in
+  it, and a `*` outranks a later `!*/`, so asked about a folder it leaves out what git keeps. A line and an entry are held against each other with a NUL at their end, so that the line fits that entry itself or not at all, and as bytes, as
+  git does it: `?` and a set such as `[é]` stand for one byte, and no `?` fits é. A pattern it accepts can still fail as a regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern. A set that holds a
+  backslash, a class or a slash (`[a\]b]`, `[[:digit:]]`, `[a/b]`) it reads otherwise than git (run on 1.1.1). `SkipList` puts a mark before each set in the expression that pathspec makes, so it leans on how pathspec writes one: after an
+  update of pathspec run `tests/test_skip_list.py` where git is installed, whose random lists are held against git (`REVERB_SKIP_LISTS=20000` for a long run).
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
   so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
   last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode, `full_hash`, is called by its

@@ -1,5 +1,8 @@
 from collections import OrderedDict
 import os
+import random
+import shutil
+import subprocess
 import pytest
 import reverberator as rv
 from tests.harness import charge, seed_monitor, write_tree, committed_versions
@@ -97,6 +100,107 @@ def test_names_starting_with_hash_or_bang(tmp_path):
 	sl = rv.SkipList(str(tmp_path), ['#notes', '\\#draft', '\\!important', 'my file.txt'])
 	assert not sl.skips('#notes')
 	assert sl.skips('#draft') and sl.skips('!important') and sl.skips('my file.txt')
+
+
+# ---- a list means what the same lines mean in a .gitignore
+
+def test_a_list_that_keeps_pictures_alone_keeps_them_at_any_depth(job, poll_fast):
+	# FAILS: the version holds a.jpg alone, with no line: the list left every folder out
+	seed_monitor(job, {'a.jpg': 'a', 'a.txt': 'a', 'trip/day/b.jpg': 'b', 'trip/day/b.txt': 'b', 'trip/notes': 'n'})
+	_, manifest, committed = _backup(job, skip_list=rv.SkipList(job.monitor, ['*', '!*/', '!*.jpg']))
+	assert committed and (manifest.folders, manifest.files) == (['trip/', 'trip/day/'], ['a.jpg', 'trip/day/b.jpg'])
+	manifest.close()
+	assert open(os.path.join(committed_versions(job)[0], 'trip', 'day', 'b.jpg')).read() == 'b'
+
+
+ENDING = '.before-restore-2026-12-26_15-00-00'
+
+
+@pytest.mark.parametrize('lines, tree, held', [
+	(['*.tmp'], {ENDING: 'x', 'b.tmp': 't'}, [ENDING]),
+	(['/a/*', '!/a/.*'], {f'a/{ENDING}/f': 'x', 'a/b': 'b'}, [f'a/{ENDING}/f']),
+], ids=['at_the_top', 'a_folder'])
+def test_an_entry_whose_whole_name_is_the_ending_has_no_old_name(job, poll_fast, lines, tree, held):
+	# FAILS: the old name is empty: the comparison ends on an IndexError, and the folder a/... is asked about as a//, which /a/* fits
+	seed_monitor(job, tree)
+	_, manifest, committed = _backup(job, skip_list=rv.SkipList(job.monitor, lines))
+	assert committed and manifest.files == held
+	manifest.close()
+
+
+# each list, with entries whose folders it keeps, and the line that leaves each out, None for one it keeps
+READ_AS_GIT_DOES = [
+	# FAILS, but the third and the fifth: a line that says what is in a folder took the folder, one that fits a folder took what is in it too, a * won over a !*/ after it, and a set took a / as one of its characters
+	(['logs/**', '!logs/*.txt'], {'logs/': None, 'logs/a.txt': None, 'logs/a': 'logs/**', 'logs/b/': 'logs/**'}),
+	(['**', '!*/', '!*.jpg'], {'a/': None, 'a/b/': None, 'a/b/x.jpg': None, 'a/b/x.txt': '**'}),
+	(['*', '!/www/', '!/www/**'], {'www/': None, 'www/a': None, 'www/a/b/': None, 'a': '*', 'a/': '*'}),
+	(['*', '!/www/', '!/www/**', '/www/cache/'], {'www/a/': None, 'www/cache/': '/www/cache/', 'www/cache': None}),
+	(['*.log', '!keep/'], {'keep/': None, 'keep/a.log': '*.log', 'keep/a': None}),
+	(['a', '!/a/'], {'a/': None, 'a/b': None, 'a/a/': 'a', 'a/a': 'a'}),
+	(['*/', '!a/'], {'a/': None, 'b/': '*/', 'b': None, 'a/b/': '*/', 'a/a/': None}),
+	(['a/***/b', '*.tmp  ', 'x\\ '], {'a/': None, 'a/b': 'a/***/b', 'a/c/d/b/': 'a/***/b', 'a.tmp': '*.tmp  ', 'x ': 'x\\ ', 'x': None}),
+	(['/a[!b]*', '/b[+-9]a'], {'a/x': None, 'a/x/': None, 'b/a': None, 'ax': '/a[!b]*', 'ax/': '/a[!b]*', 'b0a': '/b[+-9]a'}),
+]
+
+
+@pytest.mark.parametrize('lines, entries', READ_AS_GIT_DOES, ids=[' '.join(lines) for lines, _ in READ_AS_GIT_DOES])
+def test_the_last_line_that_fits_an_entry_itself_decides(lines, entries):
+	sl = rv.SkipList('/m', lines)
+	assert {rel: sl.deciding_pattern(rel.rstrip('/'), rel.endswith('/')) for rel in entries} == entries
+	assert {rel: sl.skips(rel) for rel in entries} == {rel: line is not None for rel, line in entries.items()}
+
+
+def test_the_fingerprint_of_a_list_stays_what_a_vault_recorded():
+	# pin: 0.56.6's, of lines the reading changed for. Another would have the vault take the list for a changed one
+	assert [rv.SkipList('/m', lines).fingerprint for lines in (['*', '!*/', '!*.jpg'], ['logs/**', '!logs/keep/', '# x', '', 'a/***/b'], ['*.tmp  ', 'x\\ ', '/', ' a', 'b\t', '!/'])] == [
+		'2161343a9e4f67ee', '7268bf6471612b00', 'fb271dcb73d4255a']
+
+
+# what the random lists are made of: lines a person writes, and the parts of any other. a set that holds a slash, a backslash or a class is none of them: pathspec reads it otherwise (docs/deps.md)
+# no drawn line with a slash has a part that ends in ** after a name (/a**, ab**/f): git 2.47 cuts the plain start of such a line off and lets that ** cross folders, which newer git does not, so the answer would hang on the git installed
+LINES = ('*', '**', '*/', '**/', '/*', '/**', '/**/', '!*', '!*/', '!**/', '!/*/', '!/**', '!*.jpg', '*.jpg', '!*.*', 'a/', '!a/', '!b', '/a/*', '/a/**', 'a/**', 'a/**/', '!/a/', '!/a/**', '!a/b', '!/a/b/',
+	'/a/*/b', '!a/**/b', '**/b', '/**/a', '**/a/**', '!**/a/', '*/b', '*/*', '*/*/', '!*/a', '[a', 'a/[a', '/', '!/', '#c', '')
+PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', 'a[!b]', 'b[^c]*', 'a[+-9]b', '[a-c]?', '[][a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
+	'\\[a]', 'a\\\\b', '#x', '!x', ' a', 'a b', 'é', '?.jpg')
+ENDS = ('', '', '', '/', '/', '/**', ' ', '  ', '\\ ', '\t')
+ODD_NAMES = ('a', 'b', 'ab', 'a.jpg', '.a', '#x', '!x', ' a', 'a ', 'a b', 'a\t', 'a\n', 'a\nb', '*', '?', '[a]', 'a\\b', 'é', 'é.jpg', '\udcff')
+
+
+def _random_list(draw):
+	return [draw.choice(LINES) if draw.random() < 0.4 else draw.choice(('', '', '!')) + draw.choice(('', '', '/')) + '/'.join(draw.choice(PARTS) for _ in range(draw.choice((1, 1, 1, 2, 2, 3)))) + draw.choice(ENDS)
+		for _ in range(draw.randint(1, 6))]
+
+
+@pytest.mark.skipif(shutil.which('git') is None, reason='git is not installed')
+def test_random_lists_leave_out_what_git_leaves_out(tmp_path):
+	# FAILS: lists leave out what git keeps, or keep what it leaves out. git is asked about every entry whose folder it keeps; REVERB_SKIP_LISTS asks for more lists
+	repo = tmp_path / 'repo'
+	# nothing of the machine's own: a git/ignore of the user's, or a setting, would leave out more
+	env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'GIT_CONFIG_NOSYSTEM': '1'}
+	subprocess.run(['git', 'init', '-q', '--template=', str(repo)], check=True, env=env)
+	rels = []
+	for folder in ('', 'a/', 'b/', 'a/a/', 'a/b/', 'a/b/a/', 'é/', 'a\n/', 'a b/'):
+		(repo / folder).mkdir(exist_ok=True)
+		rels += [folder] if folder else []
+		# a folder of this list stands in place of the file
+		rels += [folder + name for name in ODD_NAMES if f'{folder}{name}/' not in ('a/', 'b/', 'a/a/', 'a/b/', 'a/b/a/', 'é/', 'a\n/', 'a b/')]
+	for rel in rels:
+		if not rel.endswith('/'):
+			(repo / rel).write_text('')
+	asked, listed = b'\0'.join(os.fsencode(rel.rstrip('/')) for rel in rels), tmp_path / 'list'
+	draw = random.Random(20261226)
+	lists = [lines for lines, _ in READ_AS_GIT_DOES] + [_random_list(draw) for _ in range(int(os.environ.get('REVERB_SKIP_LISTS', 300)))]
+	wrong = []
+	for lines in lists:
+		skip_list = rv.SkipList('/m', lines)
+		listed.write_bytes('\n'.join(lines).encode() + b'\n')
+		run = subprocess.run(['git', '-C', str(repo), '-c', f'core.excludesFile={listed}', 'check-ignore', '--no-index', '-z', '--stdin'], input=asked, capture_output=True, env=env)
+		assert run.returncode in (0, 1), run.stderr
+		said = {os.fsdecode(name) for name in run.stdout.split(b'\0')}
+		gone = tuple(rel for rel in rels if rel.endswith('/') and rel[:-1] in said)
+		wrong += [(lines, rel, 'left out' if skip_list.skips(rel) else 'kept') for rel in rels
+			if skip_list.skips(rel) != (rel.rstrip('/') in said) and not any(rel.startswith(folder) and rel != folder for folder in gone)]
+	assert not wrong, (len({tuple(lines) for lines, *_ in wrong}), len(lists), wrong[:10])
 
 
 @pytest.mark.parametrize('recorded,current,explicit_none,expected', [
@@ -517,3 +621,27 @@ def test_fingerprint_is_the_utf8_hash_of_the_patterns(tmp_path):
 	import xxhash
 	sl = rv.SkipList(str(tmp_path), ['*.tmp', 'ünïcode/'])
 	assert sl.fingerprint == xxhash.xxh64('*.tmp\nünïcode/'.encode('utf-8')).hexdigest()
+
+
+@pytest.mark.parametrize('lines, said', [
+	(['www/'], ('{}/www/ and 2 more', 'them')),
+	(['*.log'], ('{}/a.log and 1 more', 'them')),
+	(['c'], ('{}/www/c', 'it')),
+	(['*.tmp'], None),
+], ids=['a_folder_with_all_in_it', 'two_files', 'one_file', 'nothing_held'])
+def test_what_the_list_leaves_out_of_the_next_version_is_said_once(job, poll_fast, capsys, lines, said):
+	# FAILS but the last: only 'Deleted file/folder', a line an entry, as of what is gone from the tree
+	seed_monitor(job, {'a.log': 'a', 'gone': 'g', 'www/b.log': 'b', 'www/c': 'c'})
+	_backup(job)[1].close()
+	# one that is only gone is not counted
+	os.remove(os.path.join(job.monitor, 'gone'))
+	sl = rv.SkipList(job.monitor, lines)
+	for turn in range(2):
+		capsys.readouterr()
+		_backup(job, skip_list=sl)[1].close()
+		out = ''.join(capsys.readouterr())
+		if said is None or turn:
+			assert 'The skip list leaves out' not in out
+		else:
+			first, it = said
+			assert f'The skip list leaves out {first.format(job.monitor)}, which the newest version holds: the next version is made without {it}, and older ones keep {it}' in out
