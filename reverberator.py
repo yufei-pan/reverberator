@@ -22154,10 +22154,12 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 	if best is None:
 		where = f"job {job_name}'s monitored path ({candidates[0].mon_path})" if job_name is not None else f"any job's monitored path ({', '.join(rule.mon_path for rule in rules if rule.job_name)})"
 		raise CommandError(f'{path} is not under {where}')
+	# and where the path itself leads through links of one's own: a row can have as its monitored folder what a link in another job's folder leads to
+	ends, stops = resolve_through_own_links(typed)
 	for rule in candidates:
 		mon_path = rule.mon_path.rstrip('/')
 		# by where the links lead first: a job holds a link of its tree as one, so what it keeps of a path through it is there
-		named = next((name for name in (path, typed) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
+		named = next((name for name in (path, typed, typed if stops else ends) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
 		if named is not None:
 			print(shown(f"{named} lies in the folder of job {rule.job_name} too: for what that one keeps of it, {job_words(rule, named[len(mon_path) + 1:] or '.')}"), file=sys.stderr)
 	return best[0], path[len(best[1]) + 1:]
