@@ -19068,7 +19068,7 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	# [Q118] a listed disk passed over (no mount id: not mounted, a folder with no marker included, failed, or unreadable) may hold the only record
 	elif pool is not None and any(mount_id is None for _, mount_id in pool.ids):
 		why = 'a disk of its pool is not read, and the record of the monitored root may be on it'
-	warn(f"{why}; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes")
+	warn(f"{why}; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change")
 	return None
 
 # the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the

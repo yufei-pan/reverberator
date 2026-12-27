@@ -758,7 +758,7 @@ def test_a_top_folder_that_nothing_tells_of_is_closed_and_said(tmp_path):
 		st = os.lstat(dest)
 		assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (mode, 6)
 		assert said == (["its version has no record of the monitored folder that this user can read; it gets the version folder's own owner and times, and is closed to other users (mode 0700), "
-			'which a chmod changes'] if top else [])
+			'which chown and chmod change'] if top else [])
 		dest.rmdir()
 
 

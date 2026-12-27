@@ -1218,7 +1218,7 @@ def test_a_whole_job_restore_says_when_a_disk_of_its_pool_is_not_read(job, tmp_p
 	assert (code, err) == (0, ''), stdout
 	assert given(os.path.join(first, 'monitor')) == (0o750, 6 * 10 ** 9)
 	fake_pool.drop(disks[0])
-	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes"
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which chown and chmod change"
 	second = str(tmp_path / 'second')
 	os.mkdir(second)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0')
