@@ -421,8 +421,8 @@ def test_a_folder_that_cannot_be_listed_is_told(vault, monkeypatch):
 
 # --- while a batch runs ---
 
-def reading(job=None):
-	return rv.VaultReading(job, None)
+def reading(vault, job=None):
+	return rv.VaultReading(job, None, newest=max(map(rv.vault_version_number, os.listdir(vault))), last={})
 
 
 def waits_of(monkeypatch):
@@ -450,11 +450,11 @@ def test_a_path_missing_from_an_old_version_does_not_wait_for_a_batch(vault, mon
 	fds = lock_backup()
 	try:
 		for number in (1, 2):
-			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
+			assert rv.read_walked(vault, version_name(number), 'nothing', reading(vault, 'job')).kind == 'missing'
 		assert asked == []
 		# V4, the newest, and V3 below it are what a batch changes
 		for number in (3, 4):
-			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
+			assert rv.read_walked(vault, version_name(number), 'nothing', reading(vault, 'job')).kind == 'missing'
 		assert asked == ['job', 'job']
 	finally:
 		close_all(fds)
@@ -469,7 +469,7 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 	asked = waits_of(monkeypatch)
 	fds = lock_backup()
 	try:
-		assert rv.read_walked(vault, 1, 'a', reading('job')).kind == 'missing'
+		assert rv.read_walked(vault, version_name(1), 'a', reading(vault, 'job')).kind == 'missing'
 		assert asked == ['job']
 	finally:
 		close_all(fds)
@@ -478,7 +478,7 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 def test_no_batch_running_means_no_wait(vault, monkeypatch):
 	forward_chain(vault, 1, 2, {'a': 'held'})
 	asked = waits_of(monkeypatch)
-	assert rv.read_walked(vault, 2, 'nothing', reading('job')).kind == 'missing'
+	assert rv.read_walked(vault, version_name(2), 'nothing', reading(vault, 'job')).kind == 'missing'
 	assert asked == []
 
 

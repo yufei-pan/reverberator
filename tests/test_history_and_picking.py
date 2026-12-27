@@ -12,6 +12,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_SAY_PICKED
 from tests.harness import event_entry, run_backup, seed_monitor, write_committed_version, write_rule
+from tests.vaults import FORWARD, forward_chain, put_list, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -265,3 +266,82 @@ def test_a_version_whose_time_is_before_an_older_ones_is_named(job, tmp_path, ca
 	for how in (('--version', '6'), ('--at', FRIDAY + ' ')):
 		(out / 'a.txt').unlink()
 		assert 'clock' not in command(capsys, tmp_path, 'restore', path, str(out), *how)[2]
+
+
+def looks(monkeypatch, names=('lstat', 'readlink', 'scandir', 'listdir')):
+	'''How often each call of os was made, counted from now on: {name: the count}.'''
+	made = dict.fromkeys(names, 0)
+	def counting(name, real):
+		def call(*args, **kwargs):
+			made[name] += 1
+			return real(*args, **kwargs)
+		return call
+	for name in names:
+		monkeypatch.setattr(os, name, counting(name, getattr(os, name)))
+	return made
+
+
+@pytest.mark.parametrize('folds', [False, True], ids=['tells_cases_apart', 'folds'])
+@pytest.mark.parametrize('what', ['held_since_the_first', 'none_holds', 'history_of_what_none_holds', 'refused'])
+def test_a_history_looks_at_each_version_once_however_many_there_are(what, folds, tmp_path, monkeypatch):
+	# each walk of an unchanged entry went up to the newest version again, and the vault was listed twice for each: 29 s for 1,000 versions
+	count, vault = 100, str(tmp_path / 'job')
+	forward_chain(vault, 0, count - 1, {'a/x': 'held'})
+	for number in range(count):
+		put_list(vault, number)
+	kept = rv.list_versions(vault)
+	assert len(kept) == count
+	reading = rv.vault_reading(vault)._replace(listed={} if folds else None)
+	made = looks(monkeypatch)
+	if what == 'held_since_the_first':
+		rows = rv.file_history(vault, kept, '/m', 'a/x', reading)
+		assert [(row.version.number, row.event) for row in rows] == [(0, 'oldest')]
+	elif what == 'none_holds':
+		assert rv.path_kind(vault, kept, 'a/none', reading) is None
+	elif what == 'history_of_what_none_holds':
+		assert rv.file_history(vault, kept, '/m', 'a/none', reading) == []
+	else:
+		holds = lambda version: rv.read_walked(vault, version.name, 'a/x', reading).kind != 'missing' and version.number != 1
+		with pytest.raises(rv.CommandError) as refused:
+			rv.choose_version([], kept, holds, version=1)
+		assert refused.value.message == 'V1 does not hold that path; the kept versions holding it are V0, V2-V99'
+	# the listings are of the last version's folder and of the one below it, where names fold
+	assert max(made.values()) < 12 * count and made['scandir'] + made['listdir'] <= (4 * count if folds else 0), made
+
+
+def test_a_deep_folder_is_walked_once_not_once_an_entry(tmp_path, monkeypatch):
+	# each entry had every folder above it looked at again, in each version on the way: 50 ms a file 1,000 folders down
+	depth, files, vault = 60, 40, str(tmp_path / 'job')
+	deep = '/'.join('d' * depth)
+	# V2 holds the files; V1 leads to each of them from a folder of its own, V0 to the folder
+	write_version(vault, 2, {f'{deep}/f{number}': str(number) for number in range(files)})
+	write_version(vault, 1, {f'{deep}/f{number}': FORWARD for number in range(files)})
+	write_version(vault, 0, {'d': FORWARD})
+	made = looks(monkeypatch)
+	for version in range(3):
+		walked = dict(rv.iter_version_entries(vault, version, ''))
+		assert len(walked) == 1 + depth + files
+		assert {rel: read(entry.path) for rel, entry in walked.items() if entry.kind == 'file'} == {f'{deep}/f{number}': str(number) for number in range(files)}
+	# a folder's own way is walked for it, and once more for each version its entries lead to
+	assert made['lstat'] < 3 * (depth * depth + 6 * files), made
+
+
+def test_an_entry_below_a_folder_that_cannot_be_read_is_told_so(tmp_path, monkeypatch):
+	# the way to the folder in the version that its entries lead to is kept, its error too
+	vault = str(tmp_path / 'job')
+	write_version(vault, 1, {'d/a': FORWARD, 'd/b': FORWARD, 'd/own': 'o'})
+	newest = write_version(vault, 2, {'d/a': 'a', 'd/b': 'b'})
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if path == os.path.join(newest, 'd'):
+			raise OSError(5, 'Input/output error', path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	found = {rel: (entry.kind, entry.detail) for rel, entry in rv.iter_version_entries(vault, 1, 'd')}
+	why = f"[Errno 5] Input/output error: '{newest}/d'"
+	assert found == {'d': ('folder', ''), 'd/a': ('unreadable', why), 'd/b': ('unreadable', why), 'd/own': ('file', '')}
+
+
+def read(path):
+	with open(path, encoding='utf-8') as f:
+		return f.read()

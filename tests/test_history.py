@@ -832,12 +832,12 @@ def test_history_reads_only_change_lists_next_to_the_path_and_resolves_each_vers
 	read, walked = [], []
 	real_changes, real_walk = rv.path_changes, rv.read_walked
 	monkeypatch.setattr(rv, 'path_changes', lambda change_list, *args, **kwargs: read.append(change_list) or real_changes(change_list, *args, **kwargs))
-	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walked.append(number) or real_walk(job_vault, number, *args))
+	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, name, *args: walked.append(name) or real_walk(job_vault, name, *args))
 	rows = hist(job, 'x.txt')
 	assert events(rows) == [(5, 'delete'), (2, 'create')]
 	# V2 to V5 hold the file or lost it; V0, V1 and V6 never meet it
 	assert sorted(read) == sorted(v.change_list for v in versions(job) if 2 <= v.number <= 5)
-	assert sorted(walked) == sorted(v.number for v in versions(job))
+	assert sorted(walked) == sorted(v.name for v in versions(job))
 
 
 def test_history_files_prints_each_row_as_it_is_produced(job, tmp_path, capsys, monkeypatch):

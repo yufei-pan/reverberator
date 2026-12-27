@@ -908,7 +908,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_
 	# and a restore walks no version once more for the name that it lists
 	monkeypatch.setattr(rv, 'as_listed', lambda *args: pytest.fail('asked'))
 	walks, real = [], rv.read_walked
-	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, number, *args: walks.append(number) or real(job_vault, number, *args))
+	monkeypatch.setattr(rv, 'read_walked', lambda job_vault, name, *args: walks.append(rv.vault_version_number(name)) or real(job_vault, name, *args))
 	found = listings()
 	for rel, extra in (('d', ()), ('d/Link1', ()), ('k', ()), ('k', ('--files',))):
 		assert asked(rel, *extra)[1] == '' and found == {None: 1}, rel
