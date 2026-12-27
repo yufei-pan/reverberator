@@ -2068,10 +2068,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** a restore locks the folder it writes into, so a second run into the same folder is
-  refused while the first runs, on NFS as on a local disk. But Linux keeps that lock of an NFS folder on the machine that took it, so runs on two machines into one folder both go ahead: two runs of one
-  restore copy the same bytes, each under a temporary name, and leave them right, but two different
-  versions restored there leave the folder holding files of both. Read in the kernel's source (6.8 and 6.18: NFS locks files alone on its server, a folder's `flock()` is
-  the kernel's own), not run on NFS; this entry said until 2026-12-24 that two runs on one machine go ahead there too.
+  refused while the first runs, on NFS as on a local disk. But Linux keeps that lock of an NFS folder with the mount that took it, so two runs of one restore from two machines, or on one machine through a second mount of the
+  export (`nosharecache`), both go ahead: the files are right, and the first run ends with a line (`FAILED <path>: ... appeared while restoring; left untouched`), exit 1. Another version, or another path, is refused from every
+  machine once the first run's marker is in the folder; two that start in the same moment, before either marker is there, can leave files of both (not tried). Run in the test VM on NFS 4.2 and 3, 2026-12-25; this entry said until
+  then that two versions restored there always leave files of both, and until 2026-12-24 that two runs on one machine go ahead there too.
 - **Why:** the lock is `flock()` on the folder, which no other machine sees. Keeping the runs apart there needs a
   lock of another kind (a POSIX lock on a lock file of the restore's own in the target, a name kept
   out of the restore's listing), for two machines restoring into one folder at once.

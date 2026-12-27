@@ -25033,7 +25033,7 @@ def lock_restore_target(fd:int, target:str):
 	'''
 	Take the lock a run of a restore holds on its target folder target, open as fd, for as long as it writes there:
 	exclusive, so a CommandError when another run holds it, and released when fd is closed (or the run is killed). On NFS
-	the lock of a folder is this machine's alone (read in the kernel's source), so runs on two machines are not kept apart.
+	the lock of a folder is this machine's alone, and one mount's there (run in the test VM, NFS 4.2 and 3), so runs on two machines are not kept apart.
 	'''
 	try:
 		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
