@@ -2241,7 +2241,7 @@ def test_a_write_that_fails_after_the_temp_exists_leaves_no_temp_and_the_file_as
 		write(job, 'a.txt', 'changed')
 	begun = []
 	begin, real_write = rv.VaultManifest.begin, os.write
-	monkeypatch.setattr(rv.VaultManifest, 'begin', lambda self: (begun.append(sys._getframe(1).f_code.co_name), begin(self))[1])
+	monkeypatch.setattr(rv.VaultManifest, 'begin', lambda self, *args: (begun.append(sys._getframe(1).f_code.co_name), begin(self, *args))[1])
 	def no_room(fd, data):
 		if sys._getframe(1).f_code.co_name == 'keep_inner_mounts_file':
 			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))

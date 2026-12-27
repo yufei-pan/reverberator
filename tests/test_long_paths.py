@@ -5324,8 +5324,9 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 	# Through backuper()'s handlers, each keeps its raw line (an OSError's traceback, a JobFailure's reason): an EINVAL or an EILSEQ whose path
 	# holds no part a rule refuses; a name the rules accept that the disk refuses (a held top-level name of 60 bytes on a pool reporting 100
 	# whose disk takes 50, the stand-in's writes_only: the hand-over's link answers ENAMETOOLONG for a name within the limit the vault
-	# reports, so it is no name the line can name); an ENAMETOOLONG of a path too long as a whole, every part short; an ENOSPC or an EIO
+	# reports, so it is no name the line can name); an ENAMETOOLONG of a path too long as a whole, every part short; an EIO
 	# whose path holds a held name; a copy cp refuses (link_or_copy()'s copy where the link answers EXDEV: its JobFailure's context is an EXDEV).
+	# An ENOSPC there gets the full disk's one line, whatever its path holds, and no traceback (round 0.56.7)
 	# FAILS (final review, t10 B1 and B2: each gets the held-name line of a name that is not the cause): an ENAMETOOLONG of a path past 4,095
 	# bytes whose last name is 300 bytes ('a long name in a path too long as a whole': the path's error, whatever its names); an EIO raised
 	# by a handler that ran for an ENAMETOOLONG of a 300-byte name (unfold()'s keep_entry() failing as it handles the long name): the EIO's own
@@ -5386,6 +5387,9 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 			os.makedirs(job.job_vault, exist_ok=True)
 		error = OSError(code, os.strerror(code), path)
 	reason, out, _ = failed_with(job, monkeypatch, capsys, error)
+	if case == 'ENOSPC on a held name':
+		assert reason == rv.shown(f'no room is left on a disk, or a quota is used up ({error}); free some room, or leave folders out (Skip List File); a restart of reverberator tries again at once') and 'Traceback' not in out
+		return
 	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'
 	assert reason == rv.shown(raw) and ('Traceback' in out) != isinstance(error, rv.JobFailure)
 

@@ -48,10 +48,12 @@ def test_a_comparison_makes_one_record_a_kind(job):
 	for name in deleted:
 		os.remove(os.path.join(job.monitor, name))
 	entries = OrderedDict()
+	# taken before the transaction: its scan asks for the write lock that the transaction holds
+	path = latest_version(job).path
 	manifest = rv.VaultManifest(job.job_vault)
 	manifest.begin()
 	try:
-		rv.compare_scopes(entries, manifest, latest_version(job).path, job.monitor, rv.TouchedScopes([''], []))
+		rv.compare_scopes(entries, manifest, path, job.monitor, rv.TouchedScopes([''], []))
 	finally:
 		manifest.rollback()
 		manifest.close()
