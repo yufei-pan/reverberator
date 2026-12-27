@@ -11278,7 +11278,12 @@ def give_links_back(previous:str, name:str, rels:list, guard:PoolGuard) -> bool:
 	for rel in rels:
 		staged = once_only_name(staging)
 		os.symlink(forward_text(rel, name), staged)
-		link_or_copy(staged, os.path.join(previous, rel))
+		try:
+			link_or_copy(staged, os.path.join(previous, rel))
+		except (OSError, JobFailure):
+			# each attempt would leave one more
+			os.unlink(staged)
+			raise
 		os.unlink(staged)
 	# a pool copying the folders above a link to another disk moves their mtimes, which an lstat would not show for a second, and they go unmended
 	forget_pool_cache(previous)

@@ -3387,6 +3387,33 @@ def test_the_link_given_back_is_a_new_one_where_the_disk_of_the_one_in_staging_i
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('refused', ['the link', 'the copy made where no link can be'])
+def test_a_link_that_cannot_be_given_back_leaves_no_name_in_staging(r_job, monkeypatch, refused):
+	# FAILS: each attempt leaves one more name of the link there, until the job goes on
+	previous, tree, text = a_cut_between_the_renames_at_d(r_job, monkeypatch, 'lost')
+	staging = os.path.normpath(rv.staging_path(r_job.job_vault))
+	def links():
+		return sorted(name for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name)))
+	before = links()
+	real_link, real_command = os.link, rv.copy_command
+	def link(source, dest, **kwargs):
+		if os.path.dirname(os.fspath(source)) == staging and os.fspath(dest) == os.path.join(previous, 'd'):
+			code = errno.EIO if refused == 'the link' else errno.EPERM
+			raise OSError(code, os.strerror(code), source, None, dest)
+		return real_link(source, dest, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.os, 'link', link)
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'] if os.path.dirname(source) == staging else real_command(source, dest))
+		for _ in range(2):
+			with pytest.raises((rv.VaultScanError, rv.JobFailure)):
+				rv.get_vault_info(r_job.job_vault)
+			rv.VAULTS_WITH_VERSIONS.clear()
+			assert links() == before
+	rv.get_vault_info(r_job.job_vault)
+	assert os.readlink(os.path.join(previous, 'd')) == text
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('manifest', ['kept', 'lost'])
 def test_a_link_with_no_text_that_an_older_release_gave_back_is_named_and_its_removal_is_enough(r_job, monkeypatch, manifest):
 	# a release before 0.56.7 wrote the link at its place, where a power cut on f2fs could keep it without its text (a stand-in: its readlink answers ENOENT). Each start names it, and changes nothing; with
