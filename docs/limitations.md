@@ -946,28 +946,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### f2fs can keep a symlink with no text
 
 - **Kind:** deferred.
-- **What the operator sees:** a checkpoint inside symlink(2) followed by a power cut keeps a link that lstat lists and
-  readlink answers ENOENT for, and fsck.f2fs does not see it; a checkpoint after the symlink(2) and before the cut
-  writes the text. In a version only a link written at its place can be left so, and the daemon writes one at its
-  place in a committed version only where a start gives the version before a link back after a cut (on a mergerfs
-  pool, or a vault whose filesystem has no exchange): every other link in a version is made under a staging or
-  temporary name and renamed in after symlink(2) returned, or flushed before its version commits. A power cut before
-  that start's flush can leave it so. Until the job's next start writes it again (`textless_link()`; on a pool
-  `remove_shadowed_links()` counts it as a forward link before that), a restore or history reads the entry there, and
-  all under it, as not in that version, nor in an older one that forwards to it: a restore of a folder above it says
-  `FAILED <path>: not in V<k>: <path> is not in V<n>--<time>` for it (V<k> the version restored, V<n> the one holding
-  the link; a run again after that start restores it), one of the path itself `V<k> does not hold that path; ...` (or
-  `<path> was never backed up` when no kept version holds its own copy), and `history` of it shows it `deleted` at the
-  oldest of those versions when an older kept version holds its own copy (else `<path> was never backed up`).
-  Elsewhere the daemon takes such a link for what it is: `is_skeleton()` passes over it; one left so at the top of
-  staging (a record's copy of a link, made there where hard links are refused) goes with staging at the next scan, with no
-  line, as it records nothing (from round 0.56.4; until then it stayed while the cut batch's tree stood, with one error line, `Cannot read
-  <path> for now: [Errno 2] No such file or directory: ...`, at each scan).
-- **Why:** the proper fix is in the kernel; the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21.
-- **Revisit when:** a kernel carries the fix: then the tolerances can go: `is_skeleton()`'s, `textless_link()` with
-  the put-backs' rewrite, `remove_shadowed_links()` counting such a link as a forward link,
-  `put_back_staged_links()`'s pass over a staged link with no text, and `empty_staging()`'s clause that removes one (what
-  keeps a link it cannot read stays: on a pool a disk that is out answers the same error).
+- **What the operator sees:** on a vault on a mergerfs pool of f2fs disks, a power cut while a start of a release before 0.56.7 mended a cut backup could leave one link of the version before with no text:
+  lstat says link, readlink answers ENOENT, and fsck.f2fs does not see it (docs/deps.md). Each start of this release then fails, with `cannot make the tree <folder> ready for its roll-forward: [Errno 2] No such
+  file or directory: '<link>'; ...`. Removing that link by hand, and nothing else, is enough: the next start gives it back. No start of this release leaves one, as each link a start gives back is made in staging
+  and hard linked in. Until the link is removed, a restore or history reads the entry there, and all under it, as not in that version, nor in an older one that forwards to it.
+- **Why:** the fault is the kernel's, and the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21. A start could write such a link again only with code that replaces what stands at a
+  link's place, for a state that no start of this release leaves.
+- **Revisit when:** a kernel carries the fix: then what only takes a link with no text for what it is can go (docs/deps.md).
 
 ### A symlink the vault can't hold is left out
 
@@ -1006,7 +991,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     filesystem can't hold is left out" says; its restore is in this entry, above.
   - A symlink whose text the vault's filesystem reads back otherwise (round 0.56.1): the copy of a symlink whose text holds a
     backslash is read back, on any vault (one readlink of the source for each link copied, one more of the copy where its text
-    holds a backslash), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
+    holds a backslash, and from 0.56.7 one readlink more of every copy, a file's too), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
     2026-12-15, with and without `windows_names`, the two measured: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`,
     `../V1--x/a/b` and `x//y/z`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
     whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version`, its partial
@@ -1028,7 +1013,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     text back as a slash`), its partial copy removed and nothing put at its place, and the restore finishes without it and
     exits 1, asking for no run again, as for a link too long; a readlink of the vault's link or of its copy that fails (but
     the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
-    error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
+    error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash, and from 0.56.7 one more of each, for the ./ that the vault can hold before it; run in the
     container with a stand-in for the target's read-back; onto a real ntfs3 target in the test VM, 2026-12-20, with and
     without `windows_names`, a folder holding such a link and the link itself, 20 runs of each case, every one passing (c94a676's
     code, with 905d96e's tests), where 0.56.1 restored the link with exit 0 and a link placed; that the placed link was slashed is
@@ -1541,8 +1526,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     asked of the name a folder's rename writes (the last name of its path) before the folder is renamed into the version before, so
     a name it refuses stops the attempt there with the line, that folder not renamed and the version before keeping its link
     (round 0.56.1); and a folder's rename refused is undone by renaming
-    its link back from staging. An undo refused too leaves the link in staging for the next scan's put-back, which meets the
-    same refusal, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
+    its link back from staging. An undo refused too leaves the link in staging for the next scan's put-back, which from 0.56.7 makes that
+    link anew in staging and hard links it in: off a pool it meets the same refusal, on a pool where the new link lands on a disk that
+    refuses the name, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
     a cut attempt that left the held name's parent real in the version before while the name could still be written,
     windows_names off, then the option turned on before the next attempt, which carries the cut tree on) stops before the
     folder's rename since round 0.56.1 (nothing is renamed at the held name; the records the attempt made before it stopped stand, those of
@@ -1569,7 +1555,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     link, on this round's code it stayed whole in 20 of 20 runs, for CON and for a., and the VM gate runs it again on the final code).
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
-    create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
+    create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link (from 0.56.7 a
+    link made in staging and hard linked in: on a pool it goes through where the create policy puts that link on a disk that takes the
+    name, run in the container with a stand-in pool), the version
     before reads without that folder, and history and restore warn of the cut (README line 171; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
@@ -3493,3 +3481,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
   (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
 - **Revisit when:** the release after 0.56.6.
+
+### A symlink like the vault's own that a version before 0.56.7 holds
+
+- **Kind:** known limitation.
+- **What the operator sees:** from 0.56.7 a symlink of the monitored folder that has the form of the vault's own links (`../V7--<time>/x`, as an old version copied with `cp -a` holds them) is kept
+  with `./` before it. The versions made before the update hold it as it is. Where its text is exactly its own path in a version after the one that holds it, it is taken for the vault's own: a restore of
+  a folder it is in says `FAILED <path>: not in V<k>: ...` for it, exit 1, at every try, and leaves the folder private until `--accept`; every other such link comes back, one whose own text had `./` before
+  that form with one `./` less. The first backup after the update keeps those of the newest version anew. The older versions go in time as any do.
+- **Why:** nothing in those versions tells such a link from the vault's own, and versions are not rewritten.
+- **Revisit when:** such a version has to be kept for good.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A vault that lies in the monitored folder has its forward links copied once more by the first backup of 0.56.7
+
+- **Kind:** known limitation.
+- **What the operator sees:** a vault, or a copy of one, that lies inside the monitored folder: the first backup after the update copies each of its links that has the form of the vault's own links (its forward links) once more, a
+  `cp` each, and that version's change list has a `modify` for each. Its files, and its other links, are not copied again.
+- **Why:** each of those is kept with `./` before it from then on, so that none can be taken for this vault's own.
+- **Revisit when:** such a vault has so many links that this first backup takes too long.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A vault that lies in the monitored folder, copied out of a version by hand, has ./ before its forward links
+
+- **Kind:** known limitation.
+- **What the operator sees:** a version holds those links of a vault inside the monitored folder that have the form of the vault's own links (its forward links) with `./` before each. Copied out by hand (`cp -a`), that vault browses as before, but
+  reverberator reading the copy as a vault takes those links for the user's: its older versions read short. `reverberator restore` gives the vault back as it was.
+- **Why:** `cp` copies a link's text as it is.
+- **Revisit when:** someone needs such a copy read without a restore.
+- **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
