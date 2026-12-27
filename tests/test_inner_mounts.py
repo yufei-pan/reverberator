@@ -2483,8 +2483,9 @@ def test_a_disk_leaving_an_inner_pool_during_a_batch_fails_the_attempt(job, fake
 def _held_until_listed_again(setup):
 	'''
 	One attempt of setup's job: V0 with a and b listed; b out, then on_a.txt (on a) changed and its modify queued: the batch waits for the
-	inner pool, its reason naming b. b listed again: the wait ends, and the next version holds b's file and a's change.
+	inner pool, its reason naming b, and holds no file on the vault's disk ( fails without its waits= ). b listed again: the wait ends, and the next version holds b's file and a's change.
 	'''
+	from tests.test_vault_disk import _held
 	job = setup.job
 	setup.start()
 	try:
@@ -2493,7 +2494,7 @@ def _held_until_listed_again(setup):
 		setup.change('inner/on_a.txt', 'a2')
 		setup.held_or_committed(1)
 		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
-		assert setup.waiting()
+		assert setup.waiting() and _held(os.path.realpath(job.vault)) == [], 'umount answers: target is busy'
 		setup.back()
 		v1 = setup.committed(2)[1]
 	finally:

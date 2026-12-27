@@ -545,17 +545,19 @@ def _held(folder) -> list:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('out', ['vault', 'monitored'])
 @pytest.mark.parametrize('waiting', ['a batch', 'an idle job'])
-def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compares_the_whole_tree(job, fake_pool, poll_fast, monkeypatch, waiting):
-	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk fails and stays mounted, as an XFS that shut down does. The job waits, with a batch taken or idle, and
-	# holds nothing on the disk, so it can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned anew and the whole tree compared: the next
-	# version has b.txt too, made while the job waited, whose event is lost here
+def test_a_job_that_waits_holds_no_file_on_its_vaults_disk_and_then_compares_the_whole_tree(job, fake_pool, poll_fast, monkeypatch, waiting, out):
+	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk, or the monitored folder's, fails and stays mounted, as an XFS that shut down does. The job waits, with a batch taken or
+	# idle, and holds nothing on the vault's disk, so that one can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned anew and the whole tree compared: the
+	# next version has b.txt too, made while the job waited, whose event is lost here
 	from tests.test_jobs import IdleFlag
 	from tests.test_pool_pause import _control, _run_backuper, _stop
 	from tests.test_restore_lock import _logged_lines
 	lines = _logged_lines(monkeypatch)
-	write_fstab(job.vault)
-	fake_pool.add_mount(job.vault)
+	disk = {'vault': job.vault, 'monitored': job.monitor}[out]
+	write_fstab(disk)
+	fake_pool.add_mount(disk)
 	vault = os.path.realpath(job.vault)
 	seed_monitor(job, {'a.txt': 'a'})
 	control = _control(job)
@@ -567,15 +569,15 @@ def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compa
 		flag.set()
 	def waits() -> bool:
 		with control._lock:
-			return any(path == job.vault and 'cannot be read' in what for _, path, what, _ in control._waits)
-	thread = _run_backuper(job, control, queue, lock, flag)
+			return any(path == disk and 'cannot be read' in what for _, path, what, _ in control._waits)
+	thread = _run_backuper(job, control, queue, lock, flag, rv.FS_SIGNATURE_MONITOR.register(job.monitor, 'N/A'))
 	try:
 		wait_for_committed_count(job, 1)
 		assert flag.idle.wait(10) and _held(vault), 'an idle job keeps its database open: the check below would tell nothing'
 		if waiting == 'a batch':
 			# its batch meets the disk before the monitor does
 			rv.FS_SIGNATURE_MONITOR.mountinfo_path = os.path.join(job.root, 'absent')
-		fake_pool.fail_disk(job.vault)
+		fake_pool.fail_disk(disk)
 		if waiting == 'a batch':
 			change('changed')
 		wait_until(waits, message='the job never waited for the disk')
@@ -583,9 +585,11 @@ def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compa
 		seed_monitor(job, {'b.txt': 'b'})
 		time.sleep(0.2)
 		assert len(committed_versions(job)) == 1
-		fake_pool.drop(job.vault)
-		fake_pool.recover(job.vault)
-		fake_pool.mount(job.vault)
+		if out == 'vault':
+			fake_pool.drop(disk)
+		fake_pool.recover(disk)
+		if out == 'vault':
+			fake_pool.mount(disk)
 		if waiting == 'an idle job':
 			wait_until(lambda: not waits(), message='the wait never ended')
 			change('changed')
@@ -593,7 +597,7 @@ def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compa
 		assert open(os.path.join(newest, 'a.txt')).read() == 'changed' and os.path.lexists(os.path.join(newest, 'b.txt')), 'the tree was not compared whole'
 	finally:
 		_stop(control, thread)
-	assert lines.count(f'{job.job_vault} was waited for: scanning the vault again, and comparing the whole tree') == 1
+	assert lines.count(f'{job.job_vault} was let go while the job waited: scanning the vault again, and comparing the whole tree') == 1
 
 
 @pytest.mark.unit
