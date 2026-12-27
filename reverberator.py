@@ -25324,6 +25324,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			except OSError as e:
 				report.fail(rel, f'cannot write its marker and make it durable: {e}')
 				report.left_private = True
+				if not resume:
+					# made by this run, and empty, but where the marker is there and its folder's sync failed: a run again would find it taken
+					with contextlib.suppress(OSError):
+						os.rmdir(target)
+						report.restored, report.left_private = 0, False
 				return
 			# what an earlier run left is there only for a run again: a first run, into a job's empty folder too, has nothing to look for
 			if marked:

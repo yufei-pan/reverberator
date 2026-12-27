@@ -158,3 +158,30 @@ def test_an_accepted_restore_whose_walk_could_not_list_a_folder_fails(job, tmp_p
 	line = f'FAILED proj/src: unreadable in the vault: [Errno 5] Input/output error: {held!r}; what could not be read there keeps what the restore gave it'
 	assert code == 1 and line in stdout.splitlines() and line in err.splitlines(), (stdout, err)
 	assert stdout.startswith(f'Kept {target} as it is, restored from V0: gave 2 folders their own metadata, copied nothing, but with the failures below\n'), stdout
+
+
+# ---- a marker that cannot be written
+
+@pytest.mark.parametrize('step', ['the_write', 'its_folders_sync'])
+def test_a_folder_whose_marker_could_not_be_written_is_taken_back(step, job, tmp_path, capsys, monkeypatch):
+	# FAILS [the_write]: the empty folder stays, and the same restore run again says that it already exists. Where the marker is there and its folder's sync failed, the
+	# folder stays (pin) and a run again picks it up
+	wanted = twenty_files(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	with monkeypatch.context() as patched:
+		def full(*args, **kwargs):
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+		if step == 'the_write':
+			patched.setattr(rv, 'partial_copy_path', full)
+		else:
+			patched.setattr(rv, 'fsync_target_folder', full)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	failed = 'FAILED proj: cannot write its marker and make it durable: [Errno 28] No space left on device'
+	assert code == 1 and failed in stdout.splitlines(), (stdout, err)
+	if step == 'the_write':
+		assert os.listdir(out) == [] and stdout.splitlines() == [f'Restored 0 entries (0 B) from V0 to {target}', failed]
+	else:
+		assert os.listdir(target) == [rv.RESTORE_MARKER_NAME] and stdout.splitlines()[-1] == f'Left {target} private (mode 0700), as not everything was restored'
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, '') and tree(target) == wanted, stdout
