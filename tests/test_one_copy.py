@@ -607,3 +607,20 @@ def test_a_finished_copy_is_looked_at_once(job, monkeypatch):
 		monkeypatch.setattr(os, name, looking)
 	backup_events(job, [(False, 'modify', 'x', None)], only_sync_attributes=True)
 	assert looked == ['lstat'] and held(job, 'x') == 'x2'
+
+
+def test_a_file_dated_past_what_the_vaults_filesystem_keeps_makes_one_version(job, monkeypatch):
+	# XFS without bigtime and ext4 with small inodes end in 2038, and the copy of a later file reads so: each comparison took it for changed
+	seed_monitor(job, {'d/a': 'a', 'b': 'b'})
+	late = 4102444800
+	os.utime(os.path.join(job.monitor, 'd', 'a'), (late, late))
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', '"$@" && touch -d @2147483647 "$0"', dest, *copy_command(source, dest)] if source.endswith('/a') else copy_command(source, dest))
+	run_backup(job)
+	assert os.lstat(os.path.join(versions(job)[0].path, 'd', 'a')).st_mtime_ns == ((1 << 31) - 1) * 10 ** 9
+	run_backup(job)
+	assert len(versions(job)) == 1
+	write_tree(job.monitor, {'d/a': 'a2'})
+	os.utime(os.path.join(job.monitor, 'd', 'a'), (late, late))
+	run_backup(job)
+	assert len(versions(job)) == 2 and held(job, 'd/a') == 'a2'

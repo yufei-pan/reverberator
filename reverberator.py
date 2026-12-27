@@ -14354,6 +14354,8 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 # the earliest time ext4 and XFS keep, -2**31 s in ns, 1901-12-13 20:45:52 UTC: a vault on either reads an earlier one, which a tmpfs, btrfs or ZFS holds, back as this
 # one, so times_differ() takes it for itself or any before it, else every full comparison found such an entry changed and made a version of nothing
 EARLIEST_KEPT = -(1 << 31) * 10 ** 9
+# and the latest of one whose times are 32 bits, 2**31 - 1 s in ns, 2038-01-19 03:14:07 UTC: XFS made without bigtime, ext4 with inodes of 128 bytes
+LATEST_KEPT = ((1 << 31) - 1) * 10 ** 9
 
 def row_time(ns:int) -> int:
 	'''
@@ -14377,7 +14379,7 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	and only times that differ are cut to what a row holds (row_time()) and divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns. Where the later of the two is EARLIEST_KEPT they are one: a vault that ends there holds no
-	earlier time, so a change between that very instant and a time before it is not seen.
+	earlier time, so a change between that very instant and a time before it is not seen. And so where the earlier is LATEST_KEPT, for a later time.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
@@ -14396,8 +14398,10 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		(False, True)
 		>>> times_differ(0, EARLIEST_KEPT, 100)
 		True
+		>>> times_differ(4102444800 * 10 ** 9, LATEST_KEPT, 1), times_differ(LATEST_KEPT, 0, 1), times_differ(4102444800 * 10 ** 9, 4102444801 * 10 ** 9, 1)
+		(False, True, True)
 	'''
-	return a != b and max(a, b) != EARLIEST_KEPT and row_time(a) // unit != row_time(b) // unit
+	return a != b and max(a, b) != EARLIEST_KEPT and min(a, b) != LATEST_KEPT and row_time(a) // unit != row_time(b) // unit
 
 def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
 	'''
