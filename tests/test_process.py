@@ -365,7 +365,7 @@ def test_a_copy_and_a_restore_run_cp_alone_in_the_c_locale_and_no_posix_mode(job
 	out.mkdir()
 	ran = subprocess.run([sys.executable, reverberator_script(), 'restore', f'{job.monitor}/a.txt', str(out), '--version', '0', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']],
 		env=process_env, capture_output=True, text=True, timeout=60)
-	assert (ran.returncode, ran.stderr) == (0, '') and (out / 'a.txt').read_text() == 'a'
+	assert ran.returncode == 0 and re.fullmatch(r'Restoring V0 of .+\n', ran.stderr) and (out / 'a.txt').read_text() == 'a', ran.stderr
 	assert log.read_text().splitlines() == ['cp C []']
 
 
