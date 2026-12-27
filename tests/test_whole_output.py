@@ -10,6 +10,7 @@ import time
 import pytest
 import reverberator as rv
 from test_log_text import alerting_lines
+from tests.harness import committed_versions, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 
 pytestmark = pytest.mark.unit
 
@@ -194,8 +195,8 @@ def test_install_daemon_output_wraps_once(monkeypatch):
 	monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
 	rv.install_daemon_output()
 	rv.install_daemon_output()
-	assert isinstance(sys.stdout, rv.WholeLineStream) and sys.stdout.stream is stdout
-	assert isinstance(sys.stderr, rv.WholeLineStream) and sys.stderr.stream is stderr
+	assert isinstance(sys.stdout, rv.WholeLineStream) and sys.stdout.stream.stream is stdout
+	assert isinstance(sys.stderr, rv.WholeLineStream) and sys.stderr.stream.stream is stderr
 	assert registered == [(sys.stdout.write_held,), (sys.stderr.write_held,)]
 
 
@@ -244,6 +245,90 @@ def test_the_rest_after_the_last_line_break_stays_held_when_the_stream_raises():
 		w.write('lost\nkept')
 	w.write_held()
 	assert fake.writes == ['kept\n']
+
+
+@pytest.mark.parametrize('error', [OSError(28, 'No space left on device'), BrokenPipeError(32, 'Broken pipe'), ValueError('I/O operation on closed file'), UnicodeEncodeError('latin-1', '\U0001f4e5', 0, 1, 'x')],
+	ids=['full', 'its_reader_gone', 'closed', 'no_such_character'])
+def test_a_line_that_the_daemons_output_does_not_take_is_let_go(error, monkeypatch):
+	# FAILS on 0.56.6: write() raises, out of the log call, and ends the thread that wanted to say something
+	class Failing(Recorder):
+		failing = True
+		def write(self, text):
+			if self.failing:
+				raise error
+			return super().write(text)
+		def flush(self):
+			if self.failing:
+				raise error
+	fakes = {name: Failing() for name in ('stdout', 'stderr')}
+	for name, fake in fakes.items():
+		monkeypatch.setattr(sys, name, fake)
+	monkeypatch.setattr(atexit, 'register', lambda *args, **kwargs: None)
+	monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
+	rv.install_daemon_output()
+	for name, fake in fakes.items():
+		stream = getattr(sys, name)
+		assert stream.write('lost\nkept') == 9
+		stream.flush()
+		fake.failing = False
+		stream.write_held()
+		assert stream.write('and on\n') == 7 and fake.writes == ['kept\n', 'and on\n']
+
+
+def daemon_whose_output_goes_to(job, process_env, stdout, **env):
+	return subprocess.Popen([sys.executable, reverberator_script(), '-ld', os.path.join(job.root, 'logs'), job.rule_path], env={**process_env, **env}, stdout=stdout, stderr=subprocess.STDOUT)
+
+
+def ends_well(proc):
+	proc.terminate()
+	try:
+		return proc.wait(30)
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.wait()
+
+
+@pytest.mark.parametrize('output', ['a_pipe_whose_reader_ends', 'a_full_disk', 'latin_1'])
+def test_a_daemon_whose_output_takes_no_line_backs_up_all_the_same(job, process_env, output):
+	# FAILS on 0.56.6: each job ended at its next line, one by one, for the daemon's life, and status said running; [latin_1] no job got as far as a first version
+	seed_monitor(job, {'a.txt': '0'})
+	write_rule(job)
+	reader, writer = os.pipe()
+	full = os.open('/dev/full', os.O_WRONLY)
+	try:
+		proc = daemon_whose_output_goes_to(job, process_env, full if output == 'a_full_disk' else writer, **({'PYTHONIOENCODING': 'latin-1'} if output == 'latin_1' else {}))
+		if output == 'latin_1':
+			threading.Thread(target=lambda: [None for _ in iter(lambda: os.read(reader, 65536), b'')], daemon=True).start()
+		else:
+			wait_for_committed_count(job, 1, timeout=30)
+			os.close(reader)
+			reader = None
+		for count in (1, 2, 3):
+			wait_for_committed_count(job, count, timeout=30)
+			with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+				f.write(str(count))
+		os.close(writer)
+		writer = None
+		assert ends_well(proc) == 0
+	finally:
+		if proc.poll() is None:
+			proc.kill()
+			proc.wait()
+		for fd in (full, writer, None if output == 'latin_1' else reader):
+			if fd is not None:
+				os.close(fd)
+	assert len(committed_versions(job)) >= 3
+
+
+def test_history_prints_a_name_that_the_output_has_no_character_for(job, process_env):
+	# FAILS on 0.56.6: a traceback at that name
+	for text in ('0', 'changed'):
+		seed_monitor(job, {'\u4e00.txt': text, 'b.txt': text})
+		run_backup(job)
+	write_rule(job)
+	said = subprocess.run([sys.executable, reverberator_script(), 'history', job.monitor, '--files', '--rule', job.rule_path], env={**process_env, 'PYTHONIOENCODING': 'latin-1'}, capture_output=True, timeout=60)
+	assert said.returncode == 0 and b'\\u4e00.txt' in said.stdout and b'b.txt' in said.stdout and b'Traceback' not in said.stderr, said
 
 
 def test_a_write_under_a_lock_that_a_log_lock_holder_waits_for_does_not_hang(monkeypatch):

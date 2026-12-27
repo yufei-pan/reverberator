@@ -1174,7 +1174,8 @@ def install_daemon_output():
 	for name in ('stdout', 'stderr'):
 		stream = getattr(sys, name)
 		if stream is not None and not isinstance(stream, WholeLineStream):
-			wrapped = WholeLineStream(stream)
+			# a line that the output does not take, as its reader is gone or its disk is full, is let go: the log file has it, and one that nobody can be shown ends no job
+			wrapped = WholeLineStream(LetGoStream(stream))
 			setattr(sys, name, wrapped)
 			atexit.register(wrapped.write_held)
 	threading.excepthook = log_thread_exception
@@ -1818,6 +1819,9 @@ def main(argv:list = None):
 	# os.makedirs(), and the shutil.rmtree() of Python 3.11 and 3.12.3, call themselves once a folder, and Python stops at 1,000 calls: a path holds up to 2,047 folders ( PATH_LIMIT ), and 5,000 is
 	# over twice that. without it a deeper tree that a cut backup left in the vault fails every later scan of its job there
 	sys.setrecursionlimit(5000)
+	# as stderr has it: a locale whose encoding is neither UTF-8 nor C's (Latin-1, say) has no character for the daemon's prefixes, nor for some names that history and a restore print. a stand-in has no such call
+	if hasattr(sys.stdout, 'reconfigure'):
+		sys.stdout.reconfigure(errors='backslashreplace')
 	argv = sys.argv[1:] if argv is None else argv
 	if argv and argv[0] in COMMANDS:
 		sys.exit(run_command(argv))
@@ -26101,6 +26105,43 @@ def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:b
 		raise CommandError(f'{target} no longer holds an unfinished restore: another run finished it, or moved it away, meanwhile; run the restore again')
 	check_marker_matches(target, marker, job_name, rel, version)
 	return marker
+
+class LetGoStream:
+	'''
+	A command's stdout or stderr where what cannot be written ends nothing: a write or a flush that fails (a pipe whose reader ended, a full disk) is let go, and a write's text goes to other,
+	where one is given. So no restore ends half way, with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
+	fileno, ...) is the wrapped stream's.
+
+	Examples:
+		>>> import io
+		>>> class Full(io.StringIO):
+		...     def write(self, text):
+		...         raise OSError(errno.ENOSPC, 'No space left on device')
+		>>> other = io.StringIO()
+		>>> print('said', file=LetGoStream(Full(), other)), print('lost', file=LetGoStream(Full()))
+		(None, None)
+		>>> other.getvalue()
+		'said\\n'
+	'''
+	def __init__(self, stream, other = None):
+		self.stream, self.other = stream, other
+
+	def __getattr__(self, name):
+		return getattr(self.stream, name)
+
+	def write(self, text:str) -> int:
+		try:
+			self.stream.write(text)
+			# at once: what failed only at a later flush would be lost, and not go to other
+			self.stream.flush()
+		except (OSError, ValueError):
+			if self.other is not None:
+				self.other.write(text)
+		return len(text)
+
+	def flush(self):
+		with contextlib.suppress(OSError, ValueError):
+			self.stream.flush()
 
 def move_target_aside(target:str):
 	'''
