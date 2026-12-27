@@ -37,7 +37,6 @@ USERS = {
 	'cp_af_copy_path': {'mcae.run_command'},
 	'copy_new_folder_meta': {'copy_file_meta'},
 	'replace_entry': {'remove_entry'},
-	'give_link_text': {'copy_file_meta'},
 	# a roll-forward's put-back of version n's entries, directly in the tree before any writer runs
 	'put_back_recorded': {'remove_entry', 'copy_file_meta'},
 	# the scan's removal of a version folder that holds nothing a version needs, where rm leaves part of it

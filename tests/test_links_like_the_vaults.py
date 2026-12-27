@@ -370,6 +370,29 @@ def test_a_given_link_that_cannot_be_put_in_place_leaves_no_second_name(tmp_path
 	assert (code, links_of(dest)) == (0, {'d/l' if what == 'd' else 'l': forward('d/l', 5)}), err
 
 
+@pytest.mark.parametrize('call', ['lchown', 'utime'])
+def test_a_link_kept_and_given_back_where_its_owner_or_times_are_refused(tmp_path, one_time, monkeypatch, capsys, call):
+	job = fresh_job(tmp_path)
+	real, refused = getattr(os, call), []
+	def refusing(path, *args, **kwargs):
+		# the link made anew, under its own name, in the vault and at the target
+		if str(path).startswith(str(tmp_path)) and str(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			refused.append(path)
+			raise OSError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, call, refusing)
+		capsys.readouterr()
+		add_user_link(job, 'l', forward('l', 5))
+		assert 'Failed to copy the ' in capsys.readouterr().out
+		write_rule(job)
+		dest = tmp_path / 'out'
+		dest.mkdir()
+		code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'l'), str(dest), '--version', '1')
+	assert len(refused) == 2 and (code, links_of(dest), partial_names(dest)) == (0, {'l': forward('l', 5)}, []), (out, err)
+	assert links_of(latest(job).path) == {'l': './' + forward('l', 5)} and partial_names(job.job_vault) == []
+
+
 # --- a vault of the release before ---
 
 

@@ -19356,10 +19356,19 @@ def give_link_text(path:str, form) -> None:
 			return
 		raise
 	if form(text) != text:
+		st = os.lstat(path)
 		made = partial_copy_path(path)
 		os.symlink(form(text), made)
+		# its owner and times are all a link keeps here, set on the link itself; one that is refused (a vault that takes no owners, EPERM) is said and passed over
 		try:
-			copy_file_meta(path, made)
+			os.lchown(made, st.st_uid, st.st_gid)
+		except OSError as e:
+			backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy the owner of {path} onto {made}: {e}')
+		try:
+			os.utime(made, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+		except OSError as e:
+			backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy the times of {path} onto {made}: {e}')
+		try:
 			os.replace(made, path)
 		except OSError:
 			os.unlink(made)
