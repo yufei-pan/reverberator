@@ -41,13 +41,21 @@ def write_fstab(*mount_points: str) -> str:
 
 @contextlib.contextmanager
 def shm_held(alone:bool = False):
-	'''/dev/shm, a tmpfs, held by one test that fills it, alone, or shared by those that keep a folder there, so that none of them finds it full: tests run side by side.'''
-	fd = os.open('/dev/shm', os.O_RDONLY | os.O_DIRECTORY)
+	'''
+	/dev/shm, a tmpfs, held by one test that fills it, alone, or shared by those that keep a folder there, so that none of them finds it full: tests run side by side.
+	Where there is none, nothing is held, and the caller's own use of it skips.
+	'''
 	try:
-		fcntl.flock(fd, fcntl.LOCK_EX if alone else fcntl.LOCK_SH)
+		fd = os.open('/dev/shm', os.O_RDONLY | os.O_DIRECTORY)
+	except FileNotFoundError:
+		fd = None
+	try:
+		if fd is not None:
+			fcntl.flock(fd, fcntl.LOCK_EX if alone else fcntl.LOCK_SH)
 		yield
 	finally:
-		os.close(fd)
+		if fd is not None:
+			os.close(fd)
 
 
 def write_tree(root: str, tree: dict) -> None:
