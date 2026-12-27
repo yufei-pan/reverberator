@@ -3600,3 +3600,31 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the releases before). Way out: stop reverberator before such a disk is unmounted and start it once the disk is back, or list the two disks as branches of the pool themselves; `restore` brings the files back from a version made before.
 - **Why:** the pool shows one folder for both, and the folder is asked, not each place below it.
 - **Revisit when:** the release after 0.56.7: each place that `/etc/fstab` names is asked, and one that is out pauses the folder.
+
+### A device path as a File System Signature
+
+- **Kind:** known limitation.
+- **What the operator sees:** a File System Signature cell holds a device path (`/dev/sdb1`): written by hand, or by a release before 0.56.7 where `lsblk` had failed at the job's first start. The job runs on whatever disk has that name: the right one as a
+  rule, another where the names were swapped, whose contents are then the next version (run). No line says at a start that the cell holds such a path. 0.56.6 made no backup of such a job any more once `lsblk` answered, on the right disk too.
+  Way out: write `auto` and restart. The program writes no such cell from 0.56.7 on.
+- **Why:** a device path does not say which disk it was, so the choice is this or a job that stands still for good.
+- **Revisit when:** the release after 0.56.7, for the line alone: a WARNING at each start that names the cell (deferred).
+- **Approved:** chief's decision, 2026-12-27; undo words: "stop a job whose signature is a device path, as 0.56.6".
+
+### A folder with a very long name, moved aside by a restore in place, and a skip list line that spells its name
+
+- **Kind:** known limitation.
+- **What the operator sees:** `restore --in-place` of a folder whose name is longer than 220 bytes (0.56.6 refused it): the folder that is there is moved aside under a name cut to 255 bytes with its ending, so a line of the Skip List File that spells the whole
+  name does not fit it, and what that line left out is in the next version, until that version goes (run with 221 and 240 bytes). A shorter name is told by its ending, and stays left out. Way out: remove the folder that was moved aside
+  once you have looked at it, or end the line with `*`.
+- **Why:** a name that was cut does not say what it was.
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2026-12-27; undo words: "judge the moved folder by the name of the restored one".
+
+### A symlink copied out of a vault, with a text of 1,022 or 1,023 bytes, restored onto XFS
+
+- **Kind:** deferred.
+- **What the operator sees:** a symlink of the monitored folder that was itself copied out of a reverberator vault, so its text has the form of the vault's own links, 1,022 or 1,023 bytes long, comes from a vault on another filesystem and is restored onto XFS:
+  `FAILED <rel>: not restored: the target's filesystem cannot hold a link that long (its text or its path)`, exit 1, and all else is restored. 0.56.6 restored it. Way out: restore into a folder on ext4 or f2fs.
+- **Why:** the vault holds such a link with two bytes more, which are taken off after it was made, and XFS takes 1,023.
+- **Revisit when:** the release after 0.56.7: the bytes go before the link is made.
