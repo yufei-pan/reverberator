@@ -2341,7 +2341,7 @@ def test_a_staged_forward_link_whose_tree_is_committed_and_whose_version_is_prun
 def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsys):
 	# FAILS: 9c4e806 warns "<database> cannot be read: unable to open database file" and exits 1 for every history and restore of such a job
 	# (a folder restore held), which makes the approved entry "A job vault path past 474 bytes stops every backup at the vault database" and
-	# reference line 71 ("history and restore of such a job read the vault by its staging folder and its links, with no note") false. V0 and V1
+	# reference line 71 ("history and restore of such a job still show its versions") false. V0 and V1
 	# in a job vault of 375 bytes, its Vault Path's own folder renamed so that the job vault is 480 bytes: the daemon fails every backup of it at
 	# the database's open, before any write, so no commit can be cut there, and rule (3) says nothing; history and restore exit 0, as before
 	# round 0.56.1. A version folder with no change list stands beside the versions (an empty folder made as the next one), as the check reads

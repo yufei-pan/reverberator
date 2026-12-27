@@ -950,6 +950,32 @@ def test_what_a_cut_backup_made_is_copied_again_where_a_listing_lacks_it(job, ro
 	vault.is_right()
 
 
+def test_a_cut_backup_where_a_folder_took_a_links_place_is_finished_without_a_look_through_the_link(job, root_records, fake_pool, monkeypatch):
+	# FAILS: a start looked for d/x in the version before through its link d, which leads to itself, and no start got past it
+	pool = Mirrored(fake_pool, job, monkeypatch)
+	write_rule(job)
+	link = os.path.join(job.monitor, 'd')
+	os.symlink('d', link)
+	seed_monitor(job, {'k': 'k'})
+	run_backup(job)
+	os.unlink(link)
+	seed_monitor(job, {'d/x': 'x'})
+	def cut(*args, **kwargs):
+		raise Cut()
+	with monkeypatch.context() as patched:
+		# every record made, no change list yet
+		patched.setattr(rv, 'prepare_change_list', cut)
+		with pytest.raises(Cut):
+			run_backup(job)
+	run_backup(job)
+	view_truth.WRONG.clear()
+	pool.is_well()
+	before, newest = committed_versions(job)[-2:]
+	assert os.readlink(os.path.join(before, 'd')) == 'd'
+	with open(os.path.join(newest, 'd', 'x'), encoding='utf-8') as f:
+		assert f.read() == 'x'
+
+
 # ---- what a start says of a folder of the vault that a disk cannot read
 
 @pytest.mark.parametrize('disk', ['answers_again', 'has_left'])
@@ -1003,6 +1029,63 @@ def test_rms_own_line_stays_where_what_it_left_does_not_go_either(tmp_path):
 	finally:
 		os.chmod(path / 'kept', 0o755)
 	assert why.startswith('rm: '), why
+
+
+def test_what_an_rm_leaves_on_a_pool_is_removed_through_the_folders_own_handles(tmp_path, monkeypatch):
+	# FAILS: what rm left went by its path once a walk had listed all of it, not by the handle of the folder it is in. rmtree finds the folder not empty, as on a pool
+	version, outside = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800'), str(tmp_path / 'outside')
+	for folder in (os.path.join(version, 'kept'), outside):
+		os.makedirs(folder)
+		for name in ('one', 'two'):
+			open(os.path.join(folder, name), 'x').close()
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	def tell(folder):
+		# the question to the disks comes once a folder is listed: from here on a link stands where the folder stood
+		if folder.rstrip('/').endswith('kept') and not os.path.islink(folder):
+			os.rename(folder, str(tmp_path / 'aside'))
+			os.symlink(outside, folder)
+		return ()
+	with contextlib.suppress(OSError):
+		rv.remove_entry(version, tell)
+	assert sorted(os.listdir(outside)) == ['one', 'two']
+	assert os.listdir(str(tmp_path / 'aside')) == []
+
+
+def test_a_name_that_is_gone_meanwhile_ends_no_removal(tmp_path, monkeypatch):
+	# FAILS: the first name found gone ended the whole removal without a word, and left the folder
+	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')
+	os.makedirs(os.path.join(version, 'kept'))
+	for rel in ('one', 'gone', 'kept/two'):
+		open(os.path.join(version, rel), 'x').close()
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	def tell(folder):
+		# gone once it is listed, before its turn
+		with contextlib.suppress(FileNotFoundError):
+			os.unlink(os.path.join(version, 'gone'))
+		return ()
+	rv.remove_entry(version, tell)
+	assert not os.path.lexists(version)
+
+
+def test_what_only_a_pools_disks_tell_goes_with_what_is_in_it(tmp_path, monkeypatch):
+	# pin: a folder that only the disks name, and a file in it that only they name too, are removed
+	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')
+	os.makedirs(os.path.join(version, 'hidden', 'deeper'))
+	open(os.path.join(version, 'hidden', 'unseen'), 'x').close()
+	scandir, rmtree = os.scandir, shutil.rmtree
+	def short(where='.'):
+		with scandir(where) as entries:
+			return _Listing([entry for entry in entries if entry.name not in ('hidden', 'unseen')])
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(os, 'scandir', short)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	rv.remove_entry(version, lambda folder: [(name, OSError('left out')) for name in ('hidden/', 'unseen') if os.path.lexists(os.path.join(folder, name.rstrip('/')))])
+	assert not os.path.lexists(version)
 
 
 # ---- what a disk hides where a start decides what to remove, to rename in or to count

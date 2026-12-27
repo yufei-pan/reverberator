@@ -3,6 +3,7 @@ Who can get into a job's vault, and read its database: the modes they are made w
 command says to a user the vault is closed to. A second user needs root, so the unit tests stand in for one: a folder of mode 000 for a vault
 that is closed, os.geteuid() for the daemon's user; the last test has a real one.
 '''
+import contextlib
 import errno
 import os
 import shutil
@@ -170,6 +171,31 @@ def test_a_link_in_the_databases_place_changes_no_mode_elsewhere(open_job):
 	os.symlink(elsewhere, database_files(open_job)[0])
 	run_backup(open_job)
 	assert mode_of(elsewhere) == 0o644 and os.path.getsize(elsewhere) > 0
+
+
+@pytest.mark.unit
+def test_a_link_put_at_the_journals_name_after_its_look_changes_no_mode_elsewhere(open_job, monkeypatch):
+	# FAILS: the mode was set through a link that took the journal's place between the look and the change
+	os.mkdir(open_job.job_vault, 0o755)
+	run_backup(open_job)
+	journal = database_files(open_job)[1]
+	os.chmod(journal, 0o644)
+	elsewhere = os.path.join(open_job.root, 'elsewhere')
+	open(elsewhere, 'w').close()
+	os.chmod(elsewhere, 0o644)
+	real, swapped = os.lstat, []
+	def lstat(path, *args, **kwargs):
+		st = real(path, *args, **kwargs)
+		if path == journal and not swapped and sys._getframe(1).f_code.co_name == '_open':
+			swapped.append(path)
+			os.unlink(path)
+			os.symlink(elsewhere, path)
+		return st
+	monkeypatch.setattr(os, 'lstat', lstat)
+	seed_monitor(open_job, {'b.txt': 'b'})
+	with contextlib.suppress(Exception):
+		run_backup(open_job)
+	assert swapped and mode_of(elsewhere) == 0o644
 
 
 # --- the WARNING of a start ---

@@ -286,62 +286,27 @@ def test_a_fifo_or_a_socket_that_the_vault_refuses_is_left_out_and_the_rest_goes
 	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if 'probe' in name]
 
 
-# what cp says, and ends with 0 all the same, where the filesystem written into has no room for an attribute (4 KiB on ext4, say)
-REFUSED_ATTRIBUTE = "cp: setting attribute 'user.finder' for '{temp}': No space left on device"
-
-
-def refusing_an_attribute(monkeypatch, path):
-	'''cp of path copies all but an extended attribute, which it names; the list returned grows by one a copy.'''
-	copies, copy_command = [], rv.copy_command
-	def command(source, temp):
-		command = copy_command(source, temp)
-		if not source.endswith(path):
-			return command
-		copies.append(source)
-		return ['sh', '-c', 'line=$1; shift; "$@" && echo "$line" >&2', 'sh', REFUSED_ATTRIBUTE.format(temp=temp), *command]
-	monkeypatch.setattr(rv, 'copy_command', command)
-	return copies
-
-
-def test_an_attribute_that_the_vault_refuses_is_said_once_and_not_tried_again(job, monkeypatch, capsys):
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'a': 'a', 'b': 'b'})
-	copies = refusing_an_attribute(monkeypatch, '/a')
-	capsys.readouterr()
-	run_backup(job, matched_since=time.time_ns())
-	said = ''.join(capsys.readouterr())
-	assert said.count(f'Copied {job.monitor}/a to ') == 1 and "without all of its metadata: cp: setting attribute 'user.finder'" in said and f'Copied {job.monitor}/b ' not in said
-	assert (held(job, 'a'), held(job, 'b')) == ('a', 'b')
-	run_backup(job, matched_since=time.time_ns())
-	assert len(versions(job)) == 1 and len(copies) == 1
-
-
-def test_a_restore_names_an_attribute_that_its_target_refuses(job, tmp_path, monkeypatch, capsys):
-	seed_monitor(job, {'d/a': 'a', 'd/b': 'b'})
-	run_backup(job)
-	write_rule(job)
-	refusing_an_attribute(monkeypatch, '/a')
-	out = destination(tmp_path)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out, '--version', '0')
-	assert code == 0 and tree(out) == {'d/': None, 'd/a': 'a', 'd/b': 'b'}
-	assert err.count('WARNING d/a: copied without all of its metadata: cp: setting attribute') == 1 and 'WARNING d/b' not in err
-
-
-@pytest.mark.parametrize('line, warned', [("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.", 0), ("cp: getting attribute 'user.a' of '{source}': Input/output error", 1),
-	("ERROR: ld.so: object '/gone.so' from LD_PRELOAD cannot be preloaded: ignored.\ncp: getting attribute 'user.a' of '{source}': Input/output error", 1)],
-	ids=['the loader', 'an attribute of the source', 'both'])
-def test_a_copy_that_ended_well_is_warned_of_for_cps_word_on_an_attribute_alone(job, tmp_path, monkeypatch, capsys, line, warned):
-	# a library that LD_PRELOAD names and that is gone has the loader say so on each program's stderr
+def test_a_file_whose_attributes_and_access_list_the_vault_refuses_is_copied_with_one_warning(job, tmp_path, monkeypatch, capsys):
+	# FAILS where cp is asked to name the attributes it could not keep: an attribute's line names it twice and not the copy, so the copy counted as failed and no version was made
 	seed_monitor(job, {'a': 'a'})
 	copy_command = rv.copy_command
-	monkeypatch.setattr(rv, 'copy_command', lambda source, temp: ['sh', '-c', 'line=$1; shift; echo "$line" >&2; exec "$@"', 'sh', line.format(source=source), *copy_command(source, temp)])
+	def command(source, temp):
+		command = copy_command(source, temp)
+		# cp 9.7 where the vault takes neither (ENOSPC): the access list's line names the copy; an attribute's line, which -a does not print, names the attribute in both places
+		lines = [f"cp: preserving permissions for '{temp}': No space left on device"]
+		if '--preserve=all' in command:
+			lines.insert(0, "cp: setting attribute 'user.finder' for 'user.finder': No space left on device")
+		return ['sh', '-c', 'lines=$1; shift; "$@"; echo "$lines" >&2; exit 1', 'sh', '\n'.join(lines), *command]
+	monkeypatch.setattr(rv, 'copy_command', command)
 	capsys.readouterr()
 	run_backup(job)
-	assert ''.join(capsys.readouterr()).count(' without all of its metadata: ') == warned
+	said = ''.join(capsys.readouterr())
+	assert said.count(' without all of its metadata: cp: preserving permissions for ') == 1 and said.count(' without all of its metadata: ') == 1, said
+	assert held(job, 'a') == 'a'
 	write_rule(job)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a', out, '--version', '0')
-	assert (code, err.count(' without all of its metadata: ')) == (0, warned), err
+	assert (code, err.count('WARNING a: copied without all of its metadata: cp: preserving permissions for ')) == (0, 1), err
 
 
 BATCHES = {
@@ -503,14 +468,18 @@ def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool,
 	seed_monitor(job, {'a': 'a', 'd/x': 'x'})
 	run_backup(job)
 	with_holes(path, 1 << 24)
-	other = tmp_path / 'other'
-	other.write_text('of another place')
+	other = str(tmp_path / 'other')
 	if where != 'off a pool':
-		fake_pool.add(job.monitor, ['a', 'b'])
+		_, disk = fake_pool.add(job.monitor, ['a', 'b'])
 	if where == 'on another filesystem in the pool':
 		fake_pool.add_mount(os.path.join(job.monitor, 'd'))
+		# the very place a disk of the pool has it at, where the file is not of that disk
+		other = os.path.join(os.path.realpath(disk), 'd', 'image')
+	# of the file's size and time, so that the place alone tells it from the file
+	with_holes(other, 1 << 24, 'of another place')
+	os.utime(other, ns=(os.lstat(path).st_atime_ns, os.lstat(path).st_mtime_ns))
 	getxattr = os.getxattr
-	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(str(other)) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
+	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(other) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
 	given = sources_of(monkeypatch)
 	backup_events(job, [(False, 'create', 'd/image', None)], only_sync_attributes=True)
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')

@@ -117,10 +117,8 @@ def test_write_held_skips_only_a_part_the_stream_cannot_write():
 	for thread in threads:
 		thread.start()
 		thread.join()
-	flushes = fake.flushes
 	w.write_held()
 	assert fake.writes == ['one\n', 'two\n']
-	assert fake.flushes > flushes
 
 
 def test_a_part_longer_than_twice_the_limit_is_written_as_its_own_line():

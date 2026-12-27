@@ -368,14 +368,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A folder shown at two places by a bind mount is watched under one name
 
-- **Kind:** known limitation.
-- **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under `data/` alone; the copy under `mnt/` follows at the next
-  start or Full Comparison Interval (or when the mount goes and comes). Where `data` is itself a mount point (a disk is mounted there), it can be `mnt/` that is watched and `data/` that follows. Where `data` is
-  moved out of the monitored folder while it is bound, or where one disk, or one folder from outside, is mounted at two places of the tree and the place it is watched at is unmounted, what the other name still
-  shows is not watched until the next start: a change there is backed up then, or at the Full Comparison Interval. Way out: leave one of the two names out by the skip list.
-- **Why:** the kernel gives a folder one watch, whatever names it has, and a change under both names would be stored twice each time.
-- **Revisit when:** somebody needs both.
-- **Approved:** chief's decision, 2026-12-26; undo words: "follow both names at once".
+- **Kind:** deferred.
+- **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under one of the two alone: under `mnt/` where the mount was
+  made while the daemon runs, else under the one its walk at the start met last. The other follows at the next start or Full Comparison Interval. Once the name that is watched is unmounted, a change under
+  the other raises no event any more, with no line in the log: it is backed up at the next start or full comparison. Way out: leave the mount point out by the skip list; then the folder is watched at its own
+  name, before and after the umount.
+- **Why:** the kernel gives a folder one watch, whatever names it has, and the watcher takes a second name of it for a rename. A rule for which of two names is the folder's own was tried in this round and
+  taken out: it kept the watch at a wrong name where the folder's own place is a mount itself, and where the monitored folder takes two names that differ in case alone for one.
+- **Revisit when:** the next release: once such a mount goes, the tree is walked for watches again, and what the watch of the mount's name held goes back to the folder's own.
 
 ### A copy made where the vault refused a hard link
 
@@ -2926,14 +2926,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   finishes, in place of a committed version that reads wrong): chief's decision, 2026-12-15 (spec Call 13); undo words: "show
   me the three corrected limitation entries before they merge".
 
-### An extended attribute that an attribute sync cannot give the vault's copy is left out without a line
+### An extended attribute the vault does not take is left out without a line
 
 - **Kind:** known limitation.
-- **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the route
-  below, with no line and no retry, and a restore gives the entry back without it. Other
-  refusals are loud (the sentence below that begins "Loud, today and after"). A file copied whole is no longer such a route: from 0.56.7 one WARNING names the attribute that the vault refused
-  (`Copied <file> to <copy> without all of its metadata: <cp's line>`; ENOTSUP, of a vault that takes no attribute at all, and ENODATA alone stay silent), and a restore says it of its target.
-  A folder, or a file whose attributes alone are synced, loses it when the monitored
+- **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the two routes
+  below, with no line and no retry, and a restore gives the entry back without it; every release so far does this; from the release after 0.56.7 on a WARNING is planned. Other
+  refusals are loud (the sentence below that begins "Loud, today and after"). Two routes drop it so. A file copied
+  whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
+  `cp -a`, which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
+  (coreutils 9.7's manual, read, not run). A folder, or a file whose attributes alone are synced, loses it when the monitored
   entry answers its get, or the vault its set or a removal, with EPERM, ENOTSUP, ENODATA, EINVAL or EACCES (CPython's
   `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Loud, today
   and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
@@ -2944,12 +2945,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
 - **Why:** where attributes alone are synced, telling it would need both sides' attributes read after every sync, against "as light and as fast as possible"
-  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all.
+  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all. For a file copied whole that is not so, though the text approved below says it: `cp` knows, and its `-a` alone keeps it quiet (`-dR --preserve=all` names the attribute, exit 0, but for ENOTSUP and ENODATA:
+  run in the container on coreutils 9.7, with a stand-in for the refusal).
 - **Revisit when:** a restore is found missing attributes.
 - **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
   their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
-  an attribute out without the warning. For a file copied whole, which `cp` can tell, back to that pick: chief's decision, 2026-12-25 (Q185 (a)); undo words: "leave a refused attribute silent". The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
+  an attribute out without the warning. The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
   too": chief's decision, 2026-12-15 (Q101 (a)); undo words: "report a mode or an owner that ntfs-3g without permissions does
   not keep".
 

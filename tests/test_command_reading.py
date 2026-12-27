@@ -316,6 +316,19 @@ def test_find_job_longest_prefix(two_jobs, monkeypatch):
 	assert e.value.code == rv.EXIT_USAGE and m + '/sub' in e.value.message and m in e.value.message
 
 
+def test_find_job_names_the_job_of_what_a_link_in_another_jobs_folder_leads_to(two_jobs, tmp_path, capsys):
+	# FAILS: the outer job was taken for the link's path, whose link alone it keeps, and no line named the job whose monitored folder the link leads to
+	rules, top, sub = two_jobs
+	disk = os.path.realpath(tmp_path / 'disk')
+	os.makedirs(disk)
+	os.rmdir(os.path.join(top.monitor, 'sub'))
+	os.symlink(disk, os.path.join(top.monitor, 'sub'))
+	rules = [rules[0], rules[1]._replace(mon_path=disk)]
+	rule, rel = rv.find_job(rules, top.monitor + '/sub')
+	assert (rule.job_name, rel) == ('top', 'sub')
+	assert capsys.readouterr().err == f'{disk} lies in the folder of job sub too: for what that one keeps of it, --job sub .\n'
+
+
 def test_find_job_unknown_name_and_path_outside_the_job(two_jobs):
 	rules, top, sub = two_jobs
 	with pytest.raises(rv.CommandError) as e:

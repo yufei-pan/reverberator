@@ -190,17 +190,45 @@ def test_an_edit_made_while_the_daemon_reads_its_rules_shows_as_one_made_since(j
 
 
 @pytest.mark.unit
+def test_an_edit_saved_before_what_a_start_writes_back_shows_as_one_made_since(job, tmp_path, capsys, monkeypatch):
+	# FAILS: the edit is kept by the write-back, and the file's stamp was taken anew after it, so that status never said the change
+	two_versions(job, keep='3')
+	write_rule(job, keep_n_versions='3', mon_fs_signature='auto')
+	monkeypatch.setattr(rv, 'STATUS_BOARD', rv.StatusBoard(state_dir(tmp_path), job.rule_path))
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	real = rv.TSVZ.readTabularFile
+	def reading(*args, **kwargs):
+		rules = real(*args, **kwargs)
+		open(job.rule_path, 'a').write('# edited\n')
+		return rules
+	monkeypatch.setattr(rv.TSVZ, 'readTabularFile', reading)
+	rv.parse_rules(job.rule_path)
+	monkeypatch.undo()
+	with open(job.rule_path, encoding='utf-8') as f:
+		written = f.read()
+	assert 'fake-uuid' in written and '# edited' in written
+	capsys.readouterr()
+	assert status_json(tmp_path, capsys)[1]['daemon']['rule_changed'] is True
+
+
+@pytest.mark.unit
 def test_status_says_since_when_a_first_backup_runs(job, tmp_path, capsys):
 	# FAILS on 0.56.5: "running", "no versions yet" for hours, as of a job that hangs. By the time in the name of the folder it is made in: the job's record moves with each wait
 	write_rule(job)
-	write_state(tmp_path, 'daemon.json', daemon_record(job))
+	since = 1797735845
+	write_state(tmp_path, 'daemon.json', daemon_record(job, started_at=since - 10.5))
 	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job))
 	# the folder is not made yet: the tree is still walked for its watches
 	os.makedirs(job.job_vault)
 	assert '  no versions yet\n' in status(tmp_path, capsys)[1] and status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] is None
 	os.makedirs(os.path.join(job.job_vault, 'V0--2026-12-20_03-04-05_+0000'))
-	since = 1797735845
 	assert f'  no versions yet: the first backup, a copy of everything, has been running since {rv.show_time(since)} (cut short, it begins again from nothing)\n' in status(tmp_path, capsys)[1]
+	assert status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] == since
+	# FAILS on 0.56.7 as built: nor does a daemon started since the folder was begun, for as long as it takes to remove that folder, whose time was taken for the new backup's
+	write_state(tmp_path, 'daemon.json', daemon_record(job, started_at=since + 1))
+	assert '  no versions yet\n' in status(tmp_path, capsys)[1] and status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] is None
+	# one begun in the second the daemon started in is its own
+	write_state(tmp_path, 'daemon.json', daemon_record(job, started_at=since + 0.7))
 	assert status_json(tmp_path, capsys)[1]['jobs'][0]['first_backup_since'] == since
 	# a job that does not run makes none: its folder is what a cut left
 	for fields in ({'state': 'retrying', 'retry_at': 5}, {'state': 'waiting'}, {'start_ticks': 1}):

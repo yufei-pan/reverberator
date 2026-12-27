@@ -19,7 +19,7 @@ LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exist
 # every function that lists a folder by itself, and why it may
 LISTERS = {
 	'the door': 'vault_entries listed_names iter_tree_entries',
-	'asks each disk, lists a disk\'s own folder, or hands its listing to whole_listing()': 'disks_tell folders_missed entries_on_disks finish_tree_rename finish_skeleton_rename put_back_staged_links TreeWriter.unfold',
+	'asks each disk, lists a disk\'s own folder, or hands its listing to whole_listing()': 'disks_tell folders_missed entries_on_disks finish_tree_rename finish_skeleton_rename put_back_staged_links TreeWriter.unfold remove_entry',
 	'what it removes is what it lists: a name left out stays': 'sweep_version_folder remove_cut_prunes_part',
 	'words a refusal, or how a share lists a link': 'layout_refusal first_version_link version_entries',
 	'a name left out makes a copy in place of a link, or a vault that folds names': 'old_copy names_in',
@@ -61,7 +61,7 @@ LOOKERS = {
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '
 		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault do_backup VaultManifest._open VaultUnit.holding command_to_close backuper read_command_version textless_link_way_out'),
 	'a command, which changes nothing': ('list_versions as_listed walk_folder followed_unchanged vault_reading vault_numbers job_view never_backed_up require_job_vault whole_lists_waiting cut_backup_problems'),
-	'a restore, which writes outside the vault': ('place_new_entry link_read_back_slashed finish_restore_copies restore_folder_meta read_restore_marker move_aside make_restore_folder already_restored remove_stale_partials '
+	'a restore, which writes outside the vault': ('place_new_entry link_read_back_slashed finish_restore_copies restore_folder_meta read_restore_marker write_restore_marker move_aside make_restore_folder already_restored remove_stale_partials '
 		'open_restore_disks claim_parts marker_places restore_look sync_restore restore_entry accept_restore unsafe_folder_on_path unsafe_folder_on_disks unsafe_folder_reason restore_target holds_nothing require_empty_root '
 		'move_target_aside target_pool refuse_hidden_restore refuse_pool_split warn_left_copies check_target confirm_whole_job_in_place'),
 	'no vault: the monitored folder, or the daemon\'s own files': ('follow_links wait_for_path MonitorGate.resolve run_daemon replace_file_text nearest_existing_folder signature_folder_problem parse_rules watchFolder '

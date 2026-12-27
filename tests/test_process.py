@@ -49,6 +49,25 @@ def test_drop_sample_writes_over_nothing(what, job, run_reverberator):
 	wait_until(lambda: f'{job.rule_path} is there already and stays as it is' in ''.join(proc._out_buf + proc._err_buf))
 
 
+@pytest.mark.parametrize('stands', ['nothing', 'a_file_in_the_folders_place'])
+def test_drop_sample_makes_the_folder_it_is_told_to_write_in(stands, job, run_reverberator):
+	# FAILS: a path in a folder that is not there ended in a traceback, and so did one below a file
+	folder = os.path.join(job.root, 'etc', 'reverberator')
+	rule = os.path.join(folder, 'reverb_rule.tsv')
+	if stands == 'a_file_in_the_folders_place':
+		os.makedirs(os.path.dirname(folder))
+		open(folder, 'w').close()
+	proc = run_reverberator(rule, extra_args=('--drop-sample-rule',))
+	code = proc.wait(timeout=10)
+	said = ''.join(proc._out_buf + proc._err_buf)
+	if stands == 'nothing':
+		assert code == 0 and 'Job Name (Unique Key)' in open(rule, encoding='utf-8').read(), said
+	else:
+		wait_until(lambda: f'Cannot write the sample rule file {rule}: [Errno ' in ''.join(proc._out_buf + proc._err_buf))
+		said = ''.join(proc._out_buf + proc._err_buf)
+		assert code == rv.EXIT_COMMAND_FAILED and 'Traceback' not in said and 'is there already' not in said, said
+
+
 def test_start_creates_v0(job, run_reverberator):
 	seed_monitor(job, {'a.txt': 'hello'})
 	write_rule(job)
@@ -236,6 +255,7 @@ def test_a_job_whose_copies_wait_for_their_source_holds_up_no_other_job(job, tmp
 	assert len(os.listdir(waiting)) == 2 and committed_versions(job) == []
 	proc.terminate()
 	assert proc.wait(timeout=30) == 0
+	wait_until(lambda: all(rv.process_start_ticks(int(pid)) is None for pid in os.listdir(waiting)), timeout=5, message='a copy outlived the daemon')
 
 
 def test_every_job_stopped_exits_3(job, run_reverberator):
