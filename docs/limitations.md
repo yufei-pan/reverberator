@@ -27,7 +27,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each of them can read the `V<n>--…modified_contents.nsv` change lists. Together they list every
   backed-up file name and its size, the names in a job that holds secrets included. From 0.56.4 the folder of a new job's vault is made for
   root alone (0700), so, where the vault's filesystem keeps modes (reference line 27), nobody else reads them there until it is opened.
-  From 0.56.7 the vault database (`.reverberator_manifest.sqlite` and its journal) can be read by root alone there (0600), whatever the folder's mode.
+  From 0.56.7 the vault database (`.reverberator_manifest.sqlite` and its journal) can be read by root alone there (0600), whatever the folder's mode; on a glibc older than 2.32 (RHEL 8, Debian 11) set that by hand (reference line 27).
   From 0.56.4 the names of deleted files can stay readable in it after every version that held them is pruned, until SQLite writes over their place
   (run: about 3,800 of 5,000 deleted from neighbouring folders of 100,000 files; 23 to 83 of 200 deleted one here and one there from 40,000, in real backups).
 - **Why:** the user chose to keep the lists readable. What a closed vault takes from other users is browsing by hand: status, history and restore, with the
@@ -2945,8 +2945,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
 - **Why:** where attributes alone are synced, telling it would need both sides' attributes read after every sync, against "as light and as fast as possible"
-  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all. For a file copied whole that is not so, though the text approved below says it: `cp` knows, and its `-a` alone keeps it quiet (`-dR --preserve=all` names the attribute, exit 0, but for ENOTSUP and ENODATA:
-  run in the container on coreutils 9.7, with a stand-in for the refusal).
+  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all. For a file copied whole that is not so, though the text approved below says it: `cp` knows, and its `-a` alone keeps it quiet (`-dR --preserve=all` names the attribute, but for ENOTSUP and ENODATA; it ends
+  with 0 where that was all, and with 1 where an access list was refused beside, with lines that do not name the copy, so that it cannot be told from one that failed: run in the container on coreutils 9.7, with a stand-in for the refusal).
 - **Revisit when:** a restore is found missing attributes.
 - **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
