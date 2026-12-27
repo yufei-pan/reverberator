@@ -19,6 +19,8 @@ REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 # a restore's first line, for the tests of it (None on a release before 0.56.7): isolated_runtime() leaves it out for every other
 REAL_SAY_PICKED = getattr(rv, 'say_picked', None)
+# do_backup() as it is, for the test of a job folder that is not there: isolated_runtime() has it made for every other
+REAL_DO_BACKUP = rv.do_backup
 # the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
 REAL_ROOM_SETTLED_SECONDS = getattr(rv, 'ROOM_SETTLED_SECONDS', None)
 
@@ -127,6 +129,14 @@ def isolated_runtime(tmp_path, monkeypatch):
 	# a restore's first line names the version and the minute its backup ended: the tests hold what else a restore says word for word, and tests/test_history_and_picking.py this
 	if REAL_SAY_PICKED is not None:
 		monkeypatch.setattr(rv, 'say_picked', lambda version: None)
+	# a backup made by hand has no job's wait before it, which makes the job's folder in the vault ( backuper() )
+	do_backup = rv.do_backup
+	def in_its_folder(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs):
+		folder = os.path.join(vault_path, job_name)
+		if not os.path.isdir(folder):
+			os.makedirs(folder, 0o700)
+		return do_backup(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'do_backup', in_its_folder)
 	# and never reads the host's fstab: a missing file, which a test writes with write_fstab() when it means to
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
 	# a large copy's room is stored only once the copy has been at rest a minute: 0 here, as a test's copies are made moments before the look

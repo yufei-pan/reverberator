@@ -208,6 +208,9 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 	'''
 	(available bytes, total bytes, stall percent): the tighter of the machine and the limits of this process's cgroups,
 	and the largest share of the last minute their tasks spent stalled waiting for memory. What cannot be read is None.
+	A limit counts as used the pages of files that were read or written once (inactive_file) and what the kernel keeps of the files and folders it looked up
+	(slab_reclaimable), which go before anything runs short: they count as available, as the machine's own number has them, or what the backup's copies and walks
+	leave behind would read as memory running out.
 
 	Examples:
 		>>> available, total, stall = read_memory_state()
@@ -248,8 +251,11 @@ def read_memory_state(proc_root:str = '/proc', cgroup_root:str = '/sys/fs/cgroup
 					if value.isdigit():
 						limits.append(int(value))
 				if limits:
+					idle = 0
+					with contextlib.suppress(FileNotFoundError), open(os.path.join(cgroup, 'memory.stat')) as f:
+						idle = sum(int(line.split()[1]) for line in f if line.startswith(('inactive_file ', 'slab_reclaimable ')))
 					with open(os.path.join(cgroup, 'memory.current')) as f:
-						headroom = max(min(limits) - int(f.read()), 0)
+						headroom = max(min(limits) - int(f.read()) + idle, 0)
 					if available is None or headroom < available:
 						available, total = headroom, min(limits)
 			except (OSError, ValueError):
@@ -273,11 +279,14 @@ class ChangeEventQueue:
 
 	Events are kept zlib compressed in blocks of QUEUE_BLOCK_EVENTS. As the queue grows, it drops the modify and attrib
 	events the backup conversion would skip anyway, and once longer than QUEUE_KEEP_EVENTS it becomes one full scan
-	when memory runs short. A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
+	when memory runs short, or would with the batch made of it, which holds each path once ( compact() ). An event counts as more than one there where its path is long
+	( _weight() ). A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
 	A 'scan' event (compare that one folder with the vault) is kept like any other event.
 	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
 	which take() moves along too: with the first event's monotonic time, the batch's verification tells which entries it
 	changed even when the wall clock stepped between ( ctime_bound() ).
+	waiting_since is the monotonic time of the first event that waits (None while empty), which the maximum delay counts from
+	( watchFolder() ). A full scan that takes the events' place keeps it, so overflows that keep coming put no batch off for ever.
 	read_wall_ns is the wall clock time, in ns, at which the watcher began its latest read whose events are all queued
 	(None until the watcher sets it): every change made before it has its event in the queue or an earlier batch.
 	Only the watcher sets it, under the lock, and clear() and a full scan leave it: an older stamp is a safe claim. take()
@@ -297,6 +306,7 @@ class ChangeEventQueue:
 		>>> queue.append(ChangeEvent(3.0, False, 'create', '/m/new', None))
 		>>> queue.append(ChangeEvent(3.5, True, 'scan', '/m/disk', None))
 		>>> queue.compact()
+		3
 		>>> [(event.monotonic_time, event.event) for event in queue]
 		[(2.0, 'modify'), (3.0, 'create'), (3.5, 'scan')]
 		>>> taken = queue.take()
@@ -326,13 +336,14 @@ class ChangeEventQueue:
 		self.clear()
 
 	def clear(self):
-		self.first_wall_ns = None
+		self.first_wall_ns = self.waiting_since = None
 		# (event count, zlib compressed marshal of the events' fields), oldest first
 		self._blocks = []
 		# the newest events, not packed yet
 		self._recent = []
 		self._count = 0
-		self._packed_bytes = 0
+		# the events once more, each by its _weight()
+		self._load = 0
 		self._full_scan = None
 		self._compact_at = QUEUE_COMPACT_EVENTS
 		self._next_memory_check = 0.0
@@ -346,10 +357,6 @@ class ChangeEventQueue:
 	@property
 	def full_scan_requested(self) -> bool:
 		return self._full_scan is not None
-
-	def nbytes(self) -> int:
-		'''Roughly how much memory the queued events take.'''
-		return self._packed_bytes + len(self._recent) * QUEUED_EVENT_BYTES
 
 	def __iter__(self):
 		if self._full_scan is not None:
@@ -370,16 +377,25 @@ class ChangeEventQueue:
 				yield ChangeEvent(*fields)
 
 	@staticmethod
+	def _weight(event:ChangeEvent) -> int:
+		'''How many events of a usual path the batch made of this one takes the memory of.'''
+		return 1 + (sys.getsizeof(event.path) + (0 if event.moved_from is None else sys.getsizeof(event.moved_from))) // EVENT_PATH_BYTES
+
+	@staticmethod
 	def _pack(events) -> tuple:
 		# marshal only ever reads back blocks this queue packed in memory, never data from a file or another process
 		return len(events), zlib.compress(marshal.dumps([tuple(event) for event in events]), 1)
 
 	def append(self, event:ChangeEvent):
+		if self.waiting_since is None or event.monotonic_time < self.waiting_since:
+			self.waiting_since = event.monotonic_time
 		if self._full_scan is not None:
 			# the backuper compares the whole tree for a full scan, which covers this event
 			return
 		if event.event == 'full_scan':
+			since = self.waiting_since
 			self.clear()
+			self.waiting_since = since
 			self._full_scan = event
 			self._count = 1
 			return
@@ -387,20 +403,16 @@ class ChangeEventQueue:
 			self.first_wall_ns = time.time_ns()
 		self._recent.append(event)
 		self._count += 1
+		self._load += self._weight(event)
 		if len(self._recent) >= QUEUE_BLOCK_EVENTS:
-			block = self._pack(self._recent)
-			self._blocks.append(block)
-			self._packed_bytes += len(block[1])
+			self._blocks.append(self._pack(self._recent))
 			self._recent = []
-		if self._count >= self._compact_at:
-			# compacting holds every distinct path it meets: check memory first, and wait while it would not fit
-			if self._count > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
+		if self._load >= self._compact_at:
+			# compacting holds every distinct path it meets: check memory first. it takes half of what the batch does at most
+			if self._load > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
 				return
-			if self._count <= QUEUE_KEEP_EVENTS or self._compaction_fits():
-				self.compact()
-			else:
-				self._compact_at = 2 * self._count
-		if self._count > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
+			self.compact()
+		if self._load > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
 			self._give_up_if_memory_short()
 
 	def _give_up_if_memory_short(self) -> bool:
@@ -412,15 +424,11 @@ class ChangeEventQueue:
 			self.append(ChangeEvent(time.monotonic(),False,'full_scan',self.monitor_path,None))
 		return bool(reason)
 
-	def _compaction_fits(self) -> bool:
-		available, _, _ = read_memory_state()
-		return available is None or self._count * COMPACTION_EVENT_BYTES <= available * QUEUE_MEMORY_SHARE
-
 	def take(self) -> 'ChangeEventQueue':
 		'''Move every queued event into a new queue and empty this one, as the backuper takes its batch.'''
 		taken = ChangeEventQueue(self.monitor_path)
 		taken._blocks, taken._recent, taken._count = self._blocks, self._recent, self._count
-		taken._packed_bytes, taken._full_scan = self._packed_bytes, self._full_scan
+		taken._load, taken._full_scan = self._load, self._full_scan
 		taken.first_wall_ns = self.first_wall_ns
 		taken.read_wall_ns = self.read_wall_ns
 		taken.pending_move_outs = set(self.pending_move_outs)
@@ -428,10 +436,11 @@ class ChangeEventQueue:
 		self.takes += 1
 		return taken
 
-	def compact(self):
+	def compact(self) -> int:
 		'''
 		Drop each modify or attrib event whose path's next event is the same kind, unless a later move takes the path
 		as its source: the backup conversion keeps only the last of such a run, so the batch converts the same.
+		Returns what the batch counts for: each path of the events once, by its length, or the events where those count less.
 		'''
 		drop = bytearray(self._count)
 		next_touch = {}
@@ -443,6 +452,7 @@ class ChangeEventQueue:
 			path = os.path.abspath(event.path) + ('/' if event.is_dir else '')
 			if event.event in ('modify','attrib') and next_touch.get(path) == event.event and path not in later_move_sources:
 				drop[index] = 1
+				self._load -= self._weight(event)
 				continue
 			next_touch[path] = event.event if event.moved_from is None else 'move'
 			if event.moved_from is not None:
@@ -461,21 +471,26 @@ class ChangeEventQueue:
 						blocks.append(self._pack(batch))
 						batch = []
 			self._blocks, self._recent = blocks, batch
-			self._packed_bytes = sum(len(block) for _, block in blocks)
 			self._count -= dropped
-		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._count)
+		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._load)
+		# the batch holds a path once, however many events it had: a file written and then given its times ( cp -p, rsync ) is one, and a database's journal made and removed around each write
+		return min(self._load, sum(1 + sys.getsizeof(path) // EVENT_PATH_BYTES for path in next_touch))
 
 	def _memory_short(self) -> str:
-		'''Why memory is too short to keep queueing events, or '' when it is not.'''
+		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and the batch asked by its paths.'''
 		available, total, stall = read_memory_state()
 		if stall is not None and stall >= MEMORY_STALL_PERCENT:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
 				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
-			held = self.nbytes()
-			if held > (available + held) * QUEUE_MEMORY_SHARE:
-				return f'they hold {format_bytes(held,use_1024_bytes=True,to_str=True)}B of {format_bytes(available + held,use_1024_bytes=True,to_str=True)}B available'
+			load = self._load
+			if load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
+				# what compacting drops, and a path's further events, are no part of the batch: without that, the same files written over and over are given up though their batch fits
+				load = self.compact()
+			needs = load * BATCH_EVENT_BYTES
+			if needs > available * QUEUE_MEMORY_SHARE:
+				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
 		return ''
 
 def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.Lock, event:ChangeEvent):
@@ -706,6 +721,10 @@ class JobControl:
 		# the inner mount points (folder rels ending with /) every mount table the monitor read showed since the backuper emptied it, right
 		# before a batch's waits: a disk mounted and gone between the tables a batch reads itself ( note_inner_mounts(), do_backup() )
 		self._inner_mounts_seen = set()
+		# those of the newest of these tables, whenever it came, and those a table has lacked since the set was emptied that the one before it showed ( inner_mounts_left() )
+		self._inner_mounts_last, self._inner_mounts_left = set(), set()
+		# the paused folders that fstab named when a batch's start said that they hold entries which are not backed up, for as long as they have stayed paused
+		self.paused_told = set()
 		# the lost roots noted ( note_lost_root(): the watcher's, a batch's mount check, a problem of the monitored folder's pool ) since a
 		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
 		# until a full comparison with nothing held commits ( backuper(), spec 14, C-n ). In memory, across attempts, only until that batch
@@ -795,14 +814,31 @@ class JobControl:
 		Add rels, the job's inner mount points (folder rels ending with /) in a mount table the monitor read, to the set its backups
 		read (inner_mounts_seen()). The watcher's subscription calls it with each table, on the monitor's thread, which must not block.
 		'''
-		if rels:
+		if rels or self._inner_mounts_last:
 			with self._lock:
 				self._inner_mounts_seen.update(rels)
+				self._inner_mounts_left |= self._inner_mounts_last - rels
+				self._inner_mounts_last = rels
 
 	def clear_inner_mounts_seen(self):
-		'''Empty the set: the backuper does right before a batch's waits, and a first version right before it reads the table again.'''
+		'''Empty the set, and that of those that left: the backuper does right before a batch's waits, and a first version right before it reads the table again.'''
 		with self._lock:
 			self._inner_mounts_seen.clear()
+			self._inner_mounts_left.clear()
+
+	def told_paused(self, told:set, kept:set):
+		'''
+		told: the paused folders that fstab names, now or since they were paused, of which a batch's start has said that they hold entries which are not backed up; kept: those paused or mounted now. One told before and in neither is a folder as others
+		(retired), and what was written into it meanwhile has no event left: compared after the batch, as those that left. A disk mounted again is compared as the watcher sees it come.
+		'''
+		with self._lock:
+			self._inner_mounts_left |= self.paused_told - kept
+			self.paused_told = told
+
+	def inner_mounts_left(self) -> set:
+		'''A copy of the inner mount points that went from one table to the next since the set was emptied, mounted again since or not, with the paused folders retired since (told_paused()).'''
+		with self._lock:
+			return set(self._inner_mounts_left)
 
 	def inner_mounts_seen(self) -> set:
 		'''A copy of the set: the inner mount points every table showed since it was emptied, whether mounted still or not.'''
@@ -1375,14 +1411,16 @@ POOL_CHECK_SECONDS = 1.0
 COOKIE_DICT_MAX_SIZE = 16384
 # queued change events are kept zlib compressed in blocks of this many, about 15 bytes an event instead of about 210
 QUEUE_BLOCK_EVENTS = 4096
-QUEUED_EVENT_BYTES = 210
-# compacting holds about this much per queued event at most
-COMPACTION_EVENT_BYTES = 250
+# what the batch made of the queue takes for each path of its events: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
+# room for a longer one; and as each of those holds the path, one event more for each so many bytes of it as Python holds it (sys.getsizeof(): 1, 2 or 4 bytes a character;
+# 12,000 to 14,000 bytes an event at a path of 3,800 of 1 byte each; run on 15,000 events)
+BATCH_EVENT_BYTES = 900
+EVENT_PATH_BYTES = 300
 # a queue this long drops the events the backup conversion would skip, and again each time it doubles
 QUEUE_COMPACT_EVENTS = 16384
 # a queue longer than this becomes one full scan when memory runs short: tasks stall on memory for MEMORY_STALL_PERCENT
-# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or the queue
-# would hold more than QUEUE_MEMORY_SHARE of the memory available to it. it reads the memory state every MEMORY_CHECK_SECONDS
+# of the last minute, less than MEMORY_LOW_FRACTION of the memory (or of a cgroup limit) is available, or its batch
+# would take more than QUEUE_MEMORY_SHARE of what is available. it reads the memory state every MEMORY_CHECK_SECONDS
 QUEUE_KEEP_EVENTS = 65536
 MEMORY_STALL_PERCENT = 10.0
 MEMORY_LOW_FRACTION = 0.05
@@ -1393,6 +1431,13 @@ COOKIE_VALUE = namedtuple('COOKIE_VALUE',['wd','path','isDir','wds'],defaults=((
 
 GREEN_LIGHT = threading.Event()
 GREEN_LIGHT.set()
+
+# what a wait says while its disk's flag is down and nothing else is wrong. A disk that is there and is not the one the row's cell names never ends the wait, so the line gives the way out. A mergerfs
+# pool with no fsname= is named by the list of its disks, so by another name once that list changes
+NOT_READY = ("{} filesystem not ready: not there yet, or another disk than the row's {} names: if it was moved to another disk, or the disks of its pool were changed, "
+	'set that cell to auto and restart reverberator')
+VAULT_NOT_READY = NOT_READY.format('vault', 'Vault File System Signature')
+MONITORED_NOT_READY = NOT_READY.format('monitored', 'Monitoring File System Signature')
 
 def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 	'''
@@ -1424,11 +1469,11 @@ def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 		"or until its row is put right and the daemon started again. Where a link took the place of a lost folder: remove the link alone (rm <link>, with no slash after it), see that the row "
 		f"still names the folder itself, and bring the folder back (reverberator restore --job {os.path.basename(job_vault)} --in-place <folder>)")
 
-def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False) -> bool:
+def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False, waits = None) -> bool:
 	'''
 	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
 	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
-	wait's reason is its problem while there is one, else what. Every wait, a monitored path's as well as the vault's,
+	wait's reason is its problem while there is one, else what the signature monitor's last look at path raised (flag.look_error), else what, cut before its words about the row's cell once flag is set. Every wait, a monitored path's as well as the vault's,
 	needs the disk holding path there (vault_disk_problem()): no fstab mount at or above path unmounted, fstab read (only
 	its absence names nothing), no disk of a mergerfs pool holding it missing, and, in the daemon, no disk that pool's mount
 	listed and lists no more (POOL_BRANCHES, the daemon's record, which pool_state() feeds and asks; a command reads the
@@ -1456,6 +1501,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	<point> is not mounted (/etc/fstab names it)): it ends once the pool is mounted again, or fstab no longer names it. Its goes-on line says
 	what is true at its end (inner_pool_wait_ended()): ready again where a pool is mounted at path, else that path is gone, is not a folder, or
 	has no pool mounted, each "and is not waited for".
+	waits: called once, by the first poll that does not end the wait, before the job is shown as waiting.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1507,7 +1553,12 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} {ended} after {int((clock() - started) // 60)} min')))
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
-				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else what
+				# what tells of the row's cell only while the flag is down: a cell that names no disk ( 'N/A', blank, auto ) has its flag set, as one has whose disk is there, and then the path is just not there yet
+				said = what if flag is not None and not flag.is_set() else what.partition(', or ')[0]
+				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else getattr(flag, 'look_error', None) or said
+			if waits is not None:
+				waits()
+				waits = None
 			if job is not None:
 				if token is None:
 					token = job.begin_wait(path, reason)
@@ -2883,7 +2934,11 @@ def signature_folder_problem(path:str) -> 'tuple | None':
 		fstab = fstab_mount_points(mount_table)
 	except OSError as e:
 		return f'is on a disk that cannot be looked at: {fstab_unreadable(e)}', 'the disk can be looked at'
-	problem = vault_disk_problem(path, mount_table, fstab)
+	try:
+		problem = vault_disk_problem(path, mount_table, fstab)
+	except Exception as e:
+		# one row's path never ends the start of the others
+		return f'is on a disk that cannot be looked at: {type(e).__name__}: {e}', 'the disk can be looked at'
 	return None if problem is None else (f'is on a disk that is not there: {problem}', 'the disk is there')
 
 def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
@@ -3410,15 +3465,12 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
 	# table) or an overflow starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
-	root_lost = False
-	# when the maximum delay counts from: a new watch after an overflow counts from the old watch's last take, or events
-	# that never pause, with overflows the sysctl cannot stop, would put the batch off for ever ( watchFolder() )
-	clock = [None]
+	root_lost, result = False, None
 	# the device and inode the last watch's root watch was set on: a new watch that finds another notes a lost root ( watchFolder() )
 	root_seen = [None]
 	while running():
 		# the backuper can wait for the same path (at its start, with a batch pending, or idle): the older wait alerts
-		if not wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready'):
+		if not wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY):
 			return False
 		skip_list = watching = None
 		if startup is not None:
@@ -3436,7 +3488,10 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		if not running():
 			watcherTeeLogToTl(monitor_path,f'Exiting watcher thread for {monitor_path}',ok=True)
 			return False
-		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,clock=clock,root_seen=root_seen)
+		if result != WATCH_RESULT_OVERFLOW:
+			# a start, or a root that is back, is compared whole: what an attempt or a folder before it left waiting puts no end to that folder's quiet time
+			to_process.waiting_since = None
+		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,root_seen=root_seen)
 		if result == WATCH_RESULT_INIT_FAILED or result is False:
 			if job is None:
 				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}; requesting shutdown',error=True)
@@ -3449,8 +3504,6 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		# folder now at the path for a root replaced. so after an overflow: the next watch is a new instance, which takes the
 		# raised queue limit, and walks the tree
 		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
-		if result != WATCH_RESULT_OVERFLOW:
-			clock[0] = None
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
 		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and job is not None:
@@ -3465,7 +3518,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			# the path is checked before it is watched
 			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
-def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,clock:list = None,root_seen:list = None):
+def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,root_seen:list = None):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
 	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
@@ -3477,11 +3530,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
 	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
 	folder then at the path and has it compared whole (root_returned).
-	clock is a one-item list holding the monotonic time the maximum delay counts from: None starts it now; it moves at
-	each take, so watcher() can hand it to the watch it starts after an overflow. root_seen is a one-item list holding the
-	device and inode the previous watch of watcher() recorded (None before the first): a record that differs notes a lost
-	root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after an overflow does when a link was pointed
-	elsewhere within one filesystem before any table's look met it; the record is left there.
+	root_seen is a one-item list holding the device and inode the previous watch of watcher() recorded (None before the
+	first): a record that differs notes a lost root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after
+	an overflow does when a link was pointed elsewhere within one filesystem before any table's look met it; the record is
+	left there.
 	'''
 	global COOKIE_DICT_MAX_SIZE
 	global DEBUG
@@ -3633,6 +3685,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if got is blind:
 				kept[wd] = place
 			elif got == wd:
+				if shown_from(path, inner_mounts) <= shown_from(place, inner_mounts) and probe(path) == wd:
+					continue
 				wdDic[wd] = place
 				# into newDirWDs now, as step 5's walk would put it: its folder can leave from a new folder before that walk
 				newDirWDs.add(wd)
@@ -3859,6 +3913,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the takes this watcher knows of: one made before it started says nothing of the folders it creates
 	with to_process_lock:
 		seen_takes = to_process.takes
+	# the takes at which the quiet tree's signal was last said
+	said_takes = None
 	move_pair_timeout = max(min_snapshot_delay_seconds, MOVE_PAIR_TIMEOUT_SECONDS)
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
@@ -3907,7 +3963,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if job is not None and root_seen[0] not in (None, root_id):
 				job.note_lost_root()
 			root_seen[0] = root_id
-		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks)
+		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks,mounts=inner_mounts)
 		if mainWatchDescriptor == -1:
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
 			return WATCH_RESULT_INIT_FAILED
@@ -3918,13 +3974,13 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# it meanwhile, so the backuper compares the whole tree with the vault, now that its changes are watched
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
 		lastReadTime = time.monotonic()
-		lastProcessTime = time.monotonic() if clock is None or clock[0] is None else clock[0]
-		if clock is not None:
-			clock[0] = lastProcessTime
 		# with a job, also stop once it failed, so its supervisor can join this thread
 		running = GREEN_LIGHT.is_set if job is None else job.should_run
 		while running():
-			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001)
+			# only an event or a move-out that waits, with the backup not signalled yet, is due once the tree is quiet: with none, a short interval, or none at all,
+			# is no reason to look more often, and the read returns at the first event anyway
+			waits = pendingMoveFromEvents or (to_process and not to_process_flag.is_set())
+			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001) if waits else POLL_WAIT_SECONDS
 			# every change made before this moment is in this read or an earlier one
 			read_began = time.time_ns()
 			events =  inotify_obj.read(timeout=read_delay * 1000)
@@ -3938,9 +3994,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# may come after the copy passed its entry, and is kept (a kept duplicate costs nothing)
 				newDirWDs.clear()
 				discardLoggedWDs.clear()
-				lastProcessTime = time.monotonic()
-				if clock is not None:
-					clock[0] = lastProcessTime
 			with mount_table_lock:
 				mount_table, latest_mount_table[0] = latest_mount_table[0], None
 			if mount_table is not None:
@@ -3968,6 +4021,15 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
 			for cookie in expired_move_cookies:
 				expire_move_out(cookie)
+			if skip_list and all(event.name and event.wd in wdDic and event.cookie not in cookieDic and skip_list.skips_path(os.path.join(wdDic[event.wd],event.name),bool(event.mask & flags.ISDIR)) for event in events):
+				# the skip list leaves out the path of every event, and no move-out held here ends at one of them: nothing is to be done for this read, which counts as
+				# one that brought nothing, or a skipped log that is written all the time would hold every other change back until the maximum
+				events = []
+			# asked at a read that brought nothing too, or a tree that goes quiet right before the maximum would wait a minimum more. read once, as a take empties it
+			since = to_process.waiting_since
+			if since is not None and not to_process_flag.is_set() and time.monotonic() - since > max_shapshot_delay_seconds:
+				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
+				to_process_flag.set()
 			if not events:
 				quiet = time.monotonic() - lastReadTime > min_snapshot_delay_seconds
 				if quiet:
@@ -3984,13 +4046,16 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					to_process.read_wall_ns = None if unwatched else read_began
 					to_process.pending_move_outs = set(pendingMoveFromPaths)
 				if quiet and to_process and not to_process_flag.is_set():
-					watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
+					# said once until the backuper takes: under a long backup each quiet time gives the signal anew
+					if said_takes != seen_takes:
+						said_takes = seen_takes
+						watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
 					to_process_flag.set()
 				continue
-			if to_process and not to_process_flag.is_set() and time.monotonic() - lastProcessTime > max_shapshot_delay_seconds:
-				watcherTeeLogToTl(monitor_path,'Max Delay timeout elapsed, signaling backuper to process')
-				to_process_flag.set()
 			lastReadTime = time.monotonic()
+			if since is None or lastReadTime - since <= max_shapshot_delay_seconds:
+				# a signal that a running backup has not met yet: the tree is not quiet any more
+				to_process_flag.clear()
 			if DEBUG:
 				decodedEvents = [[event.wd, flags.from_mask(event.mask),event.cookie, event.name] for event in events]
 				watcherTeeLogToTl(monitor_path,'\n'+multiCMD.pretty_format_table(decodedEvents,header=['wd', 'mask','cookie','name']))
@@ -4252,7 +4317,7 @@ def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False,warning=
 	else:
 		tl.info(message,callerStackDepth=4)
 
-def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None):
+def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None,mounts:dict = None):
 	'''
 	Watch monitor_path and every folder under it that the skip list keeps; returns monitor_path's watch, or -1 without one.
 	Each folder's watch is added as the walk reaches it, before the walk reads the folder: a folder made in it afterwards
@@ -4266,7 +4331,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	With found (a dict), a watch held at another path than the one the walk finds its folder at stays where the events put
 	it, and found gets that path: the walk sees the tree ahead of the events still queued, which may bring it there yet.
 	The watcher settles it once the kernel holds no event ( watchFolder()'s settle() ). Without found, as at the first
-	walk, the walk puts each watch it finds where it finds it.
+	walk, the walk puts each watch it finds where it finds it, but for a folder that one of mounts (the inner mounts, by path)
+	shows a second time ( shown_from() ) while the name its watch holds is still there.
 	newDirWds gets every watch the walk holds at its path, monitor_path's too: the walk's folders are new. new_folders (the
 	watcher's newDirWDs, for a walk not given it as newDirWds) gets each watch the walk adds in a folder whose watch is in it.
 	Each folder below monitor_path is watched at its path without the trailing /, with IN_ONLYDIR and IN_DONT_FOLLOW, and
@@ -4324,6 +4390,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 				# held at another path: the walk sees the tree ahead of the events still queued, which may bring it here
 				# yet, so it stays where they put it, and the watcher settles it once they are read
 				found[wd] = folder
+				return wd
+			if mounts and shown_from(folder, mounts) > shown_from(wdDic[wd], mounts) and os.path.isdir(wdDic[wd]):
 				return wd
 		else:
 			added.add(wd)
@@ -4397,6 +4465,17 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	watcherTeeLogToTl(monitor_path,f'Watching {len(watched)} sub folders')
 	return parentWatchDescriptor
 
+def shown_from(path:str, mounts:dict) -> int:
+	'''
+	How far down its filesystem the innermost of mounts (path -> fingerprint) that holds path begins, as the length of its root's path: 0 under none. Of two names of
+	one folder ( mount --bind data mnt ), the lower number's is its own: settle() and the first walk keep the one watch the kernel gives it there.
+
+	Examples:
+		>>> [shown_from(path, {'/m/d': (b'2', b'8:17', b'/'), '/m/www': (b'3', b'8:17', b'/data')}) for path in ('/m/a', '/m/d/data/', '/m/www')]
+		[0, 1, 5]
+	'''
+	return len(max(((mount, fingerprint[2]) for mount, fingerprint in mounts.items() if (path.rstrip('/') + '/').startswith(mount + '/')), default=('', b''))[1])
+
 def queued_events(inotify_obj) -> int:
 	'''How many bytes of events the kernel holds for inotify_obj that are not read yet (FIONREAD).'''
 	held = array.array('i', [0])
@@ -4469,7 +4548,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	Folders left unwatched go into unwatched, and a watch the walk finds held at another path goes into found
 	( initializeFolderWatchers() ); forget is told of each watch removed ( remove_watches() ).
 	An unmounted disk's watches go with its IN_UNMOUNT events, or here if those come later (a lazy unmount sends none
-	while the disk is still in use); the mount point folder it uncovers is watched in their place.
+	while the disk is still in use); the mount point folder it uncovers is watched in their place. One mounted again before a table showed it out can have the fingerprint it had, as the
+	kernel gives a mount id again, and is told by its watch, which went with it: one add_watch for each inner mount at each table.
 	On a mergerfs pool, a disk mounted under one of its disks below the monitored path's place is followed at the path the
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
@@ -4522,6 +4602,13 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
 			unwatched.update(quiet)
 			unwatched.add(normalized)
+	flags = inotify_simple.flags
+	def watched(folder:str) -> bool:
+		# whether what is at folder now has its watch: adding one gives the watch it has. True where it is retry_unwatched()'s, and where another error than that of the limit tells nothing
+		try:
+			return (unwatched is not None and folder in unwatched) or inotify_obj.add_watch(folder, watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW) in wdDic
+		except OSError as e:
+			return e.errno not in (errno.ENOSPC, errno.ENOMEM)
 	queued = 0
 	for mount_point in sorted(current.keys() | inner_mounts.keys()):
 		fingerprint = current.get(mount_point)
@@ -4534,9 +4621,15 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 				# after its watches, as below
 				append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
 				queued += 1
-			continue
+			if new or watched(mount_point):
+				continue
 		if fingerprint is not None and not os.path.isdir(mount_point):
-			# a file mounted over a file, or a disk that does not answer: nothing to watch, looked at again with the next table
+			# a disk that does not answer, or a user's mount that no other user can look into ( private_mount() ): nothing to watch, looked at again with the next table. No event tells what is there, so it is unwatched, which holds the
+			# matched time and has retry_unwatched() look at each take, once the mount is gone too
+			# passed over in silence: one gone since the table was read, as a container's is, or hidden below a later mount, and a file or a link there now ( quiet_look(), as walk_again() asks )
+			if unwatched is not None and mount_point not in unwatched and quiet_look(mount_point) not in ('gone', 'other'):
+				watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} cannot be looked into, so nothing on it is backed up; the vault keeps what it holds of that folder',warning=True)
+				unwatched.add(mount_point)
 			continue
 		change = 'mounted' if mount_point not in inner_mounts else 'unmounted' if fingerprint is None else 'replaced'
 		watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} {change}, watching what is there now and comparing it with the vault')
@@ -4977,7 +5070,7 @@ def get_fs_signatures(path:str) -> list:
 
 def unescape_octal(field:bytes) -> bytes:
 	r'''
-	A mountinfo or fstab field with its \NNN octal escapes (space, tab, newline, backslash) decoded. An escape above
+	An fstab field with its \NNN octal escapes (space, tab, newline, backslash) decoded. An escape above
 	\377 is masked to a byte, as libmount reads it.
 
 	Examples:
@@ -4991,7 +5084,7 @@ def parse_mount_table(mountinfo:bytes) -> list:
 	Parse /proc/self/mountinfo content into (mount_point, fingerprint) pairs in kernel order.
 
 	The fingerprint (mount id, device, fs root, source, fstype, and for a FUSE filesystem the user that serves it, its super
-	option user_id) changes whenever the mount is replaced, and later entries stack on top of earlier ones at the same mount point.
+	option user_id, and b'private' where it lacks the option allow_other: private_mount()) changes whenever the mount is replaced, and later entries stack on top of earlier ones at the same mount point.
 
 	Examples:
 		>>> table = parse_mount_table(b'22 1 8:1 / / rw shared:1 - ext4 /dev/sda1 rw\n'
@@ -5017,10 +5110,30 @@ def parse_mount_table(mountinfo:bytes) -> list:
 			fstype, source = fields[separator + 1], fields[separator + 2]
 		except (ValueError, IndexError):
 			fstype = source = b''
-		user = [option[8:] for option in fields[-1].split(b',') if option.startswith(b'user_id=')][:1] if fstype.startswith(b'fuse') else []
-		# mountinfo octal-escapes space, tab, newline and backslash
-		mount_table.append((os.fsdecode(unescape_octal(fields[4])), (fields[0], fields[2], fields[3], source, fstype, *user)))
+		options = fields[-1].split(b',') if fstype.startswith(b'fuse') else []
+		user = [option[8:] for option in options if option.startswith(b'user_id=')][:1]
+		if user and b'allow_other' not in options:
+			user.append(b'private')
+		point = fields[4]
+		if b'\\' in point:
+			# mountinfo octal-escapes space, tab, newline and backslash: the backslash last, so that no escape is made of what followed one. Whole replaces, as every mount of the machine is read at each look, and a call
+			# for each escape took 1.6 s for 1,000 mount points of 975 spaces
+			for escaped, plain in ((b'\\040', b' '), (b'\\011', b'\t'), (b'\\012', b'\n'), (b'\\134', b'\\')):
+				point = point.replace(escaped, plain)
+		mount_table.append((os.fsdecode(point), (fields[0], fields[2], fields[3], source, fstype, *user)))
 	return mount_table
+
+def private_mount(fingerprint:tuple) -> bool:
+	'''
+	Whether a mount (its fingerprint, parse_mount_table()) is a FUSE mount that another user than this process's made without allow_other, as sshfs, gocryptfs and rclone make one: the kernel lets that
+	user alone look into it, and refuses everybody else, root too, with no question to its server. So nothing on it can be backed up, and what it covers is a folder that cannot be read: it is no inner mount
+	of a job to remember, and to pause once it is gone (inner_mount_rels()), and no pool to wait for, whatever type it gives itself (pools_among()).
+
+	Examples:
+		>>> [private_mount(parse_mount_table(b'40 22 0:42 / /m/x rw - fuse.sshfs h:/ rw,' + options)[0][1]) for options in (b'user_id=1234567', b'user_id=1234567,allow_other', b'user_id=%d' % os.geteuid())]
+		[True, False, False]
+	'''
+	return b'private' in fingerprint[6:] and int(fingerprint[5]) != os.geteuid()
 
 def other_users_mounts(mount_table:list = None) -> dict:
 	'''
@@ -6620,27 +6733,26 @@ def pools_among(mounts:dict, points:dict) -> list:
 	mergerfs pool to wait for and to ask, in mounts' order: the one rule for which followed inner mounts are pools, the watcher's
 	(watched_inner_pools()) and each batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point
 	(mount_fingerprint()): no mount is asked. That type is text a user writes (fusermount3 takes subtype= from anyone, and a mergerfs a user
-	runs has it anyway), so a mount that another user serves at its mount point (points, {the followed path: the mount point};
-	other_users_mounts()) and that root cannot look at (its lstat fails, in any way: a FUSE mount without allow_other answers every other user
-	PermissionError, and its server can have root's look answer EIO instead) is no pool here: none of it is backed up, so there is nothing to
-	wait for. One that answers root is waited for, or a disk out of such a pool would read as files deleted. The table of other users' mounts
-	is read only where a mount of the type is followed, and no mount but another user's is looked at.
+	runs has it anyway), so a mount that a user made in the folder and that root cannot look into is no pool here: none of it is backed up, so there is nothing to
+	wait for. The table alone tells one that only its own user can look into (private_mount()); another of a user that is neither root nor this process's is looked at, at its
+	mount point (points, {the followed path: the mount point}), and is none where its lstat fails, as with a server that died. One that answers is waited for, or a disk out
+	of such a pool would read as files deleted.
 
 	Examples:
 		>>> mounts = {'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
-		...     '/m/gone': None}
+		...     '/m/ann': (b'4', b'0:43', b'/', b'x', MERGERFS_FSTYPE, b'1234567', b'private'), '/m/gone': None}
 		>>> pools_among(mounts, {'/m/inner': '/tmp/reverb_doctest/m/inner'})
 		['/m/inner']
 	'''
-	pools = [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)]
-	served = other_users_mounts() if pools else {}
-	def refused(point:str) -> bool:
+	def refused(followed:str, user:tuple) -> bool:
+		# one made with allow_other, which the table does not tell from one that answers
 		try:
-			os.lstat(point)
+			if user and int(user[0]) not in (0, os.geteuid()):
+				os.lstat(points[followed])
 		except OSError:
 			return True
 		return False
-	return [followed for followed in pools if points[followed] not in served or not refused(points[followed])]
+	return [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,) and not private_mount(fingerprint) and not refused(followed, fingerprint[5:6])]
 
 def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 	'''
@@ -6670,7 +6782,7 @@ def inner_pool_wait_ended(path:str, mount_table:list) -> str:
 def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -> dict:
 	'''
 	The list of each inner mount a watcher follows that is a mergerfs pool to ask (mounts, as
-	watched_inner_mounts() gives them; pools_among(): no other mount is asked, nor one another user serves that refuses root): {the path it is followed at: watched_pool() of its real mount point
+	watched_inner_mounts() gives them; pools_among(): no other mount is asked, nor one that a user made in the folder and root cannot look into): {the path it is followed at: watched_pool() of its real mount point
 	(points, as watched_inner_mounts() fills it)}. The real mount point, not the path it is followed at: under the disk of a pool holding
 	the monitored path, that path is the outer pool's, whose list it would give. last holds the lists the table before gave, by the same
 	paths: a list that cannot be read keeps its last, a pool first read with none has no disks (watched_pool()). One getxattr a pool.
@@ -6701,8 +6813,8 @@ def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' =
 	monitored folder's own pool, or one a mount above the path sits on), none of which can be inside it: one type compare per mount, first
 	(the path is resolved for it, os.path.realpath(), once any mergerfs mount is in the table). Past that only a mount of the type fuse.mergerfs
 	that the skip list leaves in is looked at (lstat): the skip list and the type are judged by string work first (watched_inner_mounts()'s
-	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not. A mount of the type that another user serves and that
-	refuses root a look is then left out (pools_among()); its lstat is made, as the watcher and the batch's walk make it of every inner mount.
+	pools_only), so a mount left out, or one that is no pool, is never asked, hung or not. One of the type that a user made in the folder and that root cannot look into is then left out (pools_among()); its
+	lstat is made, as the watcher and the batch's walk make it of every inner mount.
 
 	Examples:
 		>>> ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
@@ -6742,7 +6854,7 @@ def skips_folder_or_parent(skip, rel:str) -> bool:
 def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'PoolState | None', resolved:bool = False) -> set:
 	'''
 	The inner mount points in mount_table, as folder rels of monitor_path, but those skip leaves out or that are in a
-	folder it leaves out. With pool, those under a disk of the pool too (inner_mount_points()). With resolved, monitor_path
+	folder it leaves out, and those of the mounts that only their own user can look into (private_mount()). With pool, those under a disk of the pool too (inner_mount_points()). With resolved, monitor_path
 	is resolved already, and only string work is done (inner_mount_points()).
 
 	Examples:
@@ -6753,6 +6865,7 @@ def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'P
 		['disk/']
 	'''
 	real_root = monitor_path if resolved else real_path(monitor_path)
+	mount_table = [mount for mount in mount_table if not private_mount(mount[1])]
 	rels = {os.path.relpath(mount_point, real_root) + '/' for mount_point in inner_mount_points(mount_table, real_root, pool=pool, resolved=True)}
 	return {rel for rel in rels if not skips_folder_or_parent(skip, rel)}
 
@@ -6784,8 +6897,11 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	The remembered inner mount points (folder rels of monitor_path) that are paused: not mounted in mount_table, with
 	their folder there and empty, as an unmounted disk leaves it, or a folder that cannot be looked at (inner_folder_look()).
 	Walks leave a paused folder out and keep what the vault holds for it. A folder that is gone, is not a folder, or holds
-	entries of its own is not paused: it is backed up as what it now is, which is how a user retires an inner disk. Neither
-	is one that skip (a skip list's skips) leaves out, or that is in a folder it leaves out. With pool, the pool_state() of
+	entries of its own is not paused: it is backed up as what it now is, which is how a user retires an inner disk. But a disk that
+	FSTAB_PATH names at that folder, or at its place on a disk of the pool, is only out, whatever its bare folder holds: what a program
+	writes there meanwhile ends no pause, which would take every file of the disk for deleted, and copy it again once it is back. FSTAB_PATH is read once, at
+	the first folder that holds entries, and a read that fails fails the attempt, as nothing tells then. Neither
+	is one paused that skip (a skip list's skips) leaves out, or that is in a folder it leaves out. With pool, the pool_state() of
 	the mergerfs pool holding monitor_path, one under a disk of the pool is mounted while mount_table shows it there
 	(inner_mount_points()), and its folder is looked at through the pool, the union of every disk's folder of that name, and,
 	when that look finds entries and the pool's disks are known, at its place on each disk too (pool_places(), of monitor_path
@@ -6794,8 +6910,8 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	unmounted; a place gone or no folder says nothing.
 	The look through the pool alone answers for a folder it finds empty, unreadable, gone or no folder: an inner disk mounted
 	in a filesystem mounted over the pool's own path has no place on any disk. alerts, when given (the batch's start,
-	do_backup()), gets for each folder its places paused, rel: [(the place's folder, None when it is empty or the OSError
-	it gave), ...] in the pool's order: the pool shows entries there that the pause hides (report_paused_places()).
+	do_backup()), gets for each folder that shows entries the places that paused it, rel: [(the place's folder, None when it is empty, the OSError
+	it gave, or how FSTAB_PATH names it, fstab_names_it()'s), ...], the folder itself first, then in the pool's order: the pause hides those entries (report_paused_places()).
 	A rel of alone is judged by the look through monitor_path alone, entries there ending it: one only the monitor's tables
 	showed (drop_unmounted_entries()), which no commit remembered, so no file of it is known to be in the vault, and the look
 	at each disk's place, which is for such a disk, would pause a plain folder with another disk's files for good.
@@ -6815,17 +6931,24 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 			continue
 		if rel in alone:
 			continue
-		# entries through the pool, which another disk's folder of that name can hold: the folder on each disk. The places are worked
+		# entries: the folder's own, or, through the pool, those of another disk's folder of that name: the folder itself and on each disk. The places are worked
 		# out at the first need, once, and of the monitored path resolved, as inner_mount_rels() does: one given through a link would
 		# map to the wrong places
 		if places is None:
-			places = [] if pool is None else pool_places(real_path(monitor_path), pool)
+			root = real_path(monitor_path)
+			places = [root, *(() if pool is None else pool_places(root, pool))]
+			try:
+				fstab = fstab_mount_points(mount_table)
+			except OSError as e:
+				raise JobFailure(fstab_unreadable(e)) from e
 		pausing = []
 		for place in places:
 			folder = os.path.join(place, rel.rstrip('/'))
 			look = inner_folder_look(folder)
-			if look is True or isinstance(look, OSError):
-				pausing.append((folder, None if look is True else look))
+			if isinstance(look, OSError):
+				pausing.append((folder, look))
+			elif look is True or (look is False and folder in fstab):
+				pausing.append((folder, fstab_names_it(folder, fstab) if folder in fstab else None))
 		if pausing:
 			paused.add(rel)
 			if alerts is not None:
@@ -6834,25 +6957,31 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 
 def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	'''
-	The NOT BACKED UP line of each folder paused_inner_mounts() paused by its place on a disk of a pool while the pool shows
-	entries in it (its alerts): one per folder and pausing place, the folders in order. Those entries landed on another disk
-	of the pool, and the pause keeps them out of every new version while it lasts. An empty place ends with how to retire the
-	inner disk instead (the place given files of its own, or removed: the copy of the folder another disk keeps empty is one);
-	a place that cannot be looked at names its error, with no such ending.
+	The NOT BACKED UP line of each folder paused_inner_mounts() paused while it shows entries (its alerts): one per folder and pausing
+	place, the folders in order. Those entries were written into the bare folder of a disk that is out, or landed on another disk
+	of the pool, and the pause keeps them out of every new version while it lasts. A place ends with how to retire the
+	inner disk instead: one that FSTAB_PATH names, its line taken out with files of its own in the folder, or the folder removed; an empty one, given files of its own or removed (the copy
+	of the folder another disk keeps empty is one). A place that cannot be looked at names its error, with no such ending.
 
 	Examples:
 		>>> report_paused_places('job', '/srv/pool/data', {'sub/': [('/mnt/disk1/data/sub', None), ('/mnt/disk2/data/sub', OSError(errno.EIO, 'Input/output error'))]})  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk1/data/sub is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/sub files of its own or remove it)
 		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk2/data/sub cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again
+		>>> report_paused_places('job', '/srv/data', {'usb/': [('/srv/data/usb', '/etc/fstab names it')]})  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb is not mounted (/etc/fstab names it), holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of /... and give /srv/data/usb files of its own if it has none, or remove /srv/data/usb)
 	'''
 	for rel in sorted(alerts):
 		folder = os.path.join(monitor_path, rel.rstrip('/'))
 		for place, error in alerts[rel]:
-			why = f'{place} is empty' if error is None else f'{place} cannot be looked at ({error.strerror or error})'
-			line = f"NOT BACKED UP: {folder}: an inner disk's folder, paused while {why}, shows entries through the pool that are not backed up while it stays paused: mount its disk again"
-			if error is None:
-				line += f' (to retire the inner disk instead, whose files then leave the new versions, give {place} files of its own or remove it)'
-			job_log(job_name, line)
+			why, retire = f'{place} is empty', f'give {place} files of its own or remove it'
+			if isinstance(error, str):
+				# both steps at once: with the line out, an empty folder here still pauses it, as one that no line names
+				why, retire = f'{place} is not mounted ({error})', f'take its line out of {FSTAB_PATH} and give {place} files of its own if it has none, or remove {place}'
+			elif error is not None:
+				why, retire = f'{place} cannot be looked at ({error.strerror or error})', None
+			shows = 'holds entries' if place == real_path(folder) else 'shows entries through the pool'
+			line = f"NOT BACKED UP: {folder}: an inner disk's folder, paused while {why}, {shows} that are not backed up while it stays paused: mount its disk again"
+			job_log(job_name, line if retire is None else f'{line} (to retire the inner disk instead, whose files then leave the new versions, {retire})')
 
 def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mount_tables, skip = None, pool:'PoolState | None', seen:set = frozenset()) -> list:
 	'''
@@ -7371,6 +7500,7 @@ class fs_signature_monitor:
 		with self.lock:
 			if self.states.get(key):
 				fs_event.set()
+			fs_event.look_error = None
 			self.flags.setdefault(key, []).append(fs_event)
 		self.start()
 		return fs_event
@@ -7394,6 +7524,19 @@ class fs_signature_monitor:
 				self.flags.pop(key, None)
 				self.fingerprints.pop(key, None)
 				self.states.pop(key, None)
+
+	def note_look(self, key:tuple, error:'str | None') -> bool:
+		'''
+		Under self.lock: what the last look at a pair raised (None: nothing), which each of its flags carries for its wait's reason (wait_for_path()).
+		True where it raised another error than the look before did.
+		'''
+		if key not in self.flags:
+			return False
+		# asked of the pair's oldest flag: a later one may not have been through a pass yet
+		new = error is not None and error != self.flags[key][0].look_error
+		for fs_event in self.flags[key]:
+			fs_event.look_error = error
+		return new
 
 	def subscribe(self, callback) -> object:
 		'''
@@ -7478,21 +7621,34 @@ class fs_signature_monitor:
 				# a pool's disks cannot be told without the table: its flag stays as it is for this pass
 				if last is not None and last[1] is not None:
 					continue
-			real = real_path(path)
-			# a pool's branches are mounts of their own: one dropping or coming back changes the fingerprint too
-			state = pool_state(real, mount_table)
-			# off a pool, its own disk failing as a pool's can: what pausing says, as a pool's problem
-			problem = plain_disk_problem(real, mount_table) if state is None else state.problem
-			fingerprint = (mount_fingerprint(mount_table, real), state, problem)
 			with self.lock:
-				if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
-					continue
 				generation = self.generations.get(key, 0)
-			# df and lsblk run only on a whole disk or pool
-			fs_ok = problem is None and check_fs_signature(path, signature)
+			try:
+				real = real_path(path)
+				# a pool's branches are mounts of their own: one dropping or coming back changes the fingerprint too
+				state = pool_state(real, mount_table)
+				# off a pool, its own disk failing as a pool's can: what pausing says, as a pool's problem
+				problem = plain_disk_problem(real, mount_table) if state is None else state.problem
+				fingerprint = (mount_fingerprint(mount_table, real), state, problem)
+				with self.lock:
+					if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
+						self.note_look(key, None)
+						continue
+				# df and lsblk run only on a whole disk or pool
+				fs_ok = problem is None and check_fs_signature(path, signature)
+			except Exception as e:
+				# one job's path never ends the look at the others', and its flags stay as they are: a look that raised tells nothing of the disk, and flags cleared by it would pause a job whose
+				# disk is there, which then scans and compares all of it. It is looked at again at the next pass
+				error = f'its disk cannot be looked at: {type(e).__name__}: {e}'
+				with self.lock:
+					first = self.note_look(key, error)
+				if first:
+					watcherTeeLogToTl(path, f'{path}: {error}')
+				continue
 			with self.lock:
 				if key not in self.flags or self.generations.get(key, 0) != generation:
 					continue
+				self.note_look(key, None)
 				changed = self.states.get(key) != fs_ok
 				self.fingerprints[key] = fingerprint
 				self.states[key] = fs_ok
@@ -7733,8 +7889,18 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	# [Q129] the reason this attempt's scan kept its own refusal with (under its locks), None where it kept none: the failure below logs and
 	# records that same value, and does not keep it again (job_failure_reason() is asked once for a scan's refusal)
 	scan_refusal = None
+	# whether the job waited, for its vault or its monitored path, since it last scanned the vault
+	waited = False
 	try:
 		job_vault = os.path.join(vault_path,job_name)
+		def let_go_of_the_vault():
+			# nothing of a job that waits, for its vault or its monitored path, may hold the vault's disk, which has to be unmounted before it can be mounted again (an XFS is refused
+			# beside itself); between batches the database alone does
+			nonlocal manifest, waited
+			waited = True
+			if manifest is not None:
+				manifest.close()
+				manifest = None
 		def wait_for_vault(flag, table = None):
 			# the rule's Vault Path, then the job's own folder in it: a disk fstab names at the folder's place (off a pool, or at its
 			# place on a pool's branch) lies below the Vault Path's, so only a wait on the folder sees it missing, and the job waits
@@ -7745,8 +7911,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# change of a mode, an owner, times or extended attributes can take one disk's part alone and answer done (round 0.56.1, spec §9;
 			# the acts as round 0.56.2's spec §16 names them): at each attempt's start, before its scan, before every batch's first write, and
 			# in the idle wait while the vault's flag is down
-			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table)
-			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True)
+			wait_for_path(job, flag, vault_path, VAULT_NOT_READY, table=table, waits=let_go_of_the_vault)
+			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True, waits=let_go_of_the_vault)
 		# made once its disk is there, never under a bare mount point (a bare folder there is not the disk's, so this
 		# runs even for a path that shows); registered after, so the signature monitor checks the new folder at once
 		if not wait_for_path(job, None, vault_path, 'vault path not made yet', create=True):
@@ -7790,8 +7956,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				locks.release()
 		# the waits made the job vault, or the job is stopping
 		pool_guard = PoolGuard([job_vault], vault=job_vault)
+		waited = False
 		scanned = scan() if running() else None
-		wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
+		wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY)
 		# batches are compared with the vault only while the monitored path shows the filesystem it shows now
 		root_mount = mount_fingerprint(current_mount_table(),real_path(monitor_path))
 		if startup is not None and running():
@@ -7816,9 +7983,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if not running():
 			return
 		# every attempt's first batch compares the whole tree, which absorbs whatever the watcher queued meanwhile and what a
-		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take
+		# failed attempt left queued: the take empties the queue, and the watcher learns of it by its count, as of any take. A signal given for what it took
+		# goes with it, or what changes during that comparison would be taken right after it, quiet or not
 		with to_process_lock:
 			to_process.take()
+		to_process_flag.clear()
 		full_comparison = True
 		# the start's scan: the first batch does not scan again
 		vaultInfo = scanned
@@ -7839,7 +8008,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if not running():
 				break
 			# an unmounted fstab mount at or above the monitored path, or a disk of its pool out, would show its files as deleted: the batch waits for it too
-			wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready', table=table)
+			wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY, table=table, waits=let_go_of_the_vault)
 			if not running():
 				break
 			# and so would a disk out of a mergerfs pool mounted inside the monitored path, or under a disk of its pool where that pool shows it
@@ -7848,7 +8017,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# last shows: a pool mounted after it is the first look's case, as its list was never seen
 			inner_pools = batch_inner_pools(table[0].mount_table, monitor_path, skip_list)
 			for point in inner_pools:
-				wait_for_path(job, monitor_fs_flag, point, 'monitored filesystem not ready', table=table, inner=True)
+				wait_for_path(job, monitor_fs_flag, point, MONITORED_NOT_READY, table=table, inner=True, waits=let_go_of_the_vault)
 				if not running():
 					break
 			if not running():
@@ -7857,23 +8026,29 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			was = pool_guard.state_of(job_vault)
 			pool_guard = PoolGuard([job_vault, monitor_path, *inner_pools], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
 			was, now = (set(state.ids if state else ()) for state in (was, pool_guard.state_of(job_vault)))
-			if was != now and not (now - was and vaultInfo is not None and vaultInfo.tree):
-				# the disks of the vault's pool are not those of the job's last look. One it had is let go (the pool mounted again without it), or is mounted
+			if (waited or was != now) and not (now - was and vaultInfo is not None and vaultInfo.tree):
+				# the job waited, so the vault's disk may have been away, or the disks of its pool are not those of the job's last look. One it had is let go (the pool mounted again without it), or is mounted
 				# anew, which can be another disk, a copy with files missing; or one has joined, which can show what no scan of the job met, a cut backup's
 				# folder among it, whose number the next backup would make a second time, and the next start refuse. So what the job holds in memory of the vault, and
 				# the rows of its database, may no longer stand for what the disks hold, and it begins again as an attempt does, with no failure: the vault scanned,
 				# which refuses with its step where the newest version or its list went, the waits again, as the scan can wait for a restore, and the whole tree
 				# compared, which asks whether the newest version's folder lost files ( VaultManifest.hold_to_folder() ). The database is opened anew too: it can
-				# have been on a disk that went. Off a pool nothing is asked: the database is on the versions' own disk, and sqlite writes to no file that another
-				# took the place of, which ends the attempt. Nor is it where the last scan found a cut backup's tree and a disk has come, new or mounted anew: that
+				# have been on a disk that went. Off a pool only a wait tells: a disk that went and is back between two looks took the database with it, and sqlite writes to no file that another
+				# took the place of, which ends the attempt. Nor is it done where the last scan found a cut backup's tree and a disk has come, new or mounted anew: that
 				# scan put the tree back for its roll-forward (prepare_roll_forward()), and a second one, which sees more than it did, could find that backup's
 				# change list and place it over the tree. The roll-forward goes on, and looks at the whole tree itself
 				changed = sorted({disk for disk, _ in was ^ now})
-				backuperTeeLogToTl(job_name,f'{", ".join(changed)} left or joined the pool of {job_vault}, or was mounted again, since the job last looked: scanning the vault again, and comparing the whole tree')
+				why = f'{", ".join(changed)} left or joined the pool of {job_vault}, or was mounted again, since the job last looked' if changed else f'{job_vault} was let go while the job waited'
+				backuperTeeLogToTl(job_name,f'{why}: scanning the vault again, and comparing the whole tree')
 				backupEntries.clear()
 				if manifest is not None:
 					manifest.close()
+				waited = False
 				manifest, vaultInfo, full_comparison = None, scan(), True
+				# what is queued by now is in the tree that comparison walks, so it is taken after the scan, as an attempt's first batch does: a move left in the queue would be replayed over what the comparison made
+				with to_process_lock:
+					to_process.take()
+				to_process_flag.clear()
 				continue
 			if job is not None and job.lost_roots():
 				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path
@@ -7955,6 +8130,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 							backuperTeeLogToTl(job_name,'Backup did not commit while daemon is running',error=True)
 							job.fail('backup did not commit')
 					break
+				for rel in () if job is None else sorted(job.inner_mounts_left()):
+					# out and back while the batch ran, and left out of it ( drop_unmounted_entries() ), or a paused folder that is one as others now ( told_paused() ): compared in a batch of its own, as the watcher queues no scan of
+					# one whose watches held, nor of a folder retired by its fstab line
+					with to_process_lock:
+						to_process.append(ChangeEvent(time.monotonic(),True,'scan',os.path.join(monitor_path,rel.rstrip('/')),None))
 				if full_comparison:
 					last_full_comparison = time.monotonic()
 					if not full_comparison_interval and job is not None and not job.many_names_told and manifest is not None and manifest.many_names:
@@ -7986,7 +8166,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					if not vault_fs_flag.is_set():
 						wait_for_vault(vault_fs_flag)
 					elif not monitor_fs_flag.is_set():
-						wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
+						wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY, waits=let_go_of_the_vault)
 					else:
 						to_process_flag.wait(POLL_WAIT_SECONDS)
 				if not running():
@@ -8647,7 +8827,7 @@ def log_events_to_journal(backup_entries:dict,journal_path:str):
 	lines = [entry_row(path,entry) for path,entry in backup_entries.items()]
 	TSVZ.appendLinesTabularFile(journal_path,lines,header = BACKUP_JOURNAL_HEADER,createIfNotExist = True,verifyHeader = True,strict=False,teeLogger=tl)
 
-def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', seen:set = frozenset()) -> tuple:
+def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', job:'JobControl' = None) -> tuple:
 	'''
 	After a walk of the monitored tree, or the wait for the job's locks that follows a comparison (named by walk in the
 	log): a disk unmounted meanwhile was walked as the empty folder it left, or is gone now, so what the batch found under
@@ -8657,16 +8837,20 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	which copied as it went and keeps no last copy under such a disk: backup_entries is empty, and the line says the walk
 	left out what it had not reached under it. pool, the batch's pool_state() of monitor_path, brings in the mounts under
 	the pool's disks (inner_mount_points()), and the look at each disk's place (paused_inner_mounts()), whose NOT BACKED UP
-	line the next batch's start logs. seen, the inner mounts the monitor's tables showed the job since the batch's waits
+	line the next batch's start logs. The inner mounts the monitor's tables showed job (None outside the daemon) since the batch's waits
 	(JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither
-	table. One of seen alone, neither remembered nor in mount_table, is judged by the look through monitor_path alone
+	table. One of these alone, neither remembered nor in mount_table, is judged by the look through monitor_path alone
 	(paused_inner_mounts()'s alone): its folder empty or unreadable pauses it, entries there end it, another disk's among them.
+	One that left meanwhile and is mounted again (JobControl.inner_mounts_left()) is paused too, for this batch: the walk may have met its bare folder, and what it holds is compared after
+	the batch (backuper()).
 	Returns (paused with the inner mounts that went away added, the table read now).
 	'''
 	walked_table = current_mount_table()
 	check_monitored_mount(monitor_path,walked_table,root_mount)
+	seen, left = (set(), set()) if job is None else (job.inner_mounts_seen(), job.inner_mounts_left())
 	listed = set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool)
-	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) - paused
+	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) | (left & inner_mount_rels(walked_table,monitor_path,skip,pool=pool) if left else set())
+	unmounted -= paused
 	if unmounted:
 		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted])
 		if first_version:
@@ -8753,14 +8937,9 @@ def do_backup(backup_entries:dict,
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
 	# path's place are inner mounts too ( inner_mount_points() ), its disks the guard's, with no read of their own
 	pool = pool_guard.state_of(monitor_path)
-	if not os.path.lexists(job_vault):
-		try:
-			os.makedirs(job_vault,0o700,exist_ok=True)
-		except Exception as _:
-			backuperTeeLogToTl(job_name,f'Warning: Vault path {job_vault} does not exist and failed to create it. Backuper Stopped!',error=True)
-			if vaultInfo is None:
-				vaultInfo = VaultInfo({}, 0, 0)
-			return vaultInfo, manifest, False
+	if not os.path.isdir(job_vault):
+		# the job's wait makes it, once its disk is there ( backuper() ). One made here would lie on the bare mount point of a disk that went since, and the whole tree in it
+		raise JobFailure(f'{job_vault} went after the wait for its disk')
 	# a manifest opened here is closed here if the backup raises, as the caller never gets it back
 	if reported is None:
 		reported = set()
@@ -8830,12 +9009,12 @@ def do_backup(backup_entries:dict,
 		if paused:
 			backuperTeeLogToTl(job_name,f'Inner mounts not mounted, keeping their last backed-up contents: {", ".join(sorted(paused))}')
 		report_paused_places(job_name,monitor_path,alerts)
+		if job is not None:
+			# the table is asked what is mounted only where a folder was told before: usually none was
+			# only a folder that fstab names, or named while it has stayed paused since: any other's pause ends with a file in its folder, which a program can have written, and its disk's files stay in the versions until the whole tree is compared
+			named = {rel for rel, places in alerts.items() if any(isinstance(why,str) for _, why in places)} | job.paused_told & paused
+			job.told_paused(named, paused | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if job.paused_told else paused)
 		walk_skip = skip_paused(skip,paused)
-		def mounts_seen() -> 'set | frozenset':
-			# the inner mounts the monitor's tables showed the job since the batch's waits (JobControl.inner_mounts_seen()): a disk mounted
-			# and gone between the tables this backup reads itself, whose files a walk or copy may have met. read anew at each look after a
-			# walk and at the commit; none with no job (tests, outside the daemon), as before
-			return frozenset() if job is None else job.inner_mounts_seen()
 		def to_remember(*tables) -> list:
 			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
 			# and not remembered, whether as itself or as the folder a look paused for it, is kept only where its folder reads empty or
@@ -8844,7 +9023,7 @@ def do_backup(backup_entries:dict,
 			# batch keeps by pausing its empty folder. one no walk met (a stick in and out during a wait) has no rows, and is not paused
 			# for good with the matched time held; and rows alone are no proof, as they can be the folder's own or, on a pool, another
 			# disk's: a folder with entries now is no disk gone, and is backed up as what it is
-			seen = mounts_seen()
+			seen = set() if job is None else job.inner_mounts_seen()
 			lone = (seen | paused) - set(remembered_mounts)
 			if lone:
 				for table in tables:
@@ -8985,7 +9164,7 @@ def do_backup(backup_entries:dict,
 						copy_file_meta(monitorEntry,os.path.join(backup_folder,rel),unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
 					# is paused, so the commit holds the matched time and remembers it, and a comparison with it back copies the rest
-					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,seen=mounts_seen())
+					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,job=job)
 			finally:
 				# however the backup ends, no copy is left writing into this version. a copy finish_copies did not reach
 				# means this V0 is not committed: the whole folder is removed as an orphan ( by the job's next vault scan ), so unlinking each
@@ -9052,7 +9231,7 @@ def do_backup(backup_entries:dict,
 					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it{KEEP_CUT_FOLDER}',error=True)
 					return vaultInfo, manifest, False
 				backup_entries = rolled
-				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
+				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,job=job)
 				# the cut batch may have left anything in the tree, whose root is always real in the previous version: the
 				# verification compares and sweeps all of it, through the writer
 				touched = TouchedScopes([''],[])
@@ -9075,7 +9254,7 @@ def do_backup(backup_entries:dict,
 					backup_entries.clear()
 					backuperTeeLogToTl(job_name, 'Delta generation interrupted; not creating a new version', error=True)
 					return VaultInfo(vault_info_dict, vault_size, vault_inodes, cut_prune=carried_prune(vaultInfo.cut_prune, vault_info_dict)), manifest, False
-				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
+				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,job=job)
 				all_drop_out()
 				if log_journal:
 					log_to_journal(journalPath,monitor_path,f'delta_generated_{len(backup_entries)}_differences',monitor_path)
@@ -9125,7 +9304,7 @@ def do_backup(backup_entries:dict,
 			# it always commits
 			paused_before_the_look = paused
 			try:
-				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'wait for the locks',pool=pool,seen=mounts_seen())
+				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'wait for the locks',pool=pool,job=job)
 			except JobFailure:
 				if tree is not None:
 					manifest.rollback()
@@ -9280,7 +9459,7 @@ def do_backup(backup_entries:dict,
 			def recheck_mounts(fixes):
 				# the verification walked the tree too: the commit reads the table again after it
 				nonlocal paused
-				paused, _ = drop_unmounted_entries(fixes,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'verification',pool=pool,seen=mounts_seen())
+				paused, _ = drop_unmounted_entries(fixes,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'verification',pool=pool,job=job)
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
@@ -11320,6 +11499,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			# real_folders_to( strict=True )): it raises, and the scan fails with the link kept
 			if rel is None or not real_folders_to(previous, rel, strict=True):
 				continue
+			# past what an SMB client keeps: a device's entry has two names, and for a second it can answer by one for the link that the cut batch moved by the other, and no link was given back then
+			there_now(os.path.join(previous, rel))
 			if kind_in_version(os.path.join(previous, rel)) is None and kind_in_version(os.path.join(tree, rel)) is not None:
 				# once: a link kept in staging and a later cut at its rel leave two
 				due.add(rel)
@@ -14700,8 +14881,8 @@ class VaultNames:
 		self.pooled = pooled
 		self.job_name = job_name
 		self.reported = reported
-		self.disk = self.slashes = self.devices = self.short_path = None
-		self.reserved = self.short_listed = False
+		self.disk = self.slashes = self.devices = None
+		self.reserved = False
 		if mount_table:
 			root = real_path(job_vault)
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
@@ -14902,9 +15083,6 @@ class VaultNames:
 							if answer is not None:
 								# [Q60] a name it cannot store
 								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
-							if probe_name == 'CON' and self.short_listed:
-								# backed up all the same: the batch says it once, with one such path (say_second())
-								self.short_path = self.short_path or rel
 			else:
 				answer = errno.ENAMETOOLONG
 				if self.asks:
@@ -14963,7 +15141,6 @@ class VaultNames:
 		'''
 		The NOT BACKED UP line of each name that the batch met and that the version it leaves holds another's entry for: once, at the end, as the other can go, or come, later than a look that refuses
 		a name. None for a name that the monitored folder does not list: it is gone, or a second spelling of one entry, as a monitored folder that takes the two for one too can name it.
-		And one WARNING, with one path, where the batch met a name of a device on a share whose server lists such a name under a short one (short_path): it is backed up, but older versions do not keep what it held.
 		'''
 		said, listings = {None}, {}
 		for name in sorted(self.second):
@@ -14973,8 +15150,6 @@ class VaultNames:
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
 				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
-		if self.short_path is not None:
-			backuperTeeLogToTl(self.job_name, f"{os.path.join(self.monitor_path, self.short_path)}: the vault's share lists a name that Windows reserves for a device under a short one, so older versions do not keep what such a file held once it changes or goes; mangled names = no for the share in the server's smb.conf ends it", warning=True)
 
 	def probe(self, name:bytes) -> 'int | None':
 		'''
@@ -14987,7 +15162,7 @@ class VaultNames:
 		answers (STATUS_OBJECT_NAME_INVALID, fs/smb/common/smb2status.h, read in 7.0), the folder it is made in being held open. The folder is made, and the name created and
 		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
 		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
-		a batch: answers keeps the answer. The folder holding the file of the device class's name (CON) is listed too, and short_listed tells whether the name is listed otherwise.
+		a batch: answers keeps the answer.
 		Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
@@ -15018,10 +15193,6 @@ class VaultNames:
 						refused = e.errno
 					else:
 						refused = None
-						if name == b'CON':
-							# a Samba server finds a device name as it was made and lists it under a short one: the folder holds this one file
-							with contextlib.suppress(OSError):
-								self.short_listed = os.listdir(folder_fd) != ['CON']
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:
@@ -16420,8 +16591,8 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), gets
-		no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), a Samba server's short
+		name one such spelling, gets no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
 		on: VaultNames.second_name()). The other row loses its record, as the entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
@@ -16438,10 +16609,11 @@ class VaultManifest:
 		def at(path:str):
 			# what a stored path's name finds: (whether a folder, its ids, or on a vault that takes two names for one its size and time, as a client of a share that does not
 			# take the server's numbers gives an entry another one by each name), False for nothing, True where the look tells nothing. Asked past what the kernel
-			# keeps of a FUSE pool's names, which can show one for a while after its disk went (there_now()). The lstat comes first: a path too long to be
-			# looked at tells nothing by it, where there_now() answers that nothing is there. A name the filesystem cannot hold, as one in a vault copied
-			# to NTFS that is not UTF-8, is not there
+			# keeps of a FUSE pool's names, which can show one for a while after its disk went, and an SMB client of an entry by one of its two names after it changed by the other (there_now()). That look
+			# comes first, so the lstat has what it learned; its answer counts only where the lstat finds the name, as for a path too long to be looked at it says that nothing is there, where the lstat
+			# tells nothing. A name the filesystem cannot hold, as one in a vault copied to NTFS that is not UTF-8, is not there
 			where = os.path.join(folder, stored_name(path).rstrip('/'))
+			present = there_now(where)
 			try:
 				st = os.lstat(where)
 			except OSError as e:
@@ -16452,7 +16624,7 @@ class VaultManifest:
 					# a disk of a pool hides it: the row stays, and a folder that no change reaches stops no job
 					return True
 				return e.errno not in (errno.ENOENT, errno.ENOTDIR, *NAME_UNSTORED_ERRORS)
-			return there_now(where) and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
+			return present and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
 		# (the rel of a folder that cannot be read, error)
 		missed, new, into, errors = [], {}, set(), []
@@ -16612,6 +16784,34 @@ class VaultManifest:
 		'''Whether a row is at rel, at rel + '/' ( a folder ), or under rel + '/' ( rel has no trailing slash ).'''
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
+
+	def rows_listed_as(self, version:str, rel:str) -> list:
+		'''
+		The rows whose entry the folder of version may list as rel, where no row has rel: a Samba server lists a device's name under a short one (short_of()). Each is a row of that folder, of rel's kind and of a
+		device's name of rel's letter and ending, by which something is found that the folder lists under none of its letters (listed_name()): so there is none where every entry is listed by its name, as
+		everywhere but on such a share. Several are returned where several can be it, as the client need not tell which: whoever asks goes by each row's own name.
+
+		Examples:
+			>>> with tempfile.TemporaryDirectory() as folder:
+			...     manifest = VaultManifest(folder)
+			...     manifest.begin()
+			...     for rel in ('aux.c', 'nul.txt'):
+			...         manifest.add(rel)
+			...     open(os.path.join(folder, 'nul.txt'), 'w').close()
+			...     # by the one row's name nothing is found, and the other's entry is listed by it
+			...     manifest.rows_listed_as(folder, 'ABCDEF~1.C'), manifest.rows_listed_as(folder, 'NABCDE~1.TXT')
+			...     manifest.close()
+			([], [])
+		'''
+		above, _, name = rel.rstrip('/').rpartition('/')
+		if '~' not in name or SHORT_NAME.fullmatch(name) is None or self.lookup(rel) is not None:
+			return []
+		folder, rows = os.path.join(version, above), []
+		for row in self.iter_under(above + '/') if above else itertools.chain(self.iter_folders(), self.iter_files()):
+			head, _, last = row.rstrip('/').rpartition('/')
+			if head == above and row.endswith('/') == rel.endswith('/') and short_of(name, last) and (held := listed_name(folder, last)) is not None and letters(held) != letters(last):
+				rows.append(row)
+		return rows
 
 	def held_as(self, version:str, rel:str, whole:bool = False) -> str:
 		'''
@@ -17630,6 +17830,7 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 	  is removed as a link, never followed, and a folder that holds tracked entries is looked into instead.
 	  A subtree that no folder lists under its own name (listed_in_version()) loses nothing: the vault's filesystem found another
 	  name's folder there, one that differs in case alone, and what is in it is that name's.
+	  A short name that a Samba server lists a device's entry under is not removed either: what it stands for (VaultManifest.rows_listed_as()) is kept, and a folder gone into by its row's name.
 	- missing: the tracked rels at or under each subtree that have no entry of their kind there.
 	A tracked rel whose place lies behind a link or a file of the version (a folder above it, or for a folder its own
 	entry, is not a real folder) cannot be held there: its row is dropped and it is counted as removed, never as missing,
@@ -17704,7 +17905,16 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				unlisted.append(folder_rel)
 				continue
 			for path, name, is_dir in sorted(entries, key=lambda entry: entry[1]):
-				folders.extend(sweep_entry(manifest, version_path, path, folder_rel + name + ('/' if is_dir else ''), is_dir, found, doomed))
+				rel = folder_rel + name + ('/' if is_dir else '')
+				# the short name that a Samba server lists a device's entry under: what it stands for is kept, a folder gone into by its row's own name
+				if '~' in name and (rows := manifest.rows_listed_as(version_path, rel)):
+					for row in rows:
+						if row not in found:
+							found.add(row)
+							if is_dir:
+								folders.append((os.path.join(version_path, row.rstrip('/')), row))
+				else:
+					folders.extend(sweep_entry(manifest, version_path, path, rel, is_dir, found, doomed))
 		if scope and len(doomed) > kept and not listed_in_version(version_path, scope):
 			# another name's folder
 			del doomed[kept:]
@@ -19277,6 +19487,45 @@ def forward_text(rel:str, next_name:str) -> str:
 	ups = rel.count('/') + 1
 	return f"{'../' * ups}{next_name}/{rel}"
 
+# a short name such as a Samba server with its default settings lists the name of a device (aux.c, CON: the last class of WINDOWS_RESERVED) under, and finds it by too (AHY9U3~9.C, CSHOFG~F:
+# hash2_name_to_8_3() and is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the name's ending where that is one
+# to three of the characters the server takes there (.C); any other ending is not in it (prn.html is listed as PVF8EX~S)
+SHORT_NAME = re.compile(r'[^/]{6}~[^/](?:\.[^/]{1,3})?')
+SHORT_ENDING = re.compile(r'(?:\.[\w$~-]{1,3})?\Z', re.ASCII)
+
+def short_of(short:str, name:str) -> bool:
+	'''
+	Whether short has the form of a short name that a Samba server can list name under: name is a device's, and short has its first letter and the ending that the server keeps of it, in either case.
+
+	Examples:
+		>>> [short_of(short, name) for short, name in (('AHY9U3~9.C', 'aux.c'), ('CSHOFG~F', 'CON'), ('PVF8EX~S', 'prn.html'), ('ahy9u3~9.c', 'Aux.C'))]
+		[True, True, True, True]
+		>>> # another letter or ending, an ending the server drops, a name that is no device's
+		>>> [short_of(short, name) for short, name in (('BHY9U3~9.C', 'aux.c'), ('AHY9U3~9.H', 'aux.c'), ('PVF8EX~S.HTM', 'prn.html'), ('AHY9U3~9.C', 'aut.c'), ('aux.c', 'aux.c'))]
+		[False, False, False, False, False]
+	'''
+	return WINDOWS_RESERVED[-1][0].match(name) is not None and SHORT_NAME.fullmatch(short) is not None and (short[0] + short[8:]).lower() == (name[0] + SHORT_ENDING.search(name)[0]).lower()
+
+def by_names_of(text:str, rel:str) -> str:
+	'''
+	text, that of a link found at rel of a version, with the place it leads to in the next version written as rel where the two are one path but for a device's name that the one has and the other has under a
+	short name that a Samba server can list it under (short_of()). A folder's links are made by its listing, and rel is what the job calls the file, or what a listing calls it once the server's "mangled names"
+	was changed: so the link is rel's own, whichever way each is written, with no look. What is not of that form stays as it is: two names that differ otherwise are two.
+
+	Examples:
+		>>> by_names_of('../../V2--x/src/AHY9U3~9.C', 'src/aux.c'), by_names_of('../../../V2--x/CON/d/f', 'CSHOFG~F/d/f')
+		('../../V2--x/src/aux.c', '../../../V2--x/CSHOFG~F/d/f')
+		>>> # another file's, another folder's, a name that is no device's
+		>>> [by_names_of('../../V2--x/src/AHY9U3~9.C', rel) for rel in ('src/con.c', 'lib/aux.c', 'src/auxiliary.c')] == ['../../V2--x/src/AHY9U3~9.C'] * 3
+		True
+	'''
+	if '~' not in text + rel:
+		return text
+	head, *names = text.rsplit('/', rel.count('/') + 1)
+	parts = rel.split('/')
+	one = len(names) == len(parts) and all(part == name or short_of(part, name) or short_of(name, part) for part, name in zip(parts, names))
+	return f'{head}/{rel}' if one else text
+
 # the form of the vault's own links, of whatever version and place: ../ once or more, a version folder's name, a path. 0.54's have it too. With any ./ before it, as stored_link_text() gives a user's
 OWN_LINK_FORM = re.compile(r'(?:\./)*(?:\.\./)+(V[0-9]+--[^/]+)/')
 
@@ -19338,7 +19587,7 @@ def give_link_text(path:str, form) -> None:
 
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''
-	Whether the entry at path, at rel of its version, is a forward link to the version numbered number, by its text alone: up
+	Whether the entry at path, at rel of its version, is a forward link to the version numbered number, by its text alone (by_names_of()): up
 	to the job vault, then a version folder's name of that number, then rel. Raises OSError when it cannot be read.
 
 	Examples:
@@ -19348,7 +19597,7 @@ def forwards_to_version(path:str, rel:str, number:int) -> bool:
 		[True, False, False, False]
 	'''
 	try:
-		text = os.readlink(path)
+		text = by_names_of(os.readlink(path), rel)
 	except OSError as e:
 		if e.errno == errno.EINVAL:
 			return False
@@ -19710,14 +19959,14 @@ class TreeWriter:
 
 	def forwards(self, rel:str) -> 'str | None':
 		'''
-		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text and
-		nothing looser; VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
+		The rel whose entry in the tree the previous version's entry at rel, whose folders are real, stands for: None where it is no forward link, else rel, by the link's exact text, in which alone a device's name
+		and a short name of its letter and ending stand for each other (by_names_of()); VersionLookError where the look finds nothing and a disk of a pool holds the name, or cannot tell. Where the vault's filesystem takes two names for one (upper and lower case on a share; in an ext4 or f2fs folder with casefold an accent's two spellings too), the look
 		at rel can find another name's link: then it is that name, which the link's text says. What is about to change at rel in the tree is that name's entry, so the callers go on with that
 		name, and the record they make stands, and each link in it leads, where the folders list the entry. A user's link that a release before 0.56.7 stored can hold any text, so another name is believed only
 		where the folder lists the very entry found at rel under it (listed_as()).
 		'''
 		try:
-			text = os.readlink(self.kept_path(rel))
+			text = by_names_of(os.readlink(self.kept_path(rel)), rel)
 		except OSError as e:
 			if e.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
 				raise VersionLookError(self.kept_path(rel), e) from e
@@ -21769,7 +22018,7 @@ Walked = namedtuple('Walked', ['kind', 'path', 'st', 'followed', 'detail', 'chec
 
 def forward_name(text:str, rel:str, number:int) -> 'str | None':
 	'''
-	The folder name of the version after the one numbered number, when text is exactly the forward link at rel of that version;
+	The folder name of the version after the one numbered number, when text is exactly the forward link at rel of that version (by_names_of());
 	else None, as for a user's link. The name comes from the text, so a walk needs no list of versions and goes through the tree
 	of a cut batch, which has no change list.
 
@@ -21783,6 +22032,7 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 		>>> [forward_name(f'../../{name}/a/b', 'a/b', number) for number in (2, 4, None)]
 		[None, None, None]
 	'''
+	text = by_names_of(text, rel)
 	head, tail = '../' * (rel.count('/') + 1), '/' + rel
 	if number is None or len(text) <= len(head) + len(tail) or not text.startswith(head) or not text.endswith(tail):
 		return None
@@ -23554,7 +23804,8 @@ def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> st
 			# a link's text: ../ for each part of a name, the version, the name. One that 0.56.4 wrote can lead on to an entry in other letters. Read from the last link to the first, which so has the say
 			names = {at: part for _, text in reversed(walked.followed) for at, part in enumerate(text.split('/')[text.count('/') // 2 + 1:])}
 			landed = os.path.join(os.path.abspath(job_vault), os.path.relpath(walked.path, job_vault).partition('/')[0])
-			return '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/')))
+			# (a device's name that a Samba server lists under a short one is the job's own name for it)
+			return by_names_of('/' + '/'.join(names.get(at, part) for at, part in enumerate(as_listed(landed, rel, reading.listed).split('/'))), rel)[1:]
 	return rel
 
 def say_held_as(version:KeptVersion, held:str, rel:str) -> None:

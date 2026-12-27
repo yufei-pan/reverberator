@@ -5,8 +5,8 @@ agreed behaviour here. For the full story of a line, find the entry with the sam
 `lessons-full.md`.
 
 When one has to change, add the full entry to `lessons-full.md` and one line here, newest last, in the
-same commit as the change. Never merge lines to save space; before this file passes 80 KB (what one
-Claude Code read returns, measured 2026-11-15), ask the user.
+same commit as the change. Never merge lines to save space; before this file passes 90 KB (it was 80 KB,
+what one Claude Code read returned on 2026-11-15; raised on 2026-12-26), ask the user.
 
 - **2026-10-23 reverberator: a vault link is told by the version's moves, not its text**: when a format holds both your own records and users' data of the same shape, mark yours with something only you write, from the first version.
 - **2026-10-23 reverberator: pruning hard-links instead of moving, and keeps its books itself**: make the old state whole until the new state is complete, and keep counts you can compute yourself instead of reading them back from the filesystem.
@@ -128,3 +128,6 @@ Claude Code read returns, measured 2026-11-15), ask the user.
 - **2026-12-25 reverberator 0.56.7: status says when the rule file is no longer the one the daemon read**: a view made from a file that another process read earlier says whether it is still that file; and whose record a thing is, is told by who wrote it, never by a clock.
 - **2026-12-25 reverberator 0.56.7: with no rule file given the daemon takes the standard one**: what a program goes by when it is told nothing is one fixed place, named in its help, never what lies in the folder it is typed in.
 - **2026-12-26 reverberator 0.56.7: a symlink of the user's that has the form of the vault's own links is kept with ./ before it**: where your records and the user's data share a form and yours can carry no mark, mark the user's on the way in, with something that changes nothing for its reader, and take it off on the way out: then nobody has to ask whose it is.
+- **2026-12-26 reverberator 0.56.7: when a backup is due is asked of what waits for it**: a limit on waiting counts from the first thing that waits, and stands still while nothing does; what a program throws away is thrown away before it moves a clock; a guard on a buffer asks what its reader will need for it.
+- **2026-12-26 reverberator 0.56.7: a disk inside the monitored folder that /etc/fstab names is retired there, not by what its bare folder holds**: what ends a protection has to be something that only the person who means it does; where they have said what should be there, in the system's own file, go by that first, and compare what the protection held back when it ends, as no event is left for it.
+- **2026-12-26 reverberator 0.56.7: a FUSE mount that only its own user can look into is no disk of the job's**: the system's own table says what a mount is, before any look at it; where it cannot tell, one look still decides; remember a state only for what was really read there.

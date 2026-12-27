@@ -361,8 +361,6 @@ def test_an_fstab_escape_above_octal_377_is_masked_to_a_byte():
 	# libmount reads \500 as '@' (0x140 & 0xff); one such line must not break the others
 	assert rv.parse_fstab(b'/dev/a /mnt/a\\500b xfs defaults\n/dev/b /mnt/c\\777d xfs defaults\n/dev/c /mnt/ok xfs defaults\n') \
 		== ['/mnt/a@b', os.fsdecode(b'/mnt/c\xffd'), '/mnt/ok']
-	table = rv.parse_mount_table(b'22 1 8:1 / /mnt/x\\500y rw - ext4 /dev/sda1 rw\n')
-	assert table[0][0] == '/mnt/x@y'
 
 
 def test_a_leading_double_slash_in_an_fstab_mount_point_reads_as_one(tmp_path):
@@ -531,3 +529,203 @@ def test_a_plain_f2fs_disk_with_no_sysfs_folder_cannot_be_read(tmp_path, fake_po
 	disk, status = f2fs_mount_named_by_its_device(tmp_path, fake_pool, '/dev/sda2', 'sda2')
 	shutil.rmtree(os.path.dirname(os.path.dirname(status)))
 	assert rv.vault_disk_problem(os.path.join(disk, 'reverb')) == f'disk {disk} cannot be read: {os.strerror(errno.ENOENT)}'
+
+
+def _held(folder) -> list:
+	'''The files at or under folder that this process holds open: what makes an umount of the disk there answer "target is busy".'''
+	held = []
+	for fd in os.listdir('/proc/self/fd'):
+		try:
+			path = os.readlink(f'/proc/self/fd/{fd}')
+		except OSError:
+			continue
+		if (path + '/').startswith(folder + '/'):
+			held.append(path)
+	return held
+
+
+@pytest.mark.unit
+# an idle job does not wait for a disk the job's own folder is on alone: it looks at it at its next batch
+@pytest.mark.parametrize('waiting, out', [('a batch', 'vault'), ('an idle job', 'vault'), ('a batch', 'monitored'), ('an idle job', 'monitored'), ('a batch', 'job folder')])
+def test_a_job_that_waits_holds_no_file_on_its_vaults_disk_and_then_compares_the_whole_tree(job, fake_pool, poll_fast, monkeypatch, waiting, out):
+	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk, the one the job's folder in it is on, or the monitored folder's, fails and stays mounted, as an XFS that shut down does.
+	# The job waits, with a batch taken or idle, and holds nothing on the vault's disk, so that one can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned
+	# anew and the whole tree compared: the next version has b.txt too, made while the job waited, whose event is lost here
+	from tests.test_jobs import IdleFlag
+	from tests.test_pool_pause import _control, _run_backuper, _stop
+	from tests.test_restore_lock import _logged_lines
+	lines = _logged_lines(monkeypatch)
+	disk = {'vault': job.vault, 'job folder': job.job_vault, 'monitored': job.monitor}[out]
+	write_fstab(disk)
+	fake_pool.add_mount(disk)
+	vault = os.path.realpath(job.vault)
+	seed_monitor(job, {'a.txt': 'a'})
+	control = _control(job)
+	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag()
+	def change(text):
+		seed_monitor(job, {'a.txt': text})
+		with lock:
+			queue.append(rv.ChangeEvent(time.monotonic(), False, 'modify', os.path.join(job.monitor, 'a.txt'), None))
+		flag.set()
+	def waits() -> bool:
+		with control._lock:
+			return any(path == disk and 'cannot be read' in what for _, path, what, _ in control._waits)
+	thread = _run_backuper(job, control, queue, lock, flag, rv.FS_SIGNATURE_MONITOR.register(job.monitor, 'N/A'))
+	try:
+		wait_for_committed_count(job, 1)
+		assert flag.idle.wait(10) and _held(vault), 'an idle job keeps its database open: the check below would tell nothing'
+		if waiting == 'a batch':
+			# its batch meets the disk before the monitor does
+			rv.FS_SIGNATURE_MONITOR.mountinfo_path = os.path.join(job.root, 'absent')
+		fake_pool.fail_disk(disk)
+		if waiting == 'a batch':
+			change('changed')
+		wait_until(waits, message='the job never waited for the disk')
+		assert _held(vault) == [], 'umount answers: target is busy'
+		seed_monitor(job, {'b.txt': 'b'})
+		time.sleep(0.2)
+		assert len(committed_versions(job)) == 1
+		if out != 'monitored':
+			fake_pool.drop(disk)
+		fake_pool.recover(disk)
+		if out != 'monitored':
+			fake_pool.mount(disk)
+		if waiting == 'an idle job':
+			wait_until(lambda: not waits(), message='the wait never ended')
+			change('changed')
+		newest = wait_for_committed_count(job, 2)[-1]
+		assert open(os.path.join(newest, 'a.txt')).read() == 'changed' and os.path.lexists(os.path.join(newest, 'b.txt')), 'the tree was not compared whole'
+	finally:
+		_stop(control, thread)
+	assert lines.count(f'{job.job_vault} was let go while the job waited: scanning the vault again, and comparing the whole tree') == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('renamed', ['while it waits for the disk', 'while its scan after the wait waits for a restore'])
+def test_a_folder_renamed_while_the_job_waits_for_its_vaults_disk_is_not_copied_again(job, fake_pool, poll_fast, monkeypatch, renamed):
+	# fails with the queue left as it is (both cases), and with it taken before the scan that follows the wait (the second): a third version, its big2/data a second copy. A batch waits for the vault's disk; the scan and the comparison of the whole
+	# tree follow, the scan after a restore that reads the vault. big/ is renamed big2/ meanwhile: the comparison makes big2/ from V0's copy by a hard link, so the queued move goes with it
+	from tests.test_jobs import IdleFlag
+	from tests.test_pool_pause import _control, _run_backuper, _stop
+	write_fstab(job.vault)
+	fake_pool.add_mount(job.vault)
+	seed_monitor(job, {'a.txt': 'a', 'big/data': 'x' * 1000})
+	control = _control(job)
+	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag()
+	def queued(*event):
+		with lock:
+			queue.append(rv.ChangeEvent(time.monotonic(), *event))
+		flag.set()
+	def waits(what) -> bool:
+		with control._lock:
+			return any(what in why for _, _, why, _ in control._waits)
+	# where the locks a scan and a restore share are
+	os.makedirs(rv.state_dir_path(), exist_ok=True)
+	restore = rv.BackupLocks(job.job_name)
+	thread = _run_backuper(job, control, queue, lock, flag)
+	try:
+		first = os.lstat(os.path.join(wait_for_committed_count(job, 1)[0], 'big', 'data')).st_ino
+		assert flag.idle.wait(10)
+		# its batch meets the disk before the monitor does
+		rv.FS_SIGNATURE_MONITOR.mountinfo_path = os.path.join(job.root, 'absent')
+		fake_pool.fail_disk(job.vault)
+		seed_monitor(job, {'a.txt': 'changed'})
+		queued(False, 'modify', os.path.join(job.monitor, 'a.txt'), None)
+		wait_until(lambda: waits('cannot be read'), message='the job never waited for the disk')
+		def back():
+			fake_pool.drop(job.vault)
+			fake_pool.recover(job.vault)
+			fake_pool.mount(job.vault)
+		if renamed != 'while it waits for the disk':
+			assert restore.take()
+			back()
+			wait_until(lambda: waits('a restore of'), message='the scan never waited for the restore')
+		os.rename(os.path.join(job.monitor, 'big'), os.path.join(job.monitor, 'big2'))
+		flag.idle.clear()
+		queued(True, 'move', os.path.join(job.monitor, 'big2'), os.path.join(job.monitor, 'big'))
+		if renamed == 'while it waits for the disk':
+			back()
+		restore.release()
+		assert flag.idle.wait(10), 'the job did not get back to idle'
+		versions = committed_versions(job)
+		assert len(versions) == 2 and os.lstat(os.path.join(versions[1], 'big2', 'data')).st_ino == first, 'copied a second time'
+	finally:
+		restore.release()
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_a_vaults_disk_that_goes_right_after_its_wait_gets_no_backup_on_the_disk_below(job, poll_fast, monkeypatch):
+	# fails on 0.56.6 (the job's folder and V0, the whole tree, are made in the bare mount point): the disk of the Vault Path is unmounted lazily between a first batch's waits and its
+	# backup. The attempt fails, and nothing is made; the next one's wait looks for the disk
+	from tests.conftest import REAL_DO_BACKUP
+	from tests.test_pool_pause import _control, _run_backuper
+	seed_monitor(job, {'a.txt': 'a'})
+	def do_backup(*args, **kwargs):
+		os.rename(job.job_vault, os.path.join(job.root, 'on-the-disk'))
+		return REAL_DO_BACKUP(*args, **kwargs)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_until(lambda: control.failure is not None or os.listdir(job.vault) not in ([], [job.job_name]) or committed_versions(job), message='the attempt neither failed nor made a version')
+	finally:
+		control.fail('test done')
+		thread.join(timeout=10)
+	assert os.listdir(job.vault) == [], 'a backup on the disk below the mount point'
+	assert control.failure.reason == f'{job.job_vault} went after the wait for its disk' and not control.failure.permanent
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('side, column', [('vault', 'Vault File System Signature'), ('monitored', 'Monitoring File System Signature')])
+def test_a_wait_for_another_disk_than_the_row_names_says_which_cell_to_change(job, fake_pool, poll_fast, capsys, monkeypatch, side, column):
+	# fails on 0.56.6 (the marker ends at "not ready", and the job waits for good): the folder was moved to another disk, or the disks of its pool were changed, so the signature that the
+	# row holds is no longer that of the disk there. The marker names the cell and the way out
+	from tests.test_pool_pause import _control, _stop
+	moved = {'vault': job.vault, 'monitored': job.monitor}[side]
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: path != moved)
+	seed_monitor(job, {'a.txt': 'a'})
+	control = _control(job)
+	ready = rv.FS_SIGNATURE_MONITOR.register(job.monitor, 'the-old-disk')
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'the-old-disk', threading.Event(), ready),
+		kwargs=dict(job=control), daemon=True)
+	thread.start()
+	printed = []
+	def marked() -> list:
+		out = capsys.readouterr()
+		printed.extend((out.out + out.err).splitlines())
+		return [line for line in printed if 'FAILED: waiting' in line]
+	try:
+		wait_until(marked, message='no waiting marker')
+	finally:
+		_stop(control, thread)
+	assert marked()[0].endswith(f"reverberator job {job.job_name} FAILED: waiting 0 min for {moved}: {side} filesystem not ready: not there yet, or another disk than the row's {column} names: "
+		'if it was moved to another disk, or the disks of its pool were changed, set that cell to auto and restart reverberator'), marked()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('cell', ['N/A', '', 'auto'])
+def test_a_wait_for_a_path_that_is_not_there_says_no_cell_that_names_no_disk(job, poll_fast, cell):
+	# fails where the wait always says the cell, or says neither: a row that names no disk has nothing in it to set to auto, and its path is just not there yet
+	from tests.test_pool_pause import _control, _stop
+	control, missing = _control(job), os.path.join(job.root, 'gone')
+	flag = rv.FS_SIGNATURE_MONITOR.register(missing, cell)
+	thread = threading.Thread(target=rv.wait_for_path, args=(control, flag, missing, rv.MONITORED_NOT_READY), daemon=True)
+	thread.start()
+	def reasons() -> list:
+		with control._lock:
+			return [why for _, _, why, _ in control._waits]
+	try:
+		wait_until(lambda: flag.is_set() and reasons() == ['monitored filesystem not ready: not there yet'], message='the wait says the cell, or not that the path is not there')
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_a_disk_whose_look_fails_otherwise_leaves_its_row_as_it_is(tmp_path, monkeypatch):
+	# fails on 0.56.6 (the error goes through parse_rules(), so no job of the rule file starts): the look at the disk of one row's path meets an error that nobody expected
+	def failing(*args, **kwargs):
+		raise ValueError('embedded null byte')
+	monkeypatch.setattr(rv, 'vault_disk_problem', failing)
+	assert rv.signature_folder_problem(str(tmp_path)) == ('is on a disk that cannot be looked at: ValueError: embedded null byte', 'the disk can be looked at')

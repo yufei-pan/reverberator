@@ -1,6 +1,7 @@
 import os
 import select
 import subprocess
+import threading
 import time
 import pytest
 import reverberator as rv
@@ -209,3 +210,79 @@ def test_a_pass_that_outlasts_the_time_to_the_recheck_is_followed_by_it(tmp_path
 		assert passes[at + 1] == (False, True), passes
 	finally:
 		stop_fs_signature_monitor(monitor)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('at', ['pool_state', 'check_fs_signature'])
+def test_an_error_at_one_jobs_path_ends_no_look_at_the_others(manual_monitor, counted_signatures, tmp_path, monkeypatch, at):
+	# fails on 0.56.6 (the pass ends at the first path, so the second job's disk is never found to be there, and it waits for good): the look at one job's path meets an error that nobody
+	# expected, at each pass. It is said once, and its job's wait says it; the others get their look, and so does it once the error is over. A look that raises later leaves its flag set:
+	# one that cleared it would pause a job whose disk is there
+	monitor, mountinfo = manual_monitor
+	bad, good = str(tmp_path / 'bad'), str(tmp_path / 'good')
+	os.mkdir(bad)
+	real, failing = getattr(rv, at), [True]
+	def look(path, *args, **kwargs):
+		if failing and path == bad:
+			raise ValueError('embedded null byte')
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(rv, at, look)
+	flags = [monitor.register(path, 'sig') for path in (bad, good)]
+	def passes():
+		for _ in range(3):
+			try:
+				monitor.check_changed()
+			except ValueError:
+				pass
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append((path, message)))
+	def said() -> list:
+		new = [message.partition(f'{path}: ')[2] for path, message in lines if 'cannot be looked at' in message]
+		lines.clear()
+		return new
+	error = 'its disk cannot be looked at: ValueError: embedded null byte'
+	passes()
+	assert [flag.is_set() for flag in flags] == [False, True] and said() == [error]
+	# the wait looks at the path too, so it is asked once the error is over, before the monitor's next pass
+	failing.clear()
+	control = rv.JobControl('j')
+	control.start_attempt()
+	waiting = threading.Thread(target=rv.wait_for_path, args=(control, flags[0], bad, rv.MONITORED_NOT_READY), daemon=True)
+	waiting.start()
+	try:
+		wait_until(lambda: [why for _, _, why, _ in control._waits] == [error], message='the wait does not say the error')
+	finally:
+		control.fail('test done')
+		waiting.join(timeout=10)
+	monitor.check_changed()
+	assert [flag.is_set() for flag in flags] == [True, True] and flags[0].look_error is None
+	if at == 'pool_state':
+		# it raises and then works with nothing mounted meanwhile, so the signature is not asked again: the error still goes from the flag
+		failing.append(True)
+		passes()
+		assert flags[0].look_error == error and said() == [error]
+		failing.clear()
+		passes()
+		assert flags[0].look_error is None
+	# a mount at the path, so it is looked at again, and the look raises
+	failing.append(True)
+	write_mountinfo(mountinfo, f'30 22 0:30 / {bad} rw - tmpfs t rw\n')
+	passes()
+	assert flags[0].is_set() and flags[0].look_error == error and said() == [error]
+
+
+@pytest.mark.unit
+def test_a_mount_table_of_escaped_names_is_read_as_fast_as_another():
+	# fails on 0.56.6 (some 70 times the seconds): 300 mount points of 975 spaces, each of which the kernel writes in four bytes, against 300 of as many letters; the machine's whole table is read at each look
+	def seconds(name):
+		table = b''.join(b'%d 22 0:40 / /srv/%d%s rw - tmpfs t rw\n' % (number, number, name) for number in range(100, 400))
+		took = []
+		for _ in range(5):
+			began = time.perf_counter()
+			parsed = rv.parse_mount_table(table)
+			took.append(time.perf_counter() - began)
+		return min(took), parsed
+	(spaces, parsed), (letters, _) = seconds(b'\\040' * 975), seconds(b'abcd' * 975)
+	assert parsed[0][0] == '/srv/100' + ' ' * 975 and spaces < 30 * letters, (spaces, letters)
+	# the backslash is read last: what the kernel wrote for a name that holds an escape's own letters
+	assert rv.parse_mount_table(b'40 22 0:40 / /srv/a\\134040b\\011\\012 rw - tmpfs t rw\n')[0][0] == '/srv/a\\040b\t\n'
