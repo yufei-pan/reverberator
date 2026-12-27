@@ -196,4 +196,4 @@ What you back up and the vault can both lie on a mergerfs pool. The job looks at
 
 [docs/limitations.md](docs/limitations.md): what it does not do, and why. [docs/lessons.md](docs/lessons.md): for who changes the code, what past changes taught.
 
-Licence: GPL-3.0-or-later.
+Licence: [GPL-3.0-or-later](LICENSE).
