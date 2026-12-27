@@ -16542,6 +16542,12 @@ class VaultManifest:
 			# PoolNotReady, neither an OSError nor a sqlite error, so it passes __init__()'s handler and fails the attempt with the pool's text
 			with open(self.path + '-journal', 'ab'):
 				pass
+			# both for the daemon's user alone, before a row is written, where either has another mode (one made anew, an older release's). One that cannot be closed
+			# (a filesystem that keeps no modes, another user's file) stays as it is
+			for path in (self.path, self.path + '-journal'):
+				with contextlib.suppress(OSError):
+					if stat.S_ISREG(mode := os.lstat(path).st_mode) and stat.S_IMODE(mode) != 0o600:
+						os.chmod(path, 0o600)
 			fsync_vault_folder(os.path.dirname(self.path))
 			self.conn.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
 			schema = self.conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()

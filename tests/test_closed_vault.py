@@ -1,5 +1,5 @@
 '''
-Who can get into a job's vault: the mode its folder is made with, the WARNING of a start on a vault that other users can get into, and what a
+Who can get into a job's vault, and read its database: the modes they are made with, the WARNING of a start on a vault that other users can get into, and what a
 command says to a user the vault is closed to. A second user needs root, so the unit tests stand in for one: a folder of mode 000 for a vault
 that is closed, os.geteuid() for the daemon's user; the last test has a real one.
 '''
@@ -15,7 +15,7 @@ import threading
 import pytest
 
 import reverberator as rv
-from tests.harness import create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
+from tests.harness import change_list_of, create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 
 as_another_user = pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')
 CLOSED = '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root'
@@ -102,6 +102,74 @@ def test_a_job_vault_that_is_there_keeps_its_mode(open_job, monkeypatch, poll_fa
 	os.chmod(open_job.vault, 0o751)
 	start(open_job, monkeypatch)
 	assert mode_of(open_job.job_vault) == mode and mode_of(open_job.vault) == 0o751
+
+
+# --- the vault's database, in a vault that is open ---
+
+def database_files(job):
+	return [os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME + suffix) for suffix in ('', '-journal')]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('left', ['none', 'an_older_releases', 'no_database'])
+def test_the_vaults_database_can_be_read_by_its_owner_alone(open_job, monkeypatch, capsys, left):
+	# FAILS on 0.56.6. One made anew is closed while it is empty, one that an older release left at the next backup, once and without a word, one
+	# that is no database as it is started over; the change lists keep the umask's mode
+	os.mkdir(open_job.job_vault, 0o755)
+	files, closed = database_files(open_job), []
+	if left != 'none':
+		run_backup(open_job)
+		for path in files:
+			os.chmod(path, 0o644)
+	if left == 'no_database':
+		with open(files[0], 'w') as f:
+			f.write('no database ' * 1000)
+	real = os.chmod
+	def chmod(path, mode, **kwargs):
+		if path in files:
+			closed.append(os.path.getsize(path))
+		real(path, mode, **kwargs)
+	monkeypatch.setattr(os, 'chmod', chmod)
+	capsys.readouterr()
+	for name in ('b.txt', 'c.txt'):
+		seed_monitor(open_job, {name: name})
+		version = run_backup(open_job)[-1]
+		assert [mode_of(path) for path in files] == [0o600, 0o600] and len(closed) == 2
+		assert mode_of(change_list_of(version)) == 0o644
+	assert left == 'an_older_releases' or closed == [0, 0]
+	assert left == 'no_database' or rv.MANIFEST_FILE_NAME not in capsys.readouterr().out
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('answer', ['refuses', 'passes_over'])
+def test_a_backup_goes_on_where_the_vault_keeps_no_modes(open_job, monkeypatch, capsys, answer):
+	# FAT refuses the request, a share can pass over it: either way the backup is made and nothing is said
+	os.mkdir(open_job.job_vault, 0o755)
+	files, asked, real = database_files(open_job), [], os.chmod
+	def chmod(path, mode, **kwargs):
+		if path not in files:
+			return real(path, mode, **kwargs)
+		asked.append(path)
+		if answer == 'refuses':
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+	monkeypatch.setattr(os, 'chmod', chmod)
+	capsys.readouterr()
+	for name in ('b.txt', 'c.txt'):
+		seed_monitor(open_job, {name: name})
+		run_backup(open_job)
+	assert asked == files * 2
+	assert rv.MANIFEST_FILE_NAME not in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_a_link_in_the_databases_place_changes_no_mode_elsewhere(open_job):
+	# pin, 0.56.6 passes: SQLite follows such a link, and the mode of what it leads to is not the daemon's to set
+	elsewhere = os.path.join(open_job.root, 'elsewhere')
+	open(elsewhere, 'w').close()
+	os.mkdir(open_job.job_vault, 0o755)
+	os.symlink(elsewhere, database_files(open_job)[0])
+	run_backup(open_job)
+	assert mode_of(elsewhere) == 0o644 and os.path.getsize(elsewhere) > 0
 
 
 # --- the WARNING of a start ---
@@ -439,7 +507,8 @@ def test_a_second_user_is_kept_out_of_a_new_vault_and_told_to_run_the_commands_a
 	os.chmod(open_job.job_vault, 0o755)
 	assert as_user('ls', open_job.job_vault).returncode == 0
 	assert 'last backup' in run('status', state).stdout and run('history', own_state).returncode == 0
-	# the daemon's records are closed, whatever the vault's mode
+	# in the open vault the database is closed still, as the daemon's records are, whatever the vault's mode
+	assert as_user('cat', os.path.join(open_job.job_vault, rv.MANIFEST_FILE_NAME)).returncode != 0
 	rv.StatusBoard(state, open_job.rule_path)
 	refused = run('status', state)
 	assert (refused.returncode, refused.stdout, refused.stderr.count('\n')) == (rv.EXIT_COMMAND_FAILED, '', 1) and refused.stderr.endswith(CLOSED + '\n'), refused
