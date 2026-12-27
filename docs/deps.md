@@ -260,8 +260,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   are reused), until the pool is mounted again; the cause is read from its source (round 0.56's Task 22, 2026-12-14). On a vault pool
   every file the daemon copies is created through the pool. No vault of the user's is on a pool.
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
-  with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
-  lstat during an rm").
+  with no forget command").
+- During an `rm -rf` through it, an lstat of that folder, or of what is in it, can answer EBADF up to 2.42.0 (https://github.com/trapexit/mergerfs/issues/1693; mended in its source on 2026-11-09, commit 9d12bcf):
+  `TreeWriter.removing` keeps the writer's walks out of a folder whose removal is queued. It stays once a release carries that, as it saves the walk of a folder on its way out on any vault.
 
 ## f2fs
 
@@ -295,6 +296,8 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
   that writes no page more, at each open (`PRAGMA secure_delete = FAST`, SQLite 3.20), which lasts for that connection alone. And a page is copied into the journal before it is used again unless it was free
   when the transaction began: what empties a table and fills it again commits in between (`VaultManifest.rebuild()`), or it needs free space of the table's size. The file can still grow, as a table filled
   again packs its pages differently (about 6% at most for a database grown over many backups, run on a tmpfs).
+- **setuptools** (what `pip` builds with where pyproject.toml names no build system): the wheel alone, never what runs. It is told of the one module (`py-modules`), as it takes a top folder for the package otherwise
+  and leaves the program out (`tests/test_install.py`).
 - **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 
@@ -318,7 +321,7 @@ called by the watcher's own thread only; `fileno()`, for the daemon's own FIONRE
 
 ## multicmd
 
-Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.80`; run on 1.80. Why that floor: 1.80
+Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.80`; run on 1.80, and on 1.83 for 0.56.7. Why that floor: 1.80
 is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 (run here) and 1.79 (as multiCMD reports it, not run here) wake about
 590 times a second for its whole life; the pin
 `test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second` (tests/test_footprint.py) fails on
@@ -406,8 +409,8 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 
 **What we use.**
 - `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
-  reads (that file's own first line is handed to it as the header), and `openFileAsCompressed()` to read the rule file's first
-  line and its whole text again: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
+  reads (that file's own first line is handed to it as the header), and `openFileAsCompressed()` and `get_delimiter()` to read the rule file's
+  text beside it, for its first line and the number of each line: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
   `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
   and reads its compressed bytes as they are.
 - `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`) and the

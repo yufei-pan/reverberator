@@ -1882,15 +1882,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-09, "Recopy after a kill (Recommended)", with the Ctrl-C wait "Wait for the disk (Recommended)";
   2026-11-09, "Say the way out (Recommended)" for a rerun that keeps failing.
 
-### mergerfs answers EBADF to a lstat during an rm
-
-- **Kind:** deferred.
-- **What the operator sees:** nothing, today: `TreeWriter.removing` keeps the writer's walks out of a folder whose
-  removal is queued. lstat of that folder or of a path below it can answer EBADF while `rm -rf` runs through mergerfs
-  2.42.
-- **Why:** the proper fix is in mergerfs: upstream https://github.com/trapexit/mergerfs/issues/1693.
-- **Revisit when:** a mergerfs release carries the fix: then check whether `removing` is still worth keeping.
-
 ### A folder or file moved into a new folder is copied where it cannot be linked
 
 - **Kind:** known limitation.
@@ -3419,14 +3410,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk), minutes for a very large tree on a hard disk (reasoned, not run). Between two looks only a hand inside the vault, or a file server behind its one mount, can have taken anything out. 0.56.3 never looked for files.
 - **Revisit when:** files taken out so were missed.
 - **Approved:** chief's decision, 2026-12-24 (Q175 (a)); undo words: "look at each comparison". The sentence on the server of a share or of NFS: chief's decision, 2026-12-24 (Q181 (a)); undo words: "look at each comparison on a network filesystem".
-
-### A vault's disk replaced under a running job logs a traceback before its FAILED line
-
-- **Kind:** deferred.
-- **What the operator sees:** the disk that holds a job's vault is replaced by a copy of it while the job runs (run in the container, a copy put in the vault's place): the attempt that next writes to the vault database logs a whole Python traceback
-  (`sqlite3.OperationalError: attempt to write a readonly database`), then `reverberator job <name> FAILED: OperationalError: attempt to write a readonly database; retrying in <N>s`. The next attempt opens the database that is there, says what of the newest version is missing from it, and goes on. Nothing is lost by it.
-- **Why:** SQLite finds that the file at its path is no longer the one it opened, and the attempt takes that error for one nobody expected. One plain line that names the cause would do.
-- **Revisit when:** the round after 0.56.5.
 
 ### A mergerfs pool that another user mounted is not asked disk by disk
 
