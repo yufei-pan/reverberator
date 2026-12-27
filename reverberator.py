@@ -1586,6 +1586,8 @@ RESTORE_MARKER_UNSET_BYTES = 1 << 20
 # (its manual)
 COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve authorship', 'preserving permissions for', 'preserving times for', 'setting permissions for',
 	'setting attribute', 'getting attribute', 'listing attributes', 'extended attributes', 'security context')
+# a restore's copy that failed so found no room at its target: the disk full, or the quota used up
+NO_ROOM = (errno.ENOSPC, errno.EDQUOT)
 # what cp says when the source changed under the copy, which a later event covers
 COPY_SOURCE_REPLACED = 'replaced while being copied'
 
@@ -23614,6 +23616,8 @@ class RestoreReport:
 		self.held_for_vault = False
 		# a pool's branches, and the folders on them, the user could not open to sync them, each warned of once
 		self.unsynced_folders = set()
+		# how many copies of the last batch found no room at the target (finish_restore_copies())
+		self.no_room = 0
 		# set once the folders began to be given their owners, which a stop leaves half done
 		self.handing_over = False
 		# set once the target itself began to be given its owner: nothing is written by its path after that
@@ -23623,8 +23627,8 @@ class RestoreReport:
 		# alone from then on, as a write by the folder's path would put one on the filesystem now at that path. Which one it was is
 		# for the summary's way on alone
 		self.moved = False
-		# set once a look stopped a restore's walk, or its one file before it went in place (restore_look()): what it did not reach is not there, which --accept would keep
-		# as if it were the whole
+		# set once a look stopped a restore's walk, or its one file before it went in place (restore_look()), or a full disk its walk: what it did not reach is not there, which --accept
+		# would keep as if it were the whole
 		self.walk_stopped = False
 		# with --accept: kept as it was, and how many folders it handed to their owners
 		self.accepted = False
@@ -23931,8 +23935,9 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
 	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
 	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
+	report.no_room counts those of pending that found no room at the target (NO_ROOM), for restore_entry() to stop at.
 	'''
-	done = 0
+	done = report.no_room = 0
 	try:
 		for copy in pending:
 			rel = report.entry_rel(copy.dest_path)
@@ -24019,6 +24024,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
 					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
+				report.no_room += copy_refused(copy.temp_path, lines, NO_ROOM) or getattr(raised, 'errno', None) in NO_ROOM
 				discard_copies([copy])
 			done += 1
 	finally:
@@ -25095,7 +25101,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	be listed, where a disk is there now that was not there or not listed at the claim, or one of whose disks the claim recorded with an identity is unmounted or replaced since, or cannot be looked
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
-	came as the last batch went in place is named, and nothing else changes. Once
+	came as the last batch went in place is named, and nothing else changes. A batch of which more than one copy found no room (report.no_room) stops the walk too. Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
@@ -25368,6 +25374,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				check_stop()
 				if len(pending) >= RESTORE_COPY_BATCH:
 					finish_batch()
+					if report.no_room > 1:
+						# full, and each small file still to come would take of what is left, to the last block, which the marker needs to say what is on disk. What the refused copies
+						# took is free again by now. One alone can be a file too big for the disk, where the rest has room
+						report.fail(rel, f'{target} has no room left: the restore stopped there, and what was still to come was not tried. Make room before you run it again')
+						report.walk_stopped = True
 					if report.walk_stopped:
 						break
 				report.progress(sys.stderr)
