@@ -2300,19 +2300,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line), or the disk holding them is lost for good (a disk reaches this only once it is out of the pool's list: while it is listed and missing, the job waits for it, as for any missing disk), the way out is the database moved
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
-    until it restarts; run in the container on the tests' fake pool). Where a whole change list of a backup cut after its list had its
-    name, of any version, also waits in a private `.reverberator-change-list-w-*` folder, the sixth text names that folder, first
-    among what it moves out (from round 0.56.2: `... move <private folder>, which holds a whole change list, out of the job vault,
-    keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes
-    on, or names what is next`, with no such clause where no private folder holds one; a private folder of either prefix holding a change
-    list of the version the database names, which a whole-list look does not take where it is of 0.56's prefix (a release before 0.56.1
-    wrote its list at its name there, and a kill inside the write left part of one), is named after those, in the sixth text's own
-    words, `<private folder>, which holds a change list of <version>` (T-B names the same folders in its own form, `<private folder>
-    (its change list)`), the version's only copy this scan can see, which the
-    next attempt's removal of the private folders would take once the database names none), and the job then starts at V0 exact with no second refusal (run in the
-    container on the tests' fake pool); where the database is moved aside and the empty file made first, the next
-    attempt removes that private folder with the list it holds, and the job starts at V0 (run in the container on the tests' fake pool,
-    to a V0 exact). Where every version folder and the database are on the disk
+    until it restarts; run in the container on the tests' fake pool). Where a private
+    `.reverberator-change-list-*` folder, of either prefix, holds a change list of the version the database names (the version's only
+    copy this scan can see, which the next attempt's removal of the private folders would take once the database names none), the
+    sixth text names that folder to be moved out first (`... move <private folder>, which holds a change list of <version>, out of the
+    job vault, keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next
+    attempt goes on, or names what is next`, with no such clause where none holds one; T-B names the same folders in its own form,
+    `<private folder> (its change list)`), and the job then starts at V0 exact with no second refusal (run in the container on the
+    tests' fake pool); where the database is moved aside and the empty file made first, the next attempt removes that private folder
+    with the list it holds, and the job starts at V0. A list of another version is named by no step: its folder does not show, and it
+    goes once the database names none, as such a list goes off a pool. Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
     version folder ...`, or `holds a change list (in the private folder <folder>) but no version folder ...` where that list is the only

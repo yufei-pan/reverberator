@@ -755,7 +755,7 @@ def test_a_refusal_where_no_version_folder_shows_comes_with_the_kept_entry_named
 	named = os.path.basename(v0)
 	shutil.move(v0, str(tmp_path / 'moved away'))
 	capsys.readouterr()
-	refused_at_both_doors(job, no_version_folder_on_a_pool(vault, named, privates=[private]) if pooled
+	refused_at_both_doors(job, no_version_folder_on_a_pool(vault, named, of_named=[private]) if pooled
 		else folder_not_shown(vault, named, False, private=[private], listless=[]))
 	assert keeping_lines(capsys) == [f'Keeping {name}~: {KEPT_ODD}'] * 4
 

@@ -10408,8 +10408,8 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	listless_privates (round 0.56.2, fix round 1; refused_privates() of the listless folders): the private folders holding a change list of
 	one of them, named before the folders (moved_privates()), moved out with them, keeping them: the next scan's removal of the private
 	folders goes by their name alone, and a listless folder's whole list would go with it. On a pool it is refused first by the sixth text,
-	which names its folder while the database names the version (read_job_vault_r()): a second refusal, which the ending of this step ("and
-	the next attempt goes on, or names what is next") leaves open; it names a folder of 0.56's prefix only where that holds the named version's list (as T-B does). The text's order alone keeps the lists.
+	which names the folders that hold a list of the version the database names, as T-B does (read_job_vault_r()): a second refusal, which the ending of this step ("and
+	the next attempt goes on, or names what is next") leaves open. The text's order alone keeps the lists.
 	strays, where versions show, the folders with no change list that the next scan's count rule would refuse (refused_orphans(), the number
 	after the newest listed version being the one a cut backup can be), are moved out first, keeping them: the scan would meet them as a
 	second refusal; stray_privates, the private folders holding a change list of one of them (refused_privates()), with them (move_strays()).
@@ -12231,28 +12231,17 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# one number). Refused, nothing removed (repair_pool_vault() above, which finishes a cut rename, may have renamed a staged
 				# skeleton, so the text does not say nothing is changed); the way out was run in the container on the tests' fake pool (round 0.56). No restart
 				# clause: read_vault_whole() has refused a vault shown empty to a daemon that listed or committed versions in it (VAULTS_WITH_VERSIONS),
-				# so this one has done neither. Round 0.56.2, fix round 1: where a private folder of the write's mark holds a whole change list,
-				# of any version, the step names it, first, as the removal of the private folders would take it at the next attempt, the database
-				# then naming none; a failed look is no absence of the list; with none showing, no clause.
-				# Also named, of either prefix as T-B names them, the folders holding a change list of the version the database names (the
-				# version's only copy this scan can see, which the next attempt's removal of the private folders would take, the database
-				# then naming none: a folder of 0.56's prefix, which a release before 0.56.1 wrote its list in, holds one the whole-list look
-				# does not take); one look of each kind, on this refusing path only
+				# so this one has done neither. The folders of either prefix that hold a change list of the version the database names are named, to move out first: that list is the version's only copy this scan
+				# can see, which the next attempt's removal of the private folders would take, the database then naming none; a failed look is no absence of it. One look, on this refusing path only
 				try:
-					whole = private_change_lists(listing.unfinished, None, whole=True)
 					its_own = private_change_lists(listing.unfinished, named)
 				except OSError as e:
 					raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
-				folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in whole))
-				of_named = [name for name in dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in its_own) if name not in folders]
+				of_named = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in its_own))
 				moved = ''
-				if folders or of_named:
-					holding = []
-					if folders:
-						holding.append(f'{", ".join(folders)}, which {"holds a whole change list" if len(folders) == 1 else "hold whole change lists"}')
-					if of_named:
-						holding.append(f'{", ".join(of_named)}, which {"holds" if len(of_named) == 1 else "hold"} a change list of {named}')
-					moved = f'{", and ".join(holding)}, out of the job vault, keeping {"it" if len(folders) + len(of_named) == 1 else "them"}, and move '
+				if of_named:
+					one = len(of_named) == 1
+					moved = f'{", ".join(of_named)}, which {"holds" if one else "hold"} a change list of {named}, out of the job vault, keeping {"it" if one else "them"}, and move '
 				raise VaultScanError(f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {moved}{MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes on, or names what is next")
 			# round 0.56.2 (spec section 3): the database names no version (the sixth text's way out, or T-B's pool form, leaves an empty one),
 			# so the vault is one started over, and current_version goes as off a pool, as a first backup cut before its commit is told by the
