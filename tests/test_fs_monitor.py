@@ -236,3 +236,20 @@ def test_an_error_at_one_jobs_path_ends_no_look_at_the_others(manual_monitor, co
 	failing.clear()
 	monitor.check_changed()
 	assert [flag.is_set() for flag in flags] == [True, True]
+
+
+@pytest.mark.unit
+def test_a_mount_table_of_escaped_names_is_read_as_fast_as_another():
+	# fails on 0.56.6 (over 100 times the seconds): 300 mount points of 975 spaces, each of which the kernel writes in four bytes, against 300 of as many letters; the machine's whole table is read at each look
+	def seconds(name):
+		table = b''.join(b'%d 22 0:40 / /srv/%d%s rw - tmpfs t rw\n' % (number, number, name) for number in range(100, 400))
+		took = []
+		for _ in range(5):
+			began = time.perf_counter()
+			parsed = rv.parse_mount_table(table)
+			took.append(time.perf_counter() - began)
+		return min(took), parsed
+	(spaces, parsed), (letters, _) = seconds(b'\\040' * 975), seconds(b'abcd' * 975)
+	assert parsed[0][0] == '/srv/100' + ' ' * 975 and spaces < 30 * letters, (spaces, letters)
+	# the backslash is read last: what the kernel wrote for a name that holds an escape's own letters
+	assert rv.parse_mount_table(b'40 22 0:40 / /srv/a\\134040b\\011\\012 rw - tmpfs t rw\n')[0][0] == '/srv/a\\040b\t\n'

@@ -361,8 +361,6 @@ def test_an_fstab_escape_above_octal_377_is_masked_to_a_byte():
 	# libmount reads \500 as '@' (0x140 & 0xff); one such line must not break the others
 	assert rv.parse_fstab(b'/dev/a /mnt/a\\500b xfs defaults\n/dev/b /mnt/c\\777d xfs defaults\n/dev/c /mnt/ok xfs defaults\n') \
 		== ['/mnt/a@b', os.fsdecode(b'/mnt/c\xffd'), '/mnt/ok']
-	table = rv.parse_mount_table(b'22 1 8:1 / /mnt/x\\500y rw - ext4 /dev/sda1 rw\n')
-	assert table[0][0] == '/mnt/x@y'
 
 
 def test_a_leading_double_slash_in_an_fstab_mount_point_reads_as_one(tmp_path):
