@@ -112,6 +112,48 @@ def test_what_was_written_into_a_paused_disks_folder_is_compared_once_the_pause_
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('named', ['no line names it', 'its line taken out, then a file in its folder'])
+def test_a_file_in_the_bare_folder_of_a_pool_disk_ends_a_protection_that_fstab_gave_alone(job, tmp_path, fake_pool, monkeypatch, poll_fast, named):
+	# fails with every told folder noted (no line names it: a scan of sub/ is queued, so the next backup records the disk's files as deleted, and copies them again once it is back), and with what fstab names at the batch alone noted
+	# (its line taken out: no scan is queued, so x.txt is in no version until the next start or whole comparison). A disk at <d1>/data/sub, d1 and d2 a pool, is out; the pool shows x.txt, which a program wrote to d2, so the folder is
+	# told. With its line taken out, a backup runs while the folder is still paused. A file then lands in d1's bare folder, which ends the pause
+	pool = os.path.realpath(tmp_path / 'pool')
+	d1, d2 = fake_pool.add(pool, ['d1', 'd2'])
+	job = job._replace(monitor=os.path.join(pool, 'data'))
+	seed_monitor(job, {'a.txt': 'a', 'sub/f.txt': 'f'})
+	place1 = fake_pool.add_mount(os.path.join(d1, 'data', 'sub'))
+	write_fstab(*[place1] if named != 'no line names it' else [])
+	said = _told(monkeypatch)
+	batches = _Batches(job)
+	try:
+		fake_pool.drop(place1)
+		shutil.rmtree(os.path.join(job.monitor, 'sub'))
+		for folder in (os.path.join(d2, 'data'), job.monitor):
+			_write(folder, 'sub/x.txt', 'x')
+		for text in '12':
+			# the second of these backups runs with no line in fstab
+			seed_monitor(job, {'a.txt': text})
+			batches.batch((False, 'modify', 'a.txt'))
+			write_fstab()
+		assert said
+		for folder in (os.path.join(d1, 'data'), job.monitor):
+			_write(folder, 'sub/y.txt', 'y')
+		seed_monitor(job, {'a.txt': '3'})
+		batches.batch((False, 'create', 'sub/y.txt'), (False, 'modify', 'a.txt'))
+		with batches.lock:
+			queued = [(event.event, event.path) for event in batches.queue]
+		if named == 'no line names it':
+			assert queued == []
+			assert _read(os.path.join(committed_versions(job)[-1], 'sub', 'f.txt')) == 'f'
+		else:
+			assert queued == [('scan', os.path.join(job.monitor, 'sub'))]
+			batches.batch()
+			assert sorted(os.listdir(os.path.join(committed_versions(job)[-1], 'sub'))) == ['x.txt', 'y.txt']
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('named', ['on its disk', "over the pool's path", 'by a link'])
 def test_an_inner_disk_on_a_pool_that_fstab_names_is_paused_while_its_place_holds_files(tmp_path, monkeypatch, named):
 	# fails on 0.56.6 (not paused): the pool shows d1's and d2's files in sub/, and /etc/fstab names a disk at d1's place of it (or one mounted over the pool's own

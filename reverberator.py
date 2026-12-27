@@ -723,7 +723,7 @@ class JobControl:
 		self._inner_mounts_seen = set()
 		# those of the newest of these tables, whenever it came, and those a table has lacked since the set was emptied that the one before it showed ( inner_mounts_left() )
 		self._inner_mounts_last, self._inner_mounts_left = set(), set()
-		# the paused folders the last batch's start said that they hold entries which are not backed up
+		# the paused folders that fstab named when a batch's start said that they hold entries which are not backed up, for as long as they have stayed paused
 		self.paused_told = set()
 		# the lost roots noted ( note_lost_root(): the watcher's, a batch's mount check, a problem of the monitored folder's pool ) since a
 		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
@@ -828,7 +828,7 @@ class JobControl:
 
 	def told_paused(self, told:set, kept:set):
 		'''
-		told: the paused folders that this batch's start says hold entries which are not backed up; kept: those paused or mounted now. One told before and in neither is a folder as others
+		told: the paused folders that fstab names, now or since they were paused, of which a batch's start has said that they hold entries which are not backed up; kept: those paused or mounted now. One told before and in neither is a folder as others
 		(retired), and what was written into it meanwhile has no event left: compared after the batch, as those that left. A disk mounted again is compared as the watcher sees it come.
 		'''
 		with self._lock:
@@ -9010,7 +9010,9 @@ def do_backup(backup_entries:dict,
 		report_paused_places(job_name,monitor_path,alerts)
 		if job is not None:
 			# the table is asked what is mounted only where a folder was told before: usually none was
-			job.told_paused(set(alerts), paused | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if job.paused_told else paused)
+			# only a folder that fstab names, or named while it has stayed paused since: any other's pause ends with a file in its folder, which a program can have written, and its disk's files stay in the versions until the whole tree is compared
+			named = {rel for rel, places in alerts.items() if any(isinstance(why,str) for _, why in places)} | job.paused_told & paused
+			job.told_paused(named, paused | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if job.paused_told else paused)
 		walk_skip = skip_paused(skip,paused)
 		def to_remember(*tables) -> list:
 			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
