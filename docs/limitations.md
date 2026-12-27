@@ -1381,15 +1381,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
   lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Every version keeps what such a file held, it opens there by its own name, and `history` and `restore` of its own path find it; a backup killed part
-  way kept that text, and the job went on, at each moment run. What goes by the listing shows the short name: a look into a version's folder, and **a restore of the folder, which gives the file under the short name**, exit 0, with no word. Restore such a file by its own path, or rename it. Do not put a file
+  way kept that text, and the job went on, at each moment run but one: a daemon killed between the two renames that hand a FOLDER so named over to an older version (milliseconds), and started again within about a second,
+  leaves the older versions without that folder; the newest has it, and the job goes on (from 0.56.7; a power cut is not that case). What goes by the listing shows the short name: a look into a version's folder, and **a restore of the folder, which gives the file under the short name**, exit 0, with no word. Restore such a file by its own path, or rename it. Do not put a file
   under the short name beside it, as that restore of the folder gives: the server takes the two for one, and the newest version holds the second one's text as `aux.c`, with no line.
   `mangled names = no` for the share in the server's smb.conf, set before the first backup, ends all of this. Set where the vault holds versions already, it hides such files in those made before from a person who follows their
   links by hand, unchanged ones too, as the links lead to the short name, which the server then no longer finds; `history` and `restore` give them all the same, and a restore of the folder may write `aux.C` for `aux.c`.
   Taken back, the server finds the short names again. What an older version lost before this release stays lost. A server set to `mangling method = hash`, not the default, lists another form of short name, which is not
-  told: such files are handled there as before this release, whose older versions could show a file's newer text or lack it, and the job can fail at every start, as the sweep of a version's folder does not know that form (read in the source of Samba 4.22 and of this program, not run). Run in the test VM on Samba 4.22, on the default mount and `noserverino`, 2026-12-25 and 2026-12-26, on earlier forms of this release's mend; what changed since was run against a stand-in alone.
+  told: such files are handled there as before this release, whose older versions could show a file's newer text or lack it, and the job can fail at every start, as the sweep of a version's folder does not know that form (read in the source of Samba 4.22 and of this program, not run). Run in the test VM on Samba 4.22, on the default mount and `noserverino`, 2026-12-25 to 2026-12-27.
 - **Why:** a folder's links are made by the names it lists, and only the server knows which name a short one stands for.
 - **Revisit when:** somebody restores such folders often.
-- **Approved:** chief's decision, 2026-12-26; undo words: "a restore of a folder names the files it met under short names".
+- **Approved:** chief's decision, 2026-12-26; undo words: "a restore of a folder names the files it met under short names". The moment in which an older version loses such a folder: chief's decision, 2026-12-27; undo words:
+  "leave folders so named out of a vault on a Samba share".
 
 ### Two names that differ in case alone, on a vault that takes them for one: two states at the edge
 
@@ -2930,7 +2932,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the two routes
-  below, with no line and no retry, and a restore gives the entry back without it; every release so far does this; from the release after 0.56.7 on a WARNING is planned. Other
+  below, with no line and no retry, and a restore gives the entry back without it; every release so far does this. For a file copied whole a WARNING is planned, in the release after 0.56.7. Other
   refusals are loud (the sentence below that begins "Loud, today and after"). Two routes drop it so. A file copied
   whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
   `cp -a`, which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
@@ -2953,7 +2955,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
   an attribute out without the warning. The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
   too": chief's decision, 2026-12-15 (Q101 (a)); undo words: "report a mode or an owner that ntfs-3g without permissions does
-  not keep".
+  not keep". A file copied whole is to say so again, as they picked on 2026-11-09, in the release after 0.56.7: chief's decision, 2026-12-27; undo words: "0.56.7 waits for a WARNING in another form".
 
 ### On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found
 
