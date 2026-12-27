@@ -874,3 +874,18 @@ def test_a_copy_of_a_first_version_keeps_the_access_list_of_its_file_alone(job):
 	assert [rel for rel in ('b', 'd/a') if 'system.posix_acl_access' in os.listxattr(os.path.join(version, rel))] == []
 	run_backup(job)
 	assert len(versions(job)) == 1
+
+
+def test_a_backup_compares_a_moved_file_with_holes_of_a_pool_on_its_disk(job, fake_pool, monkeypatch):
+	# moved into a new folder, its old copy is linked once it compares equal: read through the pool that would be the whole length of its holes
+	with_holes(os.path.join(job.monitor, 'image'), 1 << 24)
+	run_backup(job)
+	os.mkdir(os.path.join(job.monitor, 'n'))
+	move(job, 'image', 'n/image')
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'n/image')
+	opened, no_follow_opener = [], rv.no_follow_opener
+	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
+	given = sources_of(monkeypatch)
+	# as the watcher sees such a move: a delete of the old place, a create of the new folder
+	backup_events(job, [(False, 'delete', 'image', None), (True, 'create', 'n', None)])
+	assert place in opened and os.path.join(job.monitor, 'n', 'image') not in opened and given == []
