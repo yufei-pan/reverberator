@@ -18,7 +18,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, event_entry, probe_link, run_backup, seed_monitor, write_rule
+from tests.harness import committed_versions, create_job, event_entry, probe_link, run_backup, seed_monitor, shm_held, write_rule
 
 pytestmark = pytest.mark.unit
 
@@ -234,13 +234,14 @@ def shm(tmp_path):
 	if not os.path.isdir('/dev/shm'):
 		pytest.skip('no /dev/shm')
 	folder = os.path.join('/dev/shm', f'reverb-long-links-{uuid.uuid4().hex}')
-	os.mkdir(folder)
-	try:
-		if probe_link(folder, LONG) is None:
-			pytest.skip(f'/dev/shm refuses a link text of {LONG} bytes')
-		yield folder
-	finally:
-		shutil.rmtree(folder)
+	with shm_held():
+		os.mkdir(folder)
+		try:
+			if probe_link(folder, LONG) is None:
+				pytest.skip(f'/dev/shm refuses a link text of {LONG} bytes')
+			yield folder
+		finally:
+			shutil.rmtree(folder)
 
 
 def test_real_a_backup_to_a_vault_that_refuses_the_link_leaves_it_out(job, shm, capsys):

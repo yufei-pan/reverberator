@@ -25171,7 +25171,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	claim (or before a file target's copy). A sync through an
 	fd opened after a writeback error may not hear of it, as another sync of the disk (the daemon's own vault flush) may
 	have met it first; one opened before always does. The marker's record of what is on disk lives as follows. Written at
-	the claim, before any copy, it holds "unsynced". Once a sync of the target succeeds after the copies, the marker is
+	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps one block, which goes right before each rewrite of the marker, and as the run ends, so copies that fill the disk
+	leave the rewrite its block. Once a sync of the target succeeds after the copies, the marker is
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
@@ -25218,12 +25219,16 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	private = None
 	# set once a signal stopped the run
 	stopped = False
+	# a file beside the marker, kept for its block: the marker's rewriting takes it on a disk that the copies filled
+	spare = ''
 
 	def mark(unsynced:bool = False, recopy:str = None, new:bool = False):
 		# the marker as this run leaves it now: what is on disk. new: the first, by the run that made the target
 		if report.moved:
 			# the target's path leads to another filesystem now: nothing is written there, and the claim's marker stays as it is
 			return
+		with contextlib.suppress(OSError):
+			os.unlink(spare)
 		denied = []
 		try:
 			# the claim's through the pool, each of whose disks it just asked; each one after it on the disk that holds it
@@ -25367,6 +25372,14 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			# what an earlier run left is there only for a run again: a first run, into a job's empty folder too, has nothing to look for
 			if marked:
 				remove_stale_partials(target, resolved.path, report, rel)
+			with contextlib.suppress(OSError):
+				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. one block, as the marker is written in one: a job, a path, a version and a pool's disks
+				spare = partial_copy_path(os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME))
+				fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+				try:
+					os.posix_fallocate(fd, 0, 4096)
+				finally:
+					os.close(fd)
 			for entry_rel, walked in walk:
 				# here, where something is still to come: a walk that ends with a full batch is not one that was stopped
 				if len(pending) >= RESTORE_COPY_BATCH or report.refused:
@@ -25522,6 +25535,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						rewrite()
 					else:
 						write_error()
+			# where no rewrite of the marker took the kept block
+			with contextlib.suppress(OSError):
+				os.unlink(spare)
 			close_restore_disks(disks, folder_fd if lock is None else lock)
 			if lock is not None:
 				os.close(lock)

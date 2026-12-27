@@ -748,6 +748,19 @@ def disks_not_listed(monkeypatch):
 	monkeypatch.setattr(rv, 'vault_disks', listing)
 
 
+def marker_side_names(monkeypatch):
+	'''The partial names a restore gives the files beside its marker, which are no copy's: the marker as it is written, and the block kept for that.'''
+	partial_copy_path, names = rv.partial_copy_path, []
+
+	def naming(dest):
+		name = partial_copy_path(dest)
+		if os.path.basename(dest) == rv.RESTORE_MARKER_NAME:
+			names.append(name)
+		return name
+	monkeypatch.setattr(rv, 'partial_copy_path', naming)
+	return names
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool', 'disks_that_cannot_be_listed'])
 def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, job, tmp_path, capsys, monkeypatch, fake_pool):
@@ -759,7 +772,7 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 	out = pooled(tmp_path, fake_pool, {'one': ['one']})[0] if where == 'on_a_pool' else destination(tmp_path)
 	if where == 'disks_that_cannot_be_listed':
 		disks_not_listed(monkeypatch)
-	linked, removed = [], []
+	linked, removed, beside = [], [], marker_side_names(monkeypatch)
 	monkeypatch.setattr(rv, 'LIBC_RENAMEAT2', lambda *args: pytest.fail('a rename with a flag'))
 	link = os.link
 
@@ -769,7 +782,7 @@ def test_a_folders_restore_links_its_copies_into_place_on_a_pool_alone(where, jo
 
 	def removing(call):
 		def calling(path, *args, **kwargs):
-			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX) and path not in beside:
 				removed.append(path)
 			return call(path, *args, **kwargs)
 		return calling
@@ -815,10 +828,11 @@ def test_a_copys_own_name_that_cannot_be_removed_is_named(form, job, tmp_path, c
 	every_kind(job)
 	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
 	real = {name: getattr(os, name) for name in ('remove', 'unlink')}
+	beside = marker_side_names(monkeypatch)
 
 	def refused(name):
 		def call(path, *args, **kwargs):
-			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX) and path not in beside:
 				raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
 			return real[name](path, *args, **kwargs)
 		return call

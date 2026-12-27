@@ -2,7 +2,6 @@
 How a restore ends: with what it could do, a line for what it could not, and never "done" over a short result (round 0.56.7).
 '''
 import errno
-import fcntl
 import io
 import json
 import os
@@ -17,7 +16,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, write_rule
+from tests.harness import run_backup, seed_monitor, shm_held, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
 from tests.test_restore import another_users, backup, destination, restore, tree, version_path, versions, write
 from tests.test_restore_in_place import asides, mark, twenty_files
@@ -45,13 +44,8 @@ def small():
 	'''A folder on a small filesystem of its own, SHM, which one test at a time fills.'''
 	if not os.path.ismount(SHM) or shutil.disk_usage(SHM).total > 128 << 20:
 		pytest.skip(f'{SHM} is not the small filesystem of a test container')
-	lock = os.open(SHM, os.O_RDONLY | os.O_DIRECTORY)
-	try:
-		fcntl.flock(lock, fcntl.LOCK_EX)
-		with tempfile.TemporaryDirectory(dir=SHM) as folder:
-			yield folder
-	finally:
-		os.close(lock)
+	with shm_held(alone=True), tempfile.TemporaryDirectory(dir=SHM) as folder:
+		yield folder
 
 
 def leave(folder, pages):
@@ -87,21 +81,51 @@ def stopped_full(target):
 	return f'{target} has no room left: the restore stopped there, and what was still to come was not tried. Make room '
 
 
-def test_a_restore_stops_where_its_disk_is_full_and_goes_on_once_there_is_room(job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: every file is tried on the full disk. 20,000 bytes take five pages: 150 files fit, and three pages stay for the marker
+@pytest.mark.parametrize('size, pages', [(20_000, 5 * 150 + 4), (2000, 152)], ids=['room_stays_for_the_marker', 'filled_to_the_last_block'])
+def test_a_restore_stops_where_its_disk_is_full_and_goes_on_once_there_is_room(size, pages, job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: every file is tried on the full disk. 20,000 bytes take five pages: 150 files fit, and pages stay over. Files of one page fill it to the last, and the marker found no block: it
+	# still said "unsynced", so a run again copied all of it and --accept was refused
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
-	wanted = files_in_proj(job, 300, 20_000)
+	wanted = files_in_proj(job, 300, size)
 	target = os.path.join(small, 'proj')
-	filler = leave(small, 5 * 150 + 4)
+	filler = leave(small, pages)
 	with monkeypatch.context() as patched:
 		tried = tried_copies(patched)
-		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
+		# one at a time, so that no two of them share the last pages out
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0', '--threads', '1')
 	assert (code, len(tried)) == (1, 200) and stdout.splitlines()[-1].startswith(stopped_full(target)) and 'no room left' not in err, (len(tried), stdout)
 	assert not {'unsynced', 'recopy'} & set(marker_of(target)), marker_of(target)
 	there = len(os.listdir(target)) - 1
+	assert there == 150 and not [name for name in os.listdir(target) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
 	os.unlink(filler)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
 	assert (code, err) == (0, '') and tree(target) == wanted and f'keeping {there} already there' in stdout, stdout
+
+
+def test_the_kept_block_is_given_back_where_no_rewrite_takes_it(job, tmp_path, capsys, monkeypatch):
+	# a run that copies everything again and fails an entry leaves the marker as it is
+	files_in_proj(job, 3, 10)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	mark(target, job, 'proj', versions(job)[0].name)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], unsynced=True)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('0001.txt') else copy_command(source, dest))
+	code, stdout, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 1 and sorted(os.listdir(target)) == [rv.RESTORE_MARKER_NAME, '0000.txt', '0002.txt'] and marker_of(target)['recopy'] == 'cut', (os.listdir(target), stdout)
+
+
+def test_a_full_disk_is_said_where_the_run_copies_everything_again(job, tmp_path, capsys, monkeypatch, small):
+	# the line of a recopy says how to go on, and not what stopped the walk
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 5)
+	files_in_proj(job, 20, 20_000)
+	target = os.path.join(small, 'proj')
+	mark(target, job, 'proj', versions(job)[0].name)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], unsynced=True)
+	leave(small, 5 * 7 + 4)
+	code, stdout, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0', '--threads', '1')
+	lines = stdout.splitlines()
+	assert code == 1 and 'which copies everything again' in lines[-2] and lines[-1] == f'{target} has no room left: the restore stopped there, and what was still to come was not tried. Make room before you run it again', stdout
 
 
 def test_a_walk_that_ends_with_a_full_batch_was_not_stopped(job, tmp_path, capsys, monkeypatch, small):
@@ -109,7 +133,7 @@ def test_a_walk_that_ends_with_a_full_batch_was_not_stopped(job, tmp_path, capsy
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 5)
 	files_in_proj(job, 10, 20_000)
 	leave(small, 5 * 8 + 4)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0', '--threads', '1')
 	assert code == 1 and stdout.splitlines()[-1].startswith('2 failed: run the same restore again to retry them, or again with --accept to keep the result as it is. ') and 'no room left' not in stdout, stdout
 
 

@@ -8,7 +8,7 @@ import tempfile
 import threading
 import pytest
 import reverberator as rv
-from tests.harness import FakePool, create_job, reverberator_script
+from tests.harness import FakePool, create_job, reverberator_script, shm_held
 
 # what each committed version reads around every batch on design R (REVERB_VIEW_GROUND_TRUTH=0 turns it off)
 pytest_plugins = ['tests.version_view_ground_truth']
@@ -219,9 +219,10 @@ def other_filesystem(tmp_path):
 	'''A folder on a filesystem other than tmp_path's: in /dev/shm, a tmpfs. Removed at the end.'''
 	if not os.path.isdir('/dev/shm') or os.stat('/dev/shm').st_dev == os.stat(str(tmp_path)).st_dev:
 		pytest.skip('needs /dev/shm on a filesystem other than the basetemp\'s')
-	folder = tempfile.mkdtemp(prefix='reverb-', dir='/dev/shm')
-	yield folder
-	shutil.rmtree(folder, ignore_errors=True)
+	with shm_held():
+		folder = tempfile.mkdtemp(prefix='reverb-', dir='/dev/shm')
+		yield folder
+		shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.fixture

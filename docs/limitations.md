@@ -3409,8 +3409,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** the disk of a mergerfs pool that holds the restore's marker is full to the last block: exit 1, `its marker could not be
-  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there. (Run in the test VM.) Off a pool a restore onto a disk that its last file fills to the last block ends so too (read from the code, not run).
-  From round 0.56.7 a restore that finds no room for more than one file of a batch of 1,000 stops there, while its marker still has room, so only one whose last files fill the disk ends so.
+  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there. (Run in the test VM.) From round 0.56.7 a restore keeps a block beside its marker, given back right before the rewrite, so a disk that its own copies fill does not end so, on a pool or off: one that another program fills
+  meanwhile still does (run on a tmpfs alone; not on btrfs or f2fs, nor on a real pool).
   Way out: free some room on that disk and run the same restore again, which copies everything again and then ends.
 - **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
   file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further. A way on without that write was drafted, and is out: a restore stopped while its folders get their owners could then be finished by no command (run).

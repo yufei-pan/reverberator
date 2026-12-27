@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import shutil
@@ -36,6 +37,17 @@ def write_fstab(*mount_points: str) -> str:
 	with open(rv.FSTAB_PATH, 'w', encoding='utf-8') as f:
 		f.write(''.join(f'/dev/fake{i} {fstab_escape(mount_point)} xfs defaults 0 0\n' for i, mount_point in enumerate(mount_points)))
 	return rv.FSTAB_PATH
+
+
+@contextlib.contextmanager
+def shm_held(alone:bool = False):
+	'''/dev/shm, a tmpfs, held by one test that fills it, alone, or shared by those that keep a folder there, so that none of them finds it full: tests run side by side.'''
+	fd = os.open('/dev/shm', os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		fcntl.flock(fd, fcntl.LOCK_EX if alone else fcntl.LOCK_SH)
+		yield
+	finally:
+		os.close(fd)
 
 
 def write_tree(root: str, tree: dict) -> None:
