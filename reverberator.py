@@ -9785,7 +9785,8 @@ def do_backup(backup_entries:dict,
 				info = get_vault_info(job_vault,manifest)
 				if job is not None and (info.tree or not info.vault_info_dict):
 					# the next one copies as much again (not where the scan found the version whole, with no room for its commit alone): 24 times what this one took lie between them, an hour's copying a day, so that a
-					# backup too large for its disk does not write to it without pause; a day at most, the longest that a change waits for its backup by default
+					# backup too large for its disk writes to it some 4% of the time (one that fills 400 GB in 44 minutes: about 0.5 TB a day, where trying within the hour made about 5.5, reckoned at 150 MB/s).
+					# A day at most, the longest that a change waits for its backup by default, so one that copies for over an hour writes a larger share
 					job.least_delay = min(24 * (time.monotonic() - began), DEFAULT_MAX_DELAY)
 		if opened_manifest:
 			manifest.close()
