@@ -24113,7 +24113,7 @@ class RestoreReport:
 		if self.accepted and self.vault_incomplete:
 			# --accept keeps what the earlier runs restored, and no hold speaks for it: the walk of those runs may not have met what a disk
 			# out of the vault's view holds, which a run again at the target does not walk for
-			lines.append(f'The vault may be incomplete: {self.vault_incomplete}. So entries no run of this restore met may be missing from {self.target}: once that is fixed, restore into another folder to get them')
+			lines.append(f'The vault may be incomplete: {self.vault_incomplete}. So entries no run of this restore met may be missing from {self.target}, and a folder of the version that this run did not see keeps the restore\'s own owner and mode: once that is fixed, restore into another folder to get them')
 		# the paths, details and cp's messages can quote monitored names
 		return '\n'.join(shown(line) for line in lines)
 

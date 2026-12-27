@@ -370,7 +370,7 @@ def test_a_disk_of_the_vaults_pool_that_went_while_an_accept_walked_is_said(job,
 	monkeypatch.setattr(rv, 'remove_stale_partials', going)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1', '--accept')
 	assert went and code == 1, (stdout, err)
-	assert f'The vault may be incomplete: disk {v1} of pool {job.vault} is not mounted. So entries no run of this restore met may be missing from {target}: ' in stdout, stdout
+	assert f'The vault may be incomplete: disk {v1} of pool {job.vault} is not mounted. So entries no run of this restore met may be missing from {target}, and a folder of the version that this run did not see keeps the restore\'s own owner and mode: ' in stdout, stdout
 
 
 @pytest.mark.parametrize('when', ['before_the_walk', 'in_the_walk'])
