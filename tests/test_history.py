@@ -2824,7 +2824,7 @@ def a_kept_refusal(tmp_path, job, state='retrying', alive=True, older=False, **f
 	'''
 	The job's status record as the daemon writes it while it keeps a refusal of the vault (StatusBoard's own writer, its daemon.json then
 	rewritten naming this process, started two hours ago, before the record: alive as status judges it, and the record a live one; with
-	older, started now, after the record (a record older than the running daemon, which status reads as last known: its job not in that
+	older, started now, after the record, which holds another run's start_ticks (a record older than the running daemon, which status reads as last known: its job not in that
 	daemon's rules, or the moment before its first write); with alive False with another start time, the record a stopped daemon's pid,
 	taken by another process, leaves): [retrying] the refused attempt's, its next one an hour on; [starting] the next attempt's start (no
 	retry_at, detail emptied); fields over them. Its scan's time ten minutes ago, REFUSED as its text. The record.
@@ -2835,6 +2835,8 @@ def a_kept_refusal(tmp_path, job, state='retrying', alive=True, older=False, **f
 	board.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': ticks if alive else ticks + 1, 'version': rv.__version__,
 		'started_at': now if older else now - 7200, 'rule_path': job.rule_path})
 	assert rv.read_status(state_dir(tmp_path)).alive == alive
+	if older:
+		board.daemon['start_ticks'] = ticks - 1
 	scanned = now - 600
 	record = {'job': job.job_name, 'state': state, 'detail': REFUSED if state == 'retrying' else '', 'since': scanned,
 		'retry_at': now + 3600 if state == 'retrying' else None, 'failures': 1 if state == 'retrying' else 0, 'last_success': None,

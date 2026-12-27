@@ -5,31 +5,21 @@ import sys
 import threading
 import pytest
 import reverberator as rv
+from tests.test_log_text import alerting_lines
 
 pytestmark = pytest.mark.unit
 
 
-def test_apply_poll_wait_default_when_env_missing(monkeypatch):
-	monkeypatch.delenv('REVERB_POLL_WAIT_SECONDS', raising=False)
-	assert rv.apply_poll_wait_from_env() == 3.0
-	assert rv.POLL_WAIT_SECONDS == 3.0
-
-
-def test_apply_poll_wait_reads_env_float(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
-	assert rv.apply_poll_wait_from_env() == 0.05
-	assert rv.POLL_WAIT_SECONDS == 0.05
-
-
-def test_apply_poll_wait_invalid_env_uses_default(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', 'nope')
-	assert rv.apply_poll_wait_from_env() == 3.0
-	assert rv.POLL_WAIT_SECONDS == 3.0
-
-
-def test_apply_poll_wait_blank_env_uses_default(monkeypatch):
-	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '  ')
-	assert rv.apply_poll_wait_from_env() == 3.0
+@pytest.mark.parametrize('value, seconds', [(None, 3.0), ('0.05', 0.05), ('7', 7.0), ('nope', 3.0), ('  ', 3.0), ('0', 3.0), ('-1', 3.0), ('nan', 3.0), ('inf', 3.0)])
+def test_the_poll_wait_is_taken_from_the_environment(value, seconds, monkeypatch):
+	# 0.56.5, with a parser of its own for this one, took each from 0 on as it is, and time.sleep() raises on -1 and nan, and on inf
+	monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 5)
+	if value is None:
+		monkeypatch.delenv('REVERB_POLL_WAIT_SECONDS', raising=False)
+	else:
+		monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', value)
+	rv.apply_job_timing_from_env()
+	assert rv.POLL_WAIT_SECONDS == seconds
 
 
 from tests.harness import create_job, seed_monitor, write_rule, write_committed_version, write_incomplete_version, committed_versions
@@ -65,15 +55,52 @@ def test_slugify_dirty_and_unicode():
 
 
 def test_get_args_defaults_and_flags():
-	args, _ = rv.get_args([])
-	assert args.rule_path == 'reverb_rule.tsv'
+	args, said = rv.get_args(['rule.tsv'])
+	assert args.rule_path == 'rule.tsv' and said.endswith("'rule.tsv'")
 	assert args.journal is False
-	assert rv.get_args(['--journal'])[0].journal is True
-	assert rv.get_args(['-t', '0'])[0].threads == 0
-	assert rv.get_args(['-t', '-2'])[0].threads == -2
-	assert rv.get_args(['-t', '4'])[0].threads == 4
+	assert rv.get_args(['--journal', 'rule.tsv'])[0].journal is True
+	assert rv.get_args(['-t', '0', 'rule.tsv'])[0].threads == 0
+	assert rv.get_args(['-t', '-2', 'rule.tsv'])[0].threads == -2
+	assert rv.get_args(['rule.tsv', '-t', '4'])[0].threads == 4
 	assert rv.get_args(['--drop_sample_reverb_rule_file', 'out.tsv'])[0].drop_sample_reverb_rule_file is True
-	assert rv.get_args(['--verbose'])[0].verbose is True
+	assert rv.get_args(['--verbose', 'rule.tsv'])[0].verbose is True
+
+
+@pytest.mark.parametrize('argv', [[], ['--verbose']], ids=['bare', 'with_an_option'])
+def test_with_no_rule_file_given_the_daemon_takes_the_units_own_or_says_what_it_wants(argv, tmp_path, monkeypatch, capsys):
+	# FAILS on 0.56.5: it took a reverb_rule.tsv of the folder it was typed in, and where there was none ended with exit 3 and that name
+	standard = tmp_path / 'etc' / 'reverb_rule.tsv'
+	monkeypatch.setattr(rv, 'DEFAULT_RULE_PATH', str(standard))
+	monkeypatch.chdir(tmp_path)
+	(tmp_path / 'reverb_rule.tsv').write_text('one of this folder')
+	with pytest.raises(SystemExit) as exc:
+		rv.get_args(argv)
+	assert exc.value.code == rv.EXIT_USAGE
+	err = capsys.readouterr().err
+	assert f'give the rule file: RULE_PATH. {standard}, which is taken where none is given, is not there' in err
+	# FAILS on 0.56.7 as built: no line a log alert matches, so a unit with no path in it failed with none
+	line, = alerting_lines(err)
+	assert line.startswith('reverberator EXITING with error: give the rule file')
+	standard.parent.mkdir()
+	standard.write_text('x')
+	args, said = rv.get_args(argv)
+	assert args.rule_path == str(standard) and said.endswith(f"'{standard}' (no RULE_PATH was given: taking the standard one)")
+
+
+def test_the_standard_rule_file_is_the_one_the_shipped_unit_names():
+	with open(os.path.join(os.path.dirname(rv.__file__), 'reverberator.service')) as f:
+		assert [line.split()[-1] for line in f if line.startswith('ExecStart=')] == [rv.DEFAULT_RULE_PATH]
+
+
+def test_the_sample_with_no_path_given_is_a_new_file_of_the_folder_as_before():
+	assert rv.get_args(['--drop-sample-rule'])[0].rule_path == 'reverb_rule.tsv'
+
+
+def test_the_help_names_the_standard_rule_file(capsys):
+	with pytest.raises(SystemExit) as exc:
+		rv.get_args(['--help'])
+	out = ' '.join(capsys.readouterr().out.split())
+	assert exc.value.code == 0 and f'Without it, {rv.DEFAULT_RULE_PATH} where that is there.' in out and 'SUPPRESS' not in out and 'default: None' not in out
 
 
 def test_hash_file_full_vs_partial(tmp_path):
@@ -136,7 +163,7 @@ def test_signal_handler_first_clears_green_light_second_exits(monkeypatch):
 
 
 
-def test_get_args_fallback_reports_the_given_arguments(capsys):
+def test_get_args_names_an_argument_it_does_not_know(capsys):
 	with pytest.raises(SystemExit) as exc:
 		rv.get_args(['--no-such-flag', 'rule.tsv'])
 	assert exc.value.code == 2

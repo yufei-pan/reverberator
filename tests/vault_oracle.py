@@ -9,7 +9,8 @@ records and removes every name (what it copies is unfiltered at the head too), s
 behaviour it names, not at a name 0.56.1 lacks.
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
-('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
+('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link
+(users_text(): one of the form of the daemon's links is held with ./ before it),
 one of 0.54's backward form among them: round 0.56 reads design R alone, and refuses a vault 0.54 linked back (the daemon's layout check,
 with no staging folder: with staging there, a command reads it as R).
 
@@ -151,6 +152,19 @@ def link_text(path: str):
 		return os.readlink(path)
 	except OSError as e:
 		return e
+
+
+def users_text(text: str) -> str:
+	'''
+	The text of the monitored link that a version holds with text: one of the form of the daemon's links, of whatever version and place, is held with ./ before it.
+
+	Examples:
+		>>> [users_text(text) for text in ('./../V3--2021-01-03_00-00-00_-0800/a', '././../../V3--2021-01-03_00-00-00_-0800/a/b')]
+		['../V3--2021-01-03_00-00-00_-0800/a', './../../V3--2021-01-03_00-00-00_-0800/a/b']
+		>>> [users_text(text) for text in ('./a', './../a', './../V3--2021-01-03_00-00-00_-0800', '../V3--2021-01-03_00-00-00_-0800/a')]
+		['./a', './../a', './../V3--2021-01-03_00-00-00_-0800', '../V3--2021-01-03_00-00-00_-0800/a']
+	'''
+	return text[2:] if re.match(r'(\./)+(\.\./)+V[0-9]+--[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}_[+-][0-9]{4}/', text) else text
 
 
 def landing(job_vault: str, folder_name: str, rel: str):
@@ -370,6 +384,8 @@ def read_view(job_vault: str, folder_name: str, inodes: dict = None, ntfs: dict 
 			continue
 		path = os.path.join(job_vault, *place)
 		view[rel] = entry_view(path)
+		if view[rel].kind == 'l' and isinstance(view[rel].data, str):
+			view[rel] = view[rel]._replace(data=users_text(view[rel].data))
 		disk = None if holder is None else holder.of(path)
 		if disk is not None:
 			ntfs[rel] = disk
@@ -627,8 +643,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	it for a fresh copy, or drops it, leaves a version with the changed attributes on an inode no other version reads; that exact vault is
 	reported, and the check is not widened for it. A version's own folder must have the mode mkdir gives (process_umask()) and the job vault's owner (the
 	daemon makes both, the job vault's for its owner alone, and a version's root is recorded in its attribute instead). The newest version is the real
-	tree and holds no daemon link, except a user's own link whose text has that form, which the
-	monitored tree holds with that text (expected for the newest version). Staging holds nothing but links a cut left there naming the
+	tree and holds no daemon link: a user's own link whose text has that form is held with ./ before it (users_text()). Staging holds nothing but links a cut left there naming the
 	newest version folder (kept_in_staging()), and a link whose text cannot be read (kept_staging_link(): the daemon keeps one that a failed look
 	hides from it, and removes one with no text at its next scan). That is accepted whatever the state: the folder is a cut tree until its commit,
 	which the scan keeps the link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot
@@ -729,10 +744,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	# left out of kept: a stopped attempt's)
 	cut_tree = tree is not None or (bool(listed_versions) and kept[-1] != listed_versions[-1])
 	if kept and not cut_tree:
-		held = expected.get(kept[-1], {})
-		for rel, text in daemon_links(job_vault, folders[kept[-1]]):
-			if held.get(rel) is None or held[rel].kind != 'l' or held[rel].data != text:
-				problems.append(f'V{kept[-1]}:{rel!r}: a daemon link in the newest version of a design R vault')
+		problems += [f'V{kept[-1]}:{rel!r}: a daemon link in the newest version of a design R vault' for rel, _ in daemon_links(job_vault, folders[kept[-1]])]
 	views, inodes, on_ntfs = {}, {}, {}
 	for number in kept:
 		if number in expected:

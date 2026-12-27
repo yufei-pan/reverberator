@@ -105,7 +105,6 @@ def test_a_special_file_and_the_root_read_as_ever(vault):
 	'../V2--2030-01-01_00-00-00_+0000/./l',
 	'../V2--2030-01-01_00-00-00_+0000/l/',
 	'../V2--2030-01-01_00-00-00_+0000//l',
-	'./../V2--2030-01-01_00-00-00_+0000/l',
 	'../V2--notatime/l',
 	'../V02--2030-01-01_00-00-00_+0000/l',
 ])
@@ -115,6 +114,14 @@ def test_a_users_link_is_never_followed(vault, text):
 	walked = rv.walk_version(vault, 1, 'l')
 	assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 1, 'l'), [])
 	assert walked.detail == text
+
+
+@pytest.mark.parametrize('text', ['../V2--2030-01-01_00-00-00_+0000/l', './../V2--2030-01-01_00-00-00_+0000/l', '../../V7--2030-01-01_00-00-00_+0000/x'])
+def test_a_link_with_a_dot_before_the_form_of_the_vaults_own_is_a_users_and_reads_without_it(vault, text):
+	write_version(vault, 1, {'l': Link('./' + text)})
+	write_version(vault, 2, {'l': 'held'})
+	walked = rv.walk_version(vault, 1, 'l')
+	assert (walked.kind, walked.path, walked.followed, walked.detail) == ('symlink', at(vault, 1, 'l'), [], text)
 
 
 def test_a_users_link_naming_a_later_versions_real_path_is_a_users_link(vault):
