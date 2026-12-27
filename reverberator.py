@@ -1423,7 +1423,7 @@ def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 		"or until its row is put right and the daemon started again. Where a link took the place of a lost folder: remove the link alone (rm <link>, with no slash after it), see that the row "
 		f"still names the folder itself, and bring the folder back (reverberator restore --job {os.path.basename(job_vault)} --in-place <folder>)")
 
-def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False) -> bool:
+def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False, waits = None) -> bool:
 	'''
 	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
 	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
@@ -1455,6 +1455,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	<point> is not mounted (/etc/fstab names it)): it ends once the pool is mounted again, or fstab no longer names it. Its goes-on line says
 	what is true at its end (inner_pool_wait_ended()): ready again where a pool is mounted at path, else that path is gone, is not a folder, or
 	has no pool mounted, each "and is not waited for".
+	waits: called once, by the first poll that does not end the wait, before the job is shown as waiting.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1507,6 +1508,9 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
 				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else what
+			if waits is not None:
+				waits()
+				waits = None
 			if job is not None:
 				if token is None:
 					token = job.begin_wait(path, reason)
@@ -7811,8 +7815,18 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	# [Q129] the reason this attempt's scan kept its own refusal with (under its locks), None where it kept none: the failure below logs and
 	# records that same value, and does not keep it again (job_failure_reason() is asked once for a scan's refusal)
 	scan_refusal = None
+	# whether the vault was waited for since the job last scanned it
+	vault_waited = False
 	try:
 		job_vault = os.path.join(vault_path,job_name)
+		def let_go_of_the_vault():
+			# nothing of a job that waits for its vault may hold the disk, which has to be unmounted before it can be mounted again (an XFS is refused beside itself); between
+			# batches the database alone does
+			nonlocal manifest, vault_waited
+			vault_waited = True
+			if manifest is not None:
+				manifest.close()
+				manifest = None
 		def wait_for_vault(flag, table = None):
 			# the rule's Vault Path, then the job's own folder in it: a disk fstab names at the folder's place (off a pool, or at its
 			# place on a pool's branch) lies below the Vault Path's, so only a wait on the folder sees it missing, and the job waits
@@ -7823,8 +7837,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# change of a mode, an owner, times or extended attributes can take one disk's part alone and answer done (round 0.56.1, spec §9;
 			# the acts as round 0.56.2's spec §16 names them): at each attempt's start, before its scan, before every batch's first write, and
 			# in the idle wait while the vault's flag is down
-			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table)
-			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True)
+			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table, waits=let_go_of_the_vault)
+			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True, waits=let_go_of_the_vault)
 		# made once its disk is there, never under a bare mount point (a bare folder there is not the disk's, so this
 		# runs even for a path that shows); registered after, so the signature monitor checks the new folder at once
 		if not wait_for_path(job, None, vault_path, 'vault path not made yet', create=True):
@@ -7868,6 +7882,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				locks.release()
 		# the waits made the job vault, or the job is stopping
 		pool_guard = PoolGuard([job_vault], vault=job_vault)
+		vault_waited = False
 		scanned = scan() if running() else None
 		wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready')
 		# batches are compared with the vault only while the monitored path shows the filesystem it shows now
@@ -7935,22 +7950,24 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			was = pool_guard.state_of(job_vault)
 			pool_guard = PoolGuard([job_vault, monitor_path, *inner_pools], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
 			was, now = (set(state.ids if state else ()) for state in (was, pool_guard.state_of(job_vault)))
-			if was != now and not (now - was and vaultInfo is not None and vaultInfo.tree):
-				# the disks of the vault's pool are not those of the job's last look. One it had is let go (the pool mounted again without it), or is mounted
+			if (vault_waited or was != now) and not (now - was and vaultInfo is not None and vaultInfo.tree):
+				# the vault was waited for, so its disk may have been away, or the disks of its pool are not those of the job's last look. One it had is let go (the pool mounted again without it), or is mounted
 				# anew, which can be another disk, a copy with files missing; or one has joined, which can show what no scan of the job met, a cut backup's
 				# folder among it, whose number the next backup would make a second time, and the next start refuse. So what the job holds in memory of the vault, and
 				# the rows of its database, may no longer stand for what the disks hold, and it begins again as an attempt does, with no failure: the vault scanned,
 				# which refuses with its step where the newest version or its list went, the waits again, as the scan can wait for a restore, and the whole tree
 				# compared, which asks whether the newest version's folder lost files ( VaultManifest.hold_to_folder() ). The database is opened anew too: it can
-				# have been on a disk that went. Off a pool nothing is asked: the database is on the versions' own disk, and sqlite writes to no file that another
-				# took the place of, which ends the attempt. Nor is it where the last scan found a cut backup's tree and a disk has come, new or mounted anew: that
+				# have been on a disk that went. Off a pool only a wait tells: a disk that went and is back between two looks took the database with it, and sqlite writes to no file that another
+				# took the place of, which ends the attempt. Nor is it done where the last scan found a cut backup's tree and a disk has come, new or mounted anew: that
 				# scan put the tree back for its roll-forward (prepare_roll_forward()), and a second one, which sees more than it did, could find that backup's
 				# change list and place it over the tree. The roll-forward goes on, and looks at the whole tree itself
 				changed = sorted({disk for disk, _ in was ^ now})
-				backuperTeeLogToTl(job_name,f'{", ".join(changed)} left or joined the pool of {job_vault}, or was mounted again, since the job last looked: scanning the vault again, and comparing the whole tree')
+				why = f'{", ".join(changed)} left or joined the pool of {job_vault}, or was mounted again, since the job last looked' if changed else f'{job_vault} was waited for'
+				backuperTeeLogToTl(job_name,f'{why}: scanning the vault again, and comparing the whole tree')
 				backupEntries.clear()
 				if manifest is not None:
 					manifest.close()
+				vault_waited = False
 				manifest, vaultInfo, full_comparison = None, scan(), True
 				continue
 			if job is not None and job.lost_roots():

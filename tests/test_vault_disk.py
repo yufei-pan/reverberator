@@ -531,3 +531,68 @@ def test_a_plain_f2fs_disk_with_no_sysfs_folder_cannot_be_read(tmp_path, fake_po
 	disk, status = f2fs_mount_named_by_its_device(tmp_path, fake_pool, '/dev/sda2', 'sda2')
 	shutil.rmtree(os.path.dirname(os.path.dirname(status)))
 	assert rv.vault_disk_problem(os.path.join(disk, 'reverb')) == f'disk {disk} cannot be read: {os.strerror(errno.ENOENT)}'
+
+
+def _held(folder) -> list:
+	'''The files at or under folder that this process holds open: what makes an umount of the disk there answer "target is busy".'''
+	held = []
+	for fd in os.listdir('/proc/self/fd'):
+		try:
+			path = os.readlink(f'/proc/self/fd/{fd}')
+		except OSError:
+			continue
+		if (path + '/').startswith(folder + '/'):
+			held.append(path)
+	return held
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('waiting', ['a batch', 'an idle job'])
+def test_a_job_that_waits_for_its_vaults_disk_holds_no_file_on_it_and_then_compares_the_whole_tree(job, fake_pool, poll_fast, monkeypatch, waiting):
+	# fails on 0.56.6 (the vault database stays open on the disk): the vault's disk fails and stays mounted, as an XFS that shut down does. The job waits, with a batch taken or idle, and
+	# holds nothing on the disk, so it can be unmounted; an XFS cannot be mounted again before that. Once the disk is back the vault is scanned anew and the whole tree compared: the next
+	# version has b.txt too, made while the job waited, whose event is lost here
+	from tests.test_jobs import IdleFlag
+	from tests.test_pool_pause import _control, _run_backuper, _stop
+	from tests.test_restore_lock import _logged_lines
+	lines = _logged_lines(monkeypatch)
+	write_fstab(job.vault)
+	fake_pool.add_mount(job.vault)
+	vault = os.path.realpath(job.vault)
+	seed_monitor(job, {'a.txt': 'a'})
+	control = _control(job)
+	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag()
+	def change(text):
+		seed_monitor(job, {'a.txt': text})
+		with lock:
+			queue.append(rv.ChangeEvent(time.monotonic(), False, 'modify', os.path.join(job.monitor, 'a.txt'), None))
+		flag.set()
+	def waits() -> bool:
+		with control._lock:
+			return any(path == job.vault and 'cannot be read' in what for _, path, what, _ in control._waits)
+	thread = _run_backuper(job, control, queue, lock, flag)
+	try:
+		wait_for_committed_count(job, 1)
+		assert flag.idle.wait(10) and _held(vault), 'an idle job keeps its database open: the check below would tell nothing'
+		if waiting == 'a batch':
+			# its batch meets the disk before the monitor does
+			rv.FS_SIGNATURE_MONITOR.mountinfo_path = os.path.join(job.root, 'absent')
+		fake_pool.fail_disk(job.vault)
+		if waiting == 'a batch':
+			change('changed')
+		wait_until(waits, message='the job never waited for the disk')
+		assert _held(vault) == [], 'umount answers: target is busy'
+		seed_monitor(job, {'b.txt': 'b'})
+		time.sleep(0.2)
+		assert len(committed_versions(job)) == 1
+		fake_pool.drop(job.vault)
+		fake_pool.recover(job.vault)
+		fake_pool.mount(job.vault)
+		if waiting == 'an idle job':
+			wait_until(lambda: not waits(), message='the wait never ended')
+			change('changed')
+		newest = wait_for_committed_count(job, 2)[-1]
+		assert open(os.path.join(newest, 'a.txt')).read() == 'changed' and os.path.lexists(os.path.join(newest, 'b.txt')), 'the tree was not compared whole'
+	finally:
+		_stop(control, thread)
+	assert lines.count(f'{job.job_vault} was waited for: scanning the vault again, and comparing the whole tree') == 1
