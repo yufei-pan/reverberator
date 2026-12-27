@@ -25897,11 +25897,13 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
 		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')
 	for rule in rules:
-		if is_subpath(target, rule.vault_path):
-			raise CommandError(f'{target} is inside the vault {rule.vault_path}: restore somewhere else')
-		if dest is None and is_subpath(rule.vault_path, target):
-			# moved aside, the vault would go with it
-			raise CommandError(f'Not restoring in place: {target} holds the vault {rule.vault_path}; restore into a folder instead')
+		# the job's own folder in the vault too, as it can be a link elsewhere. target as it is: its folder is resolved, and a link at its own name is moved aside as a link, wherever it leads
+		for vault in (real_path(rule.vault_path), real_path(job_vault_path(rule))):
+			if target == vault or lies_below(target, vault):
+				raise CommandError(f'{target} is inside the vault {vault}: restore somewhere else')
+			if dest is None and lies_below(vault, target):
+				# moved aside, the vault would go with it
+				raise CommandError(f'Not restoring in place: {target} holds the vault {vault}; restore into a folder instead')
 	return target
 
 def holds_nothing(folder:str, but:str = None) -> bool:

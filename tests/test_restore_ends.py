@@ -573,3 +573,35 @@ def test_in_place_a_marker_that_does_not_count_goes_aside_with_its_folder(job, t
 	[aside] = asides(job.monitor, 'proj')
 	assert (code, err) == (0, '') and tree(target) == {'a.txt': 'v0'}, stdout
 	assert tree(f'{job.monitor}/{aside}') == {'a.txt': 'v0', rv.RESTORE_MARKER_NAME: 'no marker'}
+
+
+@pytest.mark.parametrize('leads', ['to_the_folder_above_the_vault', 'into_the_vault', 'to_the_root'])
+def test_in_place_a_link_is_moved_aside_wherever_it_leads(leads, job, tmp_path, capsys):
+	# FAILS: exit 2, "holds the vault" or "is inside the vault": the link alone goes aside
+	seed_monitor(job, {'media/a.txt': 'a'})
+	run_backup(job)
+	write_rule(job)
+	path = f'{job.monitor}/media'
+	shutil.rmtree(path)
+	text = {'to_the_folder_above_the_vault': os.path.dirname(job.vault), 'into_the_vault': f'{version_path(job, 0)}/media', 'to_the_root': '/'}[leads]
+	os.symlink(text, path)
+	code, stdout, err = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
+	[aside] = asides(job.monitor, 'media')
+	assert (code, err) == (0, '') and os.readlink(f'{job.monitor}/{aside}') == text and tree(path) == {'a.txt': 'a'}, stdout
+
+
+def test_in_place_never_moves_the_jobs_folder_in_the_vault_aside(job, tmp_path, capsys):
+	# FAILS: the folder goes aside with the versions in it, "Restored 0 entries", and its place is empty: the job's folder in the vault is a link into it
+	seed_monitor(job, {'media/a.txt': 'a'})
+	run_backup(job)
+	write_rule(job)
+	kept = f'{job.monitor}/media/kept'
+	os.rename(job.job_vault, kept)
+	os.symlink(kept, job.job_vault)
+	names = lambda: sorted(os.path.join(folder, name) for folder, folders, files in os.walk(job.monitor) for name in folders + files)
+	before = names()
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/media', '--in-place', '--version', '0')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'Not restoring in place: {job.monitor}/media holds the vault {os.path.realpath(kept)}; restore into a folder instead\n' == err, err
+	assert names() == before
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/media', f'{job.monitor}/media/kept', '--version', '0')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'is inside the vault {os.path.realpath(kept)}: restore somewhere else' in err, err
