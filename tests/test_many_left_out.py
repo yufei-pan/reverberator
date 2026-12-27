@@ -5,11 +5,13 @@ import errno
 import os
 import threading
 import time
+from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
-from tests.harness import on_folder_open, run_backup, seed_monitor, wait_until
+from tests.folding import Folding
+from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_jobs import IdleFlag
 
 pytestmark = pytest.mark.unit
@@ -108,6 +110,33 @@ def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file,
 	rv.say_the_rest('job', reported)
 	assert markers(capsys, 'UNREADABLE') == [f'1 more entry, 1 of them in {folder}: {cause}; each is named nowhere, as no log file is written'
 		for folder, cause in (('/m/d', 'the pool did not show'), ('/m', 'Permission denied'))]
+
+
+@pytest.mark.parametrize('met_by', ['the_copies', 'the_look_that_drops_them_all'])
+def test_files_that_do_not_open_are_counted_too(job, capsys, in_the_log_file, met_by):
+	seed_monitor(job, {f'd/{n:02}': 'x' for n in range(25)})
+	if met_by != 'the_copies':
+		run_backup(job)
+	for n in range(25):
+		os.chmod(os.path.join(job.monitor, f'd/{n:02}'), 0)
+	capsys.readouterr()
+	in_the_log_file.clear()
+	run_backup(job, None if met_by == 'the_copies' else OrderedDict(event_entry(job, f'd/{n:02}', 'modify') for n in range(25)))
+	said = markers(capsys, 'UNREADABLE')
+	assert len(said) == 21 and said[-1] == f'5 more entries, 5 of them in {job.monitor}/d: Permission denied; each is named in the log file', said
+	assert sum(line.startswith('UNREADABLE: ') for line in in_the_log_file) == 5
+	assert len(committed_versions(job)) == 1
+
+
+def test_second_names_of_a_vault_that_takes_two_for_one_are_counted_too(job, capsys, monkeypatch, in_the_log_file):
+	seed_monitor(job, {f'f{n:02}': 'x' for n in range(25)})
+	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold')
+	run_backup(job)
+	seed_monitor(job, {f'F{n:02}': 'y' for n in range(25)})
+	capsys.readouterr()
+	run_backup(job, OrderedDict(event_entry(job, f'F{n:02}', 'create') for n in range(25)))
+	said = markers(capsys, 'NOT BACKED UP')
+	assert len(said) == 21 and said[-1].startswith(f'5 more entries, 5 of them in {job.monitor}: '), said
 
 
 def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job, capsys, monkeypatch):

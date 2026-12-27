@@ -170,10 +170,8 @@ def test_a_job_that_keeps_older_versions_within_its_limit_warns_of_nothing(job, 
 	assert len(committed_versions(job)) == left and said == []
 
 
-@pytest.mark.parametrize('own, beside, left', [(1 << 40, 1 << 20, 4), (1 << 20, 1 << 40, 2)], ids=['a_large_disk_of_its_own', 'a_small_disk_of_its_own'])
-def test_a_percentage_is_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_path, monkeypatch, own, beside, left):
-	# FAILS on 0.56.6, which took it of the disk that holds the Vault Path: with the job's folder on a large disk of its own every older version went (2 left), and on a small one nothing did (4)
-	seed_monitor(job, {'a.txt': '0' * HALF_MIB})
+def _disk_of_its_own(job, tmp_path, monkeypatch, own, beside):
+	'''The job's own folder a link to a folder on a disk of own bytes, every other path on one of beside bytes.'''
 	disk = tmp_path / 'disk' / 'job'
 	disk.mkdir(parents=True)
 	os.symlink(disk, job.job_vault)
@@ -183,9 +181,34 @@ def test_a_percentage_is_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_pat
 		size = own if os.path.realpath(path).startswith(str(disk)) else beside
 		return types.SimpleNamespace(**{name: getattr(st, name) for name in dir(st) if name.startswith('f_')} | {'f_blocks': size // st.f_frsize})
 	monkeypatch.setattr(os, 'statvfs', statvfs)
+
+
+@pytest.mark.parametrize('own, beside, left', [(1 << 40, 1 << 20, 4), (1 << 20, 1 << 40, 2)], ids=['a_large_disk_of_its_own', 'a_small_disk_of_its_own'])
+def test_a_percentage_is_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_path, monkeypatch, own, beside, left):
+	# FAILS on 0.56.6, which took it of the disk that holds the Vault Path: with the job's folder on a large disk of its own every older version went (2 left), and on a small one nothing did (4)
+	seed_monitor(job, {'a.txt': '0' * HALF_MIB})
+	_disk_of_its_own(job, tmp_path, monkeypatch, own, beside)
 	for n in range(4):
 		run_backup(job, _modify(job, str(n) * HALF_MIB) if n else None, backup_size_limit='5%')
 	assert len(committed_versions(job)) == left
+
+
+@pytest.mark.parametrize('own, beside, warns', [(4 << 20, 1 << 40, True), (1 << 40, 4 << 20, False)], ids=['a_small_disk_of_its_own', 'a_large_disk_of_its_own'])
+def test_a_starts_warning_takes_a_percentage_of_the_disk_that_holds_the_jobs_own_folder(job, tmp_path, monkeypatch, own, beside, warns):
+	seed_monitor(job, {'a.txt': '0' * HALF_MIB})
+	_disk_of_its_own(job, tmp_path, monkeypatch, own, beside)
+	run_backup(job)
+	for n in range(1, 4):
+		run_backup(job, _modify(job, str(n) * HALF_MIB))
+	warned = _warnings(monkeypatch)
+	control = rv.JobControl(job.job_name)
+	control.vault_looked_at = True
+	control.start_attempt()
+	thread, _ = _run_backuper(job, control, backup_size_limit='25%')
+	assert control.committed.wait(10)
+	control.fail('the test is over')
+	thread.join(10)
+	assert not thread.is_alive() and [line.startswith('The vault holds ') for line in warned] == [True] * warns, warned
 
 
 @pytest.mark.parametrize('versions, options, said', [

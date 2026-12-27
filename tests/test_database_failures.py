@@ -113,13 +113,6 @@ def test_a_failed_look_at_the_journal_keeps_it(tmp_path, monkeypatch, fails, way
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'stat', failing(os.stat))
 		patched.setattr(os, 'lstat', failing(os.lstat))
-		# os.path.isfile() is C in 3.13, which asks the kernel itself: by os.stat() here
-		def isfile(target):
-			try:
-				return rv.stat.S_ISREG(os.stat(target).st_mode)
-			except (OSError, ValueError):
-				return False
-		patched.setattr(os.path, 'isfile', isfile)
 		add('/m/second')
 	after = open(path, 'rb').read()
 	assert before.count(b'\n') == 2 and after.startswith(before)
