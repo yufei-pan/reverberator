@@ -12322,32 +12322,35 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			# beside a V3 removed by hand, could then come back only with no rows); with none, 0.56.1's text. They are named first (fix
 			# round 1: no refusal stands between the two moves, so a retry there, with the folder gone and a private folder still there,
 			# would remove that folder by its name and the list with it, where with the folder still there it is refused as before)
-			folders = refused_privates(job_vault, listing.unfinished, refused)
+			# the folder at the number after the newest version can be a backup cut off: no step takes it, or what is kept of its change list
+			goes = [path for path in refused if newest is None or vault_version_number(os.path.basename(path)) != newest + 1]
+			folders = refused_privates(job_vault, listing.unfinished, goes)
 			held = ''
 			if folders:
-				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of {"it" if len(listing.orphans) == 1 else "them"}, and '
+				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of {"it" if len(goes) == 1 else "them"}, and '
 			# a kept list of a refused folder's number (its own, renamed by hand for another timestamp, say) goes out with it too, before it: once no
 			# folder there carries that number, the scan, off a pool, removes the list below the oldest version, as what a cut prune left, and else refuses the vault for it
 			# refused folders each carry a number of their own, as two of one are refused before this (read_job_vault())
-			of_number = {vault_version_number(os.path.basename(path)): os.path.basename(path) for path in refused}
+			of_number = {vault_version_number(os.path.basename(path)): os.path.basename(path) for path in goes}
 			beside = [name for name in listing.kept if vault_version_number(name) in of_number and parse_change_list_name(name) is not None]
 			back = ''
 			if beside:
-				held += f'{", ".join(beside)}, named as {"a change list" if len(beside) == 1 else "change lists"} of {"its number" if len(refused) == 1 else "their numbers"}, and '
+				held += f'{", ".join(beside)}, named as {"a change list" if len(beside) == 1 else "change lists"} of {"its number" if len(goes) == 1 else "their numbers"}, and '
 				# said first: where it is that folder's own list, giving it its name back keeps the version, which moving both out does not
 				owners = ', or '.join(f'{name} is {of_number[vault_version_number(name)]}\'s change list' for name in beside)
 				back = f'if {owners} under another name, give it its name back; '
-			# a folder between listed versions is a version whose list was lost, whatever the others are: an empty list keeps it, where moving it out would take every older one with it. One below the oldest listed
-			# is what a prune left whose disk was out, and moves out: kept, it would leave versions missing above it
-			lost = [path for number, path in ((vault_version_number(os.path.basename(path)), path) for path in refused) if newest is not None and min(listing.versions) < number < newest
+			# a folder below the newest version is a version whose list was lost, whatever the others are: an empty list keeps it, where moving it out would take every older one with it. On a pool one below the
+			# oldest listed can be what a prune left whose disk was out, and moves out: kept, it would leave versions missing above it
+			lost = [path for number, path in ((vault_version_number(os.path.basename(path)), path) for path in goes) if newest is not None and number < newest and (number > min(listing.versions) or not pooled)
 				and number not in map(vault_version_number, beside) and not any(os.path.basename(path) in names for names in folders.values())]
 			step = ''
 			if lost:
 				step = (f'make an empty file {", ".join(change_list_path(path, 0, 0) for path in lost)}, which keeps {"that version" if len(lost) == 1 else "those versions, one each"} '
 					f'(history then shows of {"it" if len(lost) == 1 else "them"} only what the version folders tell)')
 			# "has" for one folder named, "have" for more; "of it" for one folder; "keeping it" for one folder with nothing moving with it, "keeping them" otherwise
-			if not lost or refused_orphans([path for path in refused if path not in lost], newest + 1):
-				step += f'{", and " if step else ""}move {held}what{" else" if step else ""} is wrong out of the job vault, keeping {"it" if len(refused) - len(lost) == 1 and not held else "them"}'
+			moved = [os.path.basename(path) for path in goes if path not in lost]
+			if moved:
+				step += f'{", and " if step else ""}move {held}{", ".join(moved)} out of the job vault, keeping {"it" if len(moved) == 1 and not held else "them"}'
 			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off '
 				f'({back}if it is still refused once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of

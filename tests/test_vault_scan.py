@@ -910,7 +910,7 @@ def test_the_count_rules_step_names_the_list_too(tmp_path, root_records, capsys,
 	capsys.readouterr()
 	refused_at_both_doors(job, f'{v0} in {vault} has no change list, and only one, at the number after the newest version, can be a backup cut off (if '
 		f"{other} is {v0}'s change list under another name, give it its name back; if it is still refused once every disk of the vault is there, move "
-		f'{other}, named as a change list of its number, and what is wrong out of the job vault, keeping them{GOES_ON})')
+		f'{other}, named as a change list of its number, and {v0} out of the job vault, keeping them{GOES_ON})')
 	kept = [line for line in capsys.readouterr().out.splitlines() if f'Keeping {other}: {KEPT_BESIDE}' in line]
 	assert kept and all(line.startswith('[ERROR] ') for line in kept), kept
 	if way == 'given_its_name_back':
@@ -943,7 +943,7 @@ def test_the_count_rules_step_names_each_of_two_lists(tmp_path, root_records, ca
 		os.rename(os.path.join(vault, name), os.path.join(vault, other))
 	refused_at_both_doors(job, f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if '
 		f"{others[0]} is {folders[0]}'s change list, or {others[1]} is {folders[1]}'s change list under another name, give it its name back; if it is still refused "
-		f'once every disk of the vault is there, move {", ".join(others)}, named as change lists of their numbers, and what is wrong out of the job vault, keeping them{GOES_ON})')
+		f'once every disk of the vault is there, move {", ".join(others)}, named as change lists of their numbers, and {", ".join(folders)} out of the job vault, keeping them{GOES_ON})')
 	if way == 'given_their_names_back':
 		for name, other in zip(names, others):
 			os.rename(os.path.join(vault, other), os.path.join(vault, name))
@@ -1739,11 +1739,11 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	rv.VAULTS_WITH_VERSIONS.clear()
 	text = (f'{", ".join(folders)} in {vault} {"has" if len(folders) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
-		f'of {"it" if len(folders) == 1 else "them"}, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
+		f'of {"it" if len(folders) == 1 else "them"}, and {", ".join(folders)} out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
 	if refused == 'one_folder':
-		assert f'move {held[0]}, which holds a change list of it, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
+		assert f'move {held[0]}, which holds a change list of it, and {v4} out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
 	if refused == 'two_folders':
-		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
+		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and {v0}, {v4} out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
 	# nothing removed: every entry of the job vault but the vault database's own files (the version folders and lists that show, V4's folder, current_version, staging,
 	# the private folders) as before each refusal
 	def entries():
@@ -1781,8 +1781,8 @@ def test_the_count_rules_refusal_with_no_private_folder_to_move_has_no_held_clau
 	with pytest.raises(rv.VaultScanError) as raised:
 		rv.get_vault_info(job.job_vault)
 	assert raised.value.reason == (f'{", ".join(folders)} in {job.job_vault} {"has" if len(folders) == 1 else "have"} no change list, and only one, '
-		'at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move what is '
-		f'wrong out of the job vault, keeping {"it" if len(folders) == 1 else "them"}, and the next attempt goes on, or names what is next)')
+		'at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move '
+		f'{", ".join(folders)} out of the job vault, keeping {"it" if len(folders) == 1 else "them"}, and the next attempt goes on, or names what is next)')
 	assert vault_names(job) == before
 
 
@@ -2036,13 +2036,17 @@ def test_a_cut_off_commit_is_still_refused_while_a_disk_is_missing(tmp_path, mon
 
 @pytest.mark.parametrize('lost', [(1,), (1, 2), (0,), (0, 2)], ids=['one_in_between', 'two_in_between', 'the_oldest', 'the_oldest_and_one_in_between'])
 @pytest.mark.parametrize('beside', [False, True], ids=['alone', 'beside_a_cut_backup'])
-def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, root_records, lost, beside, monkeypatch):
-	# FAILS on 0.56.6: [one_in_between] "versions are missing", with the step to move every version before it out, and once they were out this one too; [two_in_between] to move them out. The step printed is
-	# done, once: every version that stays reads as before, and the next backup commits. A cut backup's folder at the number after the newest is no reason to move anything. A folder below the oldest listed
-	# version, V0 here, moves out, as on 0.56.6: it is what a prune left whose disk was out, which an empty list would keep as a version with versions missing above it
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, root_records, fake_pool, lost, beside, pooled, monkeypatch):
+	# FAILS on 0.56.6: [one_in_between] "versions are missing", with the step to move every version before it out, and once they were out this one too; [the_oldest], [two_in_between] to move them out. The step
+	# printed is done, once: every version that stays reads as before, and the next backup commits. A cut backup's folder at the number after the newest stays: the step names each folder that moves, and never
+	# that one. On a pool a folder below the oldest listed version, V0 here, moves out: it can be what a prune left whose disk was out, which an empty list would keep as a version with versions missing above it
 	job = create_job(str(tmp_path))
 	vault = job.job_vault
+	if pooled:
+		fake_pool.add(job.vault, ['a', 'b'])
 	expected = versions_to(job, 3)
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
 	if beside:
 		put_text(job.monitor, 'b/y.txt', 'changed in 4')
 		def cut(*args, **kwargs):
@@ -2056,18 +2060,19 @@ def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, r
 	for number in lost:
 		os.remove(os.path.join(vault, list_of(job, number)))
 	named = folders + ([os.path.basename(folder_of(job, 4))] if beside else [])
-	empty = [os.path.join(vault, zero_list(os.path.basename(paths[number]))) for number in lost if number]
+	out = 0 in lost and pooled
+	empty = [os.path.join(vault, zero_list(os.path.basename(paths[number]))) for number in lost if number or not pooled]
 	steps = []
 	if empty:
 		it, them = ('that version', 'it') if len(empty) == 1 else ('those versions, one each', 'them')
 		steps.append(f'make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell)')
-	if 0 in lost:
-		steps.append(f'move what{" else" if empty else ""} is wrong out of the job vault, keeping {"them" if beside else "it"}')
+	if out:
+		steps.append(f'move {folders[0]} out of the job vault, keeping it')
 	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still '
 		f'refused once every disk of the vault is there, {", and ".join(steps)}{GOES_ON})')
 	for path in empty:
 		open(path, 'x').close()
-	if 0 in lost:
+	if out:
 		shutil.move(paths[0], str(tmp_path / 'moved out'))
 		del expected[0]
 	assert sorted(rv.get_vault_info(vault).vault_info_dict) == sorted(expected)
@@ -2087,7 +2092,7 @@ def test_a_lost_change_list_and_a_folder_that_is_no_versions_get_a_step_each(tmp
 	os.remove(os.path.join(vault, list_of(job, 1)))
 	v1, v5 = os.path.basename(folder_of(job, 1)), os.path.basename(write_incomplete_version(job, 5, {'x': 'y'}))
 	refused_at_both_doors(job, f'{v1}, {v5} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is '
-		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move what else is wrong out of the job vault, keeping it{GOES_ON})')
+		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move {v5} out of the job vault, keeping it{GOES_ON})')
 
 
 def test_a_gap_below_a_version_whose_list_is_lost_is_still_one(tmp_path, root_records):

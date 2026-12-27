@@ -7342,10 +7342,9 @@ def test_the_folder_a_cut_backup_left_emptied_by_hand_is_told_too(r_job, root_re
 
 
 @pytest.mark.parametrize('cut', CUTS)
-def test_the_count_rules_step_followed_for_every_name_loses_nothing(r_job, root_records, capsys, cut):
-	# FAILS: [each] as the test above, by the scan's own advice: a V7 folder with no list beside the cut V3 meets the count rule's refusal, which
-	# names both, and [its_list_whole] the private folder holding V3's list, to be moved out. All of them are: the next attempt, a backup, tells
-	# the loss (its comparison's WARNING) and its version is exact
+def test_the_count_rules_step_followed_moves_no_cut_backup_and_loses_nothing(r_job, root_records, capsys, cut):
+	# FAILS on 0.56.6, whose step said to move out "what is wrong": a V7 folder with no list beside the cut V3 meets the count rule's refusal, which names both and said to move them, and [its_list_whole]
+	# the private folder holding V3's list, so V2, which leads into V3, read short. The step names V7 alone: done, the next attempt finishes the cut V3, [its_list_whole] by placing its list, and tells no loss
 	vault = r_job.job_vault
 	_, gone = cut_off(r_job, cut)
 	newest = os.path.basename(folder_of(r_job, 2))
@@ -7355,9 +7354,11 @@ def test_the_count_rules_step_followed_for_every_name_loses_nothing(r_job, root_
 	rv.VAULTS_WITH_VERSIONS.clear()
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(vault)
-	assert 'what is wrong out of the job vault' in refused.value.reason and all(name in refused.value.reason for name in named), refused.value.reason
-	move_out(r_job, lambda name: name in named)
-	assert the_next_backup_is_exact(r_job, capsys, 3) == [gone_from(vault, newest, 3, 'b/', os.path.basename(gone))]
+	v7 = os.path.basename(new_folder(r_job, 7))
+	assert f'and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move {v7} out of the job vault, keeping it, and' in refused.value.reason, refused.value.reason
+	assert all(name in refused.value.reason for name in named[:2]) and not any(name in refused.value.reason for name in named[2:])
+	move_out(r_job, lambda name: name == v7)
+	assert gone_from(vault, newest, 3, 'b/', os.path.basename(gone)) not in the_next_backup_is_exact(r_job, capsys, 4 if cut == 'its_list_whole' else 3)
 
 
 @pytest.mark.parametrize('state', ['a_copy_put_back_after_a_scan', 'a_copied_vault_whose_cut_tree_is_removed', 'a_link_only_deep_in_the_tree', 'the_number_0_56_3_wrote'])
