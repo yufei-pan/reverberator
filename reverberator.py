@@ -24758,6 +24758,9 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 		meta = version_root_record(source, warn) if top else None
 		if meta is None:
 			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, None)
+		if reached:
+			# each part has its own mode, narrowed where its disk took no access list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses the list through the pool)
+			meta = meta._replace(mode=None)
 		for name in names if meta.xattrs is None else meta.xattrs:
 			if top and name.startswith(ROOT_META_PREFIX):
 				continue
@@ -24774,9 +24777,8 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 			except OSError as e:
 				if (e.errno not in passed or name == ACCESS_LIST) and first is None:
 					first = e
-				if name == ACCESS_LIST:
-					# each part has its own mode, narrowed where its disk took no list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses it through the pool)
-					meta = meta._replace(mode=None if reached else mode_without_list(meta.mode, value))
+				if name == ACCESS_LIST and meta.mode is not None:
+					meta = meta._replace(mode=mode_without_list(meta.mode, value))
 		for step in (lambda: meta.mode is None or os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
 			try:
 				step()
