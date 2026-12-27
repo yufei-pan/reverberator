@@ -1236,11 +1236,7 @@ class WholeLineStream:
 
 	def _write_parts(self, parts):
 		for part in parts:
-			try:
-				self.stream.write(part + '\n')
-			except (OSError, ValueError):
-				# one the stream cannot take (a character it cannot encode, say) is skipped, not the rest
-				pass
+			self.stream.write(part + '\n')
 
 def install_daemon_output():
 	'''Make the daemon's stdout and stderr WholeLineStreams that write their held parts at exit, and set threading.excepthook to log_thread_exception; a repeated call changes nothing.'''
