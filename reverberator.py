@@ -9035,6 +9035,9 @@ def do_backup(backup_entries:dict,
 				# went, the only sign of progress, as finishing a removal cut short frees nothing more, and a removal kept
 				# can change the records too, by the links it replaced first
 				nonlocal vault_size, vault_inodes
+				if not GREEN_LIGHT.is_set():
+					# no version goes for a backup that is not made any more
+					return False
 				oldest = next(iter(vault_info_dict))
 				oldest_path = vault_info_dict[oldest].path
 				removed_size, removed_inodes = prune_oldest(vault_info_dict,job_name,postponed,pool_guard=pool_guard)
@@ -9273,6 +9276,9 @@ def do_backup(backup_entries:dict,
 				# we need to remove the oldest version
 				if not remove_oldest():
 					break
+			if tree is None and not GREEN_LIGHT.is_set():
+				# a stop until here leaves the vault as it is; one after it leaves a cut backup, which the next start finishes
+				return VaultInfo(vault_info_dict, vault_size, vault_inodes, cut_prune=carried_prune(vaultInfo.cut_prune, vault_info_dict)), manifest, False
 			room = room_to_copy(job,job_vault,(estimated_backup_size,estimated_backup_inode),tree)
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
 			backup_folder = os.path.join(job_vault,f'V{this_version_number}--{this_timestamp}')
@@ -17195,6 +17201,9 @@ def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:
 		return path
 	copied = set()
 	for index, (path, values) in enumerate(backup_entries.items()):
+		if not GREEN_LIGHT.is_set():
+			# a file's tail is read for each: minutes for a chown of a large tree, and what they are for is not made any more
+			break
 		if values.event != 'attrib' or path.endswith('/'):
 			continue
 		rel = os.path.relpath(latest_place(path, index), monitor_path)
@@ -19888,6 +19897,11 @@ class TreeWriter:
 					self.hl_record(rel)
 		except OSError as e:
 			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}{KEEP_CUT_FOLDER}') from e
+		except JobFailure:
+			if GREEN_LIGHT.is_set():
+				raise
+			# a stop heard in the middle of a folder ( hard_link_tree() )
+			return
 		self.flush_if_needed()
 
 	def held_in_tree(self, rel:str) -> 'str | None':
@@ -20174,7 +20188,10 @@ class TreeWriter:
 		sizes.record_dropped(0, -1)
 
 	def hard_link_tree(self, source:str, dest:str, rel:str) -> None:
-		'''A new folder at dest, on its way to rel in the previous version, holding what the folder at source holds, its folders made anew with their metadata, everything else hard linked.'''
+		'''
+		A new folder at dest, on its way to rel in the previous version, holding what the folder at source holds, its folders made anew with their metadata, everything else hard linked. A stop is asked for at
+		each link, as a pool or a share takes minutes for 100,000: it raises JobFailure, as the caller would take away from the tree what the previous version does not hold yet; what is made lies in staging, which the next scan empties.
+		'''
 		folders = []
 		pending = [(source, dest, rel)]
 		while pending:
@@ -20183,6 +20200,8 @@ class TreeWriter:
 			folders.append((from_folder, to_folder))
 			self.sizes.folder_made(0)
 			for entry in vault_entries(from_folder, self.tell):
+				if not GREEN_LIGHT.is_set():
+					raise JobFailure(f'stopped as {rel} was recorded in {self.previous}{KEEP_CUT_FOLDER}')
 				entry_rel = f'{to_rel}/{entry.name}'
 				if entry.is_dir(follow_symlinks=False):
 					pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))
@@ -21677,7 +21696,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# however the backup ends, no copy is left writing into this version, nor a partial file in it
 		if mcae is not None:
 			stop_copies(mcae,pending,backup_folder)
-	if mcae.runningThreads or not GREEN_LIGHT.is_set():
+	if not GREEN_LIGHT.is_set():
 		backuperTeeLogToTl(path=monitor_path,error=True,message='Reverb backup interrupted before copy threads finished')
 		return manifest
 	if linked:
