@@ -23872,9 +23872,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	if at is not None:
 		limit, without = parse_at_time(at), None
 		# the version that has that time in its folder's name first, whatever the others' times say: it is the way out where a clock was set back
-		for kept in sorted(reversed(versions), key=lambda kept: not kept.name.endswith(f'--{at.strip()}')):
-			if kept.timestamp > limit and not kept.name.endswith(f'--{at.strip()}'):
-				continue
+		for kept in reversed([kept for kept in versions if kept.timestamp <= limit] + [kept for kept in versions if kept.name.endswith(f'--{at.strip()}')]):
 			if not holds(kept):
 				without = without or kept
 				continue
