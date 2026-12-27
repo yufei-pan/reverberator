@@ -1226,14 +1226,12 @@ class WholeLineStream:
 		'''Write every thread's held part as a line of its own, as at exit.'''
 		with self._log_lock():
 			self._write_parts([part for thread in list(self._held) if (part := self._held.pop(thread, None))])
-			self.stream.flush()
 
 	def write_held_of_this_thread(self):
 		'''Write the calling thread's held part, if any, as a line of its own.'''
 		with self._log_lock():
 			if part := self._held.pop(threading.current_thread(), None):
 				self._write_parts([part])
-				self.stream.flush()
 
 	def _write_parts(self, parts):
 		for part in parts:
