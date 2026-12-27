@@ -109,9 +109,9 @@ def test_a_walk_of_the_root_tells_again_what_is_unwatched_in_an_inner_mount(tmp_
 ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 
 
-def _mount_line(mount_id, path, source='tmpfs'):
+def _mount_line(mount_id, path, source='tmpfs', root='/'):
 	# mountinfo octal-escapes spaces and the like; the test paths have none
-	return f'{mount_id} 22 0:{mount_id} / {path} rw - tmpfs {source} rw\n'
+	return f'{mount_id} 22 0:{mount_id} {root} {path} rw - tmpfs {source} rw\n'
 
 
 @pytest.fixture
@@ -224,10 +224,12 @@ def test_watcher_follows_inner_mounts_in_the_mount_table(job, poll_fast, fake_mo
 class _Bind:
 	'''
 	mount --bind data mnt, both in the monitored folder, stood in for where the watcher meets it: while it is there the walk finds data's content below mnt, and a watch
-	of a path there is the one of the same folder in data, as the kernel keeps one for each folder. The walk meets mnt and data in the order given.
+	of a path there is the one of the same folder in data, as the kernel keeps one for each folder. The walk meets mnt and data in the order given. With disk, a
+	disk mounted there all along holds data, which the bind's line then names by its path on that disk.
 	'''
-	def __init__(self, monitor, monkeypatch, table, first):
-		self.data, self.mnt, self.there, self.table = os.path.join(monitor, 'data'), os.path.join(monitor, 'mnt'), False, table
+	def __init__(self, monitor, monkeypatch, table, first, data='data', mnt='mnt', disk=None):
+		self.data, self.mnt, self.there, self.table = os.path.join(monitor, data), os.path.join(monitor, mnt), False, table
+		self.disk = () if disk is None else (_mount_line(39, os.path.join(monitor, disk)),)
 		real_walk, real_add = rv.iter_tree_entries, rv.inotify_simple.INotify.add_watch
 		def walk(path, *args, **kwargs):
 			entries = [(shown, rel, is_dir) for shown, rel, is_dir in real_walk(self.real(path), *args, **kwargs)]
@@ -235,7 +237,7 @@ class _Bind:
 				entries = [(self.mnt + shown[len(self.data):] if self.there else shown, rel, is_dir) for shown, rel, is_dir in entries]
 			elif path.rstrip('/') == monitor.rstrip('/'):
 				if self.there:
-					entries += [(self.mnt + shown[len(self.data):], 'mnt' + rel[len('data'):], is_dir) for shown, rel, is_dir in entries if shown.startswith(self.data + '/') and rel != 'data/']
+					entries += [(self.mnt + shown[len(self.data):], mnt + rel[len(data):], is_dir) for shown, rel, is_dir in entries if shown.startswith(self.data + '/') and rel != data + '/']
 				entries.sort(key=lambda entry: (entry[0].split('/')[len(monitor.rstrip('/').split('/'))] != first, entry[0]))
 			yield from entries
 		monkeypatch.setattr(rv, 'iter_tree_entries', walk)
@@ -246,27 +248,30 @@ class _Bind:
 
 	def mount(self):
 		self.there = True
-		self.table.write(_mount_line(40, self.mnt))
+		self.table.write(*self.disk, _mount_line(40, self.mnt, root='/data'))
 
 	def umount(self):
 		self.there = False
-		self.table.write()
+		self.table.write(*self.disk)
 
 
 @pytest.mark.inotify
-@pytest.mark.parametrize('first', ['data', 'mnt'])
+@pytest.mark.parametrize('data,mnt,disk', [('data', 'mnt', None), ('big/data', 'www', 'big')], ids=['the tree', 'a disk in the tree'])
+@pytest.mark.parametrize('first', ['the folder', 'the mount'])
 @pytest.mark.parametrize('when', ['at the start', 'later'])
-def test_a_folder_bound_to_another_place_of_the_tree_stays_watched_once_that_goes(job, poll_fast, monkeypatch, fake_mount_table, when, first):
+def test_a_folder_bound_to_another_place_of_the_tree_stays_watched_once_that_goes(job, poll_fast, monkeypatch, fake_mount_table, when, first, data, mnt, disk):
 	# the kernel has one watch for a folder, whatever names it has: moved to the bind mount's name, it went with the mount, and nothing made or changed in data was
-	# backed up until a restart, with no line
-	seed_monitor(job, {'data/sub/': None, 'mnt/': None})
-	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, first)
+	# backed up until a restart, with no line. A folder of a disk mounted in the tree is under a mount at both names: it is that disk's at its own
+	seed_monitor(job, {f'{data}/sub/': None, f'{mnt}/': None})
+	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, data.split('/')[0] if first == 'the folder' else mnt, data, mnt, disk)
 	if when == 'at the start':
 		bind.mount()
+	else:
+		fake_mount_table.write(*bind.disk)
 	thread, queue, lock = _start(job)
 	missed = []
 	def write(name):
-		path = os.path.join(job.monitor, 'data', name)
+		path = os.path.join(job.monitor, data, name)
 		open(path, 'w').write('x')
 		try:
 			wait_until(lambda: any(event.path == path for event in _events(queue, lock)), timeout=4)
@@ -286,6 +291,69 @@ def test_a_folder_bound_to_another_place_of_the_tree_stays_watched_once_that_goe
 		write('after')
 		write('sub/after')
 		assert not missed
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+def test_a_disk_and_a_bind_of_its_folder_that_one_table_brings_leave_the_watch_on_the_disk(job, poll_fast, monkeypatch, fake_mount_table):
+	# mounted in one go, as mount -a does: the watcher walks the new mounts by their paths, so a bind named before its disk gets the watches first, at the second
+	# name, and the disk's walk has to take them to its own
+	seed_monitor(job, {'awww/': None, 'big/data/sub/': None})
+	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, 'big', 'big/data', 'awww', 'big')
+	mounted, walk = [], rv.iter_tree_entries
+	def empty_until_mounted(path, *args, **kwargs):
+		return (entry for entry in walk(path, *args, **kwargs) if mounted or not entry[0].startswith(os.path.join(job.monitor, 'big', '')))
+	monkeypatch.setattr(rv, 'iter_tree_entries', empty_until_mounted)
+	thread, queue, lock = _start(job)
+	scans = lambda: sum(event.event == 'scan' and event.path == bind.mnt for event in _events(queue, lock))
+	def settled():
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+	try:
+		for mount, seen in ((bind.mount, 1), (bind.umount, 2)):
+			mounted.append(True)
+			mount()
+			wait_until(lambda: scans() == seen, message='no scan of the bind')
+			settled()
+		with lock:
+			queue.take()
+		written = [os.path.join(job.monitor, 'big', 'data', name) for name in ('after', 'sub/after')]
+		for path in written:
+			open(path, 'w').write('x')
+		wait_until(lambda: set(written) <= {event.path for event in _events(queue, lock)}, timeout=4, message='nothing is heard of the disk\'s folder')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+def test_a_folder_made_and_moved_to_a_place_the_table_has_as_a_mount_stays_watched(job, poll_fast, fake_mount_table):
+	# on a mergerfs pool a disk mounted below one of its disks is an inner mount at the pool's path of it, and a rename into that path works, by another disk: a
+	# folder made in a new folder and moved there is watched where it is now, not taken for a second name of where it was
+	seed_monitor(job, {'disk/': None, 'a/': None})
+	fake_mount_table.write(_mount_line(40, os.path.join(job.monitor, 'disk')))
+	thread, queue, lock = _start(job)
+	new, moved = os.path.join(job.monitor, 'a', 'new'), os.path.join(job.monitor, 'disk', 'moved')
+	def settled():
+		# a read stamps its time once the watcher has settled what the events said before it
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+	try:
+		os.mkdir(new)
+		settled()
+		os.mkdir(os.path.join(new, 'sub'))
+		settled()
+		os.rename(os.path.join(new, 'sub'), moved)
+		settled()
+		# as the backuper takes its batch, which ends the discarding of what a new folder's copy holds
+		with lock:
+			queue.take()
+		open(os.path.join(moved, 'in'), 'w').write('x')
+		wait_until(lambda: any(event.path == os.path.join(moved, 'in') for event in _events(queue, lock)), timeout=4, message='nothing is heard of the folder')
 	finally:
 		rv.GREEN_LIGHT.clear()
 		thread.join(timeout=3)

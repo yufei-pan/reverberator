@@ -3684,12 +3684,14 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		moved_on = set()
 		for wd, place in notes.found.items():
 			path = wdDic.get(wd)
-			if path is None or path.rstrip('/') == place.rstrip('/') or shown_by_a_mount(place, path, inner_mounts):
+			if path is None or path.rstrip('/') == place.rstrip('/'):
 				continue
 			got = probe(place)
 			if got is blind:
 				kept[wd] = place
 			elif got == wd:
+				if shown_from(path, inner_mounts) <= shown_from(place, inner_mounts) and probe(path) == wd:
+					continue
 				wdDic[wd] = place
 				# into newDirWDs now, as step 5's walk would put it: its folder can leave from a new folder before that walk
 				newDirWDs.add(wd)
@@ -4330,7 +4332,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	it, and found gets that path: the walk sees the tree ahead of the events still queued, which may bring it there yet.
 	The watcher settles it once the kernel holds no event ( watchFolder()'s settle() ). Without found, as at the first
 	walk, the walk puts each watch it finds where it finds it, but for a folder that one of mounts (the inner mounts, by path)
-	shows a second time ( shown_by_a_mount() ).
+	shows a second time ( shown_from() ).
 	newDirWds gets every watch the walk holds at its path, monitor_path's too: the walk's folders are new. new_folders (the
 	watcher's newDirWDs, for a walk not given it as newDirWds) gets each watch the walk adds in a folder whose watch is in it.
 	Each folder below monitor_path is watched at its path without the trailing /, with IN_ONLYDIR and IN_DONT_FOLLOW, and
@@ -4389,7 +4391,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 				# yet, so it stays where they put it, and the watcher settles it once they are read
 				found[wd] = folder
 				return wd
-			if shown_by_a_mount(folder, wdDic[wd], mounts):
+			if mounts and shown_from(folder, mounts) > shown_from(wdDic[wd], mounts):
 				return wd
 		else:
 			added.add(wd)
@@ -4463,17 +4465,16 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	watcherTeeLogToTl(monitor_path,f'Watching {len(watched)} sub folders')
 	return parentWatchDescriptor
 
-def shown_by_a_mount(path:str, held:str, mounts) -> bool:
+def shown_from(path:str, mounts:dict) -> int:
 	'''
-	Whether path, where a walk met the folder whose watch is held at held, lies under one of mounts while held lies under none. No rename crosses a mount, so
-	that is one folder shown at two names ( mount --bind data mnt ), which the kernel gives one watch. It stays at held: at the mount's name it would go with the mount.
+	How far down its filesystem the innermost of mounts (path -> fingerprint) that holds path begins, as the length of its root's path: 0 under none. Of two names of
+	one folder ( mount --bind data mnt ), the lower number's is its own: settle() and the first walk keep the one watch the kernel gives it there.
 
 	Examples:
-		>>> shown_by_a_mount('/m/mnt/sub/', '/m/data/sub', {'/m/mnt': 1}), shown_by_a_mount('/m/data/', '/m/mnt', {'/m/mnt': 1}), shown_by_a_mount('/m/b', '/m/a', {})
-		(True, False, False)
+		>>> [shown_from(path, {'/m/d': (b'2', b'8:17', b'/'), '/m/www': (b'3', b'8:17', b'/data')}) for path in ('/m/a', '/m/d/data/', '/m/www')]
+		[0, 1, 5]
 	'''
-	path, held = path.rstrip('/') + '/', held.rstrip('/') + '/'
-	return any(path.startswith(mount + '/') for mount in mounts or ()) and not any(held.startswith(mount + '/') for mount in mounts)
+	return len(max(((mount, fingerprint[2]) for mount, fingerprint in mounts.items() if (path.rstrip('/') + '/').startswith(mount + '/')), default=('', b''))[1])
 
 def queued_events(inotify_obj) -> int:
 	'''How many bytes of events the kernel holds for inotify_obj that are not read yet (FIONREAD).'''
