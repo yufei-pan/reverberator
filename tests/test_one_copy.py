@@ -63,6 +63,8 @@ NAMED = {
 		{'old': 'modify'}),
 
 	'new': (lambda job: write_tree(job.monitor, {'new': 'n'}), [(False, 'create', 'new', None), (False, 'modify', 'new', None)], {'new': 'create'}),
+	'a folder in its place': (lambda job: (os.remove(os.path.join(job.monitor, 'old')), write_tree(job.monitor, {'old/f': 'f'})),
+		[(False, 'delete', 'old', None), (True, 'create', 'old', None), (False, 'create', 'old/f', None)], {'old': 'delete', 'old/': 'create', 'old/f': 'create'}),
 }
 
 
@@ -556,6 +558,10 @@ def test_a_moved_file_with_holes_is_compared_on_its_disk(job, tmp_path, fake_poo
 		os.utime(path, (1, 1))
 	top = os.path.dirname(source if side == 'the monitored folder' else kept)
 	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, top, 'image')
+	# the pool gives the file a number of its own
+	os.unlink(place)
+	with_holes(place, 1 << 24)
+	os.utime(place, (1, 1))
 	tell = rv.PoolGuard([top]).tell
 	opened, no_follow_opener = [], rv.no_follow_opener
 	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
