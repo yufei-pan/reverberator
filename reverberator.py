@@ -16528,11 +16528,12 @@ class VaultManifest:
 			with open(self.path + '-journal', 'ab'):
 				pass
 			# both for the daemon's user alone, before a row is written, where either has another mode (one made anew, an older release's). One that cannot be closed
-			# (a filesystem that keeps no modes, another user's file) stays as it is
+			# (a filesystem that keeps no modes, another user's file) stays as it is, and a link is not followed (NotImplementedError: Linux sets no mode on a link).
+			# never by opening the file: closing a second handle on SQLite's file would let go of the process's locks on it
 			for path in (self.path, self.path + '-journal'):
-				with contextlib.suppress(OSError):
+				with contextlib.suppress(OSError, NotImplementedError):
 					if stat.S_ISREG(mode := os.lstat(path).st_mode) and stat.S_IMODE(mode) != 0o600:
-						os.chmod(path, 0o600)
+						os.chmod(path, 0o600, follow_symlinks=False)
 			fsync_vault_folder(os.path.dirname(self.path))
 			self.conn.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
 			schema = self.conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
