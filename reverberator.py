@@ -6749,10 +6749,9 @@ def pools_among(mounts:dict, points:dict) -> list:
 	'''
 	def refused(followed:str, user:tuple) -> bool:
 		# one made with allow_other, which the table does not tell from one that answers
-		if not user or int(user[0]) in (0, os.geteuid()):
-			return False
 		try:
-			os.lstat(points[followed])
+			if user and int(user[0]) not in (0, os.geteuid()):
+				os.lstat(points[followed])
 		except OSError:
 			return True
 		return False
