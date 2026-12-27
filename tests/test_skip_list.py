@@ -113,6 +113,21 @@ def test_a_list_that_keeps_pictures_alone_keeps_them_at_any_depth(job, poll_fast
 	assert open(os.path.join(committed_versions(job)[0], 'trip', 'day', 'b.jpg')).read() == 'b'
 
 
+ENDING = '.before-restore-2026-12-26_15-00-00'
+
+
+@pytest.mark.parametrize('lines, tree, held', [
+	(['*.tmp'], {ENDING: 'x', 'b.tmp': 't'}, [ENDING]),
+	(['/a/*', '!/a/.*'], {f'a/{ENDING}/f': 'x', 'a/b': 'b'}, [f'a/{ENDING}/f']),
+], ids=['at_the_top', 'a_folder'])
+def test_an_entry_whose_whole_name_is_the_ending_has_no_old_name(job, poll_fast, lines, tree, held):
+	# FAILS: the old name is empty: the comparison ends on an IndexError, and the folder a/... is asked about as a//, which /a/* fits
+	seed_monitor(job, tree)
+	_, manifest, committed = _backup(job, skip_list=rv.SkipList(job.monitor, lines))
+	assert committed and manifest.files == held
+	manifest.close()
+
+
 # each list, with entries whose folders it keeps, and the line that leaves each out, None for one it keeps
 READ_AS_GIT_DOES = [
 	# FAILS, but the third and the fifth: a line that says what is in a folder took the folder, one that fits a folder took what is in it too, and a * won over a !*/ after it

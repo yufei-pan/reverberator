@@ -483,9 +483,9 @@ def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.L
 	with to_process_lock:
 		to_process.append(event)
 
-# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside())
+# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside()). An entry whose whole name is that ending was not moved aside: it has no old name
 ASIDE_ENDING = '.before-restore-'
-ASIDE_ENDINGS = re.compile(r'(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
+ASIDE_ENDINGS = re.compile(r'(?<=[^/])(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
 
 class SkipList:
 	'''A gitignore-style list of paths below a monitored folder that are not backed up.
