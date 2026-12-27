@@ -11470,6 +11470,20 @@ def text_of_link(path:str) -> str:
 	except FileNotFoundError:
 		return os.readlink(path)
 
+def textless_link_way_out(error:BaseException) -> str:
+	'''
+	What a start's line says after error where that is a look at a link with no text, which lstat finds and readlink does not (f2fs can keep one after a power cut, docs/deps.md), '' for anything else:
+	nothing reads through such a link, so the line gives the one command that removes it, and the next start makes it again.
+	'''
+	path = getattr(error, 'filename', None)
+	if getattr(error, 'errno', None) != errno.ENOENT or not path or not os.path.islink(path):
+		return ''
+	try:
+		text_of_link(path)
+	except FileNotFoundError:
+		return f'. Remove that link alone, which has no text, so that nothing reads through it: rm {shlex.quote(path)}'
+	return ''
+
 def give_links_back(previous:str, name:str, rels:list, guard:PoolGuard) -> bool:
 	'''
 	The forward link to the version folder name written at each of rels in previous, where nothing is, and whether there was one to write: the one act of both put-backs, after the pool's check
@@ -12466,7 +12480,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		try:
 			info = info._replace(recorded=prepare_roll_forward(info, manifest, guard))
 		except (OSError, sqlite3.Error, VersionLookError) as e:
-			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}{KEEP_CUT_FOLDER}') from e
+			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}{KEEP_CUT_FOLDER}{textless_link_way_out(e)}') from e
 	return info
 
 def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | None':

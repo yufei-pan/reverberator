@@ -10,6 +10,7 @@ import contextlib
 import errno
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -1279,3 +1280,17 @@ def test_staging_that_a_disk_begins_to_fail_as_it_is_emptied_is_said_and_stops_n
 	assert sorted(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1]
 	view_truth.WRONG.clear()
 	assert any(line.startswith(f'Cannot empty {staging} for now: cannot look at ') for line in lines)
+
+
+def test_a_start_stopped_at_a_link_with_no_text_says_the_command_that_removes_it(cut, monkeypatch):
+	# FAILS before: a link of the version before that a power cut left with no text, as a release before 0.56.7 could leave one, stopped each start with no word of what to do. Removing it is enough
+	link = os.path.join(cut.newest(), 'other')
+	text = os.readlink(link)
+	with monkeypatch.context() as patched, pytest.raises(rv.VaultScanError) as refused:
+		textless_at(patched, link)
+		rv.get_vault_info(cut.job.job_vault)
+	view_truth.WRONG.clear()
+	assert refused.value.reason.endswith(f'that older versions show. Remove that link alone, which has no text, so that nothing reads through it: rm {shlex.quote(link)}'), refused.value.reason
+	os.remove(link)
+	assert rv.get_vault_info(cut.job.job_vault).tree is not None and os.readlink(link) == text
+	view_truth.WRONG.clear()
