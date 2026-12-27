@@ -706,3 +706,35 @@ def test_more_attributes_of_the_monitored_folder_than_a_record_holds_are_left_ou
 	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[0].path).xattrs_left_out is True
 	run_backup(job)
 	assert len(versions(job)) == 1
+
+
+# a default access list, as setfacl -d -m u:1234:rwx gives a folder: version 2, then (tag, rights, id) an entry; each file made in the folder gets a list with that user in it
+DEFAULT_LIST = (2).to_bytes(4, 'little') + b''.join(tag.to_bytes(2, 'little') + rights.to_bytes(2, 'little') + number.to_bytes(4, 'little')
+	for tag, rights, number in ((1, 7, 0xffffffff), (2, 7, 1234), (4, 5, 0xffffffff), (16, 7, 0xffffffff), (32, 0, 0xffffffff)))
+
+
+@pytest.mark.parametrize('listed', [False, True], ids=['a file with no list', 'a file with the list it got'])
+@pytest.mark.parametrize('folder', ['new', 'held'])
+def test_a_copy_has_the_access_list_of_its_file_and_none_of_its_folders(job, folder, listed):
+	# the version's folder has the monitored one's default list, and gives it to each copy made in it
+	seed_monitor(job, {'d/a': 'a', 'b': 'b'})
+	at = os.path.join(job.monitor, 'd')
+	try:
+		os.setxattr(at, 'system.posix_acl_default', DEFAULT_LIST)
+	except OSError as e:
+		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
+	if folder == 'held':
+		run_backup(job)
+	path = os.path.join(at, 'new')
+	write_tree(job.monitor, {'d/new': 'n'})
+	assert 'system.posix_acl_access' in os.listxattr(path)
+	if not listed:
+		os.removexattr(path, 'system.posix_acl_access')
+		os.chmod(path, 0o640)
+	if folder == 'held':
+		backup_events(job, [(False, 'create', 'd/new', None), (False, 'modify', 'd/new', None)], only_sync_attributes=False)
+	else:
+		run_backup(job)
+	copy = os.path.join(versions(job)[-1].path, 'd', 'new')
+	assert os.listxattr(copy) == os.listxattr(path) and os.lstat(copy).st_mode == os.lstat(path).st_mode
+	assert held(job, 'd/new') == 'n'

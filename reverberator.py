@@ -15479,6 +15479,12 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				refused = LINK_READ_BACK if back is not None and back == text.replace('\\', '/') else None
 				if refused is None and made == 'l' and not writer.keep_link_text(copy.temp_path):
 					refused = LINK_TOO_LONG
+				if made != 'l' and copy.task is not None:
+					try:
+						writer.drop_given_list(copy.source_path, copy.temp_path)
+					except OSError:
+						if unsynced is not None:
+							unsynced.append(copy.source_path)
 				if refused is not None:
 					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash), or takes none so long: left out as a refused link is,
 					# its folders just found real above. any other difference is a source changed since its copy, placed as now, its
@@ -19725,6 +19731,8 @@ class TreeWriter:
 		self.recorded = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
+		# whether a folder of the version gives each new entry an access list, by its path: drop_given_list()'s
+		self.gives_lists = {}
 		self.pooled = bool(pooled)
 		self.tell = tell
 		if previous is not None:
@@ -20321,6 +20329,21 @@ class TreeWriter:
 				return False
 			raise JobFailure(f'keeping the text of the link copied to {temp} failed: {e}; the next attempt goes on with it') from e
 		return True
+
+	def drop_given_list(self, source:str, temp:str) -> None:
+		'''
+		Take off the finished copy at temp the access list that its folder gave it as it was made, where source has none: cp does not (coreutils 9.7). Asked of a folder with a default list alone, which is
+		asked for that once a batch. Raises OSError.
+		'''
+		folder = os.path.dirname(temp)
+		if folder not in self.gives_lists:
+			try:
+				self.gives_lists[folder] = bool(os.getxattr(folder, 'system.posix_acl_default', follow_symlinks=False))
+			except OSError:
+				# none (ENODATA), or a filesystem that keeps none
+				self.gives_lists[folder] = False
+		if self.gives_lists[folder]:
+			drop_xattrs_missing_from(source, temp)
 
 	def discard_temp(self, temp:str) -> None:
 		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. A restore's, whose writer has no tree, is never a folder: one that stands there is not its own, and stays. Raises OSError.'''
