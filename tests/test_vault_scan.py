@@ -909,7 +909,7 @@ def test_the_count_rules_step_names_the_list_too(tmp_path, root_records, capsys,
 	other = other_stamp(name)
 	os.rename(os.path.join(vault, name), os.path.join(vault, other))
 	capsys.readouterr()
-	refused_at_both_doors(job, f'{v0} in {vault} has no change list, and only one can be a backup cut off (if '
+	refused_at_both_doors(job, f'{v0} in {vault} has no change list, and its number is not that of a backup cut off (if '
 		f"{other} is {v0}'s change list under another name, give it its name back; if it is still refused once every disk of the vault is there, move "
 		f'{other}, named as a change list of its number, and {v0} out of the job vault, keeping them{GOES_ON})')
 	kept = [line for line in capsys.readouterr().out.splitlines() if f'Keeping {other}: {KEPT_BESIDE}' in line]
@@ -1738,7 +1738,7 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	before = lists_in(vault)
 	assert len(before) == len(held) and all(before.values())
 	rv.VAULTS_WITH_VERSIONS.clear()
-	text = (f'{", ".join(folders)} in {vault} {"has" if len(folders) == 1 else "have"} no change list, and only one can be a backup cut off (if it '
+	text = (f'{", ".join(folders)} in {vault} {"has" if len(folders) == 1 else "have"} no change list, and {"its number is not that of" if len(folders) == 1 else "only one can be"} a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
 		f'of {"it" if len(folders) == 1 else "them"}, and {", ".join(folders)} out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
 	if refused == 'one_folder':
@@ -2069,7 +2069,7 @@ def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, r
 		steps.append(f'make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell)')
 	if out:
 		steps.append(f'move {folders[0]} out of the job vault, keeping it')
-	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and only one can be a backup cut off (if it is still '
+	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and {"its number is not that of" if len(named) == 1 else "only one can be"} a backup cut off (if it is still '
 		f'refused once every disk of the vault is there, {", and ".join(steps)}{GOES_ON})')
 	for path in empty:
 		open(path, 'x').close()

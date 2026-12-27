@@ -12343,7 +12343,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			moved = [os.path.basename(path) for path in goes if path not in lost]
 			if moved:
 				step += f'{", and " if step else ""}move {held}{", ".join(moved)} out of the job vault, keeping {"it" if len(moved) == 1 and not held else "them"}'
-			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one can be a backup cut off '
+			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and {"its number is not that of" if len(listing.orphans) == 1 else "only one can be"} a backup cut off '
 				f'({back}if it is still refused once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
 		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder

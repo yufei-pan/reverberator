@@ -3243,7 +3243,7 @@ def listless_v0(vault, v0, pooled):
 	'''The count rule's refusal of V0, a folder with no list below the versions that show: kept by an empty list off a pool, moved out on one, where a prune cut short can have left it.'''
 	step = (f'move {v0} out of the job vault, keeping it' if pooled else
 		f'make an empty file {os.path.join(vault, zero_list(v0))}, which keeps that version (history then shows of it only what the version folders tell)')
-	return (f'{v0} in {vault} has no change list, and only one can be a backup cut off (if it is still refused '
+	return (f'{v0} in {vault} has no change list, and its number is not that of a backup cut off (if it is still refused '
 		f'once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 
 
@@ -7330,7 +7330,7 @@ def test_the_count_rules_step_followed_moves_no_cut_backup_and_loses_nothing(r_j
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(vault)
 	v7 = os.path.basename(new_folder(r_job, 7))
-	assert f'and only one can be a backup cut off (if it is still refused once every disk of the vault is there, move {v7} out of the job vault, keeping it, and' in refused.value.reason, refused.value.reason
+	assert f'and its number is not that of a backup cut off (if it is still refused once every disk of the vault is there, move {v7} out of the job vault, keeping it, and' in refused.value.reason, refused.value.reason
 	assert all(name in refused.value.reason for name in named[:2]) and not any(name in refused.value.reason for name in named[2:])
 	move_out(r_job, lambda name: name == v7)
 	assert gone_from(vault, newest, 3, 'b/', os.path.basename(gone)) not in the_next_backup_is_exact(r_job, capsys, 4 if cut == 'its_list_whole' else 3)
@@ -7400,7 +7400,7 @@ def test_what_the_scan_leaves_as_it_was(r_job, root_records, capsys, state):
 		os.mkdir(new_folder(r_job, 7))
 		rv.VAULTS_WITH_VERSIONS.clear()
 		capsys.readouterr()
-		with pytest.raises(rv.VaultScanError, match='has no change list, and only one can be a backup cut off'):
+		with pytest.raises(rv.VaultScanError, match='has no change list, and its number is not that of a backup cut off'):
 			rv.get_vault_info(vault)
 		assert told(capsys.readouterr().out) == [] and meta_rows(r_job) == before
 		os.rmdir(new_folder(r_job, 7))
