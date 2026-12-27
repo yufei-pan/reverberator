@@ -544,7 +544,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   loses the copy's new mode or owner in the seconds after the commit, the vault keeps the old mode or owner while its
   record says the new one, until the file next changes, and restores give the old mode or owner. The data is
   unaffected; folders and symlinks already worked this way. From 0.56.1 a power loss should no longer do this on f2fs, ext4 and XFS: each commit flushes the folder its change list is written in after the mode or the owner is set and before the database names
-  the version (the order run in the container), which writes the earlier mode change of that filesystem out too; a power cut after a chmod alone was not run.
+  the version (the order run in the container), which writes the earlier mode change of that filesystem out too; a power cut after a chmod alone was not run. From 0.56.7 every commit flushes the vault's disks before it, whatever the batch changed.
   Also under Only Sync Attributes: a backup killed after it synced a change
   of extended attributes alone (an ACL's too, where the mode stays) onto a file that the version before shares is finished at the next
   start with the change in both versions, and no change list names it, so `history` does not tell it. A chmod or chown cut the same way
@@ -924,16 +924,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   comparison. Only a folder's time is affected.
 - **Why:** mergerfs sends no event, so nothing can react sooner.
 - **Revisit when:** mergerfs sends one.
-- **Approved:** 2026-11-06, "Accept (Recommended)".
-
-### A first version of folders alone on a pool gets no commit flush
-
-- **Kind:** known limitation.
-- **What the operator sees:** on a pool, a job's V0 that holds only folders and no files has no copies, so its commit
-  does not flush; the job vault's own fsync on each branch follows it. A cut there could lose some of those empty
-  folders from V0, and the next comparison would make them again. That outcome is by reading the code, not run. From 0.56.7 every commit flushes, this one too: the entry goes with the one on btrfs.
-- **Why:** there are no copies to protect.
-- **Revisit when:** a vault goes back on a pool and a first version loses a folder.
 - **Approved:** 2026-11-06, "Accept (Recommended)".
 
 ### A mergerfs with no forget command
@@ -2787,8 +2777,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore of a file (not a folder) killed (SIGKILL, the OOM killer) or cut by a crash or
   power cut during its copy leaves the hidden `.<32 hex digits>.reverberator-partial` beside the target, as large as the
   copy got, and no later restore of that file removes it (a resumed or accepted restore of the folder holding it may);
-  restored in place, the next backup keeps it until it is removed and that version pruned. From round 0.56.7 a FIFO, a socket or a device node restored alone into a folder that others can write in leaves a hidden
-  folder of that form, with the entry in it. A stop (Ctrl-C, SIGTERM,
+  restored in place, the next backup keeps it until it is removed and that version pruned. From round 0.56.7 a FIFO, a socket or a device node restored alone into a folder that others can write in, and killed or
+  cut so, leaves a hidden folder of that form, with the entry in it. A stop (Ctrl-C, SIGTERM,
   SIGHUP, an error) removes it from 0.55.9 on (`restore_entry()`'s `stop_copies()` discards it by its path, as
   `finish_restore_copies()` does a failed copy's). Remove the file by hand. The kill and the power cut are read from the
   code, not run; the stops are run in the tests.
