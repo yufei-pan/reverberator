@@ -117,7 +117,7 @@ def test_the_record_saved_then_loaded_as_the_daemons_start_does_still_waits(job,
 
 @pytest.mark.unit
 def test_a_loaded_entry_whose_pool_is_mounted_again_lets_its_disk_go_with_one_info_line(job, fake_pool, poll_fast, monkeypatch):
-	# pin: passes on 8d3f2ed. The README's way out across a restart (stop reverberator, mount the pool again, start it) is look()'s own
+	# pin: passes on 8d3f2ed. The reference's way out across a restart (stop reverberator, mount the pool again, start it) is look()'s own
 	# replace path; its teeth are by mutation: look() taking an entry of another mount id for the same entry (`entry[0] == pool_id`
 	# dropped) keeps the disk waited for after the pool was mounted again, and a look that logs no INFO line fails the line. The file
 	# holds a disk that is out of the pool's list and the id the kernel gave the pool's old mount; the pool now has another: the first

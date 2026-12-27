@@ -2259,7 +2259,7 @@ def test_on_a_real_share_what_a_cut_backup_took_is_told_and_copied_again(tmp_pat
 	os.makedirs(shared)
 	os.makedirs(at)
 	with SambaShare(shared, str(tmp_path / 'first')) as share:
-		# a mount of its own, as a vault's database needs nobrl (README, on a vault on a CIFS share)
+		# a mount of its own, as a vault's database needs nobrl (reference, on a vault on a CIFS share)
 		subprocess.run(['mount', '-t', 'cifs', '-o', f'guest,vers=3.1.1,mfsymlinks,nobrl,nounix,port={share.port}', '//127.0.0.1/share', at], check=True)
 		try:
 			job = JobPaths(str(tmp_path), str(tmp_path / 'monitored'), at, 'job', os.path.join(at, 'job'), str(tmp_path / 'rule.tsv'))

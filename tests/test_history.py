@@ -2661,7 +2661,7 @@ def test_a_restore_at_a_time_only_a_version_a_cut_prune_moved_the_path_out_of_is
 
 
 def test_a_restore_of_a_path_no_version_shows_beside_a_cut_prune_warns_then_says_never_backed_up(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
-	# pin: Task 7's leftovers, V2 (B-readme 1's case, which README's line on mergerfs pools gives as run), as on 608c052: the cut of
+	# pin: Task 7's leftovers, V2 (B-readme 1's case, which the reference's line on mergerfs pools gives as run), as on 608c052: the cut of
 	# a_prune_cut_after_its_rename(), the disks' renames then carried; a restore of a path no version shows (nothing.txt): the fifth rule's
 	# warning, then '<path> was never backed up', exit 2, nothing restored
 	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)

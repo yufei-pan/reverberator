@@ -2408,7 +2408,7 @@ def _read_only_nested_reason(pool, disk, path):
 
 
 def _read_only_seen(pool, branch, path):
-	'''The same disk's text for history and restore, which wait for nothing: what was seen, and what a read shows (README's clause).'''
+	'''The same disk's text for history and restore, which wait for nothing: what was seen, and what a read shows (the reference's clause).'''
 	return (f'disk {branch} of pool {os.path.realpath(pool)} is read-only and holds part of {path} (a backup it split shows the previous version '
 		"short until the daemon's next scan finishes it, once the disk is writable)")
 

@@ -1357,7 +1357,7 @@ DEFAULT_KEEP_ONE_COMPLETE_BACKUP = True
 DEFAULT_ONLY_SYNC_ATTRIBUTES = True
 DEFAULT_KEEP_N_VERSIONS = 0
 DEFAULT_BACKUP_SIZE_LIMIT = '5%'
-# what a blank cell, auto and none stand for in these cells of a rule, read in any case, once the defaults row has filled the blank ones (README line 35). The other cells' readers say it themselves
+# what a blank cell, auto and none stand for in these cells of a rule, read in any case, once the defaults row has filled the blank ones (reference line 35). The other cells' readers say it themselves
 RULE_CELL_WORDS = {
 	'min_shapshot_time': {'': '0', 'auto': str(DEFAULT_SNAPSHOT_DELAY), 'none': '0'},
 	'max_shapshot_time': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_MAX_DELAY)),
@@ -1712,7 +1712,7 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # at startup only where the vault's own records say a backup was cut: then one that is empty, or holds nothing but links to themselves or with no text, or the one that is
 # V0 of a vault with no other version and no current_version (a first backup's cut, which goes whatever it holds), is removed, and any other is
 # the tree the cut backup was writing, which the job's next attempt finishes. Where the records do not say so, the job refuses each attempt
-# with a FAILED line that says what to do about it, until the vault is put right by hand (the README, "The vault scan never deletes on a guess").
+# with a FAILED line that says what to do about it, until the vault is put right by hand (docs/reference.md, "The vault scan never deletes on a guess").
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -26774,7 +26774,7 @@ def refuse_hidden_restore(target:str, say:bool = False, at:str = None, fills = N
 	  points are (a marker not counting), or an fstab point at or above the branch; so a disk mounted below the branch that holds the place
 	  takes the restore. Then a point fstab names below the branch, at, above or, with fills, below the place; else a place on another pool is asked in its turn (at: the place; the texts
 	  name target), but none under another user's mount. An unmarked folder of another mounted disk goes on: it may be a mount point a disk left, but
-	  nothing tells (README line 77).
+	  nothing tells (reference line 77).
 	  The create policy is not asked: epmfs and the like make nothing new on a branch that lacks the target's folder, but mergerfs's
 	  moveonenospc, on by default, moves a write that fills its disk to any branch.
 	Refused wider than the harm: a folder of the root filesystem listed on purpose, which nothing tells from a bare mount point, and a disk of

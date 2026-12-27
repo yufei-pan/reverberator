@@ -2049,7 +2049,7 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 	# the file's (a loaded entry replaced, across a real restart). Not under a running daemon: write_rule()'s Vault File System Signature is
 	# N/A and the pool is in no fstab line, so while the pool is unmounted a waiting job sees the bare mount point (on no pool, on the
 	# filesystem holding REVERB_SCRATCH), goes on into it at its next 50 ms poll, and backs up under the pool, where the mount hides it (the
-	# approved entry "Vault disks mounted outside fstab"; the README says to stop reverberator first there). The INFO line of the replaced entry ("Pool
+	# approved entry "Vault disks mounted outside fstab"; the reference says to stop reverberator first there). The INFO line of the replaced entry ("Pool
 	# <pool> was mounted again: reverberator no longer waits for disk <disk>") goes to the log file, which the fixture's --no_log turns
 	# off, so it is the unit tests' (tests/test_pool_record.py); here the job going on and the file's new list show the entry replaced.
 	# On 0.55.6 the restarted daemon forgot the disk and went on at once. The other way out, the disk listed again, is the unit tests' (tests/test_pool_record.py)
@@ -2112,7 +2112,7 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 	# folder on a real mergerfs pool (real_pool()'s, with category.create=epmfs, the vault off it), disk b holding data/x.txt and
 	# data/only_b/y.txt, written on the disk itself, and b taken out of the pool's list through mergerfs's control file before the daemon's
 	# first look (the fixture's fresh state folder, as after a reboot: no record holds b, so nothing waits for it): the first version lacks
-	# both. b listed again ('+>'): its files and folders show in the pool with no event, and a version holds both within the README's figure
+	# both. b listed again ('+>'): its files and folders show in the pool with no event, and a version holds both within the reference's figure
 	# for a disk listed again (a minute and the job's minimum snapshot delay): the monitor's next pass (at least every FS_RECHECK_SECONDS, 60,
 	# noticed within its 3 s poll) and the snapshot delay (1 s), from the same daemon. Then a file
 	# written through the pool into only_b/, a folder only b holds (epmfs keeps paths, so the write goes to the one disk holding only_b/;
@@ -2154,10 +2154,10 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 			record_property('x_txt_seconds_after_listed_again', round(took, 1))
 			print(f'x.txt reached a version {took:.1f} s after its disk was listed again')
 			assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
-			# the README's figure for a disk listed again ("within a minute and the job's minimum snapshot delay"): the monitor's pass
+			# the reference's figure for a disk listed again ("within a minute and the job's minimum snapshot delay"): the monitor's pass
 			# (FS_RECHECK_SECONDS) and the rule's 1 s snapshot delay; then the 30 s this test gives the first version (a start, a comparison
 			# and a commit of these few files) for the watcher's walk, the comparison and the commit, which also cover the monitor's poll
-			# wait (up to 3 s more, which the README's "a minute" does not count)
+			# wait (up to 3 s more, which the reference's "a minute" does not count)
 			assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'x.txt took {took:.1f} s to reach a version after its disk was listed again'
 			# through the pool, after the comparison: only_b/'s watch, set by the watcher's walk, raises the create and the move-in
 			put_text(job.monitor, 'only_b/new.txt', 'new')
@@ -2184,7 +2184,7 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 	# (category.create=epmfs, as the monitored pool's test above); disk b holding x.txt and only_b/y.txt, written on the disk itself, and
 	# taken out of the pool's list through mergerfs's control file ('-') before the daemon's first look (the fixture's fresh state folder:
 	# no record holds b, so nothing waits for it): the first version holds inner/a.txt and lacks both. b listed again ('+>'): its files and
-	# folders show in the pool with no event, and a version holds both within the README's figure (a minute and the job's minimum snapshot
+	# folders show in the pool with no event, and a version holds both within the reference's figure (a minute and the job's minimum snapshot
 	# delay), from the same daemon, with no restart. Then a file written through the pool into only_b/, a folder only b holds (epmfs puts it
 	# on b), is in a version too: only_b/'s watch was set by the watcher's walk of the pool's folder. On 0.55.9 the watcher reads no inner
 	# pool's list: x.txt is in no version after three minutes (the timeout, as the monitored pool's test above). The daemon runs with
@@ -2235,7 +2235,7 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 					pool_line = f'lists disk {b} now, watching {mounted} again and comparing it with the vault'
 					wait_until(lambda: pool_line in ''.join(proc._out_buf + proc._err_buf), timeout=10, message="no 'Pool ... lists disk ... now' line in the daemon's log")
 					assert f'Inner mount {mounted} replaced' not in ''.join(proc._out_buf + proc._err_buf)
-					# the README's figure, with the same margins as the monitored pool's test above
+					# the reference's figure, with the same margins as the monitored pool's test above
 					assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'inner/x.txt took {took:.1f} s to reach a version after its disk was listed again'
 					put_text(inner, 'only_b/new.txt', 'new')
 					assert not os.path.lexists(os.path.join(first.mount_point, 'only_b')), 'a write through the pool made only_b/ on a too'

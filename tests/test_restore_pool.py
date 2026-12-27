@@ -1517,7 +1517,7 @@ def test_the_printed_command_names_a_branch_as_the_pool_lists_it(job, tmp_path, 
 def test_a_bare_mount_point_on_another_mounted_disk_is_told_by_fstab_alone(fstab, job, tmp_path, capsys, fake_pool):
 	# FAILS: [names_it] 0.56.2 exits 0. The disks' mount points are folders of another mounted disk, not of the root filesystem; disk b not mounted: refused where
 	# fstab names it, and b mounted again, the same restore exits 0.
-	# [does_not_name_it] pin: goes on, as on 0.56.2, with no line: nothing tells that folder from one of a mounted disk listed on purpose (README line 77)
+	# [does_not_name_it] pin: goes on, as on 0.56.2, with no line: nothing tells that folder from one of a mounted disk listed on purpose (reference line 77)
 	fake_pool.add_mount(str(tmp_path / 'disks'))
 	pool, a, b = two_disks(job, fake_pool)
 	if fstab == 'names_it':
@@ -1819,7 +1819,7 @@ def test_a_disk_out_beside_another_cause_gets_its_way_out_once_the_other_is_put_
 
 
 def test_a_folder_in_place_on_a_pool_of_unmarked_folders_goes_on_once_they_are_marked(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: as above, no way out. No branch counts as mounted, so the pool has no other disk, which the way out says it needs. The folders marked, as README line 77 says,
+	# FAILS: as above, no way out. No branch counts as mounted, so the pool has no other disk, which the way out says it needs. The folders marked, as reference line 77 says,
 	# the same restore exits 0
 	pool, disks, branches = folders_of_disks(job, tmp_path, fake_pool, ['media'] * 2, marked=False)
 	argv, target = (os.path.join(job.monitor, 'proj'), *IN_PLACE), os.path.join(pool.pool, 'proj')

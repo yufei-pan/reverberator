@@ -2094,7 +2094,7 @@ def test_a_move_to_a_shorter_place_of_a_folder_holding_an_entry_already_past_nam
 	# fails on 541656a (R14): the file is past the limit at its source ( a vault spelled one byte longer ), and the folder holding it is
 	# renamed one byte shorter, where it would fit; the growth scan took the rows under a folder moved away out of its lists, and the
 	# bound looked only at the target, which fits, so nothing named the file: no line, and the batch fails at the rename's record of its
-	# source, which walks the file by its path, at every attempt. The scan names it PAST at its place in the version, as the README
+	# source, which walks the file by its path, at every attempt. The scan names it PAST at its place in the version, as the reference
 	# promises ( the vault holds it there, never at the target ), and the batch still fails: the line says what lets the job go on, a
 	# vault path short enough to hold it again
 	seed_monitor(job, {'a': 'a'})
@@ -2400,7 +2400,7 @@ def version_folders(job):
 
 @pytest.mark.parametrize('state', ['named', 'after_a_failed_attempt', 'after_a_failed_attempt_at_the_limit', 'after_a_removal_by_hand'])
 def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_again_and_the_job_goes_on(job, monkeypatch, capsys, state):
-	# pin: the way out that the PAST line, the look's line, the README and docs/limitations.md name. A vault spelled one byte longer puts a file
+	# pin: the way out that the PAST line, the look's line, the reference and docs/limitations.md name. A vault spelled one byte longer puts a file
 	# at 4,096 bytes, which the scan names. The folder holding it is then renamed on disk, the same in all three states, and the states differ
 	# in what happened before the daemon's batch for that rename runs: nothing ( named ); that batch failed once, which leaves its uncommitted
 	# version behind ( after_a_failed_attempt ); or the file unlinked by hand in the newest version, through its folder's handle, before any
@@ -2552,7 +2552,7 @@ def test_held_at_4096_a_vault_path_one_byte_shorter_holds_the_entry_again(job, m
 
 @pytest.mark.parametrize('shorter_by', [1, 2])
 def test_a_vault_path_made_shorter_right_before_a_digit_needs_one_byte_more(job, monkeypatch, capsys, shorter_by):
-	# pin: why the README says "and one more". A file at 4,095 bytes up to V7, a vault spelled one byte longer at V8, whose scan names it,
+	# pin: why the reference says "and one more". A file at 4,095 bytes up to V7, a vault spelled one byte longer at V8, whose scan names it,
 	# and the vault's path made shorter again right before the batch that writes V9. With the exact byte, that batch looks for no growth ( the
 	# path it counts, V10's, is as long as the one V8's commit recorded under the longer spelling ), so the file is at 4,096 bytes in V10, past
 	# the limit again and with no line; with one byte more it is at 4,095 there, read by its path, and a change in its folder commits
@@ -7058,7 +7058,7 @@ def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job
 
 @pytest.mark.parametrize('removal', ['deleted', 'renamed_out', 'renamed_to_a_backslash'])
 def test_a_backslash_name_a_version_holds_is_kept_until_its_delete_or_rename(job, fake_pool, name_limited_vault, capsys, removal):
-	# FAILS: [each] at its first batch: 0.56 backs a\b's change up, with no line. Review Focus 6 (the rename README line 76 gives as the way out,
+	# FAILS: [each] at its first batch: 0.56 backs a\b's change up, with no line. Review Focus 6 (the rename reference line 76 gives as the way out,
 	# beside the delete). V0 of a\b and ok on a vault typed xfs, then typed ntfs3 (retyped()) with readlink_slashes on (the hand-over's forward
 	# link of a\b reads back slashed, as on ntfs3). A batch changing a\b and ok: ok's change committed, a\b's left out with BACKSLASH_LINE, the
 	# newest version's a\b V0's bytes, no traceback and no held name's line (the job goes on). Then [deleted] its delete: committed, the newest
@@ -7169,7 +7169,7 @@ def test_on_a_pool_with_an_ntfs3_disk_a_held_backslash_name_loses_its_changes_an
 
 @pytest.mark.parametrize('changed', ['ok', 'a\\b'])
 def test_with_windows_names_a_held_backslash_name_is_the_held_reserved_name_the_class_rule_judges(job, fake_pool, name_limited_vault, capsys, changed):
-	# pin: passes on 0.56 (its class rule judged the name, as it does now, the backslash step coming after it). Q65 (iii), Q86, README line 76: with
+	# pin: passes on 0.56 (its class rule judged the name, as it does now, the backslash step coming after it). Q65 (iii), Q86, reference line 76: with
 	# windows_names a held backslash name is a held reserved name. V0 of a\b and ok on a vault typed xfs, then typed ntfs3 with the stand-in's
 	# windows and writes_only on (windows_names mounted on the vault now, as the held reserved name's test does). [ok] a change of ok fails the
 	# attempt at the hand-over's forward link of a\b, with the plain line naming a\b (stopped_with()) and no version made, as for a held name of
@@ -7197,7 +7197,7 @@ def test_with_windows_names_a_held_backslash_name_is_the_held_reserved_name_the_
 
 
 def test_a_held_name_renamed_inside_a_held_backslash_folder_is_in_the_newest_version_under_neither_name(job, fake_pool, name_limited_vault, capsys):
-	# FAILS: 0.56 backs the rename up, so the newest version holds d\e/y. docs/limitations.md, the Q98 entry, and README line 76: a held name
+	# FAILS: 0.56 backs the rename up, so the newest version holds d\e/y. docs/limitations.md, the Q98 entry, and reference line 76: a held name
 	# renamed inside a held folder whose name holds a backslash (mv 'd\e/x' 'd\e/y') is in the newest version under neither name, the source's
 	# removal backed up and the target left out with its line (d\e/y's, the folder d\e not being new). V0 of d\e/x and ok on a vault typed xfs,
 	# then typed ntfs3 with readlink_slashes on (the folder's forward link reads back slashed); the rename and a change of ok in one batch
@@ -7356,7 +7356,7 @@ def test_on_a_pool_a_links_read_back_is_its_copys_disks(job, fake_pool, name_lim
 def test_a_link_the_version_holds_drops_out_of_the_next_when_it_reads_back_otherwise(job, name_limited_vault, monkeypatch, capsys):
 	# FAILS: 0.56 places l in V1, reading x/z as the vault gives it back, with no line: nothing reads it back.
 	# Task 11b's review (opus, finding 2): the read-back's branch that removes what the version holds (finish_copies(): discard_temp(), then
-	# remove_now() where kind_in_version() finds the entry), which README line 76 and "A symlink the vault can't hold is left out" promise: a link
+	# remove_now() where kind_in_version() finds the entry), which reference line 76 and "A symlink the vault can't hold is left out" promise: a link
 	# 0.56 backed up drops out of the next version that compares it, the older versions keeping it. Off a pool, readlink_slashes off: V0 of ok and
 	# l -> x\y holds l, reading x\y. Then readlink_slashes on, and l pointed at x\z (the batch is no all-dropped one: V0 holds l, so the drop-out
 	# check leaves it to its copy): V1 holds ok alone, V0 still holds l, reading x\y, l's line is LINK_READ_BACK_LINE, the copy's one read is

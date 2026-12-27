@@ -3756,7 +3756,7 @@ def test_a_cut_tree_over_a_lost_database_rolls_forward_only_where_the_link_vouch
 	# FAILS: [removed] 0.56 rolls the tree forward (run: d61dc2-rule's 'T4 with the link removed too'; here no refusal, 'DID NOT RAISE'): T-C (iv)
 	# with its versions-before clause, nothing changed but the database the first open makes.
 	# pin: [names_the_version_before] rolled forward, exact, on 0.56 and here: current_version, swapped only after V2's commit point, names the
-	# newest listed version. pin: [made_again] current_version removed, then made again by hand naming V2 (os.symlink, as README line 91's ln -sfn
+	# newest listed version. pin: [made_again] current_version removed, then made again by hand naming V2 (os.symlink, as reference line 91's ln -sfn
 	# for a tree known cut): rolled forward, exact (the build's; on 0.56, which reads no link, too). Spec 1, test 5, off a pool: V0 to V2, a batch
 	# cut right after its hand-over, the vault database removed (cut_tree_over_a_lost_database())
 	vault = r_job.job_vault
@@ -4495,7 +4495,7 @@ def test_a_current_version_made_by_hand_vouches_by_its_folder_name(r_job, root_r
 	# 0.56.1 reads the link and refuses a link that names no version folder through T-C (iv); 0.56 (round 0.56.1's base) reads no link and
 	# rolls the tree forward ('DID NOT RAISE'). A link that names no version folder vouches for nothing. # pin: the four forms, which roll the
 	# tree forward on 0.56 and 0.56.1 alike (0.56 whatever the link says), and fail here if the link's text is compared whole. Review Focus 1: a cut tree at V3 over a removed database (cut_tree_over_a_lost_database()), current_version
-	# made by hand (os.symlink) in that form, as README line 91 tells an operator to point it: each names V2 by its last part, so the tree
+	# made by hand (os.symlink) in that form, as reference line 91 tells an operator to point it: each names V2 by its last part, so the tree
 	# is rolled forward, exact
 	vault = r_job.job_vault
 	expected, tree = cut_tree_over_a_lost_database(r_job)
@@ -8359,7 +8359,7 @@ def test_a_version_listed_anew_with_a_disk_out_is_whole_once_the_disk_is_back(r_
 
 def test_a_running_job_whose_pool_was_mounted_again_without_a_disk_compares_the_whole_tree(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast):
 	# FAILS on the base: a running job that asks nothing makes a V1 that lacks b/y.txt, with no line.
-	# The way the README gives to let a dead disk go while reverberator runs: the pool mounted again without b, which
+	# The way the reference gives to let a dead disk go while reverberator runs: the pool mounted again without b, which
 	# held b/y.txt of V0 in its part of the folder. The job goes on in the same attempt, and its next batch is one of events, which compares nothing but what they
 	# touched: the job finds b gone from the pool's disks since it last looked, says so in one line that names it, scans the vault again and compares the whole tree, which tells the loss, and
 	# V1 is the tree. A batch after it, with nothing changed on the pool, compares only what its events touched

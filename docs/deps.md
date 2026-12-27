@@ -70,7 +70,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   judge nothing by the other three: the two "not mounted" markers add nothing where only a positive marker counts, and the st_dev rule
   takes a bare mount point for a disk wherever the pool's mount point is on another filesystem. Its docs' setup of a bare mount point
   (config/branches, "permissions and mode": `chown root:root`, `chmod 0000`, the `branch_mounts_here` attribute and `chattr +i`, of which
-  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is where README line 77's `chmod 0000` and
+  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is where reference line 77's `chmod 0000` and
   `chattr +i`, to keep a marker out of one, come from (it names those two alone). 2.42.0 takes `branches-mount-timeout=2,branches-mount-timeout-fail=true`, and its own start takes a folder branch
   as ready when it is on another device than the pool's mount point or carries either marker; a stale unmarked folder on the pool's own
   disk waits the timeout, and with `-fail` mergerfs exits 1 (V-A3, the test VM, 2026-12-19). We set neither option: our check is our
@@ -100,7 +100,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   keep no path, so it waits unless `ignorepponrename` is true; `ignorepponrename` (run under epmfs and pfrd, VM (4) of round 0.56)
   and each exdev option take a new value at runtime through `setfattr`; a remount goes back to the mount options.
 - The create policy's default is `pfrd` from mergerfs 2.41.0 (its documentation, the FAQ: "For mergerfs v2.41.0 it was decided to change
-  the default to pfrd"; read there, not run on a release before 2.41.0), the one the README and the wait's reasons name as the way out that
+  the default to pfrd"; read there, not run on a release before 2.41.0), the one the reference and the wait's reasons name as the way out that
   keeps no path.
 - Under `category.create=lup` (least used percentage, one of the policies that keep no path), 2.42.0 took it at mount and at
   runtime, and a link across the disks with `link-exdev=rel-symlink`, and a rename of a file and of a folder with

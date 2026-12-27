@@ -2866,7 +2866,7 @@ def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(r
 	# mount point's, plus what a shorter link into the pool leaves out of the vault's path (through_a_shorter_link), with the branch as
 	# the guard resolves it (branch_given_as_a_link: mergerfs is given a link 120 bytes long to a folder of about 60, so a mergerfs
 	# that writes through the link as given refuses a path the rule takes). Fails, saying so, when mergerfs refuses nothing past the
-	# limit (then pool_surplus() and its README clause can go), or refuses at another length than S says
+	# limit (then pool_surplus() and its reference clause can go), or refuses at another length than S says
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-surplus-', dir=SCRATCH)
 	try:
@@ -2897,7 +2897,7 @@ def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(r
 			except OSError as e:
 				assert e.errno == errno.ENAMETOOLONG, e
 			else:
-				pytest.fail(f'mergerfs made a folder whose path is {rv.PATH_LIMIT - surplus + 1} bytes through the pool and {rv.PATH_LIMIT + 1} on its branch as pool_surplus() counts it: it refuses no such path, so the rule counts a surplus mergerfs does not have (pool_surplus() and its README clause can go)')
+				pytest.fail(f'mergerfs made a folder whose path is {rv.PATH_LIMIT - surplus + 1} bytes through the pool and {rv.PATH_LIMIT + 1} on its branch as pool_surplus() counts it: it refuses no such path, so the rule counts a surplus mergerfs does not have (pool_surplus() and its reference clause can go)')
 	finally:
 		shutil.rmtree(root)
 

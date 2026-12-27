@@ -1217,7 +1217,7 @@ def test_accept_on_a_folder_that_changed_filesystem_fails_and_changes_nothing(jo
 	# pin: both cases pass on e456ade (fix round 2's base), whose --accept said the moved line as it reads now; 'while it syncs' failed
 	# on 2f38564. --accept finds the restore's folder on another filesystem
 	# than its claim's (a lazy unmount, or another mounted over it): it fails with that line and hands nothing over; nothing is written
-	# onto the other filesystem, and the marker on the claim's stays as it was, with no record of the failed sync (README, restore)
+	# onto the other filesystem, and the marker on the claim's stays as it was, with no record of the failed sync (reference, restore)
 	backed_up(job)
 	target = unfinished(job, tmp_path, capsys, monkeypatch)
 	marker = os.path.join(target, rv.RESTORE_MARKER_NAME)

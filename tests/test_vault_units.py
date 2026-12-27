@@ -3424,7 +3424,7 @@ def test_a_link_that_cannot_be_given_back_leaves_no_name_in_staging(r_job, monke
 @pytest.mark.parametrize('manifest', ['kept', 'lost'])
 def test_a_link_with_no_text_that_an_older_release_gave_back_is_named_and_its_removal_is_enough(r_job, monkeypatch, manifest):
 	# a release before 0.56.7 wrote the link at its place, where a power cut on f2fs could keep it without its text (a stand-in: its readlink answers ENOENT). Each start names it, and changes nothing; with
-	# that link removed by hand the next one gives it back and the job goes on (README line 51)
+	# that link removed by hand the next one gives it back and the job goes on (reference line 51)
 	previous, tree, text = a_cut_between_the_renames_at_d(r_job, monkeypatch, manifest)
 	link = os.path.join(previous, 'd')
 	os.symlink(text, link)

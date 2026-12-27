@@ -387,7 +387,7 @@ def test_a_version_after_the_time_asked_for_has_no_say(job, tmp_path, capsys):
 
 
 def test_the_time_in_a_folders_name_is_that_version_where_a_clock_was_set_back(job, tmp_path, capsys):
-	# the clock said 2020 as V6 was made, days after V5: by the times alone V6 is the newest from V5's time or before, and the way out that README gives took it
+	# the clock said 2020 as V6 was made, days after V5: by the times alone V6 is the newest from V5's time or before, and the way out that the reference gives took it
 	for number, begun in ((5, SUNDAY), (6, '2020-01-01_00-03-00_+0000'), (7, FRIDAY)):
 		write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
 		dated(versions(job)[-1], begun, 20)

@@ -79,7 +79,7 @@ def on_a_pool(job, fake_pool):
 
 
 def test_an_old_version_copied_into_a_backed_up_folder_restores_as_it_was(tmp_path, capsys, root_records):
-	# cp -a keeps the links of an older version as links (README, "Restoring by hand"), and the folder is backed up then
+	# cp -a keeps the links of an older version as links (reference, "Restoring by hand"), and the folder is backed up then
 	(tmp_path / 'one').mkdir()
 	(tmp_path / 'two').mkdir()
 	first, second = create_job(str(tmp_path / 'one')), create_job(str(tmp_path / 'two'))
