@@ -3075,7 +3075,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version pushes an older one out, so history shrinks to the last N full comparisons. A share takes no `trusted.*` attribute, with
   or without `posix` (`user.*` is taken), so the monitored root's own record is not kept: the first backup after each start of the
   daemon logs `[ERROR] ... Cannot keep the metadata of <monitored root> on <version>: [Errno 95] Operation not supported: '<version>'; the
-  version keeps the record its folder holds, or with none a whole-job restore of it gives the top folder the version folder's own`, and a whole-job restore then gives the
+  version keeps the record its folder holds, or with none a whole-job restore of it gives the top folder the version folder's own owner and times, and closes it to other users (mode 0700)`, and a whole-job restore then gives the
   top folder the version folder's own owner and times and, from round 0.56.7, mode 0700, with a WARNING (from that line, not run). Two mount options are needed for a first
   version at all: `nobrl`, as the vault database otherwise answers `database is locked` in each of the three journal modes tried (delete, wal and truncate), and `mfsymlinks`, as
   the vault's own links otherwise fail (`Operation not supported` without `posix`; with it, `Permission denied` once a folder of the
