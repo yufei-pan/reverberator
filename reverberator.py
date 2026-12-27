@@ -24870,7 +24870,7 @@ def read_restore_marker(target:str):
 # copies was killed or cut before any sync of them succeeded (restore_entry())
 RESTORE_RECOPY_REASONS = ('sync failed', 'cut')
 
-def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
+def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None, kept:str = '') -> str:
 	'''
 	Mark target, the folder a restore of rel of job_name from version writes into, or its place on a disk of its pool
 	(marker_places()), as the restore's own unfinished output, and return the marker's path. It is written under a partial name, readable by this user alone, and renamed into place,
@@ -24885,9 +24885,12 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given. disks, the branches of the mergerfs pool the
 	restore began on (claim_parts()), is written where there is such a list (not None), which every restore of 0.56.3 has, an empty one off a pool, as a marker
 	without it, 0.56.2's, counts every disk as begun on: one written off a pool that named none would read so once its folder is on a pool.
+	kept, a file restore_entry() keeps for this, is written into in the partial's place where it lies in target and is there: opened as it is, the record written
+	at its start and it cut to the record's length, it asks the disk for no new file, and, where a filesystem writes kept room in place, for no new block up to the length kept.
 	'''
 	marker = os.path.join(target, RESTORE_MARKER_NAME)
-	temp = partial_copy_path(marker)
+	in_kept = os.path.dirname(kept) == os.path.dirname(marker) and os.path.lexists(kept)
+	temp = kept if in_kept else partial_copy_path(marker)
 	# ASCII, a name that is not UTF-8 included
 	record = {'job': job_name, 'path': rel, 'version': version.name}
 	if unsynced:
@@ -24899,10 +24902,11 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	if disks is not None:
 		record['disks'] = disks
 	data = json.dumps(record).encode('ascii')
-	fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+	fd = os.open(temp, os.O_WRONLY | os.O_NOFOLLOW | (0 if in_kept else os.O_CREAT | os.O_EXCL), 0o600)
 	try:
 		with os.fdopen(fd, 'wb') as f:
 			f.write(data)
+			f.truncate()
 			f.flush()
 			# a restore stopped by a crash is picked up from it
 			os.fsync(f.fileno())
@@ -25782,8 +25786,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	claim (or before a file target's copy). A sync through an
 	fd opened after a writeback error may not hear of it, as another sync of the disk (the daemon's own vault flush) may
 	have met it first; one opened before always does. The marker's record of what is on disk lives as follows. Written at
-	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps one block, which goes right before each rewrite of the marker, and as the run ends, so copies that fill the disk
-	leave the rewrite its block. Once a sync of the target succeeds after the copies, the marker is
+	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps room for a record: the next rewrite of the marker in its folder is written into it, which is then renamed over the
+	marker (write_restore_marker()), so a disk that the copies filled need make no new file for it; where no rewrite takes it, it goes as the run ends. Once a sync of the target succeeds after the copies, the marker is
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
@@ -25831,7 +25835,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	private = None
 	# set once a signal stopped the run
 	stopped = False
-	# a file beside the marker, kept for its block: the marker's rewriting takes it on a disk that the copies filled
+	# a file beside the marker, kept for its inode and blocks: the marker's rewrite is written into it on a disk that the copies filled
 	spare = ''
 
 	def mark(unsynced:bool = False, recopy:str = None, new:bool = False):
@@ -25839,13 +25843,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		if report.moved:
 			# the target's path leads to another filesystem now: nothing is written there, and the claim's marker stays as it is
 			return
-		with contextlib.suppress(OSError):
-			os.unlink(spare)
 		denied = []
 		try:
 			# the claim's through the pool, each of whose disks it just asked; each one after it on the disk that holds it
 			for place in marker_places(target, disks) if report.marker is not None else [target]:
-				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
+				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks, kept=spare)
 		finally:
 			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, whose error
 			# fails this step as their own fsync's would
@@ -26004,11 +26006,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			if marked:
 				remove_stale_partials(target, resolved.path, report, rel)
 			with contextlib.suppress(OSError):
-				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. one block, as the marker is written in one: a job, a path, a version and a pool's disks
-				spare = partial_copy_path(os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME))
+				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. as long as the claim's record, as a job, a path and a pool's disks can pass a block, and the 8 bytes a rewrite's can be longer by ('sync failed' in the place of 'cut')
+				claimed = os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME)
+				spare = partial_copy_path(claimed)
 				fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 				try:
-					os.posix_fallocate(fd, 0, 4096)
+					os.posix_fallocate(fd, 0, os.lstat(claimed).st_size + 8)
 				finally:
 					os.close(fd)
 			for entry_rel, walked in walk:
