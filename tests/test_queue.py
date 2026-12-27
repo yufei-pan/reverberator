@@ -172,6 +172,17 @@ def test_a_long_path_counts_as_more_events(monkeypatch):
 	assert full_scan_after(*[_ev(t, 'create', f'/m/{t}') for t in range(99)]) == 55
 
 
+def test_a_path_counts_by_the_bytes_it_takes():
+	# a name in Chinese takes 2 bytes a character in memory and one with an emoji 4, and the batch holds them so
+	for char, weight in (('x', 4), ('\u4e2d', 7), ('\U0001f600', 14)):
+		queue = rv.ChangeEventQueue('/m')
+		for t in range(3):
+			queue.append(_ev(t, 'modify', '/m/' + char * 1000))
+		assert queue._load == 3 * weight, weight
+		queue.compact()
+		assert queue._load == weight
+
+
 def test_what_compacting_drops_counts_no_more(monkeypatch):
 	monkeypatch.setattr(rv, 'QUEUE_BLOCK_EVENTS', 7)
 	long, queue = '/m/' + 'x' * 1000, rv.ChangeEventQueue('/m')

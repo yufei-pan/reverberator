@@ -379,7 +379,7 @@ class ChangeEventQueue:
 	@staticmethod
 	def _weight(event:ChangeEvent) -> int:
 		'''How many events of a usual path the batch made of this one takes the memory of.'''
-		return 1 + (len(event.path) + len(event.moved_from or '')) // EVENT_PATH_BYTES
+		return 1 + (sys.getsizeof(event.path) + (0 if event.moved_from is None else sys.getsizeof(event.moved_from))) // EVENT_PATH_BYTES
 
 	@staticmethod
 	def _pack(events) -> tuple:
@@ -1375,7 +1375,8 @@ COOKIE_DICT_MAX_SIZE = 16384
 # queued change events are kept zlib compressed in blocks of this many, about 15 bytes an event instead of about 210
 QUEUE_BLOCK_EVENTS = 4096
 # what the batch made of the queue takes for each event: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
-# room for a longer one; and as each of those holds the path, one event more for each so many bytes of it (12,000 to 14,000 bytes at a path of 3,800; run on 15,000 events)
+# room for a longer one; and as each of those holds the path, one event more for each so many bytes of it as Python holds it (sys.getsizeof(): 1, 2 or 4 bytes a character;
+# 12,000 to 14,000 bytes an event at a path of 3,800 of 1 byte each; run on 15,000 events)
 BATCH_EVENT_BYTES = 900
 EVENT_PATH_BYTES = 300
 # a queue this long drops the events the backup conversion would skip, and again each time it doubles
