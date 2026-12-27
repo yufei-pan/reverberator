@@ -1028,14 +1028,13 @@ class StatusBoard:
 		self.write_file(f'job-{job_name}.json', {**record, 'start_ticks': self.daemon['start_ticks']})
 
 	def write_file(self, name:str, record:dict):
-		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync.'''
+		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync, that the daemon's user alone can read (mkstemp()'s 0600).'''
 		temp = None
 		try:
 			os.makedirs(self.state_dir, exist_ok=True)
 			fd, temp = tempfile.mkstemp(prefix='.tmp-', dir=self.state_dir)
 			with os.fdopen(fd, 'w', encoding='utf-8') as f:
 				json.dump(record, f)
-			os.chmod(temp, 0o644)
 			os.replace(temp, os.path.join(self.state_dir, name))
 			temp = None
 			self._failed = False
@@ -22744,7 +22743,15 @@ RULE_FILE_HOLDS = ('A rule file holds a first line, which is not read, and a lin
 	'(the first line of a change list, or its rows, show it), and the folder that its folder is in')
 
 def command_rule_path(args, status:DaemonStatus) -> str:
-	'''The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError.'''
+	'''
+	The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError. One too, whatever --rule says, where that
+	record is there and closed to the user running the command: it would read as that of a daemon that does not run.
+	'''
+	try:
+		open(os.path.join(state_dir_path(args.state_dir), 'daemon.json')).close()
+	except OSError as e:
+		if closed := closed_to_this_user(e):
+			raise CommandError(f"The daemon's status records cannot be read: {e}{closed}", EXIT_COMMAND_FAILED)
 	if args.rule:
 		return args.rule
 	if status.record is not None and status.record.get('rule_path'):
@@ -22971,7 +22978,7 @@ def daemon_view(status:DaemonStatus, rule_path:str) -> dict:
 		'started_at': record.get('started_at'), 'rule_path': shown(rule_path), 'rule_changed': rule_file_stamp(rule_path) != record['rule_file'] if told else None}
 
 def closed_to_this_user(e:OSError) -> str:
-	"""What a command's line on a vault, or a job's lock file, that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
+	"""What a command's line on a vault, the daemon's record or a job's lock file that is closed to the user running it (EACCES) ends with; '' for root, or for another error."""
 	return '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root' if e.errno == errno.EACCES and os.geteuid() != 0 else ''
 
 def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dict:
@@ -23076,7 +23083,7 @@ def status_text(view:dict) -> str:
 def status_command(args) -> int:
 	'''
 	Print the daemon's and each job's state: as text, or with --json as one JSON object on one line, both made from
-	status_view() so that they cannot disagree. Exits 0 whatever it finds.
+	status_view() so that they cannot disagree. Exits 0 whatever it finds, 1 where the daemon's records are closed to its user (command_rule_path()).
 	'''
 	status = read_status(state_dir_path(args.state_dir))
 	rule_path = command_rule_path(args, status)

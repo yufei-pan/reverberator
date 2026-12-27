@@ -389,6 +389,28 @@ def test_a_command_says_who_can_take_a_lock_closed_to_its_user(open_job, capsys,
 		f"from being pruned while they are read: [Errno 13] Permission denied: '{lock}'{CLOSED}\n")
 
 
+@as_another_user
+@pytest.mark.unit
+@pytest.mark.parametrize('rule', ['--rule', 'no --rule'])
+@pytest.mark.parametrize('command', ['status', 'status --json', 'history', 'restore'])
+def test_a_command_says_who_can_read_the_daemons_records_closed_to_its_user(open_job, capsys, command, rule):
+	# FAILS on 0.56.6, which took such a record for none
+	run_backup(open_job)
+	write_rule(open_job)
+	state = os.path.join(open_job.root, 'state')
+	rv.StatusBoard(state, open_job.rule_path)
+	record = os.path.join(state, 'daemon.json')
+	os.chmod(record, 0)
+	command, *form = command.split()
+	argv = command_line(open_job, command, '--state_dir', state, *form)
+	if rule != '--rule':
+		at = argv.index('--rule')
+		argv = argv[:at] + argv[at + 2:]
+	capsys.readouterr()
+	code = rv.run_command(argv)
+	assert (code, *capsys.readouterr()) == (rv.EXIT_COMMAND_FAILED, '', f"The daemon's status records cannot be read: [Errno 13] Permission denied: '{record}'{CLOSED}\n")
+
+
 @pytest.mark.process
 @pytest.mark.skipif(os.geteuid() != 0, reason='needs root, for a second user')
 def test_a_second_user_is_kept_out_of_a_new_vault_and_told_to_run_the_commands_as_root(open_job):
@@ -417,6 +439,10 @@ def test_a_second_user_is_kept_out_of_a_new_vault_and_told_to_run_the_commands_a
 	os.chmod(open_job.job_vault, 0o755)
 	assert as_user('ls', open_job.job_vault).returncode == 0
 	assert 'last backup' in run('status', state).stdout and run('history', own_state).returncode == 0
+	# the daemon's records are closed, whatever the vault's mode
+	rv.StatusBoard(state, open_job.rule_path)
+	refused = run('status', state)
+	assert (refused.returncode, refused.stdout, refused.stderr.count('\n')) == (rv.EXIT_COMMAND_FAILED, '', 1) and refused.stderr.endswith(CLOSED + '\n'), refused
 	# the vault given to that user, who gets in again: the command a WARNING names shuts that user out
 	os.chown(open_job.job_vault, 65534, 65534)
 	os.chmod(open_job.job_vault, 0o700)
