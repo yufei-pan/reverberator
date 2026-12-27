@@ -646,3 +646,12 @@ def test_a_wait_for_another_disk_than_the_row_names_says_which_cell_to_change(jo
 		_stop(control, thread)
 	assert marked()[0].endswith(f"reverberator job {job.job_name} FAILED: waiting 0 min for {moved}: {side} filesystem not ready: not there yet, or another disk than the row's {column} names: "
 		'if it was moved to another disk, or the disks of its pool were changed, set that cell to auto and restart reverberator'), marked()
+
+
+@pytest.mark.unit
+def test_a_disk_whose_look_fails_otherwise_leaves_its_row_as_it_is(tmp_path, monkeypatch):
+	# fails on 0.56.6 (the error goes through parse_rules(), so no job of the rule file starts): the look at the disk of one row's path meets an error that nobody expected
+	def failing(*args, **kwargs):
+		raise ValueError('embedded null byte')
+	monkeypatch.setattr(rv, 'vault_disk_problem', failing)
+	assert rv.signature_folder_problem(str(tmp_path)) == ('is on a disk that cannot be looked at: ValueError: embedded null byte', 'the disk can be looked at')

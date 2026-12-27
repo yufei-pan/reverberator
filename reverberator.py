@@ -2938,7 +2938,11 @@ def signature_folder_problem(path:str) -> 'tuple | None':
 		fstab = fstab_mount_points(mount_table)
 	except OSError as e:
 		return f'is on a disk that cannot be looked at: {fstab_unreadable(e)}', 'the disk can be looked at'
-	problem = vault_disk_problem(path, mount_table, fstab)
+	try:
+		problem = vault_disk_problem(path, mount_table, fstab)
+	except Exception as e:
+		# one row's path never ends the start of the others
+		return f'is on a disk that cannot be looked at: {type(e).__name__}: {e}', 'the disk can be looked at'
 	return None if problem is None else (f'is on a disk that is not there: {problem}', 'the disk is there')
 
 def parse_rules(rule_file:str, read_only:bool = False):
@@ -7575,18 +7579,23 @@ class fs_signature_monitor:
 				# a pool's disks cannot be told without the table: its flag stays as it is for this pass
 				if last is not None and last[1] is not None:
 					continue
-			real = real_path(path)
-			# a pool's branches are mounts of their own: one dropping or coming back changes the fingerprint too
-			state = pool_state(real, mount_table)
-			# off a pool, its own disk failing as a pool's can: what pausing says, as a pool's problem
-			problem = plain_disk_problem(real, mount_table) if state is None else state.problem
-			fingerprint = (mount_fingerprint(mount_table, real), state, problem)
 			with self.lock:
-				if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
-					continue
 				generation = self.generations.get(key, 0)
-			# df and lsblk run only on a whole disk or pool
-			fs_ok = problem is None and check_fs_signature(path, signature)
+			try:
+				real = real_path(path)
+				# a pool's branches are mounts of their own: one dropping or coming back changes the fingerprint too
+				state = pool_state(real, mount_table)
+				# off a pool, its own disk failing as a pool's can: what pausing says, as a pool's problem
+				problem = plain_disk_problem(real, mount_table) if state is None else state.problem
+				fingerprint = (mount_fingerprint(mount_table, real), state, problem)
+				with self.lock:
+					if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
+						continue
+				# df and lsblk run only on a whole disk or pool
+				fs_ok = problem is None and check_fs_signature(path, signature)
+			except Exception as e:
+				# one job's path never ends the look at the others': it is looked at again at each pass
+				fingerprint, problem, fs_ok = None, f'its disk cannot be looked at: {type(e).__name__}: {e}', False
 			with self.lock:
 				if key not in self.flags or self.generations.get(key, 0) != generation:
 					continue

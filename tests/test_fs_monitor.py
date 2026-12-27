@@ -209,3 +209,30 @@ def test_a_pass_that_outlasts_the_time_to_the_recheck_is_followed_by_it(tmp_path
 		assert passes[at + 1] == (False, True), passes
 	finally:
 		stop_fs_signature_monitor(monitor)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('at', ['pool_state', 'check_fs_signature'])
+def test_an_error_at_one_jobs_path_ends_no_look_at_the_others(manual_monitor, counted_signatures, tmp_path, monkeypatch, capsys, at):
+	# fails on 0.56.6 (the pass ends at the first path, so the second job's disk is never found to be there, and it waits for good): the look at one job's path meets an error that nobody
+	# expected, at each pass. Its own job waits, said once; the others get their look, and so does it once the error is over
+	monitor, _ = manual_monitor
+	bad, good = str(tmp_path / 'bad'), str(tmp_path / 'good')
+	real, failing = getattr(rv, at), [True]
+	def look(path, *args, **kwargs):
+		if failing and path == bad:
+			raise ValueError('embedded null byte')
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(rv, at, look)
+	flags = [monitor.register(path, 'sig') for path in (bad, good)]
+	for _ in range(3):
+		try:
+			monitor.check_changed()
+		except ValueError:
+			pass
+	assert [flag.is_set() for flag in flags] == [False, True]
+	out = capsys.readouterr()
+	assert [line.partition('bad: ')[2] for line in (out.out + out.err).splitlines() if 'cannot be looked at' in line] in ([], ['its disk cannot be looked at: ValueError: embedded null byte, pausing.'])
+	failing.clear()
+	monitor.check_changed()
+	assert [flag.is_set() for flag in flags] == [True, True]
