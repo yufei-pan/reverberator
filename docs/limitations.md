@@ -1063,6 +1063,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-25, under the user's pick of 2026-11-09, "Accept: leave it out, warn (Recommended)"; undo words: "a file too long for the
   vault's filesystem must be backed up some other way".
 
+### A FIFO, a socket or a device node that the vault's filesystem refuses is left out
+
+- **Kind:** known limitation.
+- **What the operator sees:** a FIFO, a socket or a device node that the vault's filesystem refuses (a Windows share, sshfs) is left out, with one NOT BACKED UP line a backup; a version that holds one keeps
+  it.
+- **Why:** a version holds an entry as itself, to be browsed.
+- **Revisit when:** somebody needs such entries kept on a vault that refuses their kind.
+- **Approved:** chief's decision, 2026-12-26; undo words: "the job waits until such an entry is removed or skipped".
+
 ### A path the vault can't hold is left out
 
 - **Kind:** known limitation.
