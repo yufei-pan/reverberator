@@ -202,7 +202,8 @@ def test_a_sparse_file_is_copied_once_more_by_what_it_takes(job, tmp_path, capsy
 	assert (code, failed, restored_files(os.path.join(small, 'proj'))) == (1, ['proj/0.img'], ['1.sparse']), stdout
 
 
-def test_a_folder_that_finds_no_room_beside_a_large_copy_is_made_once_more(job, tmp_path, capsys, monkeypatch, small):
+@pytest.mark.parametrize('error', [errno.ENOSPC, errno.EDQUOT], ids=['full', 'quota'])
+def test_a_folder_that_finds_no_room_beside_a_large_copy_is_made_once_more(error, job, tmp_path, capsys, monkeypatch, small):
 	# FAILS: nothing in the folder is restored, on each run again too. a folder takes a block on ext4 and none on a tmpfs, so its refusal on a disk without a free one is stood in; it is met once the large copy filled the disk
 	walked_in_order(monkeypatch)
 	put(job, 'a/0.img', shutil.disk_usage(SHM).total + (6 << 20))
@@ -219,7 +220,7 @@ def test_a_folder_that_finds_no_room_beside_a_large_copy_is_made_once_more(job, 
 				time.sleep(0.01)
 			asked.append(dest)
 			if not os.statvfs(small).f_bavail:
-				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
+				raise OSError(error, os.strerror(error), dest)
 		return make_restore_folder(dest)
 	monkeypatch.setattr(rv, 'make_restore_folder', making)
 	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
@@ -268,16 +269,29 @@ def test_what_is_copied_once_more_is_what_found_no_room_alone(job, tmp_path, cap
 	run_backup(job)
 	write_rule(job)
 	out, copy_command, tried = destination(tmp_path), rv.copy_command, []
+	# one that cannot be looked at in the vault is copied all the same, and goes first
+	monitored_stat = rv.monitored_stat
+	monkeypatch.setattr(rv, 'monitored_stat', lambda path: path.endswith('/proj/1') or monitored_stat(path))
+	# what the refused ones wrote is gone as the others go in place: of those, 2 is the one that does
+	place_new_entry, wrote, left = rv.place_new_entry, {}, []
 
 	def copying(source, dest):
 		name = os.path.basename(source)
 		tried.append(name)
 		if tried.count(name) > 1:
 			return copy_command(source, dest)
+		wrote[name] = dest
 		return ['sh', '-c', 'cp "$1" "$2"; echo "cp: $3" >&2; exit 1', 'sh', source, dest, said[name].format(dest)]
+
+	def placing(temp, dest, *args):
+		if os.path.basename(dest) == '2':
+			left.extend(os.path.lexists(wrote[name]) for name in '01')
+		return place_new_entry(temp, dest, *args)
 	monkeypatch.setattr(rv, 'copy_command', copying)
+	monkeypatch.setattr(rv, 'place_new_entry', placing)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, sorted(tried), failed_names(err)) == (1, ['0', '0', '1', '1', '2', '3'], ['proj/3']), err
+	assert (tried[4:], left) == (['1', '0'], [False, False])
 	assert restored_files(os.path.join(out, 'proj')) == ['0', '1', '2'] and 'WARNING proj/2: copied without all of its metadata' in err, err
 
 
