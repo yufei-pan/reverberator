@@ -539,6 +539,8 @@ class SkipList:
 		text, folder = (text[:-1], '/') if text.endswith('/') else (text, '')
 		path = re.sub(r'(?<=/)\*\*$', '**/*', re.sub(r'\*{3,}', '**', text)).removeprefix('/')
 		regex = pattern.pattern_to_regex(f'/{path}\0{folder}'.encode('utf-8', 'surrogateescape'))[0]
+		# git lets no set fit a /, which a negated one or a range can take in. pathspec's own [^/] for a * or a ? stays as it is, and so does what is escaped
+		regex = re.sub(rb'\\.|\[(?!\^/\])\^?\]?[^\]]*\]', lambda part: part[0] if part[0][:1] == b'\\' else b'(?!/)' + part[0], regex, flags=re.DOTALL)
 		return re.compile(regex, re.DOTALL).match, '/' not in text, pattern.pattern if pattern.include else None
 
 	def _line_that_skips(self, rel:str) -> 'str | None':

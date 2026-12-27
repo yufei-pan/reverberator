@@ -130,7 +130,7 @@ def test_an_entry_whose_whole_name_is_the_ending_has_no_old_name(job, poll_fast,
 
 # each list, with entries whose folders it keeps, and the line that leaves each out, None for one it keeps
 READ_AS_GIT_DOES = [
-	# FAILS, but the third and the fifth: a line that says what is in a folder took the folder, one that fits a folder took what is in it too, and a * won over a !*/ after it
+	# FAILS, but the third and the fifth: a line that says what is in a folder took the folder, one that fits a folder took what is in it too, a * won over a !*/ after it, and a set took a / as one of its characters
 	(['logs/**', '!logs/*.txt'], {'logs/': None, 'logs/a.txt': None, 'logs/a': 'logs/**', 'logs/b/': 'logs/**'}),
 	(['**', '!*/', '!*.jpg'], {'a/': None, 'a/b/': None, 'a/b/x.jpg': None, 'a/b/x.txt': '**'}),
 	(['*', '!/www/', '!/www/**'], {'www/': None, 'www/a': None, 'www/a/b/': None, 'a': '*', 'a/': '*'}),
@@ -139,6 +139,7 @@ READ_AS_GIT_DOES = [
 	(['a', '!/a/'], {'a/': None, 'a/b': None, 'a/a/': 'a', 'a/a': 'a'}),
 	(['*/', '!a/'], {'a/': None, 'b/': '*/', 'b': None, 'a/b/': '*/', 'a/a/': None}),
 	(['a/***/b', '*.tmp  ', 'x\\ '], {'a/': None, 'a/b': 'a/***/b', 'a/c/d/b/': 'a/***/b', 'a.tmp': '*.tmp  ', 'x ': 'x\\ ', 'x': None}),
+	(['/a[!b]*', '/b[+-9]a'], {'a/x': None, 'a/x/': None, 'b/a': None, 'ax': '/a[!b]*', 'ax/': '/a[!b]*', 'b0a': '/b[+-9]a'}),
 ]
 
 
@@ -158,7 +159,7 @@ def test_the_fingerprint_of_a_list_stays_what_a_vault_recorded():
 # what the random lists are made of: lines a person writes, and the parts of any other. a set that holds a slash, a backslash or a class is none of them: pathspec reads it otherwise (docs/deps.md)
 LINES = ('*', '**', '*/', '**/', '/*', '/**', '/**/', '!*', '!*/', '!**/', '!/*/', '!/**', '!*.jpg', '*.jpg', '!*.*', 'a/', '!a/', '!b', '/a/*', '/a/**', 'a/**', 'a/**/', '!/a/', '!/a/**', '!a/b', '!/a/b/',
 	'/a/*/b', '!a/**/b', '**/b', '/**/a', '**/a/**', '!**/a/', '*/b', '*/*', '*/*/', '!*/a', '[a', 'a/[a', '/', '!/', '#c', '')
-PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', '[a-c]?', '[]a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
+PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', 'a[!b]', 'b[^c]*', 'a[+-9]b', '[a-c]?', '[]a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
 	'\\[a]', 'a\\\\b', '#x', '!x', ' a', 'a b', 'é', '?.jpg')
 ENDS = ('', '', '', '/', '/', '/**', ' ', '  ', '\\ ', '\t')
 ODD_NAMES = ('a', 'b', 'ab', 'a.jpg', '.a', '#x', '!x', ' a', 'a ', 'a b', 'a\t', 'a\n', 'a\nb', '*', '?', '[a]', 'a\\b', 'é', 'é.jpg', '\udcff')
@@ -171,7 +172,7 @@ def _random_list(draw):
 
 @pytest.mark.skipif(shutil.which('git') is None, reason='git is not installed')
 def test_random_lists_leave_out_what_git_leaves_out(tmp_path):
-	# FAILS: 94 of the 308 lists leave out what git keeps, or keep what it leaves out. git is asked about every entry whose folder it keeps; REVERB_SKIP_LISTS asks for more lists
+	# FAILS: lists leave out what git keeps, or keep what it leaves out. git is asked about every entry whose folder it keeps; REVERB_SKIP_LISTS asks for more lists
 	repo = tmp_path / 'repo'
 	# nothing of the machine's own: a git/ignore of the user's, or a setting, would leave out more
 	env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'GIT_CONFIG_NOSYSTEM': '1'}
