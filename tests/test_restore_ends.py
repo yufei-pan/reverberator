@@ -202,6 +202,78 @@ def test_a_sparse_file_is_copied_once_more_by_what_it_takes(job, tmp_path, capsy
 	assert (code, failed, restored_files(os.path.join(small, 'proj'))) == (1, ['proj/0.img'], ['1.sparse']), stdout
 
 
+@pytest.mark.parametrize('then', ['run_again', 'accept'])
+def test_the_marker_is_rewritten_where_the_full_disk_takes_no_new_file(then, job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: the marker stays "unsynced", so --accept is refused and a run again copies everything anew. an XFS filled to the last block makes no new file, not even with one block given back
+	# (run in the test VM). a tmpfs does, so it is stood in: once the copies are made, no file can be made in the target
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
+	wanted = files_in_proj(job, 500, 2000)
+	target = os.path.join(small, 'proj')
+	filler = leave(small, 150)
+	real_open, sync_restore, free = os.open, rv.sync_restore, []
+
+	def opening(path, flags, *args, **kwargs):
+		if free and flags & os.O_CREAT and os.path.dirname(path) == target:
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+		return real_open(path, flags, *args, **kwargs)
+
+	def syncing(*args, **kwargs):
+		free.append(os.statvfs(small).f_bavail)
+		return sync_restore(*args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'open', opening)
+		patched.setattr(rv, 'sync_restore', syncing)
+		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
+	assert free[0] == 0 and (code, len(failed), len(restored_files(target))) == (1, 352, 148), (tried, failed[:3], stdout)
+	if then == 'accept':
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0', '--accept')
+		assert (code, err) == (0, '') and len(tree(target)) == 148, stdout
+	else:
+		os.unlink(filler)
+		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
+		assert (code, tried) == (0, 352) and tree(target) == wanted, stdout
+
+
+def test_a_marker_longer_than_a_block_is_rewritten_on_a_full_disk(job, tmp_path, capsys, small):
+	# FAILS: one block is kept, and the rewrite takes two. the record holds the path restored, six characters for each one past ASCII
+	deep = '/'.join(['é' * 100] * 8)
+	for number in range(5):
+		put(job, f'{deep}/{number}.txt', 2000)
+	run_backup(job)
+	write_rule(job)
+	# two for the marker, two kept, three files
+	leave(small, 7)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/{deep}', small, '--version', '0')
+	assert (code, len(failed_names(err)), len(restored_files(os.path.join(small, 'é' * 100)))) == (1, 2, 3), (stdout, err)
+
+
+def test_a_run_killed_before_the_markers_rewrite_is_in_place_leaves_the_claims(job, tmp_path, capsys, monkeypatch):
+	# (pin) the rewrite lies under a partial name until its rename: killed before that, the claim's marker stands whole, and the run again removes the partial
+	wanted = files_in_proj(job, 3, 10)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	marker, rename, placed = os.path.join(target, rv.RESTORE_MARKER_NAME), os.rename, []
+
+	def killing(source, dest, *args, **kwargs):
+		if dest == marker:
+			placed.append(source)
+			if len(placed) == 2:
+				os._exit(9)
+		return rename(source, dest, *args, **kwargs)
+	child = os.fork()
+	if not child:
+		status = 1
+		try:
+			monkeypatch.setattr(os, 'rename', killing)
+			status = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0]
+		finally:
+			os._exit(status)
+	assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
+	assert marker_of(target)['unsynced'] and len([name for name in os.listdir(target) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]) == 1, os.listdir(target)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, '') and tree(target) == wanted, stdout
+
+
 @pytest.mark.parametrize('error', [errno.ENOSPC, errno.EDQUOT], ids=['full', 'quota'])
 def test_a_folder_that_finds_no_room_beside_a_large_copy_is_made_once_more(error, job, tmp_path, capsys, monkeypatch, small):
 	# FAILS: nothing in the folder is restored, on each run again too. a folder takes a block on ext4 and none on a tmpfs, so its refusal on a disk without a free one is stood in; it is met once the large copy filled the disk
