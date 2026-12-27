@@ -21678,7 +21678,8 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 		raise CommandError(f'{path} is not under {where}')
 	return best[0], path[len(best[1]) + 1:]
 
-KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list'])
+# timestamp: when its backup ended, as far as that can be told (list_versions()); begun: when that began, the time in the folder's name
+KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'], defaults=[None])
 
 def parse_change_list_name(name:str):
 	'''
@@ -21715,6 +21716,9 @@ def list_versions(job_vault:str) -> list:
 	both there, the folder a folder and not a link, and the list a regular file, as read_job_vault() and version_change_list() take
 	them (a link named like a version folder is refused there, and a folder or a link named like a list is no list); one without the
 	other, such as an unfinished backup, is left out and left alone.
+	A version's timestamp, the one time that every command goes by, is when its backup ended: a backup cut on Monday and finished on Thursday holds Thursday's files in a folder with Monday's
+	name. That is the time of its change list, which is written last and only renamed after, where it lies after the folder's and not after the next version's folder's, and where the same
+	is so of the version before it; else the folder's. So a vault copied without its times reads by its folders: the lists of its older versions are all later than the next one's folder.
 	'''
 	versions = []
 	try:
@@ -21726,10 +21730,22 @@ def list_versions(job_vault:str) -> list:
 				number, folder_name, timestamp, size, inodes = parsed
 				path = os.path.join(job_vault, folder_name)
 				if os.path.isdir(path) and not os.path.islink(path):
-					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name)))
+					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name), timestamp))
 	except (FileNotFoundError, NotADirectoryError):
 		return []
-	return sorted(versions, key=lambda version: version.number)
+	versions.sort(key=lambda version: version.number)
+	told_before = True
+	for index, version in enumerate(versions):
+		ended = 0.0
+		# a list renamed since the listing, or one that cannot be looked at, tells nothing
+		with contextlib.suppress(OSError):
+			# in whole seconds, as the folder's name has them
+			ended = float(int(os.lstat(version.change_list).st_mtime))
+		told = version.begun <= ended and (index + 1 == len(versions) or ended <= versions[index + 1].begun)
+		if told and told_before:
+			versions[index] = version._replace(timestamp=ended)
+		told_before = told
+	return versions
 
 ResolvedEntry = namedtuple('ResolvedEntry', ['kind', 'path', 'detail'])
 
@@ -22250,6 +22266,17 @@ def show_time(epoch:float, clock_only:bool = False) -> str:
 	'''A local time for people: date and minute, or only the minute of the day.'''
 	return time.strftime('%H:%M' if clock_only else '%Y-%m-%d %H:%M', time.localtime(epoch))
 
+def show_version_time(version:KeptVersion) -> str:
+	'''
+	A version's time for people: when its backup ended, and where it began more than a minute before, when that was too, as the version folder is named by it.
+	>>> version = KeptVersion(1, '/v/V1', 'V1', 1000.0, 0, 0, '/v/V1.nsv')
+	>>> [show_version_time(version._replace(begun=begun)).replace(show_time(1000), 'ENDED') for begun in (None, 1000.0, 940.0)]
+	['ENDED', 'ENDED', 'ENDED']
+	>>> show_version_time(version._replace(begun=939.0)) == f'{show_time(1000)} (begun {show_time(939)})'
+	True
+	'''
+	return show_time(version.timestamp) + (f' (begun {show_time(version.begun)})' if version.begun is not None and version.timestamp - version.begun > 60 else '')
+
 def log_text(text) -> str:
 	'''
 	text as it is safe to put in a log line, as file names and exception messages are anyone's to choose and a name with
@@ -22392,7 +22419,7 @@ def job_view(rule:ReverbRule, record, status:DaemonStatus, rule_path:str) -> dic
 	One job as the status command shows it, from its status record (None when it has none) and its vault: its state
 	(unknown with no record), the phrase status prints for it (job_state_phrase()) and whether that is only the last
 	known state, the record's detail, failures, retry_at and since; the number and time of the newest kept version
-	(last_backup, the time the version folder is named with) and of the oldest one, None when there is none; since when its
+	(last_backup, list_versions()'s time) and of the oldest one, None when there is none; since when its
 	first backup is being made (first_backup_since, None where none is); how many
 	versions are kept and the limit (keep, 0 for none); and the vault: its path, whether it is mounted, its size and
 	inodes with their limits (0 for none, None where status prints no vault line), or the error that kept it from
@@ -22817,10 +22844,10 @@ def counts_phrase(counts:dict) -> str:
 
 def format_history_row(row:HistoryRow, kind:str) -> str:
 	'''
-	A version's line in a history: its number and time, then for a file what happened and the size of the copy, for a
+	A version's line in a history: its number and time (show_version_time()), then for a file what happened and the size of the copy, for a
 	folder the counts of what changed under it, after what happened to the folder itself if anything did ('changed' alone where there is nothing to count); last, made_as.
 	'''
-	line = f'V{row.version.number}  {show_time(row.version.timestamp)}  '
+	line = f'V{row.version.number}  {show_version_time(row.version)}  '
 	if kind != 'folder':
 		line += history_label(row) + ('' if row.size is None else f'  {show_size(row.size)}')
 	elif row.event == 'changed' and any(row.counts.values()):
@@ -23460,7 +23487,7 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 			limit = parse_at_time(at)
 		except CommandError:
 			return False
-		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
+		return not any((kept.timestamp <= limit or kept.name.endswith(f'--{at.strip()}')) and holds(kept) for kept in reversed(versions))
 	return False
 
 def name_held(job_vault:str, walked:Walked, rel:str, reading:VaultReading) -> str:
@@ -23509,7 +23536,7 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
-	path: number version; else the newest from at or before the time at; else the only one of candidates (as
+	path: number version; else the newest from at or before the time at, or the one whose folder has that time in its name; else the only one of candidates (as
 	restore_candidates() gives them), named on stderr; else the one the user picks from a numbered list of them, asked
 	on stdin, which must be a terminal. The list and the question go to stderr, which stays on the terminal when the
 	restore's own output is redirected. A version not kept or not holding the path, no version at or before at and no
@@ -23532,7 +23559,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	if at is not None:
 		limit = parse_at_time(at)
 		for kept in reversed(versions):
-			if kept.timestamp <= limit and holds(kept):
+			if (kept.timestamp <= limit or kept.name.endswith(f'--{at.strip()}')) and holds(kept):
 				return kept
 		raise CommandError(f'No kept version holding that path is from {at} or before; the kept versions holding it are {holding()}')
 	if stdin is None or not stdin.isatty():
