@@ -160,7 +160,7 @@ def test_the_fingerprint_of_a_list_stays_what_a_vault_recorded():
 # no drawn line with a slash has a part that ends in ** after a name (/a**, ab**/f): git 2.47 cuts the plain start of such a line off and lets that ** cross folders, which newer git does not, so the answer would hang on the git installed
 LINES = ('*', '**', '*/', '**/', '/*', '/**', '/**/', '!*', '!*/', '!**/', '!/*/', '!/**', '!*.jpg', '*.jpg', '!*.*', 'a/', '!a/', '!b', '/a/*', '/a/**', 'a/**', 'a/**/', '!/a/', '!/a/**', '!a/b', '!/a/b/',
 	'/a/*/b', '!a/**/b', '**/b', '/**/a', '**/a/**', '!**/a/', '*/b', '*/*', '*/*/', '!*/a', '[a', 'a/[a', '/', '!/', '#c', '')
-PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', 'a[!b]', 'b[^c]*', 'a[+-9]b', '[a-c]?', '[]a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
+PARTS = ('a', 'b', 'ab', 'a.jpg', '*', '*', '*', '**', '**', '***', '?', '??', 'a*', '*b', '*.jpg', '*.*', '.*', 'a**b', '**b', '[ab]', '[!a]', '[^a]*', 'a[!b]', 'b[^c]*', 'a[+-9]b', '[a-c]?', '[][a]', '[a-]b', '[é]', '\\*', '\\?', '\\a', '\\!x', '\\#x',
 	'\\[a]', 'a\\\\b', '#x', '!x', ' a', 'a b', 'é', '?.jpg')
 ENDS = ('', '', '', '/', '/', '/**', ' ', '  ', '\\ ', '\t')
 ODD_NAMES = ('a', 'b', 'ab', 'a.jpg', '.a', '#x', '!x', ' a', 'a ', 'a b', 'a\t', 'a\n', 'a\nb', '*', '?', '[a]', 'a\\b', 'é', 'é.jpg', '\udcff')

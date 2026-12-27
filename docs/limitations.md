@@ -3511,7 +3511,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** such a set fits other names than it does to git, so an entry that git would leave out is backed up, or one that git would keep is left out: `*` and then `![[:digit:]]*` does not
-  keep the files whose names begin with a digit, `[a\]b]` leaves out a file named `ab]` and none named `a`, and `[a/b]` fits nothing. Way out: write the characters themselves or a range, such as `[0-9]`. (Run in the
+  keep the files whose names begin with a digit, `[a\]b]` leaves out a file named `ab]` and none named `a`, and `[a/b]` leaves out neither `a` nor `b`. With a pathspec older than 1.1 a `[` that nothing closes stands for itself (`photos[2019` leaves out an entry of that name), where git passes the line over. Way out: write the characters themselves or a range, such as `[0-9]`. (Run in the
   container beside git 2.47.3, on pathspec 0.12.1 and 1.1.1, 2026-12-26.)
 - **Why:** pathspec reads such a set its own way, as in every release. To read it as git does takes a reader of sets of our own, with the 12 classes, for a kind of set that a skip list hardly holds: it belongs in pathspec.
 - **Revisit when:** someone's list holds such a set, or pathspec reads them as git does.
