@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from collections import OrderedDict
 
 import pytest
@@ -196,6 +197,24 @@ def test_a_time_as_history_prints_it_takes_the_version_it_stands_beside(job, tmp
 	assert restored(capsys, tmp_path, path, '--at', f'{printed[1]}:36') == 'v6'
 	assert rv.parse_at_time('2021-01-02 03:04') == rv.parse_at_time('2021-01-02T03:04') == rv.parse_at_time('2021-01-02 03:04:59')
 	assert rv.parse_at_time('2021-01-02') == rv.parse_at_time('2021-01-02 00:00:00')
+
+
+def test_a_time_in_the_hour_that_comes_twice_is_the_later_one(job, tmp_path, capsys, monkeypatch):
+	# as history prints it for a version of the second one, it took the version before, with no word
+	try:
+		with monkeypatch.context() as patched:
+			patched.setenv('TZ', 'EST5EDT,M3.2.0,M11.1.0')
+			time.tzset()
+			for number, begun in ((0, '2021-11-07_01-10-00_-0400'), (1, '2021-11-07_01-30-00_-0500')):
+				write_committed_version(job, number, {'a.txt': f'v{number}'}, timestamp=begun, current=False)
+				dated(versions(job)[-1], begun, 30)
+			write_rule(job)
+			path = f'{job.monitor}/a.txt'
+			printed = command(capsys, tmp_path, 'history', path)[1].splitlines()[1].split('  ')
+			assert printed[:2] == ['V1', '2021-11-07 01:30']
+			assert restored(capsys, tmp_path, path, '--at', printed[1]) == 'v1'
+	finally:
+		time.tzset()
 
 
 def five_versions(job):
