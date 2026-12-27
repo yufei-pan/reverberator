@@ -23901,7 +23901,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 			continue
 		try:
 			return numbered(version_number(answer))
-		except (CommandError, argparse.ArgumentTypeError, ValueError) as e:
+		except (CommandError, argparse.ArgumentTypeError) as e:
 			print(shown(e), file=stderr)
 
 def unfinished_note(target:str) -> str:
@@ -26686,12 +26686,12 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
 				'there by hand before that')
 
-def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:
+def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False, held:dict = None) -> str:
 	'''
 	What restoring rel of job_name (from version, once it is picked) to target does with what is there: 'new' when
 	nothing is, as the filesystem says (there_now()), 'resume' when an earlier run of this same restore left its
 	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is,
-	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). A CommandError
+	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). With 'resume', held is filled with the marker's record. A CommandError
 	otherwise: the marker of another restore, or a destination's name already taken. With accept, whatever is there
 	but a marker is nothing to accept (nothing_to_accept()): the marker is read once, here, and 'resume' is the only
 	answer that goes on. A look at the target that fails (an OSError: EIO, EACCES on its folder, say) is a CommandError naming the
@@ -26703,6 +26703,8 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 			check_marker_matches(target, marker, job_name, rel, version)
 			if accept:
 				refuse_accept_unsynced(target, marker)
+			if held is not None:
+				held.update(marker)
 			return 'resume'
 		if accept:
 			raise nothing_to_accept(target)
@@ -26891,14 +26893,12 @@ def restore_command(args) -> int:
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading))
 			# refused before a version is picked, and again under the restore lock below, as picking can take a while
 			target = restore_target(rules, dest, rel, monitor_path, args.dest)
-			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
+			# the same restore run again, with no version given: its marker, filled here, names the version it goes on with, whatever versions were made since
+			marker = {}
+			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept, held=marker if args.version is None and args.at is None else None)
 			if first == 'move aside':
 				refuse_pool_split(target)
-			number, marker = args.version, {}
-			if first == 'resume' and number is None and args.at is None:
-				# the same restore run again: its marker names the version it goes on with, whatever versions were made since
-				marker = read_restore_marker(target) or {}
-				number = vault_version_number(marker.get('version', ''))
+			number = vault_version_number(marker['version']) if marker else args.version
 			# only the picker shows them, and for a whole job they come from every change list
 			picking = number is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
