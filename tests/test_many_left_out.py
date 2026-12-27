@@ -113,6 +113,17 @@ def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file,
 		for folder, cause in (('/m/d', 'the pool did not show'), ('/m', 'Permission denied'))]
 
 
+def test_the_count_of_names_left_out_beside_another_says_their_cause_whole(job, capsys, in_the_log_file, monkeypatch):
+	# FAILS: the line ended "takes two names for one: another; each is named ...", as cut off
+	seed_monitor(job, {f'{n:02}': 'x' for n in range(25)})
+	monkeypatch.setattr(rv.VaultNames, 'second_name', lambda self, name: f'{rv.NAME_TAKEN}{name} beside x')
+	names = rv.VaultNames(job.job_vault, False, job_name='job', reported=rv.Reported(), monitor_path=job.monitor)
+	names.second.update(f'{n:02}' for n in range(25))
+	names.say_second()
+	rv.say_the_rest('job', names.reported)
+	assert markers(capsys, 'NOT BACKED UP')[-1] == f"5 more entries, 5 of them in {job.monitor}: the vault's filesystem takes two names for one; each is named in the log file"
+
+
 @needs_unreadable
 @pytest.mark.parametrize('met_by', ['the_copies', 'the_look_that_drops_them_all'])
 def test_files_that_do_not_open_are_counted_too(job, capsys, in_the_log_file, met_by):

@@ -177,7 +177,8 @@ def test_a_stop_in_the_middle_of_a_record_made_as_the_tree_changes_ends_the_atte
 	new = os.path.join(job.job_vault, 'V1--2030-01-01_00-00-00_-0800')
 	writer = rv.hand_over(job.job_vault, v0, new, manifest)
 	rv.GREEN_LIGHT.clear()
-	with pytest.raises(rv.JobFailure, match='stopped as d was recorded'):
+	# the folder that the line says to keep is the new one, not yet a version
+	with pytest.raises(rv.JobFailure, match=re.escape(f'stopped as d was recorded in {os.path.basename(v0)}, for {new}{rv.KEEP_CUT_FOLDER}')):
 		writer.record('d', keep=True)
 	manifest.close()
 	assert os.path.islink(os.path.join(v0, 'd')) and len(os.listdir(os.path.join(new, 'd'))) == 5

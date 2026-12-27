@@ -235,7 +235,7 @@ def test_a_start_over_a_limit_says_that_the_next_backup_removes_the_oldest(job, 
 		control.fail('the test is over')
 		thread.join(10)
 		assert not thread.is_alive()
-	assert warned == ([] if said is None else [f'The vault holds {said}: the next backup removes the oldest versions until they fit. To keep them, raise the limit in the row of {job.job_name} and restart reverberator before it'])
+	assert warned == ([] if said is None else [f'The vault holds {said}: the next backup counts it again and, where it still does, removes the oldest versions until they fit. To keep them, raise the limit in the row of {job.job_name} and restart reverberator before it'])
 	assert len(committed_versions(job)) == versions
 	if said is not None:
 		# and the oldest does go

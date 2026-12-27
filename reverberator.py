@@ -2151,7 +2151,7 @@ def get_args(args = None):
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help="Write backup actions to journal.tsv in each job's folder in the vault; no command reads it.")
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
-	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there.')
+	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there (--drop-sample-rule: reverb_rule.tsv in the folder it is typed in).')
 	args = parser.parse_intermixed_args(args)
 	note = ''
 	if not hasattr(args, 'rule_path'):
@@ -10043,9 +10043,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	   the write's mark holds a whole list; one of 0.56's prefix may hold part of one, which counts for none there, and is named all the
 	   same, as the scan removes it by its name too. The private folders come first because the job's next attempt comes on a timer: off a
 	   pool, one that runs between the two moves with the version folders gone and a private folder still there removes that folder by its
-	   name, and the list with it, where with the private folders moved first it still finds the version folders and is refused as before
-	   (on a pool a whole list of the write's mark is refused there instead, nothing removed: with no database by step 4's text, and with
-	   one that names a version by the scan's sixth text ('no version folder on a pool:'); a folder of 0.56's prefix goes all the same).
+	   name, and the list with it, where with the private folders moved first it still finds the version folders and is refused as before.
 	5. no staging: the versions' links tell (first_version_link()): the first link of either form decides, a chain link refusing the vault
 	   as 0.54's (the walk is made only with no staging folder: with staging there, as 0.55.9 converts, none).
 	6. on a pool with no database, for the daemon: refused (the fifth text), nothing written. A disk out of the pool's list hides entries
@@ -10323,9 +10321,8 @@ def no_link_error(link:str) -> VaultScanError:
 
 def refused_orphans(orphans:list, expected:int) -> list:
 	'''
-	The folders with no change list among orphans (paths) that the scan's count rule refuses (read_job_vault_r()): of the orphans only one, the
-	one numbered expected (the number after the newest version, 0 with none), can be a backup cut off, so with two or more every one is refused,
-	and with one it is refused unless it carries that number.
+	The folders with no change list among orphans (paths) that the scan's count rule refuses (read_job_vault_r()): with two or more every one, and a lone one unless it carries expected, the number after the
+	newest version (0 with none).
 
 	Examples:
 		>>> refused_orphans(['/v/V3--2021-01-01_00-00-00_-0800'], 3)
@@ -12356,7 +12353,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			moved = [os.path.basename(path) for path in goes if path not in lost]
 			if moved:
 				step += f'{", and " if step else ""}move {held}{", ".join(moved)} out of the job vault, keeping {"it" if len(moved) == 1 and not held else "them"}'
-			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off '
+			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one can be a backup cut off '
 				f'({back}if it is still refused once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
 		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder
@@ -15248,7 +15245,7 @@ class VaultNames:
 					continue
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
-				say_entry(self.job_name, 'NOT BACKED UP', os.path.join(self.monitor_path, name), cause, NAME_TAKEN_END, self.reported, f'{NAME_TAKEN}another')
+				say_entry(self.job_name, 'NOT BACKED UP', os.path.join(self.monitor_path, name), cause, NAME_TAKEN_END, self.reported, NAME_TAKEN.rstrip(': '))
 
 	def probe(self, name:bytes) -> 'int | None':
 		'''
@@ -18681,14 +18678,14 @@ def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_
 
 def say_limits_passed(job_name:str, job_vault:str, scanned:VaultInfo, keep_n_versions:int, backup_size_limit:str) -> None:
 	'''
-	One WARNING where the vault, as scanned, is over a limit of the job's row: one was lowered, or the vault moved to a smaller disk. The next backup removes the oldest versions for it, for good, and with lines in
-	the log file alone; who wants to keep them has until then. Two versions are not over Keep N 1, as the last one is never removed before a new one is made.
+	One WARNING where the vault, as scanned, is over a limit of the job's row: one was lowered, or the vault moved to a smaller disk. The next backup counts anew (these sizes can count a sparse file at its whole length)
+	and, where it is still over, removes the oldest versions for it, for good, and with lines in the log file alone; who wants to keep them has until then. Two versions are not over Keep N 1, as the last one is never removed before a new one is made.
 	'''
 	size_limit, inode_limit = get_backup_limits_from_str(backup_size_limit, *get_path_fs_info(job_vault))
 	over = [f'{show(taken)}{what} (limit {show(limit)})' for show, what, taken, limit in ((show_size, '', scanned.vault_size, size_limit), (show_count, ' inodes', scanned.vault_inodes, inode_limit),
 		(str, ' versions', len(scanned.vault_info_dict), keep_n_versions)) if limit and taken > max(limit, 2)]
 	if over and len(scanned.vault_info_dict) > 1:
-		backuperTeeLogToTl(job_name,f'The vault holds {", ".join(over)}: the next backup removes the oldest versions until they fit. To keep them, raise the limit in the row of {job_name} and restart reverberator before it',warning=True)
+		backuperTeeLogToTl(job_name,f'The vault holds {", ".join(over)}: the next backup counts it again and, where it still does, removes the oldest versions until they fit. To keep them, raise the limit in the row of {job_name} and restart reverberator before it',warning=True)
 
 def change_list_path(version_path:str, size:int, inodes:int) -> str:
 	'''
@@ -20514,7 +20511,7 @@ class TreeWriter:
 			self.sizes.folder_made(0)
 			for entry in vault_entries(from_folder, self.tell):
 				if not GREEN_LIGHT.is_set():
-					raise StepStopped(f'stopped as {rel} was recorded in {self.previous}{KEEP_CUT_FOLDER}')
+					raise StepStopped(f'stopped as {rel} was recorded in {os.path.basename(self.previous)}, for {self.tree}{KEEP_CUT_FOLDER}')
 				entry_rel = f'{to_rel}/{entry.name}'
 				if entry.is_dir(follow_symlinks=False):
 					pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))
@@ -23306,7 +23303,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			# it says nothing: the walks still tell whether a file changed, and of a folder it is said that nothing tells
 			changes = PathChanges(None, None, None, {'unread': 1} if folder else None, None, False)
 			if unread is not None:
-				unread.append(f'Warning: the change list of V{version.number} cannot be read: {e}')
+				unread.append(f'Warning: the change list of V{version.number} cannot be read: {e}; a move in it shows as a delete')
 		if held:
 			# a file is unchanged when it is the entry the version below holds. A folder is changed by its rows, and where a folder above it was made anew or moved into its
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
@@ -27067,7 +27064,7 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 		except CommandError:
 			if accept or not in_place or not rel:
 				raise
-			# no run can go on from it: it goes aside with the folder it lies in
+			# a marker that is none of this user's runs', or one that cannot be read: no run can go on from it, so it goes aside with the folder it lies in
 			marker = None
 		if marker is not None:
 			check_marker_matches(target, marker, job_name, rel, version)
