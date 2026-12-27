@@ -3688,7 +3688,7 @@ def test_a_name_holding_what_the_kernel_leaves_raw_is_one_field_of_one_line(raw,
 	table.write_bytes(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 22 0:30 / /mnt/a{raw}b rw - fuse.sshfs x{raw}y rw,user_id=1234,group_id=1234\n'.encode())
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table))
 	assert rv.other_users_mounts() == {f'/mnt/a{raw}b': 1234}
-	assert rv.read_mount_table()[1:] == [(f'/mnt/a{raw}b', (b'30', b'0:30', b'/', f'x{raw}y'.encode(), b'fuse.sshfs', b'1234'))]
+	assert rv.read_mount_table()[1:] == [(f'/mnt/a{raw}b', (b'30', b'0:30', b'/', f'x{raw}y'.encode(), b'fuse.sshfs', b'1234', b'private'))]
 
 
 @pytest.mark.parametrize('name', ['source', 'mount_point'])

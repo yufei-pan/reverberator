@@ -364,6 +364,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a job monitors a network filesystem, or files are changed on a pool's disks directly.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
 
+### A folder shown at two places by a bind mount is watched under one name
+
+- **Kind:** known limitation.
+- **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under `data/` alone; the copy under `mnt/` follows at the next
+  start or Full Comparison Interval (or when the mount goes and comes). Where `data` is itself a mount point (a disk is mounted there), it can be `mnt/` that is watched and `data/` that follows. Where `data` is
+  moved out of the monitored folder while it is bound, or where one disk, or one folder from outside, is mounted at two places of the tree and the place it is watched at is unmounted, what the other name still
+  shows is not watched until the next start: a change there is backed up then, or at the Full Comparison Interval. Way out: leave one of the two names out by the skip list.
+- **Why:** the kernel gives a folder one watch, whatever names it has, and a change under both names would be stored twice each time.
+- **Revisit when:** somebody needs both.
+- **Approved:** chief's decision, 2026-12-26; undo words: "follow both names at once".
+
 ### A copy made where the vault refused a hard link
 
 - **Kind:** known limitation.
@@ -945,7 +956,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### f2fs can keep a symlink with no text
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool of f2fs disks, a power cut while a start of a release before 0.56.7 mended a cut backup could leave one link of the version before with no text:
   lstat says link, readlink answers ENOENT, and fsck.f2fs does not see it (docs/deps.md). Each start of this release then fails, with `cannot make the tree <folder> ready for its roll-forward: [Errno 2] No such
   file or directory: '<link>'; ...`. Removing that link by hand, and nothing else, is enough: the next start gives it back. No start of this release leaves one, as each link a start gives back is made in staging
@@ -954,6 +965,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fault is the kernel's, and the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21. A start could write such a link again only with code that replaces what stands at a
   link's place, for a state that no start of this release leaves.
 - **Revisit when:** a kernel carries the fix: then what only takes a link with no text for what it is can go (docs/deps.md).
+- **Approved:** chief's decision, 2026-12-26; undo words: "the start mends such a link itself, as 0.56.6 did".
 
 ### A symlink the vault can't hold is left out
 
@@ -1366,16 +1378,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A Samba share lists a few names that Windows reserves under short ones
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
-  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. The newest version holds such files, with their changes and deletes. **Older versions do not keep what such a file held:** once it is changed they show
-  its new contents, and once it is deleted they lack it; so does every file below a folder so named. A backup that meets such a name says so once, in a WARNING that names one such path (a `COM5` too, which loses nothing; `the vault's share
-  lists a name that Windows reserves for a device under a short one ...`). A file whose old version is still there comes back under its own name when it is restored by its own path (restore says that the version holds the short one); a
-  restore of its folder gives it under the short name, exit 0, with no word. On a share mounted `noserverino` a restore of that file alone from an older version can give a link that leads nowhere, exit 0: restore its
-  folder in place of it. Way out: `mangled names = no` for the share in the server's smb.conf, before the first backup, which ends all of it. Run in the test VM on Samba 4.22, 2026-12-25 and 2026-12-26,
-  the WARNING too.
-- **Why:** reverberator goes by the names that the vault's folders list.
-- **Revisit when:** it is decided whether the older versions are mended or this stays as it is; until then a backup says so in its log, and no more.
+  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Every version keeps what such a file held, it opens there by its own name, and `history` and `restore` of its own path find it; a backup killed part
+  way kept that text, and the job went on, at each moment run. What goes by the listing shows the short name: a look into a version's folder, and **a restore of the folder, which gives the file under the short name**, exit 0, with no word. Restore such a file by its own path, or rename it. Do not put a file
+  under the short name beside it, as that restore of the folder gives: the server takes the two for one, and the newest version holds the second one's text as `aux.c`, with no line.
+  `mangled names = no` for the share in the server's smb.conf, set before the first backup, ends all of this. Set where the vault holds versions already, it hides such files in those made before from a person who follows their
+  links by hand, unchanged ones too, as the links lead to the short name, which the server then no longer finds; `history` and `restore` give them all the same, and a restore of the folder may write `aux.C` for `aux.c`.
+  Taken back, the server finds the short names again. What an older version lost before this release stays lost. A server set to `mangling method = hash`, not the default, lists another form of short name, which is not
+  told: such files are handled there as before this release, whose older versions could show a file's newer text or lack it, and the job can fail at every start, as the sweep of a version's folder does not know that form (read in the source of Samba 4.22 and of this program, not run). Run in the test VM on Samba 4.22, on the default mount and `noserverino`, 2026-12-25 and 2026-12-26, on earlier forms of this release's mend; what changed since was run against a stand-in alone.
+- **Why:** a folder's links are made by the names it lists, and only the server knows which name a short one stands for.
+- **Revisit when:** somebody restores such folders often.
+- **Approved:** chief's decision, 2026-12-26; undo words: "a restore of a folder names the files it met under short names".
 
 ### Two names that differ in case alone, on a vault that takes them for one: two states at the edge
 
@@ -2654,7 +2668,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   ERROR line `Failed to move <source> to <target>` with a traceback), and the pool answers every program with `Transport
   endpoint is not connected` until it is mounted again. The way out is to mount it again: while reverberator runs, a
   plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
-  open vault database being why: reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
+  open vault database being why: reasoned) until the job waits for the vault, from round 0.56.7 holding nothing on it then (at its next attempt, after the retry delay: read from the code, not run on mergerfs), so wait for that, or take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
   reverberator first (run with the test's own backup thread stopped before the mount and a new one started after it, a
   stand-in for the daemon, not with the service stopped). A value set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
   itself, every version right, once the pool's mount options keep no path or set `ignorepponrename=true` (where they keep
@@ -3545,3 +3559,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** `cp` copies a link's text as it is.
 - **Revisit when:** someone needs such a copy read without a restore.
 - **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A disk on a pool's disk inside the monitored folder, mounted again with its old mount id, can have folders with no watch
+
+- **Kind:** deferred.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted under one of the pool's disks below it. It is unmounted and mounted again before the watcher takes the table, and the
+  kernel gives the new mount the id the old one had: folders below the disk's top can have no watch until the next start, so a change in them is in no version until then, or until the next comparison of the whole tree (a
+  Full Comparison Interval makes one). A backup that ran meanwhile compares the disk once. Way out: restart reverberator. (Read from the code, not run.)
+- **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.
+- **Revisit when:** the release after 0.56.7.
+
+### An idle job does not wait for a failed disk that holds its own folder in the vault alone
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk of its own is mounted at a job's folder in the vault (<Vault Path>/<Job Name>), and it fails while no backup of the job runs: the job holds its database on it, so a plain `umount` answers
+  `target is busy` until the job's next backup, which waits for the disk and holds nothing on it then. Way out: change a file in the monitored folder, or stop reverberator.
+- **Why:** an idle job looks at the disk of its Vault Path, not at one below it; a look at the job's folder would read the mount table at every poll of every job.
+- **Revisit when:** the release after 0.56.7.
+
