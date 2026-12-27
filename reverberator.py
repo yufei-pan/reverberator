@@ -7418,7 +7418,7 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str)
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
 	And call a file's entry what history is to say of it: a create of a path that has a row is a modify ( a file unlinked and made again, as git and tar write one ), and a modify that came by a
 	rename of a file made in the batch, with a row at neither name, a create. The replay takes the two alike for a file; a folder's create stays, as its walk copies what is in it.
-	One lookup a create, two a new file that came by a rename. The order stays.
+	One lookup a create, two a new file that came by a rename. The order stays. A file that no backup could copy when it was made and that is written later stays the modify that its events say, though no version held it.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
 	'''

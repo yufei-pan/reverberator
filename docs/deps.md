@@ -30,7 +30,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   bit of the folder it is made in;
 - so is a restore's marker written again after its claim, from round 0.56.4 (`marker_places()`): on the disk that holds it, under the live pool, so that it stays
   on a disk the restore began on (not run on a real mergerfs);
-- read, on a file and not on the control file, from round 0.56.7: `user.mergerfs.fullpath`, the file's own path on the disk that holds it, for a file with holes larger than 256 KiB (`read_where()`).
+- read, on a file and not on the control file, from round 0.56.7: `user.mergerfs.fullpath`, the file's own path on the disk that holds it, for a file larger than 256 KiB that has holes (`read_where()`).
   mergerfs answers no question for holes: of a file of 20 GiB of nothing `SEEK_DATA` gives 0 and `SEEK_HOLE` its end, so `cp` read all of it through the pool, 28 s, and nothing on its disk, 0.01 s
   (2.42.0, the test VM, 2026-12-25). A pool with `xattr=nosys` or `noattr` does not answer, and the file is read through it;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
