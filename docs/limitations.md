@@ -597,7 +597,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   The times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
-  to keep that version out; or list the disk in fstab, to have it checked. Seen in the test VM with a plain unmount on
+  to keep that version out; or list the disk in fstab, to have it checked; or have the row's File System Signature filled in, with which the job waits while the disk is out: `auto` is filled in at a start with the disk mounted and the
+  folder there (read from the code, not run). Seen in the test VM with a plain unmount on
   0.55.8; 0.55.9's look is run in the container with a link pointed elsewhere, and its unmounts are the release's VM
   tests.
   A disk mounted outside /etc/fstab at exactly the job's place on a pool's disk, below that disk's root, is not checked: when it leaves, the batch records the files there as deleted (a
@@ -2238,6 +2239,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A disk already out of a pool's list when the daemon first looks is not seen
 
 - **Kind:** known limitation.
+- **How to avoid it:** name each disk in the pool's branches by its path, not by a wildcard that matches only while the disk is mounted (`/mnt/disk*/media`). mergerfs keeps a missing disk in its list then, and the job waits for it by
+  name (from mergerfs's docs and the code, not run); what is left is a disk taken out of the list by hand before the daemon first looks.
 - **What the operator sees:** on kernel 6.8 or later the daemon waits for a disk taken out of a mergerfs pool's list
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
   `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it; from round 0.56.3 a
