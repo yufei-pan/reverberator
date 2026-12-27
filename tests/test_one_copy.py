@@ -468,14 +468,18 @@ def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool,
 	seed_monitor(job, {'a': 'a', 'd/x': 'x'})
 	run_backup(job)
 	with_holes(path, 1 << 24)
-	other = tmp_path / 'other'
-	other.write_text('of another place')
+	other = str(tmp_path / 'other')
 	if where != 'off a pool':
-		fake_pool.add(job.monitor, ['a', 'b'])
+		_, disk = fake_pool.add(job.monitor, ['a', 'b'])
 	if where == 'on another filesystem in the pool':
 		fake_pool.add_mount(os.path.join(job.monitor, 'd'))
+		# the very place a disk of the pool has it at, where the file is not of that disk
+		other = os.path.join(os.path.realpath(disk), 'd', 'image')
+	# of the file's size and time, so that the place alone tells it from the file
+	with_holes(other, 1 << 24, 'of another place')
+	os.utime(other, ns=(os.lstat(path).st_atime_ns, os.lstat(path).st_mtime_ns))
 	getxattr = os.getxattr
-	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(str(other)) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
+	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(other) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
 	given = sources_of(monkeypatch)
 	backup_events(job, [(False, 'create', 'd/image', None)], only_sync_attributes=True)
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
