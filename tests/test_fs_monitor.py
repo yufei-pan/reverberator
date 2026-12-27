@@ -265,7 +265,7 @@ def test_an_error_at_one_jobs_path_ends_no_look_at_the_others(manual_monitor, co
 
 @pytest.mark.unit
 def test_a_mount_table_of_escaped_names_is_read_as_fast_as_another():
-	# fails on 0.56.6 (over 100 times the seconds): 300 mount points of 975 spaces, each of which the kernel writes in four bytes, against 300 of as many letters; the machine's whole table is read at each look
+	# fails on 0.56.6 (some 70 times the seconds): 300 mount points of 975 spaces, each of which the kernel writes in four bytes, against 300 of as many letters; the machine's whole table is read at each look
 	def seconds(name):
 		table = b''.join(b'%d 22 0:40 / /srv/%d%s rw - tmpfs t rw\n' % (number, number, name) for number in range(100, 400))
 		took = []

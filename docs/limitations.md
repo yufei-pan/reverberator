@@ -2665,7 +2665,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   ERROR line `Failed to move <source> to <target>` with a traceback), and the pool answers every program with `Transport
   endpoint is not connected` until it is mounted again. The way out is to mount it again: while reverberator runs, a
   plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
-  open vault database being why: reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
+  open vault database being why: reasoned) until the job waits for the vault, from round 0.56.7 holding nothing on it then (at its next attempt, after the retry delay: read from the code, not run on mergerfs), so wait for that, or take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
   reverberator first (run with the test's own backup thread stopped before the mount and a new one started after it, a
   stand-in for the daemon, not with the service stopped). A value set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
   itself, every version right, once the pool's mount options keep no path or set `ignorepponrename=true` (where they keep
@@ -3504,3 +3504,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** mergerfs gives no error, so only a question to each disk tells. A comparison asks it only about what it did not find again, which costs nothing where nothing went; of a folder just made it would cost a look at each disk for each
   (0.15 to 0.25 ms a folder on 20 disks, measured on a stand-in pool), for a read that has to fail in that very moment.
 - **Revisit when:** the release after 0.56.6.
+
+### A disk on a pool's disk inside the monitored folder, mounted again with its old mount id, can have folders with no watch
+
+- **Kind:** deferred.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted under one of the pool's disks below it. It is unmounted and mounted again before the daemon reads the mount table, and the
+  kernel gives the new mount the id the old one had: folders below the disk's top can have no watch until the next start, so a change in them is in no version until then, or until the next comparison of the whole tree (a
+  Full Comparison Interval makes one). A backup that ran meanwhile compares the disk once. Way out: restart reverberator. (Read from the code, not run.)
+- **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.
+- **Revisit when:** the release after 0.56.7.
+
+### An idle job does not wait for a failed disk that holds its own folder in the vault alone
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk of its own is mounted at a job's folder in the vault (<Vault Path>/<Job Name>), and it fails while no backup of the job runs: the job holds its database on it, so a plain `umount` answers
+  `target is busy` until the job's next backup, which waits for the disk and holds nothing on it then. Way out: change a file in the monitored folder, or stop reverberator.
+- **Why:** an idle job looks at the disk of its Vault Path, not at one below it; a look at the job's folder would read the mount table at every poll of every job.
+- **Revisit when:** the release after 0.56.7.
+
