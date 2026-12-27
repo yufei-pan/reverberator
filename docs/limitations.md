@@ -368,9 +368,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is in the next version under `data/` alone; the copy under `mnt/` follows at the next
-  start or Full Comparison Interval (or when the mount goes and comes). Where `data` is moved out of the monitored folder while it is bound, or where one disk is mounted at two places of the tree and the place it
-  is watched at is unmounted, what the other name still shows is not watched until the next start: a change there is backed up then, or at the Full Comparison Interval. Way out: leave one of the two names out by
-  the skip list.
+  start or Full Comparison Interval (or when the mount goes and comes). Where `data` is itself a mount point (a disk is mounted there), it can be `mnt/` that is watched and `data/` that follows. Where `data` is
+  moved out of the monitored folder while it is bound, or where one disk, or one folder from outside, is mounted at two places of the tree and the place it is watched at is unmounted, what the other name still
+  shows is not watched until the next start: a change there is backed up then, or at the Full Comparison Interval. Way out: leave one of the two names out by the skip list.
 - **Why:** the kernel gives a folder one watch, whatever names it has, and a change under both names would be stored twice each time.
 - **Revisit when:** somebody needs both.
 - **Approved:** chief's decision, 2026-12-26; undo words: "follow both names at once".
