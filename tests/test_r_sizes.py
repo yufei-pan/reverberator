@@ -539,7 +539,9 @@ def test_the_commit_renames_the_previous_list_and_names_it_first(r_job, run, mon
 	order = []
 	real_commit = rv.VaultManifest.commit
 	def commit(self, version_path=None):
-		order.append(('commit', self.previous_list(), set(lists_of(r_job)) == {old_list}))
+		# the version's commit: one that names no version (the lookups' of fit_to_rows()) writes nothing
+		if version_path is not None:
+			order.append(('commit', self.previous_list(), set(lists_of(r_job)) == {old_list}))
 		return real_commit(self, version_path)
 	real_swap, real_rename, real_place = rv.swap_current_version, os.rename, rv.place_change_list
 	def swap(*args):
