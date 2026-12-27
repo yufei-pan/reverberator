@@ -461,3 +461,44 @@ def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_
 	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
 	for rel in ('sub', 'sub/a.txt'):
 		assert mode(rel) == 0o770 and os.getxattr(f'{out}/proj/{rel}', 'system.posix_acl_access') == value
+
+
+# ---- a FIFO, a socket or a device node restored alone
+
+@pytest.mark.parametrize('kind, mode, private', [('fifo', 0o1777, True), ('fifo', 0o1770, True), ('fifo', 0o755, False), ('file', 0o1777, False)])
+def test_a_fifo_restored_alone_into_a_shared_folder_is_made_in_a_private_one(kind, mode, private, job, tmp_path, capsys, monkeypatch):
+	# FAILS where private: made right in the folder, and given its owner and mode there by its name. A file is held open as it gets them, so it needs none (pin)
+	if kind == 'fifo':
+		os.mkfifo(f'{job.monitor}/pipe')
+		os.chmod(f'{job.monitor}/pipe', 0o640)
+	else:
+		seed_monitor(job, {'pipe': 'text'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	os.chmod(out, mode)
+	copy_command, made = rv.copy_command, []
+
+	def copying(source, dest):
+		made.append((os.path.relpath(os.path.dirname(dest), out), stat.S_IMODE(os.lstat(os.path.dirname(dest)).st_mode)))
+		return copy_command(source, dest)
+	monkeypatch.setattr(rv, 'copy_command', copying)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/pipe', out, '--version', '0')
+	assert (code, err) == (0, '') and os.listdir(out) == ['pipe'], (stdout, os.listdir(out))
+	[(folder, folder_mode)] = made
+	assert (folder != '.', folder_mode) == (private, 0o700 if private else mode), made
+	restored, held = os.lstat(f'{out}/pipe'), os.lstat(f'{version_path(job, 0)}/pipe')
+	assert (restored.st_mode, restored.st_mtime_ns) == (held.st_mode, held.st_mtime_ns)
+
+
+def test_a_fifo_whose_place_is_taken_meanwhile_leaves_nothing_beside_it(job, tmp_path, capsys, monkeypatch):
+	# pin: as any entry restored alone, and the private folder goes with what was made in it
+	os.mkfifo(f'{job.monitor}/pipe')
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	os.chmod(out, 0o1777)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: (open(f'{out}/pipe', 'w').close(), copy_command(source, dest))[1])
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/pipe', out, '--version', '0')
+	assert code == 1 and f'FAILED pipe: {out}/pipe appeared while restoring; left untouched\n' in err and os.listdir(out) == ['pipe'], (stdout, err, os.listdir(out))

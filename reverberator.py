@@ -25203,6 +25203,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	folder_fd = None
 	# the handles every sync goes through (open_restore_disks()), once opened
 	disks = None
+	# the folder that a FIFO, a socket or a device node restored alone is made in, where its own is not private
+	private = None
 	# set once a signal stopped the run
 	stopped = False
 
@@ -25292,7 +25294,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			else:
 				disks = open_restore_disks(os.path.dirname(target), folder_fd, report, rel)
 			try:
-				restore_one(resolved, rel, target)
+				if resolved.kind == 'file' and not stat.S_ISREG(top.st.st_mode) and os.stat(os.path.dirname(target)).st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+					# cp holds a file open as it gives it its owner and mode, but these by their name
+					private = partial_copy_path(target)
+					os.mkdir(private, 0o700)
+				restore_one(resolved, rel, target if private is None else os.path.join(private, os.path.basename(target)))
+				pending[:] = [copy._replace(dest_path=target) for copy in pending]
 			except OSError as e:
 				report.fail(rel, str(e), error=e)
 		else:
@@ -25468,6 +25475,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			# (a copy that outlives stop_copies()'s wait was signalled to die and has its temporary name unlinked: no partial file is expected, and
 			# the restore's logger says nothing of it)
 			stop_copies(mcae, pending, None)
+			if private is not None:
+				with contextlib.suppress(OSError):
+					os.rmdir(private)
 		finally:
 			if report.marker is not None and not report.target_handing_over:
 				if stopped and report.record[0]:

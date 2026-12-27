@@ -2804,7 +2804,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore of a file (not a folder) killed (SIGKILL, the OOM killer) or cut by a crash or
   power cut during its copy leaves the hidden `.<32 hex digits>.reverberator-partial` beside the target, as large as the
   copy got, and no later restore of that file removes it (a resumed or accepted restore of the folder holding it may);
-  restored in place, the next backup keeps it until it is removed and that version pruned. A stop (Ctrl-C, SIGTERM,
+  restored in place, the next backup keeps it until it is removed and that version pruned. From round 0.56.7 a FIFO, a socket or a device node restored alone into a folder that others can write in leaves a hidden
+  folder of that form, with the entry in it. A stop (Ctrl-C, SIGTERM,
   SIGHUP, an error) removes it from 0.55.9 on (`restore_entry()`'s `stop_copies()` discards it by its path, as
   `finish_restore_copies()` does a failed copy's). Remove the file by hand. The kill and the power cut are read from the
   code, not run; the stops are run in the tests.
