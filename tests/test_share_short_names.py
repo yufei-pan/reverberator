@@ -2,19 +2,17 @@
 A vault on a share of a Samba server with its default settings: it keeps a file named as Windows names a device (aux.c, CON) under that name, finds it by that name and by a short one, and lists
 it under the short one (tests/folding.py has no such server, ShortNames below is one). Every version keeps what such a file held, and history and restore find it, whatever the server lists.
 '''
-import errno
 import os
 import re
 import stat
 import subprocess
-import sys
 
 import pytest
 
 import reverberator as rv
 from tests import test_names_in_case, version_view_ground_truth as view_truth
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
-from tests.folding import SHARES, by_lower_case, Folding
+from tests.folding import SHARES, Folding
 from tests.harness import write_rule
 from tests.test_history import history
 from tests.test_job_path_changed import told

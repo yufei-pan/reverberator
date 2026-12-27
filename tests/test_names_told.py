@@ -9,7 +9,6 @@ import pytest
 
 import reverberator as rv
 from tests.folding import MODES, Folding
-from tests.test_inner_mounts import _real_table
 from tests.test_names_in_case import Vault
 
 pytestmark = pytest.mark.unit
