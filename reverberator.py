@@ -1956,10 +1956,13 @@ def run_daemon():
 	if args.drop_sample_reverb_rule_file:
 		rule_path = os.path.abspath(args.rule_path)
 		try:
+			os.makedirs(os.path.dirname(rule_path), exist_ok=True)
 			with open(rule_path, 'x', encoding='utf-8') as f:
 				f.write(SAMPLE_REVERB_RULE_FILE.strip() + '\n')
-		except FileExistsError:
-			tl.teeerror(log_text(f'{rule_path} is there already and stays as it is: give the path of a new file'))
+		except OSError as e:
+			# (a file in a folder's place on the way there is a FileExistsError too, of that folder's name)
+			there = isinstance(e, FileExistsError) and e.filename == rule_path
+			tl.teeerror(log_text(f'{rule_path} is there already and stays as it is: give the path of a new file' if there else f'Cannot write the sample rule file {rule_path}: {e}'))
 			sys.exit(EXIT_COMMAND_FAILED)
 		tl.teeok(log_text(f'Dropped sample rule file at {rule_path}'))
 		return
