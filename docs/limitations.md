@@ -1391,15 +1391,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A Samba share lists a few names that Windows reserves under short ones
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** only where the vault is on a share of a Samba server. The server stores a file or folder named as Windows names its devices (`CON`, `aux.c`, `nul.txt`, `LPT1`; not `COM5` or `com5.c`) and
-  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Every version keeps what such a file held, it opens there by its own name, and `history` and `restore` of its own path find it. What goes by the
-  listing shows the short name: a look into a version's folder, and **a restore of the folder, which gives the file under the short name**, exit 0, with no word. Restore such a file by its own path, or rename it.
+  lists it under a short name of its own, `aux.c` as `AHY9U3~9.C` say. Every version keeps what such a file held, it opens there by its own name, and `history` and `restore` of its own path find it; a backup killed part
+  way kept that text, and the job went on, at each moment run. One case loses a file for one version: a start's full comparison within a second of a change to a file below a folder so named makes a version that lacks
+  it, and the next comparison copies it again (run against a stand-in). What goes by the listing shows the short name: a look into a version's folder, and **a restore of the folder, which gives the file under the short name**, exit 0, with no word. Restore such a file by its own path, or rename it. Do not put a file
+  under the short name beside it, as that restore of the folder gives: the server takes the two for one, and the newest version holds the second one's text as `aux.c`, with no line.
   `mangled names = no` for the share in the server's smb.conf, set before the first backup, ends both. Set where the vault holds versions already, it hides such files in those made before from a person who follows their
   links by hand, unchanged ones too, as the links lead to the short name, which the server then no longer finds; `history` and `restore` give them all the same, and a restore of the folder may write `aux.C` for `aux.c`.
-  Taken back, the server finds the short names again (read in the source of Samba 4.22). What an older version lost before this release stays lost.
+  Taken back, the server finds the short names again. What an older version lost before this release stays lost. A server set to `mangling method = hash`, not the default, lists another form of short name, which is not
+  told: such files are handled there as before this release, whose older versions could show a file's newer text or lack it (read in the source of Samba 4.22, not run). Run in the test VM on Samba 4.22, on the default mount and `noserverino`, 2026-12-25 and 2026-12-26.
 - **Why:** a folder's links are made by the names it lists, and only the server knows which name a short one stands for.
-- **Revisit when:** it is decided whether a restore of the folder names such files by their own names, or this stays as it is.
+- **Revisit when:** somebody restores such folders often.
+- **Approved:** chief's decision, 2026-12-26; undo words: "a restore of a folder names the files it met under short names".
 
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 
