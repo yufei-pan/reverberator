@@ -1588,9 +1588,9 @@ RESTORE_WAIT_SECONDS = 0.1
 RESTORE_LEFT_DISK_SECONDS = 30
 # a restore's summary repeats this many of its failures, and of its warnings: each was written as it happened
 RESTORE_SUMMARY_LINES = 20
-# the entries a restore's marker names as kept without all of their metadata: at most this many, and this many bytes of them
-RESTORE_MARKER_UNSET_LIMIT = 1000
-RESTORE_MARKER_UNSET_BYTES = 1 << 20
+# a restore's marker is one short line, but one that 0.56.6 or an older release wrote can name up to 1 MiB of the entries it kept without all of their metadata, which is
+# passed over: more than this is no marker
+RESTORE_MARKER_BYTES = (1 << 20) + (1 << 16)
 # what cp says when a copy's contents arrived but some of its metadata could not be kept: the lines of the daemon's own command
 # (cp -af, copy.c), which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). cp's
 # 'failed to preserve times for' and 'failed to preserve permissions for' are not here: they are printed only under --parents (cp.c's
@@ -23618,8 +23618,6 @@ class RestoreReport:
 		self.look_lines = set()
 		self.warnings = []
 		self.warned = 0
-		# the entries (rels, in the order they came) kept or restored without all of their metadata, as far as a marker records
-		self.unset = {}
 		self.left_private = False
 		# the "unsynced" and the "recopy" of the marker this run leaves now (restore_entry(), accept_restore())
 		self.record = (False, None)
@@ -23715,11 +23713,6 @@ class RestoreReport:
 		if folder not in self.unsynced_folders:
 			self.unsynced_folders.add(folder)
 			self.warn(rel, f'could not sync {folder}: {error}; what was restored there is not known to be on disk')
-
-	def note_unset(self, rel:str) -> None:
-		'''Remember rel as an entry without all of its metadata, for the marker, up to RESTORE_MARKER_UNSET_LIMIT of them.'''
-		if len(self.unset) < RESTORE_MARKER_UNSET_LIMIT:
-			self.unset[rel] = None
 
 	def entry_rel(self, path:str) -> str:
 		'''The path below the monitored path that path, in the target, restores.'''
@@ -23962,7 +23955,6 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 			temp_name = os.path.basename(copy.temp_path)
 			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
 				report.warn(rel, f'copied without all of its metadata: {error}')
-				report.note_unset(rel)
 				succeeded = True
 			if succeeded and copy.link:
 				# read back before it is placed (putting it in place takes the temporary copy away): neither failure below sets
@@ -24154,8 +24146,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 
 def read_restore_marker(target:str):
 	'''
-	What the marker of an unfinished folder restore at the top of target holds, {"job", "path", "version"}, "unset" when
-	it names any: the rels of the entries kept without all of their metadata, "unsynced" (True) when its copies are not
+	What the marker of an unfinished folder restore at the top of target holds, {"job", "path", "version"}, "unsynced" (True) when its copies are not
 	known to be on disk, whatever value the marker holds, and "recopy" when everything has to be copied again:
 	'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1 has neither, and reads as before), and "made"
 	(True) when a restore made the target folder, which a marker of 0.55.1 never says (so it is never told to be moved
@@ -24205,8 +24196,7 @@ def read_restore_marker(target:str):
 			opened = os.fstat(fd)
 			if (opened.st_dev, opened.st_ino) != (held.st_dev, held.st_ino):
 				raise ValueError('it was replaced while being read')
-			# a marker is a short line, and a long list of rels: more than this is no marker
-			data = os.read(fd, RESTORE_MARKER_UNSET_BYTES + (1 << 16))
+			data = os.read(fd, RESTORE_MARKER_BYTES)
 		finally:
 			os.close(fd)
 		record = json.loads(data.decode('utf-8'))
@@ -24215,10 +24205,6 @@ def read_restore_marker(target:str):
 	if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in ('job', 'path', 'version')):
 		raise unreadable('it does not name a job, a path and a version')
 	found = {key: record[key] for key in ('job', 'path', 'version')}
-	if 'unset' in record:
-		if not isinstance(record['unset'], list) or not all(isinstance(rel, str) for rel in record['unset']):
-			raise unreadable('its list of entries without all of their metadata is not a list of paths')
-		found['unset'] = record['unset']
 	if 'unsynced' in record:
 		# its value says nothing more
 		found['unsynced'] = True
@@ -24236,13 +24222,11 @@ def read_restore_marker(target:str):
 # copies was killed or cut before any sync of them succeeded (restore_entry())
 RESTORE_RECOPY_REASONS = ('sync failed', 'cut')
 
-def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unset:list = (), unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
+def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
 	'''
 	Mark target, the folder a restore of rel of job_name from version writes into, or its place on a disk of its pool
 	(marker_places()), as the restore's own unfinished output, and return the marker's path. It is written under a partial name, readable by this user alone, and renamed into place,
-	so the marker is there whole or not at all. unset, the rels of the entries kept without all of their metadata, is
-	written as far as RESTORE_MARKER_UNSET_LIMIT of them and RESTORE_MARKER_UNSET_BYTES go; written again, the marker
-	replaces the one before. unsynced records that its copies are not known to be on disk yet ("unsynced": true);
+	so the marker is there whole or not at all; written again, it replaces the one before. unsynced records that its copies are not known to be on disk yet ("unsynced": true);
 	recopy, one of RESTORE_RECOPY_REASONS, that a run again copies everything again and --accept is refused
 	(restore_entry() says when each is written and dropped). made, that a restore made target (this run, or the one whose
 	marker this carries on), is recorded ("made": true). The marker's name is made durable with it: target is fsynced after
@@ -24258,14 +24242,6 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	temp = partial_copy_path(marker)
 	# ASCII, a name that is not UTF-8 included
 	record = {'job': job_name, 'path': rel, 'version': version.name}
-	listed, size = [], 0
-	for entry in unset:
-		size += len(json.dumps(entry)) + 2
-		if len(listed) >= RESTORE_MARKER_UNSET_LIMIT or size > RESTORE_MARKER_UNSET_BYTES:
-			break
-		listed.append(entry)
-	if listed:
-		record['unset'] = listed
 	if unsynced:
 		record['unsynced'] = True
 	if recopy is not None:
@@ -25145,9 +25121,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	already there as restoring it leaves it (already_restored()) is kept and partial files a killed run left are removed; in a run
 	again of this restore (marked) anything else in its place is replaced by a copy, where a whole job's first run leaves what
 	appeared there meanwhile and fails it. With marked, the folder target was found holding this
-	restore's marker: it is read again once the target is locked, and a CommandError when it has gone meanwhile; the
-	entries it names as kept without all of their metadata come back as warnings when they are kept again, and the
-	marker a run leaves names those it knows of (RESTORE_MARKER_UNSET_LIMIT at most).
+	restore's marker: it is read again once the target is locked, and a CommandError when it has gone meanwhile.
 	Every sync of the run goes through the handles open_restore_disks() opened once, before the first copy, and closed
 	when the run ends: off a mergerfs pool the target as claimed, or a file target's folder, opened before the copy; on a
 	pool an fd of each filesystem holding the target's place on a branch, or its nearest existing parent, opened at the
@@ -25189,9 +25163,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	folders = []
 	# the folder target's fd, holding the lock that keeps another run of this restore out until this one is done
 	lock = None
-	# what an earlier run's marker names as kept without all of its metadata, less what this run has met again
-	earlier = {}
-	written = []
 	# why this run copies everything again, keeping nothing already there (marker_recopy()), or None
 	recopy = None
 	# whether a restore made the target folder: this run does, unless it picks up a marker, which says
@@ -25204,24 +25175,20 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	stopped = False
 
 	def mark(unsynced:bool = False, recopy:str = None, new:bool = False):
-		# the marker as this run leaves it now: what it knows of, what it did not get to meet again, and what is on disk.
-		# new: the first, by the run that made the target
-		nonlocal written
+		# the marker as this run leaves it now: what is on disk. new: the first, by the run that made the target
 		if report.moved:
 			# the target's path leads to another filesystem now: nothing is written there, and the claim's marker stays as it is
 			return
-		unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
 		denied = []
 		try:
 			# the claim's through the pool, each of whose disks it just asked; each one after it on the disk that holds it
 			for place in marker_places(target, disks) if report.marker is not None else [target]:
-				write_restore_marker(place, os.path.basename(job_vault), rel, version, unset, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
+				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
 		finally:
 			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, whose error
 			# fails this step as their own fsync's would
 			sync_denied_folders(disks, denied)
 		report.marker = os.path.join(target, RESTORE_MARKER_NAME)
-		written = unset
 		# copies not known to be on disk are copied again by a run again
 		report.record = (unsynced, recopy)
 
@@ -25232,16 +25199,15 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		with contextlib.suppress(OSError):
 			mark(recopy='sync failed')
 
-	def rewrite(step:str, *record) -> bool:
-		# the marker rewritten after the claim's (after the sync, after a stop's own sync, or for the entries it names on the way out):
-		# an error of that step, before its rename or of its folders' sync after it (a folder's fsync, or the syncfs of a handle whose
+	def rewrite() -> bool:
+		# the marker rewritten after the claim's (after the sync, or after a stop's own sync): an error of that step, before its rename or of its folders' sync after it (a folder's fsync, or the syncfs of a handle whose
 		# later syncs will not report it again: sync_denied_folders()), fails the restore, and a marker in place saying synced, though
 		# the error was reported once, to this run, records a failed sync, as a sync's own error does (write_error()), so a run again
 		# copies everything again. False when it failed
 		try:
-			mark(*record)
+			mark()
 		except OSError as e:
-			report.fail(rel, f'its marker could not be {step}: {e}', rerun=False)
+			report.fail(rel, f'its marker could not be rewritten and made durable after the sync: {e}', rerun=False)
 			write_error()
 			report.left_private = True
 			return False
@@ -25311,10 +25277,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						raise target_exists(target)
 				def look_again():
 					# the run whose output this was may have finished while this one waited for the lock
-					nonlocal earlier, written, recopy
+					nonlocal recopy
 					marker = held_marker(target, os.path.basename(job_vault), rel, version)
-					earlier = dict.fromkeys(marker.get('unset', ()))
-					written = list(earlier)
 					recopy = marker_recopy(marker)
 					report.made = marker.get('made', False)
 					report.disks = marker.get('disks')
@@ -25393,12 +25357,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							report.fail(entry_rel, 'a folder is in its place, which is left as it is')
 						elif there is not None and not recopy and restore_failure(entry, version) is None and already_restored(entry.path, dest):
 							report.kept += 1
-							if entry_rel in earlier:
-								del earlier[entry_rel]
-								report.warn(entry_rel, 'kept as an earlier run restored it, which could not set all of its metadata')
-								report.note_unset(entry_rel)
 						else:
-							earlier.pop(entry_rel, None)
 							restore_one(entry, entry_rel, dest)
 				except OSError as e:
 					report.fail(entry_rel, str(e), error=e)
@@ -25444,7 +25403,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.held_for_vault = True
 			report.left_private = True
 			return
-		if (not recopy or report.failed == report.final) and not rewrite('rewritten and made durable after the sync'):
+		if (not recopy or report.failed == report.final) and not rewrite():
 			return
 		if report.vault_incomplete or report.failed > report.final:
 			# no hand-over follows, whose first look names a disk that came as the last batch went in place: one look for it here, which only says it. after the
@@ -25485,12 +25444,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 					report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
 					if sync_restore(disks, target, report, rel):
 						# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
-						rewrite('rewritten and made durable after the sync')
+						rewrite()
 					else:
 						write_error()
-				unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
-				if unset != written:
-					rewrite('rewritten and made durable', *report.record)
 			close_restore_disks(disks, folder_fd if lock is None else lock)
 			if lock is not None:
 				os.close(lock)
@@ -25585,12 +25541,10 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	'''
 	report.version, report.rel, report.target, report.accepted = version, rel, target, True
 	report.marker = os.path.join(target, RESTORE_MARKER_NAME)
-	unset = []
 	def look_again():
 		# the run whose output this was may have finished while this one waited for the lock
 		marker = held_marker(target, os.path.basename(job_vault), rel, version, accept=True)
 		refuse_accept_unsynced(target, marker)
-		unset.extend(marker.get('unset', ()))
 		report.made = marker.get('made', False)
 		report.disks = marker.get('disks')
 	lock = claim_restore_target(target, look_again)
@@ -25598,8 +25552,6 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 	try:
 		disks = open_restore_disks(target, lock, report, rel)
 		parts = claim_parts(target, lock, disks, True, report)
-		for entry_rel in unset:
-			report.warn(entry_rel, 'kept without all of its metadata: an earlier run could not set it')
 		refused = set()
 		errors = []
 		# on design R alone, as the command read it (vault_reading())
@@ -25670,7 +25622,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 			denied = []
 			try:
 				for place in marker_places(target, disks):
-					write_restore_marker(place, os.path.basename(job_vault), rel, version, unset, recopy='sync failed', made=report.made, denied=denied, disks=report.disks)
+					write_restore_marker(place, os.path.basename(job_vault), rel, version, recopy='sync failed', made=report.made, denied=denied, disks=report.disks)
 				report.record = (False, 'sync failed')
 			except OSError as e:
 				report.fail(rel, f'the failed sync could not be recorded in its marker ({e}): move {target} out of the way and restore again', rerun=False)

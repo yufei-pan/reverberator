@@ -2,6 +2,7 @@
 How a restore ends: with what it could do, a line for what it could not, and never "done" over a short result (round 0.56.7).
 '''
 import errno
+import json
 import os
 import shutil
 import subprocess
@@ -367,3 +368,45 @@ def test_a_root_that_another_user_owns_is_told_how_it_can_be_restored_into(job, 
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
 	assert (code, stdout) == (rv.EXIT_USAGE, '') and err == (f'{job.monitor} belongs to uid 1234: not restoring into it; make it yours first (chown {os.geteuid()} {job.monitor}), as the restore '
 		'gives it the owner that the version has, or restore the whole job into a folder instead\n')
+
+
+# ---- a marker that an older release wrote
+
+@pytest.mark.parametrize('how', ['run_again', 'accept'])
+@pytest.mark.parametrize('names', [['proj/a.txt'], [f'proj/{"n" * 1000}{number}' for number in range(1000)], 'not a list'], ids=['one_name', 'a_mebibyte_of_names', 'no_list'])
+def test_a_marker_that_names_entries_without_all_of_their_metadata_reads_as_one_without(names, how, job, tmp_path, capsys):
+	# FAILS [no_list]: refused, as a damaged marker. [the others]: 0.56.6 says of each of them again what the run that kept it said, once more. The key is passed over, and the marker counts
+	files = twenty_files(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
+	os.chmod(target, 0o700)
+	marker = rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True)
+	with open(marker, encoding='ascii') as f:
+		record = json.load(f)
+	with open(marker, 'w', encoding='ascii') as f:
+		json.dump({**record, 'unset': names}, f)
+	assert set(marker_of(target)) == {'job', 'path', 'version', 'made'}
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', *(['--accept'] if how == 'accept' else []))
+	assert (code, err) == (0, '') and tree(target) == files, stdout
+	assert how == 'accept' or 'keeping 20 already there' in stdout
+
+
+def test_an_entry_left_without_its_owner_is_copied_again_by_a_run_again(job, tmp_path, capsys, monkeypatch):
+	# pin: what the list was kept for: cp says so only of an owner, a mode or times it could not set, each of which a run again compares, so it copies that entry again, and cp says it again
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/bad.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	copy_command = rv.copy_command
+
+	def failing(source, dest):
+		if source.endswith('bad.txt') and first:
+			return ['false']
+		if source.endswith('a.txt'):
+			return ['sh', '-c', 'cp "$1" "$2"; echo "cp: preserving times for \'$2\': Operation not permitted" >&2; exit 1', 'sh', source, dest]
+		return copy_command(source, dest)
+	monkeypatch.setattr(rv, 'copy_command', failing)
+	for first in (True, False):
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+		assert code == (1 if first else 0) and 'WARNING proj/a.txt: copied without all of its metadata: ' in err, (stdout, err)

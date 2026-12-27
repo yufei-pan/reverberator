@@ -818,3 +818,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: the move aside is a rename like any other to the daemon, so 300 GB that the list had always left out were copied into the vault under the new name, and a size limit then took the old versions, in the hour somebody was restoring from them.
 - Original design was wrong because: a move to a new place is judged by the new place, which is right where a person chose it. Here the program chose it.
 - Lesson: a rule a person wrote about a thing goes on holding for it under a name that the program gives it.
+
+## 2026-12-26 reverberator 0.56.7: a restore's marker no longer lists the entries kept without all of their metadata
+- Changed: the marker's key `unset` is written no more, and passed over where an older release wrote it (up to 1 MiB is read, as before); a damaged one no longer refuses the marker. `restore --accept`, and a run again that keeps such an entry, repeat no warning of an earlier run: the run that made the copy said it, in its output and its summary. 0.56.6 reads a marker without the key as one that lists nothing.
+- Why we had to change: 66 lines out, 18 in, a rewrite of the marker on the way out and a failure of its own (`its marker could not be rewritten and made durable: ...`) went with it.
+- Original design was wrong because: it kept a record of what the next run finds out by itself. `cp` says that metadata is missing only of an owner, a mode or times it could not set, a run again compares each of those, copies the entry again, and `cp` says it again.
+- Lesson: before a record is kept so that something can be said again, look whether the next run meets it again anyway.

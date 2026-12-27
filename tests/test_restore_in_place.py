@@ -974,51 +974,6 @@ def test_already_restored_compares_extended_attributes(tmp_path):
 	assert rv.already_restored(str(source), str(dest))
 
 
-def test_a_marker_records_entries_whose_metadata_could_not_be_set(tmp_path):
-	target = tmp_path / 'target'
-	target.mkdir()
-	os.chmod(target, 0o700)
-	class Version:
-		name = 'v0'
-	rels = [f'proj/f{number}' for number in range(1500)] + ['proj/\udce9']
-	rv.write_restore_marker(str(target), 'job', 'proj', Version, rels)
-	marker = rv.read_restore_marker(str(target))
-	assert marker['unset'] == rels[:rv.RESTORE_MARKER_UNSET_LIMIT] and len(marker['unset']) == 1000
-	rv.write_restore_marker(str(target), 'job', 'proj', Version, ['proj/\udce9'])
-	assert rv.read_restore_marker(str(target))['unset'] == ['proj/\udce9']
-	# none recorded: the marker is what it was
-	rv.write_restore_marker(str(target), 'job', 'proj', Version)
-	assert rv.read_restore_marker(str(target)) == {'job': 'job', 'path': 'proj', 'version': 'v0'}
-
-
-def test_a_resumed_run_reports_kept_entries_whose_metadata_the_earlier_run_could_not_set(job, tmp_path, capsys, monkeypatch):
-	seed_monitor(job, {'proj/a.txt': 'a', 'proj/bad.txt': 'b', 'proj/meta.txt': 'm'})
-	run_backup(job)
-	write_rule(job)
-	copy_command = rv.copy_command
-
-	def failing(source_path, dest_path):
-		if source_path.endswith('bad.txt'):
-			return ['sh', '-c', f'echo "cp: error reading \'{source_path}\': Input/output error" >&2; exit 1']
-		if source_path.endswith('meta.txt'):
-			return ['sh', '-c', f'cp -a "{source_path}" "{dest_path}" && echo "cp: failed to preserve ownership for \'{dest_path}\': Operation not permitted" >&2; exit 1']
-		return copy_command(source_path, dest_path)
-	monkeypatch.setattr(rv, 'copy_command', failing)
-	out = destination(tmp_path)
-	target = os.path.join(out, 'proj')
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED
-	assert 'WARNING proj/meta.txt: copied without all of its metadata' in err
-	assert rv.read_restore_marker(target)['unset'] == ['proj/meta.txt']
-	# the second run copies what failed; meta.txt is kept, and its warning comes back
-	monkeypatch.setattr(rv, 'copy_command', copy_command)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == 0
-	assert 'keeping 2 already there' in stdout
-	warning = 'WARNING proj/meta.txt: kept as an earlier run restored it, which could not set all of its metadata'
-	assert warning in stdout and err == warning + '\n'
-
-
 def test_resume_recopies_a_kept_file_whose_xattrs_differ(job, tmp_path, capsys, monkeypatch):
 	xattr_support(tmp_path)
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
