@@ -613,6 +613,7 @@ def told_by_the_running_job_and_copied_again(job, process_env, run_reverberator,
 		with open(os.path.join(made, rel), encoding='utf-8') as f:
 			assert f.read() == text
 	assert len(committed_versions(job)) == 2
+	return said()
 
 
 def test_what_a_copy_in_the_vaults_place_lacks_is_told_by_the_running_job(job, process_env, run_reverberator, other_filesystem):
@@ -626,7 +627,9 @@ def test_what_a_copy_in_the_vaults_place_lacks_is_told_by_the_running_job(job, p
 		os.symlink(other_filesystem, job.vault + '.new')
 		rv.rename_exchange(job.vault, job.vault + '.new')
 		return newest
-	told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, 'N/A')
+	said = told_by_the_running_job_and_copied_again(job, process_env, run_reverberator, replace, 'N/A')
+	# FAILS on 0.56.6: a traceback, and "attempt to write a readonly database", which sends a reader after mount options
+	assert 'Traceback' not in said and 'the vault database is no longer the one that is open: the disk there, or the file, was replaced; the next attempt opens the one that is there now' in said, said
 
 
 @pytest.mark.parametrize('size_limit, keep_n', [('1,500GB', '0'), ('0', '-1')], ids=['a comma in the size limit', 'a keep n below 0'])

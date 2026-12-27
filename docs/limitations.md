@@ -3346,15 +3346,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** somebody has such a pool, or loses a file on a share so.
 - **Approved:** chief's decision, 2026-12-24 (Q172 (a)); undo words: "restore read-only files right on a pool with a share". The two moments on a share itself: chief's decision, 2026-12-24 (Q182 (a)); undo words: "leave a lone read-only file on a share as in 0.56.4".
 
-### A failed look at the journal starts it anew
-
-- **Kind:** known limitation.
-- **What the operator sees:** with `--journal` and a tsvz older than 5.0, a look at `journal.tsv` that fails once (a network or FUSE filesystem that answers EIO or ESTALE) as rows are added empties it, and it goes on with those
-  rows alone. No version, restore or history reads that file. Way out, where `--journal` is used: `pip install -U tsvz`; a new install has a newer one already (run in the container: 3.39 and 4.9 lose the rows, 5.0, 5.20 and 5.21 keep them).
-- **Why:** an older tsvz takes any look that fails for "not there" and may then make the file; from 5.0 on it makes one only where none is there. This program asks for 3.39: a higher floor would put a newer one on every daemon, whose import takes more memory (7.4 MiB in 5.24 where 3.39's takes 1.7: run), for a file that nothing reads.
-- **Revisit when:** something reads that file, or this program needs a newer tsvz for another reason.
-- **Approved:** chief's decision, 2026-12-24 (Q178 (a)); undo words: "ask for tsvz 5.21".
-
 ### A job can wait for a pool that another user's mount hides or stands in for
 
 - **Kind:** known limitation.

@@ -934,7 +934,7 @@ class StatusBoard:
 	'''
 	The daemon's status files in state_dir: daemon.json for the daemon and job-<name>.json for each job, for the status
 	command, and what else the daemon keeps there through write_file() (pool-disks.json, PoolBranches.keep_in()). A write
-	never raises: the first error is logged and the rest are not, as a status must not stop a backup.
+	never raises: the first error is logged, and the next only once a write went through in between, as a status must not stop a backup.
 	'''
 	def __init__(self, state_dir:str, rule_path:str):
 		self.state_dir = state_dir
@@ -965,6 +965,7 @@ class StatusBoard:
 			os.chmod(temp, 0o644)
 			os.replace(temp, os.path.join(self.state_dir, name))
 			temp = None
+			self._failed = False
 		except (OSError, ValueError, TypeError) as e:
 			with self._failed_lock:
 				first, self._failed = not self._failed, True
@@ -8025,7 +8026,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				log_events_to_journal(backupEntries,journalPath)
 	except JobFailure as e:
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
-		reason = scan_refusal if scan_refusal is not None else job_failure_reason(e, os.path.join(vault_path, job_name))
+		damaged = damaged_database(os.path.join(vault_path, job_name), manifest, e)
+		reason = scan_refusal if scan_refusal is not None else damaged or job_failure_reason(e, os.path.join(vault_path, job_name))
 		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
 		if job is None:
 			GREEN_LIGHT.clear()
@@ -8043,8 +8045,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				job.keep_vault_refusal(reason)
 			job.fail(reason, e.permanent)
 	except Exception as e:
-		# [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4): one plain line, no traceback
-		line = held_name_line(e, os.path.join(vault_path, job_name))
+		# one plain line, no traceback: [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4), and what says all by SQLite's own code
+		job_vault = os.path.join(vault_path, job_name)
+		line = held_name_line(e, job_vault) or damaged_database(job_vault, manifest, e) or DATABASE_FAILURES.get(getattr(e, 'sqlite_errorcode', None))
 		if line is not None:
 			backuperTeeLogToTl(job_name, f'Job failed: {line}', error=True)
 		else:
@@ -8645,8 +8648,8 @@ def entry_row(path:str, values:'BackupEntryValues') -> list:
 	return [storable_name(path), values.iso_time, values.event, source if source is None else storable_name(source)]
 
 def log_to_journal(journal_path:str, at_path:str, event:str, source_path:str):
-	'''Add a row for one step of a backup to the journal, its paths as entry_row() writes them.'''
-	TSVZ.appendTabularFile(journal_path,[storable_name(at_path),datetime.datetime.now().isoformat(),event,storable_name(source_path)],teeLogger=tl,header=BACKUP_JOURNAL_HEADER,createIfNotExist=True,verifyHeader=True,strict=False)
+	'''Add a row for one step of a backup to the journal, its paths as entry_row() writes them. It is made only where nothing is there: an older tsvz takes a look that failed for that, and would begin it anew.'''
+	TSVZ.appendTabularFile(journal_path,[storable_name(at_path),datetime.datetime.now().isoformat(),event,storable_name(source_path)],teeLogger=tl,header=BACKUP_JOURNAL_HEADER,createIfNotExist=not monitored_there(journal_path),verifyHeader=True,strict=False)
 
 def log_events_to_journal(backup_entries:dict,journal_path:str):
 	# this function will log the journal of the changes
@@ -8655,7 +8658,7 @@ def log_events_to_journal(backup_entries:dict,journal_path:str):
 	# this will be used to recover the changes in the case of a crash
 	global tl
 	lines = [entry_row(path,entry) for path,entry in backup_entries.items()]
-	TSVZ.appendLinesTabularFile(journal_path,lines,header = BACKUP_JOURNAL_HEADER,createIfNotExist = True,verifyHeader = True,strict=False,teeLogger=tl)
+	TSVZ.appendLinesTabularFile(journal_path,lines,header = BACKUP_JOURNAL_HEADER,createIfNotExist = not monitored_there(journal_path),verifyHeader = True,strict=False,teeLogger=tl)
 
 def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', seen:set = frozenset()) -> tuple:
 	'''
@@ -8693,6 +8696,12 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 			manifest.rollback()
 		raise JobFailure(f'cannot read {monitor_path}: {root_error}')
 	log_unreadable(job_name, monitor_path, errors, reported)
+
+# what an attempt fails with where SQLite says that the vault database is another file by now, or that another process writes it
+DATABASE_FAILURES = {
+	sqlite3.SQLITE_READONLY_DBMOVED: 'the vault database is no longer the one that is open: the disk there, or the file, was replaced; the next attempt opens the one that is there now',
+	sqlite3.SQLITE_BUSY: 'another process writes the vault database, as another reverberator that backs up into this vault does: the next attempt tries again',
+}
 
 # the end of each failure's line that names the folder of a backup stopped before its change list was in place: with none that folder looks like a leftover,
 # while the files of the versions before were moved into it: removed by hand, they are gone from those versions. The line of a first backup stopped as it
@@ -16146,6 +16155,34 @@ def vault_room(st:os.stat_result) -> int:
 	'''
 	return st.st_size if st.st_size < ROOM_FROM else min(st.st_blocks * 512, st.st_size)
 
+def discard_database(path:str, error) -> None:
+	'''Remove the vault database at path and its journal, for a file that is no database or is damaged: it says nothing the vault does not, so it is started over, and delta generation reads the vault again.'''
+	backuperTeeLogToTl(path=path,error=True,message=f'Discarding unreadable manifest: {error}')
+	for suffix in ('', '-journal'):
+		try:
+			os.remove(path + suffix)
+		except FileNotFoundError:
+			pass
+
+def damaged_database(job_vault:str, manifest:'VaultManifest | None', error:BaseException) -> 'str | None':
+	'''
+	Where error, which ended an attempt, comes from SQLite's word that a page of job_vault's database is damaged: the database started over, and the line that says so; else None. Its open starts over one whose
+	first pages are, which is all that it reads; a page of rows is met in the middle of an attempt, and would be by each one after it. It is made anew here too, as a vault on a pool that has none is refused.
+	manifest is the attempt's own, closed first.
+	'''
+	error = first_error(error)
+	if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xff not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+		return None
+	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
+	try:
+		if manifest is not None:
+			manifest.close()
+		discard_database(database, error)
+		VaultManifest(job_vault).close()
+	except (OSError, sqlite3.Error, JobFailure) as e:
+		return f'the vault database {database} is damaged ({error}), and it cannot be started over: {e}'
+	return f'the vault database {database} was damaged ({error}) and is started over: the next attempt reads the vault again'
+
 class VaultManifest:
 	'''
 	The entries of a job's latest committed version and what the vault holds for each, kept in sqlite in the job vault.
@@ -16225,13 +16262,7 @@ class VaultManifest:
 				if isinstance(e, sqlite3.OperationalError):
 					# no word of the file: the handler below
 					raise
-				# a file that is no database says nothing the vault does not: start over, and delta generation reads the vault again
-				backuperTeeLogToTl(path=self.path,error=True,message=f'Discarding unreadable manifest: {e}')
-				for suffix in ('', '-journal'):
-					try:
-						os.remove(self.path + suffix)
-					except FileNotFoundError:
-						pass
+				discard_database(self.path, e)
 				self._open()
 		except (OSError, sqlite3.Error) as e:
 			# an error of either open (a lock held past the timeout, a failing disk, no file handle left, the journal's name a pool still shows

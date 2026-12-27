@@ -209,6 +209,24 @@ def test_status_board_logs_one_error_for_writes_failing_together(tmp_path, capsy
 
 
 @pytest.mark.unit
+def test_a_state_folder_that_fails_again_is_said_again(tmp_path, capsys):
+	# FAILS on 0.56.6: once in a daemon's life, so of a state folder that filled up a second time nothing was said, and status showed what was true before
+	state, away = tmp_path / 'state', tmp_path / 'away'
+	board = rv.StatusBoard(str(state), '/r.tsv')
+	capsys.readouterr()
+	for _ in range(2):
+		os.rename(state, away)
+		state.write_text('')
+		board.write_job('j', {'state': 'retrying'})
+		board.write_job('j', {'state': 'running'})
+		assert capsys.readouterr().out.count('Cannot write status files') == 1
+		os.remove(state)
+		os.rename(away, state)
+		board.write_job('j', {'state': 'running'})
+		assert capsys.readouterr().out == ''
+
+
+@pytest.mark.unit
 def test_a_failed_status_write_leaves_no_temp_file_and_logs_once(tmp_path, capsys):
 	state = tmp_path / 'state'
 	board = rv.StatusBoard(str(state), '/r.tsv')
