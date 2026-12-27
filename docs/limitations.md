@@ -3199,7 +3199,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   And once, at an upgrade from 0.56.2 or older: a vault's disk with no free space at all when 0.56.3 or later first opens a job's vault database that an older release made: the job's attempts fail with
   `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
   state prunes for its limits first and goes on, where a limit asks for a prune (README line 31: keep some space free on the vault's disk).
-- **Why:** the version's change list has its name by then, so the next attempt's scan keeps the version, and that attempt's first comparison
+- **Why:** the version's change list has its name by then, so the scan that follows the failure, or the next attempt's, keeps the version, and that attempt's first comparison
   lists the vault database anew from the vault. SQLite writes nothing without its journal beside the database (21 KiB at 3,000 entries, 105 at
   800,000), and the database grows by the rows of what the backup added and, where it grew over many backups, by a few percent of its size (run on a
   full tmpfs: one of 3.6 MiB grown over 20 backups went on with 256 KiB free and not with 192; one of 308 KiB after a backup that added 1,500 files

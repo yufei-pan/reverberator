@@ -20823,8 +20823,11 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	other renames' looks take whatever is left at the old name for a part, an empty folder on a disk too; these two do not, on purpose,
 	each for its own reason: after the tree's rename, an empty folder at the old name is what finish_tree_rename() leaves on a disk and
 	finish_skeleton_rename() takes, and the skeleton's rename goes onto it, so it is no part a reader misses; after the skeleton's, an
-	empty folder left in staging holds no link a version reads through, and staging is the next scan's to empty (reasoned). Off a pool
-	nothing is looked at.
+	empty folder left in staging holds no link a version reads through (reasoned). It would still do harm: after a cut before the commit,
+	the scan takes a skeleton in staging for a rename to finish, and would move into the tree what the batch had recorded in the version
+	before (finish_tree_rename()). No look is made for one, as none is known to be left: the skeleton is made through the pool just before,
+	so its parts lie on disks that took a write, and its rename goes to each disk holding one, as the job waits while a rename could take
+	one disk's part alone (reasoned; no run has brought such a part about). Off a pool nothing is looked at.
 
 	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError, or a VersionLookError for a look at new_path
 	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush
