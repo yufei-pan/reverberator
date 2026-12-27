@@ -230,6 +230,13 @@ def test_the_picker_takes_a_versions_own_number(typed, text, said, job, tmp_path
 	assert 'Restore which version? [V3 to V7, q to cancel] ' in err
 
 
+def test_an_empty_answer_at_the_picker_asks_again(job, tmp_path, capsys, monkeypatch):
+	path = five_versions(job)
+	found, err = picked(capsys, tmp_path, monkeypatch, path, '\n  \n5\n')
+	# it said ` is no version: give its number`, a sentence about nothing
+	assert found == 'as in V5' and 'is no version' not in err and err.count('Restore which version?') == 3, err
+
+
 def test_the_version_and_its_time_are_said_before_the_copy_whichever_way_it_is_picked(job, tmp_path, capsys, monkeypatch):
 	path = five_versions(job)
 	kept = {version.number: version for version in versions(job)}

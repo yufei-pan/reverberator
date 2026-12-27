@@ -23896,6 +23896,9 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 		# nothing at all is the end of stdin, unlike an empty line
 		if not answer or answer.strip().lower() == 'q':
 			raise CommandError('Cancelled', EXIT_COMMAND_FAILED)
+		# Enter alone asks again
+		if not answer.strip():
+			continue
 		try:
 			return numbered(version_number(answer))
 		except (CommandError, argparse.ArgumentTypeError, ValueError) as e:
