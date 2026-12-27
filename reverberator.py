@@ -23955,6 +23955,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 			temp_name = os.path.basename(copy.temp_path)
 			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
 				report.warn(rel, f'copied without all of its metadata: {error}')
+				narrow_a_copy(copy.source_path, copy.temp_path)
 				succeeded = True
 			if succeeded and copy.link:
 				# read back before it is placed (putting it in place takes the temporary copy away): neither failure below sets
@@ -24053,12 +24054,41 @@ def restore_failure(resolved:ResolvedEntry, version:KeptVersion):
 		return f'not in V{version.number}: {resolved.detail}'
 	return None
 
+# an entry's access list (setfacl): where it has one, the group's bits of its mode are the list's mask, not what the list gives the owning group
+ACCESS_LIST = 'system.posix_acl_access'
+
+def mode_without_list(mode:int, value:bytes) -> int:
+	'''
+	The mode an entry gets where its access list, value, is not taken: the group's bits no wider than what the list gives the owning group itself, as without the list they are that group's alone.
+
+	Examples:
+		>>> entries = ((1, 7), (2, 7), (4, 5), (16, 7), (32, 0))
+		>>> value = bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 255, 255, 255, 255)) for tag, rights in entries)
+		>>> oct(mode_without_list(0o770, value)), oct(mode_without_list(0o710, value)), oct(mode_without_list(0o770, b''))
+		('0o750', '0o710', '0o700')
+	'''
+	# entries of 8 bytes after a header of 4: the kind in two bytes, 4 the owning group's, then its rights in two (linux/posix_acl_xattr.h)
+	rights = {value[at]: value[at + 2] for at in range(4, len(value) - 7, 8)}
+	return mode & (~0o070 | rights.get(4, 0) << 3)
+
+def narrow_a_copy(source:str, copy:str) -> None:
+	'''mode_without_list() for copy, cp's copy of the vault file source that could not be given all of its metadata, not followed: where source has an access list and copy ends without one.'''
+	with contextlib.suppress(OSError):
+		value = os.getxattr(source, ACCESS_LIST, follow_symlinks=False)
+		fd = os.open(copy, os.O_PATH | os.O_NOFOLLOW)
+		try:
+			held = f'/proc/self/fd/{fd}'
+			if ACCESS_LIST not in os.listxattr(held):
+				os.chmod(held, mode_without_list(stat.S_IMODE(os.fstat(fd).st_mode), value))
+		finally:
+			os.close(fd)
+
 def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	'''
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
 	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
-	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). With top, dest is a whole job's top folder and source
+	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()). With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
 	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
@@ -24124,8 +24154,10 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 			except FileNotFoundError:
 				raise
 			except OSError as e:
-				if e.errno not in passed and first is None:
+				if (e.errno not in passed or name == ACCESS_LIST) and first is None:
 					first = e
+				if name == ACCESS_LIST:
+					meta = meta._replace(mode=mode_without_list(meta.mode, value))
 		for step in (lambda: os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
 			try:
 				step()

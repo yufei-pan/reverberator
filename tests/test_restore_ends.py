@@ -5,6 +5,8 @@ import errno
 import json
 import os
 import shutil
+import stat
+import struct
 import subprocess
 from collections import OrderedDict
 
@@ -410,3 +412,52 @@ def test_an_entry_left_without_its_owner_is_copied_again_by_a_run_again(job, tmp
 	for first in (True, False):
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 		assert code == (1 if first else 0) and 'WARNING proj/a.txt: copied without all of its metadata: ' in err, (stdout, err)
+
+
+# ---- an access list that the target does not take
+
+def access_list(owner, user, group, mask, other):
+	'''The value of system.posix_acl_access for these rights, user's those of uid 1234.'''
+	entries = ((1, owner, 2 ** 32 - 1), (2, user, 1234), (4, group, 2 ** 32 - 1), (16, mask, 2 ** 32 - 1), (32, other, 2 ** 32 - 1))
+	return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
+
+
+@pytest.mark.parametrize('group, narrowed', [(0, 0o700), (5, 0o750)], ids=['closed_to_the_group', 'readable_by_the_group'])
+def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_gave_it(group, narrowed, job, tmp_path, capsys, monkeypatch):
+	# FAILS: mode 0770, exit 0, and for the folder no line: with a list the group's bits are its mask, so they came out as rights of the group. The refusal is stood in for, both the restore's
+	# own call and cp's; what the list gave stays on an entry whose list was taken
+	seed_monitor(job, {'proj/sub/a.txt': 'a', 'proj/plain.txt': 'p'})
+	value = access_list(7, 7, group, 7, 0)
+	for rel in ('proj/sub', 'proj/sub/a.txt'):
+		try:
+			os.setxattr(f'{job.monitor}/{rel}', 'system.posix_acl_access', value)
+		except OSError:
+			pytest.skip('no access lists here')
+		assert stat.S_IMODE(os.lstat(f'{job.monitor}/{rel}').st_mode) == 0o770
+	os.chmod(f'{job.monitor}/proj/plain.txt', 0o660)
+	run_backup(job)
+	write_rule(job)
+	setxattr, copy_command = os.setxattr, rv.copy_command
+
+	def refusing(path, name, *args, **kwargs):
+		if name == 'system.posix_acl_access':
+			raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+		return setxattr(path, name, *args, **kwargs)
+
+	def copying(source, dest):
+		if source.endswith('a.txt'):
+			return ['sh', '-c', 'cp --preserve=ownership,timestamps "$1" "$2"; chmod 770 "$2"; echo "cp: preserving permissions for \'$2\': Operation not supported" >&2; exit 1', 'sh', source, dest]
+		return copy_command(source, dest)
+	out = destination(tmp_path)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'setxattr', refusing)
+		patched.setattr(rv, 'copy_command', copying)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	mode = lambda rel: stat.S_IMODE(os.lstat(f'{out}/proj/{rel}').st_mode)
+	assert (code, mode('sub'), mode('sub/a.txt'), mode('plain.txt')) == (0, narrowed, narrowed, 0o660), err
+	assert f"WARNING proj/sub: restored without all of its metadata: [Errno 95] Operation not supported: '{out}/proj/sub'" in err.splitlines() and 'WARNING proj/sub/a.txt: copied without all of its metadata: ' in err
+	# taken, it is given whole
+	shutil.rmtree(f'{out}/proj')
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
+	for rel in ('sub', 'sub/a.txt'):
+		assert mode(rel) == 0o770 and os.getxattr(f'{out}/proj/{rel}', 'system.posix_acl_access') == value
