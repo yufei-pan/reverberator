@@ -398,9 +398,9 @@ def test_a_path_that_came_after_the_start_and_is_gone_again_offers_every_version
 		else:
 			os.rename(f'{top}/away', f'{top}/disk')
 		mine = destination(tmp_path, f'mine{number}')
-		monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		monkeypatch.setattr(sys, 'stdin', Terminal('V2\n'))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/sub', mine)
-		assert re.findall(r'  \d  (V\d)  \S+ \S+  (.*)', err) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
+		assert re.findall(r'^  (V\d)  \S+ \S+  (.*)', err, re.M) == [('V2', what), ('V1', what), ('V0', 'oldest kept copy')], err
 		assert code == 0 and read_text(f'{mine}/sub/a.txt') == 'v2++', stdout
 
 

@@ -1507,9 +1507,9 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 		path = os.path.join(job.monitor, changed)
 		history, restored, _ = commands_read(job, capsys, changed, None if at == 'tree' else 0)
 		if at == 'tree':
-			warning = cut_warning(job, handed_over(0))
-			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n', warning)
-			assert restored == (rv.EXIT_USAGE, '', f'{warning}{path} was never backed up\n')
+			warning, none = cut_warning(job, handed_over(0)), f'no kept version holds {path}: there is none in {job.job_vault}\n'
+			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{none}', warning)
+			assert restored == (rv.EXIT_USAGE, '', f'{warning}{none}')
 		else:
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,

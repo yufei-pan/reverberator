@@ -17,6 +17,8 @@ pytest_plugins = ['tests.version_view_ground_truth']
 # syncfs only ever on a scratch image's own mount (tests/scratch_images.py)
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
+# a restore's first line, for the tests of it (None on a release before 0.56.7): isolated_runtime() leaves it out for every other
+REAL_SAY_PICKED = getattr(rv, 'say_picked', None)
 # do_backup() as it is, for the test of a job folder that is not there: isolated_runtime() has it made for every other
 REAL_DO_BACKUP = rv.do_backup
 # the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
@@ -124,6 +126,9 @@ def isolated_runtime(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'LIBC_SYNCFS', syncfs_stand_in)
 	# a second load of the program has the real one until whoever loads it sets the stand-in too: no test runs beside one that does not have it
 	assert not with_the_real_syncfs()
+	# a restore's first line names the version and the minute its backup ended: the tests hold what else a restore says word for word, and tests/test_history_and_picking.py this
+	if REAL_SAY_PICKED is not None:
+		monkeypatch.setattr(rv, 'say_picked', lambda version: None)
 	# a backup made by hand has no job's wait before it, which makes the job's folder in the vault ( backuper() )
 	do_backup = rv.do_backup
 	def in_its_folder(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs):

@@ -119,13 +119,14 @@ def wrong_reads(vault, offset, monkeypatch) -> list:
 	'''The walks of versions 1 and 2 that land elsewhere than in the quiet vault, whose walks the oracle checks first, the batch started offset changes before the first.'''
 	restore(vault)
 	reading = rv.VaultReading(None, None)
+	folder = {version.number: version.name for version in rv.list_versions(vault.job.job_vault)}
 	wrong = []
 	wanted = {}
 	for number in (1, 2):
 		for rel, want in sorted(vault.base[number].items()):
 			if want.kind not in ('f', 'l'):
 				continue
-			walked = rv.read_walked(vault.job.job_vault, number, rel, reading)
+			walked = rv.read_walked(vault.job.job_vault, folder[number], rel, reading)
 			got = None if walked.kind == 'missing' else entry_view(walked.path)
 			if want.kind == 'l':
 				# a link's own time and owner are not what a version promises
@@ -154,7 +155,7 @@ def wrong_reads(vault, offset, monkeypatch) -> list:
 			patched.setattr(os, 'readlink', stepping(real_readlink))
 			for (number, rel), want in wanted.items():
 				try:
-					got = landing(rv.read_walked(vault.job.job_vault, number, rel, reading))
+					got = landing(rv.read_walked(vault.job.job_vault, folder[number], rel, reading))
 				except OSError as e:
 					wrong.append((number, rel, e, want))
 					continue
@@ -171,7 +172,8 @@ HISTORY_PATHS = (('a/x.txt', False), ('b/y.txt', False), ('a/sub/m.txt', False),
 
 
 def history_of(vault, listed) -> dict:
-	reading = rv.VaultReading(None, None)
+	# each version's walk goes on by the one before it, as history's do
+	reading = rv.VaultReading(None, None, last={})
 	return {rel: [(row.version.number, row.event, row.size, row.source) for row in rv.path_history(vault.job.job_vault, listed, vault.job.monitor, rel, folder, reading=reading)]
 		for rel, folder in HISTORY_PATHS}
 

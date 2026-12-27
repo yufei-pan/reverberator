@@ -803,8 +803,8 @@ def test_a_folder_holding_a_path_near_the_limit_moves_as_one_row(r_job, spare):
 	assert [(row.event, row.path) for row in rv.iter_change_list(versions[1].change_list)] == [
 		('move', at(r_job.monitor, 'e') + '/')]
 	reading = rv.vault_reading(r_job.job_vault)
-	for number, long_path in ((0, rel), (1, 'e' + rel[1:])):
-		walked = rv.read_walked(r_job.job_vault, number, long_path, reading)
+	for version, long_path in zip(versions, (rel, 'e' + rel[1:])):
+		walked = rv.read_walked(r_job.job_vault, version.name, long_path, reading)
 		assert (walked.kind, walked.st.st_size) == ('file', 4)
 
 
