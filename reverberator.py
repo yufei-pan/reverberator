@@ -23630,8 +23630,10 @@ class RestoreReport:
 		self.held_for_vault = False
 		# a pool's branches, and the folders on them, the user could not open to sync them, each warned of once
 		self.unsynced_folders = set()
-		# how many copies of the last batch found no room at the target (finish_restore_copies())
-		self.no_room = 0
+		# what the smallest copy refused for room since the walk last asked its disk takes (finish_restore_copies()), 0 with none
+		self.refused = 0
+		# set once a full disk stopped the walk (restore_entry())
+		self.full = False
 		# set once the folders began to be given their owners, which a stop leaves half done
 		self.handing_over = False
 		# set once the target itself began to be given its owner: nothing is written by its path after that
@@ -23641,7 +23643,7 @@ class RestoreReport:
 		# alone from then on, as a write by the folder's path would put one on the filesystem now at that path. Which one it was is
 		# for the summary's way on alone
 		self.moved = False
-		# set once a look stopped a restore's walk, or its one file before it went in place (restore_look()), or a full disk its walk: what it did not reach is not there, which --accept
+		# set once a look stopped a restore's walk, or its one file before it went in place (restore_look()), or a full disk its walk (full): what it did not reach is not there, which --accept
 		# would keep as if it were the whole
 		self.walk_stopped = False
 		# with --accept: kept as it was, and how many folders it handed to their owners
@@ -23802,9 +23804,10 @@ class RestoreReport:
 			accept = '' if self.walk_stopped else ', or again with --accept to keep the result as it is'
 			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: {back}run the same restore again once that is fixed, which goes on from here{accept}. {unfinished_note(self.target)}. {held_way_out(self.target, self.made, self.version.number)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
-			# its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at, at a look: a run
-			# again goes on from there, where --accept would keep a part as the whole
-			lines.append(f'The restore stopped before it finished: run the same restore again to go on. {unfinished_note(self.target)}')
+			# a full disk, or, at a look, its pool's list could not be read, a disk had joined, or a disk's place was found unmounted, replaced or not to be looked at: a run
+			# again goes on from there, where --accept would keep a part as the whole. the full disk is told here, as a FAILED line of it would stand behind the first ones
+			why = f'{self.target} has no room left: the restore stopped there, and what was still to come was not tried. Make room and' if self.full else 'The restore stopped before it finished:'
+			lines.append(f'{why} run the same restore again to go on. {unfinished_note(self.target)}')
 		elif self.failed > self.final and self.marker is not None:
 			lines.append(f'{self.failed - self.final} failed: {back}run the same restore again to retry them, or again with --accept to keep the result as it is. {unfinished_note(self.target)}')
 		elif (self.handing_over and not self.target_handing_over) or (self.moved and self.marker is not None):
@@ -23839,6 +23842,9 @@ class RestoreReport:
 				"run the same restore again; if it stops or fails again, put right what the FAILED line names, or take that disk out of the pool's list "
 				'(where the file is in place by then, move it out of the way before the next run)')
 			lines.append(f'Nothing was restored: {way}')
+		if self.full and (self.recopy or self.held_for_vault):
+			# their line above says how to go on, not what stopped the walk
+			lines.append(f'{self.target} has no room left: the restore stopped there, and what was still to come was not tried. Make room before you run it again')
 		if self.accepted and self.vault_incomplete:
 			# --accept keeps what the earlier runs restored, and no hold speaks for it: the walk of those runs may not have met what a disk
 			# out of the vault's view holds, which a run again at the target does not walk for
@@ -23944,9 +23950,9 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
 	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
 	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
-	report.no_room counts those of pending that found no room at the target (NO_ROOM), for restore_entry() to stop at.
+	report.refused is left at what the smallest of those that found no room at the target (NO_ROOM) takes, at least 1, for restore_entry() to ask the disk for.
 	'''
-	done = report.no_room = 0
+	done = 0
 	try:
 		for copy in pending:
 			rel = report.entry_rel(copy.dest_path)
@@ -24033,7 +24039,10 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
 					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
-				report.no_room += copy_refused(copy.temp_path, lines, NO_ROOM) or getattr(raised, 'errno', None) in NO_ROOM
+				if copy_refused(copy.temp_path, lines, NO_ROOM) or getattr(raised, 'errno', None) in NO_ROOM:
+					with contextlib.suppress(OSError):
+						room = max(vault_room(os.lstat(copy.source_path)), 1)
+						report.refused = min(report.refused or room, room)
 				discard_copies([copy])
 			done += 1
 	finally:
@@ -25129,7 +25138,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	be listed, where a disk is there now that was not there or not listed at the claim, or one of whose disks the claim recorded with an identity is unmounted or replaced since, or cannot be looked
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
-	came as the last batch went in place is named, and nothing else changes. A batch of which more than one copy found no room (report.no_room) stops the walk too. As the walk ends the vault's pool is
+	came as the last batch went in place is named, and nothing else changes. A file of ROOM_FROM or more that takes more than is free as it is met is copied once the walk ended, alone. The walk stops too where its disk
+	is full (report.full): asked after a batch that had a copy or a folder refused for room, its partial copies gone, and only while something is still to come, it is full where less is free than the smallest refused copy takes,
+	or no inode is. As the walk ends the vault's pool is
 	asked once more (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
@@ -25282,7 +25293,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	try:
 		# the rels of the folders not restored, whose contents are not either
 		refused = set()
-		errors = []
+		errors, later = [], []
 		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
 		resolved = resolved_entry(job_vault, top, monitor_path)
@@ -25357,6 +25368,18 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			if marked:
 				remove_stale_partials(target, resolved.path, report, rel)
 			for entry_rel, walked in walk:
+				# here, where something is still to come: a walk that ends with a full batch is not one that was stopped
+				if len(pending) >= RESTORE_COPY_BATCH or report.refused:
+					finish_batch()
+					# asked once the batch's partial copies are gone, as one that did not fit held the disk full while it was there
+					if report.refused:
+						with contextlib.suppress(OSError):
+							st = os.statvfs(target)
+							report.full = st.f_bavail * st.f_frsize < report.refused or bool(st.f_files) and not st.f_favail
+						report.walk_stopped = report.walk_stopped or report.full
+						report.refused = 0
+					if report.walk_stopped:
+						break
 				below = entry_rel[len(rel):].lstrip('/')
 				dest = os.path.join(target, below)
 				try:
@@ -25382,6 +25405,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							handed = there is not None and stat.S_ISDIR(there.st_mode) and (there.st_uid, there.st_gid) == (walked.st.st_uid, walked.st.st_gid)
 							report.fail(entry_rel, f'{reason}: ' + ('an earlier run was stopped as it gave the folders their owners, which --accept finishes' if handed else 'nothing in it was restored'), error=raised)
 							refused.add(entry_rel)
+							if getattr(raised, 'errno', None) in NO_ROOM:
+								# no batch fills of what is not walked, so the disk is asked at once
+								report.refused = 1
 						else:
 							if marked:
 								remove_stale_partials(dest, walked.path, report, entry_rel, pending)
@@ -25401,23 +25427,25 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							report.fail(entry_rel, 'a folder is in its place, which is left as it is')
 						elif there is not None and not recopy and restore_failure(entry, version) is None and already_restored(entry.path, dest):
 							report.kept += 1
+						elif walked.kind == 'file' and walked.st.st_size >= ROOM_FROM and (st := os.statvfs(target)).f_bavail * st.f_frsize < vault_room(walked.st):
+							# its copy would fill the disk and hold it full until its batch ends, refusing what fits beside it
+							later.append((entry, entry_rel, dest))
 						else:
 							restore_one(entry, entry_rel, dest)
 				except OSError as e:
 					report.fail(entry_rel, str(e), error=e)
 				check_stop()
-				if len(pending) >= RESTORE_COPY_BATCH:
-					finish_batch()
-					if report.no_room > 1:
-						# full, and each small file still to come would take of what is left, to the last block, which the marker needs to say what is on disk. What the refused copies
-						# took is free again by now. One alone can be a file too big for the disk, where the rest has room
-						report.fail(rel, f'{target} has no room left: the restore stopped there, and what was still to come was not tried. Make room before you run it again')
-						report.walk_stopped = True
-					if report.walk_stopped:
-						break
 				report.progress(sys.stderr)
 			for entry_rel, error in errors:
 				report.fail(entry_rel, f'unreadable in the vault: {error}')
+			for entry, entry_rel, dest in later:
+				finish_batch()
+				if report.walk_stopped:
+					break
+				try:
+					restore_one(entry, entry_rel, dest)
+				except OSError as e:
+					report.fail(entry_rel, str(e), error=e)
 		finish_batch()
 		if not folders:
 			# a file target, in place with its metadata
