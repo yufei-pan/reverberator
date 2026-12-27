@@ -407,14 +407,17 @@ def test_a_path_through_a_link_of_the_tree_is_told_where_the_link_leads(job, tmp
 	seed_monitor(job, {'releases/5/app/x.py': 'x', 'other/y': 'y'})
 	os.symlink('releases/5', f'{job.monitor}/current')
 	os.symlink(f'{job.monitor}/current', f'{job.monitor}/other/way')
+	os.symlink(str(tmp_path / 'elsewhere'), f'{job.monitor}/away')
 	run_backup(job)
 	write_rule(job)
 	asked = f'{job.monitor}/current/app/x.py'
-	why = f'{asked} goes through {job.monitor}/current, which is a link and backed up as one: ask for {job.monitor}/releases/5/app/x.py, where it leads\n'
+	why = f'no kept version holds {asked}: {job.monitor}/current is a link, which is backed up as one; ask for {job.monitor}/releases/5/app/x.py, where it leads, if a job backs that up\n'
 	code, out, err = command(capsys, tmp_path, 'history', asked)
 	assert (code, out.split('\n', 1)[1], err) == (0, why, '')
 	assert restored(capsys, tmp_path, asked, '--version', '0') == (rv.EXIT_USAGE, why)
 	assert f'ask for {job.monitor}/current/app, where it leads' in command(capsys, tmp_path, 'history', f'{job.monitor}/other/way/app')[1]
+	# where no job holds what the link leads to, nothing else would say that it is in no version
+	assert command(capsys, tmp_path, 'history', f'{job.monitor}/away/x')[1].split('\n', 1)[1].startswith(f'no kept version holds {job.monitor}/away/x: ')
 	# the link itself, and what is nowhere, are told as ever
 	assert 'oldest kept copy' in command(capsys, tmp_path, 'history', f'{job.monitor}/current')[1]
 	assert command(capsys, tmp_path, 'history', f'{job.monitor}/releases/5/none')[1].endswith('none was never backed up\n')

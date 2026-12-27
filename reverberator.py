@@ -23195,7 +23195,7 @@ def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool, 
 	an older one can have held it. With the pattern that skips it when the job's skip list reads and has one. A
 	folder is what the live tree says, or what the path was typed as (typed_folder: it ended with a slash), as a
 	folder skipped and since removed has no live tree; no kept version holds the path, so none can tell.
-	A path that goes through a link of the monitored folder is at no place of a version: it says so, and where the link leads.
+	A path that goes through a link of the monitored folder is at no place of a version: it says that first, then where the link leads, which a job may or may not back up.
 	'''
 	path = os.path.join(rule.mon_path, rel) if rel else rule.mon_path
 	parts = rel.split('/')
@@ -23203,7 +23203,7 @@ def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool, 
 		above = walk_folder(job_vault_path(rule), versions[-1].name, '/'.join(parts[:depth]), reading.listed, reading.tell)
 		if above.kind == 'symlink':
 			link = os.path.join(rule.mon_path, *parts[:depth])
-			return shown(f'{path} goes through {link}, which is a link and backed up as one: ask for {os.path.normpath(os.path.join(os.path.dirname(link), above.detail, *parts[depth:]))}, where it leads')
+			return shown(f'no kept version holds {path}: {link} is a link, which is backed up as one; ask for {os.path.normpath(os.path.join(os.path.dirname(link), above.detail, *parts[depth:]))}, where it leads, if a job backs that up')
 	skip_list_path = resolve_skip_list_path(rule.skip_list_file, rule_path)
 	pattern = None
 	if skip_list_path is not None:
