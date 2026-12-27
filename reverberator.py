@@ -16499,12 +16499,16 @@ class VaultManifest:
 			with open(self.path + '-journal', 'ab'):
 				pass
 			# both for the daemon's user alone, before a row is written, where either has another mode (one made anew, an older release's). One that cannot be closed
-			# (a filesystem that keeps no modes, another user's file) stays as it is, and a link is not followed (NotImplementedError: Linux sets no mode on a link).
-			# never by opening the file: closing a second handle on SQLite's file would let go of the process's locks on it
+			# (a filesystem that keeps no modes, another user's file) stays as it is.
+			# never by an ordinary handle, whose close would let go of the process's locks on SQLite's file; a link is not followed
 			for path in (self.path, self.path + '-journal'):
-				with contextlib.suppress(OSError, NotImplementedError):
-					if stat.S_ISREG(mode := os.lstat(path).st_mode) and stat.S_IMODE(mode) != 0o600:
-						os.chmod(path, 0o600, follow_symlinks=False)
+				with contextlib.suppress(OSError):
+					fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+					try:
+						if stat.S_ISREG(mode := os.fstat(fd).st_mode) and stat.S_IMODE(mode) != 0o600:
+							os.chmod(f'/proc/self/fd/{fd}', 0o600)
+					finally:
+						os.close(fd)
 			fsync_vault_folder(os.path.dirname(self.path))
 			self.conn.execute('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
 			schema = self.conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()

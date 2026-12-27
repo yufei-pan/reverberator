@@ -111,6 +111,11 @@ def database_files(job):
 	return [os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME + suffix) for suffix in ('', '-journal')]
 
 
+def chmods_file(path):
+	'''The file a chmod of path is for: the daemon asks by its handle's name in /proc.'''
+	return os.readlink(path) if str(path).startswith('/proc/self/fd/') else path
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('left', ['none', 'an_older_releases', 'no_database'])
 def test_the_vaults_database_can_be_read_by_its_owner_alone(open_job, monkeypatch, capsys, left):
@@ -127,7 +132,7 @@ def test_the_vaults_database_can_be_read_by_its_owner_alone(open_job, monkeypatc
 			f.write('no database ' * 1000)
 	real = os.chmod
 	def chmod(path, mode, **kwargs):
-		if path in files:
+		if chmods_file(path) in files:
 			closed.append(os.path.getsize(path))
 		real(path, mode, **kwargs)
 	monkeypatch.setattr(os, 'chmod', chmod)
@@ -148,9 +153,9 @@ def test_a_backup_goes_on_where_the_vault_keeps_no_modes(open_job, monkeypatch, 
 	os.mkdir(open_job.job_vault, 0o755)
 	files, asked, real = database_files(open_job), [], os.chmod
 	def chmod(path, mode, **kwargs):
-		if path not in files:
+		if chmods_file(path) not in files:
 			return real(path, mode, **kwargs)
-		asked.append(path)
+		asked.append(chmods_file(path))
 		if answer == 'refuses':
 			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
 	monkeypatch.setattr(os, 'chmod', chmod)
@@ -160,6 +165,25 @@ def test_a_backup_goes_on_where_the_vault_keeps_no_modes(open_job, monkeypatch, 
 		run_backup(open_job)
 	assert asked == files * 2
 	assert rv.MANIFEST_FILE_NAME not in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_the_mode_of_the_database_is_set_on_every_glibc(open_job, monkeypatch):
+	# FAILS: here a glibc that refuses every file a mode set without following (NotImplementedError), as an older one does
+	os.mkdir(open_job.job_vault, 0o755)
+	run_backup(open_job)
+	files = database_files(open_job)
+	for path in files:
+		os.chmod(path, 0o644)
+	real = os.chmod
+	def chmod(path, mode, *args, follow_symlinks=True, **kwargs):
+		if not follow_symlinks:
+			raise NotImplementedError('chmod: follow_symlinks unavailable on this platform')
+		real(path, mode, *args, **kwargs)
+	monkeypatch.setattr(os, 'chmod', chmod)
+	seed_monitor(open_job, {'b.txt': 'b'})
+	run_backup(open_job)
+	assert [mode_of(path) for path in files] == [0o600, 0o600]
 
 
 @pytest.mark.unit
@@ -183,15 +207,15 @@ def test_a_link_put_at_the_journals_name_after_its_look_changes_no_mode_elsewher
 	elsewhere = os.path.join(open_job.root, 'elsewhere')
 	open(elsewhere, 'w').close()
 	os.chmod(elsewhere, 0o644)
-	real, swapped = os.lstat, []
-	def lstat(path, *args, **kwargs):
-		st = real(path, *args, **kwargs)
-		if path == journal and not swapped and sys._getframe(1).f_code.co_name == '_open':
-			swapped.append(path)
-			os.unlink(path)
-			os.symlink(elsewhere, path)
+	real, swapped = os.fstat, []
+	def fstat(fd):
+		st = real(fd)
+		if not swapped and sys._getframe(1).f_code.co_name == '_open' and os.readlink(f'/proc/self/fd/{fd}') == journal:
+			swapped.append(fd)
+			os.unlink(journal)
+			os.symlink(elsewhere, journal)
 		return st
-	monkeypatch.setattr(os, 'lstat', lstat)
+	monkeypatch.setattr(os, 'fstat', fstat)
 	seed_monitor(open_job, {'b.txt': 'b'})
 	with contextlib.suppress(Exception):
 		run_backup(open_job)
