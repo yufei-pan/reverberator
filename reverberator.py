@@ -9522,9 +9522,8 @@ def do_backup(backup_entries:dict,
 			backuperTeeLogToTl(job_name,f'Calculated backup size limit {backup_limit_size} and backup inode limit {backup_limit_inode}')
 			backuperTeeLogToTl(job_name,f'Vault size {vault_size} and vault inodes {vault_inodes}')
 			if tree is None:
-				# another daemon's version is asked about before a version goes for a limit too, not only at the hand-over, in a transaction that writes nothing. A roll-forward asked as it began, and its transaction holds its rows
+				# another daemon's version is asked about before a version goes for a limit too, not only at the hand-over, in a transaction that stays open until then: none can be committed while the prunes run. A roll-forward asked as it began, and its transaction holds its rows
 				manifest.begin(latest_version_info.version_number)
-				manifest.rollback()
 			# round 0.56.2 (spec section 4): a prune cut after its rename that the scan did not finish (a history or restore reading the vault
 			# put it off, the version was the only one kept, or the finish's rename failed, prune_tree_version()'s line) is finished here,
 			# once, whatever the limits say, while another version is kept (prune_tree_version() never prunes the last), said first as the
@@ -9594,7 +9593,7 @@ def do_backup(backup_entries:dict,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
 				# handed over, that name holds links), a roll-forward or a first version (fit_to_rows())
 				if rooms:
-					# in a transaction of its own, every prune done and over before the batch's: a store that fails (no room for it on the disk,
+					# committed by themselves, every prune done and over before the batch's transaction: a store that fails (no room for it on the disk,
 					# say) loses nothing else, and one that goes through leaves no journal beside the batch's writes. A roll-forward stores none:
 					# its transaction is open and holds its rows
 					manifest.begin()
