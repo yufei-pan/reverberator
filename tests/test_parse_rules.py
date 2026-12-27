@@ -963,6 +963,22 @@ def test_a_path_through_a_link_another_user_can_turn_stays_in_the_row(spelt, rea
 		assert (row[1], row[3], row[10]) == (written, 'auto', 'auto' if read_only else 'fake-uuid')
 
 
+@pytest.mark.parametrize('mode', [0o755, 0o777], ids=['ones_own', 'another_users'])
+def test_a_path_that_is_a_loop_of_links_is_said_to_be_missing_and_no_more(mode, job, capsys):
+	# FAILS without its line: a second warning said that the job goes by what the path leads to, now the path itself
+	folder = os.path.join(job.root, 'folder')
+	os.mkdir(folder)
+	os.chmod(folder, mode)
+	loop = os.path.join(folder, 'loop')
+	os.symlink(loop, loop)
+	write_rule(job._replace(monitor=f'{loop}/.'))
+	for read_only in (True, False):
+		rule, = rv.parse_rules(job.rule_path, read_only=read_only)
+		said = capsys.readouterr().out
+		assert rule.mon_path == loop and f'has Path Monitoring: {loop}/. which does not exist, the job will wait for it\n' in said
+		assert 'goes by what it leads to' not in said
+
+
 @pytest.mark.parametrize('name', ['a\tb', 'a\nb', 'a<sep>b', 'a<LF>b', 'a</sep/>b', 'a</LF/>b'],
 	ids=['a_tab', 'a_line_end', 'the_readers_tab', 'the_readers_line_end', 'the_readers_mark_for_its_tab', 'the_readers_mark_for_its_line_end'])
 def test_a_row_is_written_only_where_the_reader_reads_it_back_as_one(name, job, monkeypatch):

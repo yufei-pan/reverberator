@@ -2993,7 +2993,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		# resolved where its end is not there too: with the disk behind one's own link out, the job waits for the folder and the commands find it, by the folder the link leads to
 		newSourcePath, reason = resolve_through_own_links(inRule['mon_path']) if looks and leads is None else (inRule['mon_path'], None)
 		linked = reason is not None
-		if linked:
+		# a loop leads nowhere and comes back as the path itself: that it does not exist, said above, is all there is to say
+		if linked and os.path.abspath(newSourcePath) != os.path.abspath(inRule['mon_path']):
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has Path Monitoring {inRule["mon_path"]}, where {reason}: the job goes by what it leads to, now {newSourcePath}'),level='warning')
 		if linked or not mon_path_exists:
 			# the daemon, which follows such a link as it opens it, its change lists and the commands go by that one path, absolute and normalised as the lists name the files. Where a ..
