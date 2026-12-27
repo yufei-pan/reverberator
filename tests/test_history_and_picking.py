@@ -11,7 +11,7 @@ import pytest
 
 import reverberator as rv
 from tests.conftest import REAL_SAY_PICKED
-from tests.harness import event_entry, run_backup, seed_monitor, write_committed_version, write_rule
+from tests.harness import create_job, event_entry, rule_row, run_backup, seed_monitor, write_committed_version, write_rule
 from tests.vaults import FORWARD, forward_chain, put_list, write_version
 
 pytestmark = pytest.mark.unit
@@ -345,3 +345,182 @@ def test_an_entry_below_a_folder_that_cannot_be_read_is_told_so(tmp_path, monkey
 def read(path):
 	with open(path, encoding='utf-8') as f:
 		return f.read()
+
+
+def test_an_entry_that_cannot_be_read_is_told_so_not_as_a_change(job, tmp_path, capsys, monkeypatch):
+	# V2 holds a copy of its own that no look reaches: it and the version after it read as changed, exit 0, no word
+	seed_monitor(job, {'a.txt': '0', 'k': 'k'})
+	run_backup(job)
+	for number in range(1, 5):
+		write(job, 'k', f'k{number}')
+		if number in (1, 3):
+			write(job, 'a.txt', f'{number}' * number)
+		backup(job, ('k', 'modify'), *([('a.txt', 'modify')] if number in (1, 3) else []))
+	write_rule(job)
+	kept = versions(job)
+	path, lost = f'{job.monitor}/a.txt', os.path.join(kept[2].path, 'a.txt')
+	assert not os.path.islink(lost)
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if path == lost:
+			raise OSError(5, 'Input/output error', path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	code, out, err = command(capsys, tmp_path, 'history', path)
+	why = f"[Errno 5] Input/output error: '{lost}'"
+	# V1 leads to the same entry, so it is no other one: only its own row says something of it
+	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V3', 'modified  3 B'], ['V1', f'cannot be read in the vault: {why}'], ['V0', 'oldest kept copy  1 B']]
+	assert (code, err) == (1, f'Warning: what V2 holds of {path} cannot be read: {why}\n')
+	# without the row of V3's list nothing says that V3 holds another one
+	assert rv.same_landing(rv.walk_folder(job.job_vault, kept[3].name, 'a.txt'), rv.walk_folder(job.job_vault, kept[2].name, 'a.txt')) is True
+	# and a folder's history says so, too
+	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: lstat(lost) if path == kept[2].path else real(path, *args, **kwargs))
+	assert command(capsys, tmp_path, 'history', job.monitor)[::2][0] == 1
+
+
+@pytest.mark.parametrize('what', ['file', 'folder'])
+def test_a_file_unlinked_and_made_again_is_modified(what, job, tmp_path, capsys):
+	# as git pull, tar and many editors replace one; a list has a create row for it, in the versions made before this release too
+	seed_monitor(job, {'d/a.txt': 'one'})
+	run_backup(job)
+	os.remove(f'{job.monitor}/d/a.txt')
+	write(job, 'd/a.txt', 'another')
+	write(job, 'd/new.txt', 'new')
+	backup(job, ('d/a.txt', 'create'), ('d/new.txt', 'create'))
+	write_rule(job)
+	assert [row.event for row in rv.iter_change_list(versions(job)[1].change_list)] == ['create', 'create']
+	said = lambda rel: command(capsys, tmp_path, 'history', f'{job.monitor}/{rel}')[1].splitlines()[1].split('  ', 2)[2]
+	if what == 'file':
+		assert said('d/a.txt') == 'modified  7 B' and said('d/new.txt') == 'created  3 B'
+	else:
+		# a folder's counts are its list's rows
+		assert said('d') == '2 created, 0 modified, 0 deleted'
+
+
+def test_a_path_through_a_link_of_the_tree_is_told_where_the_link_leads(job, tmp_path, capsys):
+	seed_monitor(job, {'releases/5/app/x.py': 'x', 'other/y': 'y'})
+	os.symlink('releases/5', f'{job.monitor}/current')
+	os.symlink(f'{job.monitor}/current', f'{job.monitor}/other/way')
+	run_backup(job)
+	write_rule(job)
+	asked = f'{job.monitor}/current/app/x.py'
+	why = f'{asked} goes through {job.monitor}/current, which is a link and backed up as one: ask for {job.monitor}/releases/5/app/x.py, where it leads\n'
+	code, out, err = command(capsys, tmp_path, 'history', asked)
+	assert (code, out.split('\n', 1)[1], err) == (0, why, '')
+	assert restored(capsys, tmp_path, asked, '--version', '0') == (rv.EXIT_USAGE, why)
+	assert f'ask for {job.monitor}/current/app, where it leads' in command(capsys, tmp_path, 'history', f'{job.monitor}/other/way/app')[1]
+	# the link itself, and what is nowhere, are told as ever
+	assert 'oldest kept copy' in command(capsys, tmp_path, 'history', f'{job.monitor}/current')[1]
+	assert command(capsys, tmp_path, 'history', f'{job.monitor}/releases/5/none')[1].endswith('none was never backed up\n')
+
+
+def two_jobs(tmp_path, own, others):
+	'''Two jobs, `home` over the folder home/ and `sub` over the folder sub, in one rule file; each with a backup of what its folder holds.'''
+	home = create_job(str(tmp_path / 'one'), 'home')
+	sub = create_job(str(tmp_path / 'two'), 'sub')._replace(monitor=others)
+	seed_monitor(home, {'k': 'k'})
+	os.makedirs(others, exist_ok=True)
+	write(sub, 'a.jpg', 'of sub')
+	if own:
+		os.symlink(others, own)
+	run_backup(home)
+	run_backup(sub)
+	home = home._replace(rule_path=str(tmp_path / 'rule.tsv'))
+	write_rule(home, extra_rows=[rule_row(sub)])
+	return home, sub
+
+
+def test_a_path_through_ones_own_link_into_another_jobs_folder_is_asked_of_that_job(tmp_path, capsys):
+	# home/photos is a link of one's own to a disk of its own, which another job backs up: the first job answered, that it never was
+	photos = str(tmp_path / 'one' / 'monitor' / 'photos')
+	home, sub = two_jobs(tmp_path, photos, str(tmp_path / 'disk'))
+	assert photos.startswith(home.monitor + '/')
+	code, out, err = command(capsys, tmp_path, 'history', f'{photos}/a.jpg')
+	assert out.splitlines()[0] == f'job sub, vault {sub.job_vault}' and 'oldest kept copy' in out
+	assert (code, err) == (0, f'{photos}/a.jpg lies in the folder of job home too: for what that one keeps of it, --job home photos/a.jpg\n')
+	assert restored(capsys, tmp_path, f'{photos}/a.jpg', '--version', '0') == 'of sub'
+	# the link itself is an entry of the first job, and so is what a name of a job asks for
+	assert command(capsys, tmp_path, 'history', photos)[1].splitlines()[0] == f'job home, vault {home.job_vault}'
+	assert command(capsys, tmp_path, 'history', '--job', 'home', 'photos/a.jpg')[1].splitlines()[0] == f'job home, vault {home.job_vault}'
+
+
+def test_another_job_that_holds_the_path_is_named(tmp_path, capsys):
+	# a job added over a folder that another one backs up hides that one's versions
+	home, sub = two_jobs(tmp_path, None, str(tmp_path / 'one' / 'monitor' / '-sub'))
+	path = f'{sub.monitor}/a.jpg'
+	line = f'{path} lies in the folder of job home too: for what that one keeps of it, --job home ./-sub/a.jpg\n'
+	assert command(capsys, tmp_path, 'history', path)[::2] == (0, line)
+	out = tmp_path / 'out'
+	out.mkdir()
+	assert command(capsys, tmp_path, 'restore', path, str(out), '--version', '0')[2].startswith(line)
+	assert command(capsys, tmp_path, 'history', sub.monitor)[2].endswith('--job home ./-sub\n')
+	# the words lead there
+	assert command(capsys, tmp_path, 'history', '--job', 'home', './-sub/a.jpg')[::2] == (0, '')
+	assert command(capsys, tmp_path, 'history', f'{home.monitor}/k')[2] == ''
+
+
+def test_a_path_that_no_kept_version_holds_is_not_said_to_be_never_backed_up(job, tmp_path, capsys):
+	five_versions(job)
+	oldest = versions(job)[0]
+	path = f'{job.monitor}/gone'
+	said = f'no kept version holds {path}: the oldest is V3 of {rv.show_version_time(oldest)}\n'
+	assert command(capsys, tmp_path, 'history', path)[1].split('\n', 1)[1] == said
+	assert restored(capsys, tmp_path, path) == (rv.EXIT_USAGE, said)
+	for version in versions(job):
+		os.remove(version.change_list)
+	assert f'no kept version holds {path}: there is none in {job.job_vault}\n' in command(capsys, tmp_path, 'history', path)[1]
+
+
+def test_a_machine_with_no_rule_file_is_told_what_one_holds(job, tmp_path, capsys):
+	code, _, err = command_without_rules(capsys, tmp_path, 'history', job.monitor)
+	assert code == rv.EXIT_USAGE and rv.RULE_FILE_HOLDS in err and '--rule PATH' in err
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	rows = f'{job.job_name}\t{job.monitor}\t{job.vault}\n'
+	# a row on the first line is the header
+	(tmp_path / 'rule.tsv').write_text(rows)
+	code, _, err = command(capsys, tmp_path, 'history', job.monitor)
+	assert code == rv.EXIT_USAGE and rv.RULE_FILE_HOLDS in err
+	# and a file as it is told is enough
+	(tmp_path / 'rule.tsv').write_text('anything\n' + rows)
+	assert restored(capsys, tmp_path, f'{job.monitor}/a.txt', '--version', '0') == 'a'
+	first = read(versions(job)[0].change_list).split('\0')[0]
+	assert first == f'path under "{job.monitor}"'
+
+
+def command_without_rules(capsys, tmp_path, *argv):
+	capsys.readouterr()
+	code = rv.run_command([*argv, '--state_dir', str(tmp_path / 'state')])
+	captured = capsys.readouterr()
+	return code, captured.out, captured.err
+
+
+def test_a_version_whose_folder_cannot_be_looked_at_is_kept_and_says_why(job, tmp_path, capsys, monkeypatch):
+	five_versions(job)
+	kept = versions(job)
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if path == kept[1].path:
+			raise OSError(5, 'Input/output error', path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	assert [version.number for version in versions(job)] == [3, 4, 5, 6, 7]
+	path = f'{job.monitor}/b.txt'
+	code, err = restored(capsys, tmp_path, path, '--version', '4')
+	assert code == rv.EXIT_COMMAND_FAILED and 'not kept' not in err
+	code, out, err = command(capsys, tmp_path, 'history', path)
+	assert code == 1 and f'cannot be read in the vault: [Errno 5] Input/output error: \'{kept[1].path}\'' in out and 'what V4 holds' in err
+
+
+def test_a_hand_over_that_ends_between_the_two_looks_shows_its_version(job, monkeypatch):
+	# the listing met V7 between its two renames, and the look at what is without its folder came after the second
+	five_versions(job)
+	newest = versions(job)[-1]
+	os.rename(newest.path, newest.path + '.away')
+	real = rv.version_without_folder
+	def looking(job_vault):
+		os.rename(newest.path + '.away', newest.path)
+		return real(job_vault)
+	monkeypatch.setattr(rv, 'version_without_folder', looking)
+	monkeypatch.setattr(rv, 'backup_is_running', lambda *args: True)
+	assert [version.number for version in rv.versions_of_a_batch(job.job_vault, job.job_name)] == [3, 4, 5, 6, 7]

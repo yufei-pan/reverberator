@@ -906,7 +906,8 @@ def test_a_file_on_a_disk_that_cannot_tell_was_not_never_backed_up(job, vault, t
 	why = f'[Errno 5] Input/output error: {vault.at("v1", vault.rel + "/a1")!r}'
 	path = os.path.join(job.monitor, FOLDER, 'a1')
 	code, stdout, stderr = command(tmp_path, capsys, 'history', path)
-	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split()[0] for line in stdout.splitlines()[1:]] == ['V1', 'V0']
+	# one entry for both: V1 is no change of it
+	assert code == 1 and 'never backed up' not in stdout + stderr and [line.split('  ')[::2] for line in stdout.splitlines()[1:]] == [['V0', f'cannot be read in the vault: {why}']]
 	assert stderr == f'Warning: what V1 holds of {path} cannot be read: {why}\n'
 	code, back, lines = restore(job, tmp_path, capsys, f'{FOLDER}/a1', '--version', version)
 	assert (code, back) == (1, []) and f'FAILED {FOLDER}/a1: unreadable in the vault: {why}' in lines

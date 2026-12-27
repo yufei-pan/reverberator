@@ -6668,7 +6668,7 @@ def test_off_a_pool_a_first_backups_v0_cut_once_its_list_was_whole_is_placed_ove
 	code, out, err = history(tmp_path, capsys, f'{r_job.monitor}/a/x.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(r_job, fourth_rule(0, [private]))), (code, out, err)
 	# the state before the scan shows no row of V0, as on the stand-in pool's twin of this case (test_history.py): V0's list is not at its name yet
-	assert out.split('\n')[1:] == [f'{r_job.monitor}/a/x.txt was never backed up', ''], out
+	assert out.split('\n')[1:] == [f'no kept version holds {r_job.monitor}/a/x.txt: there is none in {r_job.job_vault}', ''], out
 	capsys.readouterr()
 	info = rv.get_vault_info(vault)
 	out = capsys.readouterr().out

@@ -946,8 +946,8 @@ def test_the_links_of_the_monitored_folder_cost_a_vault_that_folds_one_listing_a
 
 
 @pytest.mark.parametrize('share', SHARES)
-def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, asked, share):
-	# what is found by the name typed is shown and restored by it, with no line; a history can then call a version changed that did not change the path, as for an entry that cannot be read
+def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypatch, tmp_path, capsys, share):
+	# what is found by the name typed is shown and restored by it, with no line; a history says of each version whose folder it could not list that it could not be read
 	renamed_and_left_out(job, monkeypatch, share)
 	failed, real = [], os.scandir
 	def scandir(path='.'):
@@ -959,9 +959,9 @@ def test_a_listing_that_fails_leaves_a_command_with_the_name_typed(job, monkeypa
 		patched.setattr(os, 'scandir', scandir)
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'makefile'), destination(tmp_path), '--version', '3')
 		assert failed and code == 0 and notes(err) == [] and (tmp_path / 'out' / 'makefile').read_text() == 'M'
-		out, err = asked('makefile')
+		code, out, err = history(tmp_path, capsys, os.path.join(job.monitor, 'makefile'))
 		# V2 made it, V3 did not change it, and V1 and V0 lack it, which a listing that fails cannot tell: what a client says of a name is no answer by itself
-		assert {number: line.split()[0] for number, (line, _) in told(out).items()} == {3: 'changed', 2: 'changed', 1: 'changed', 0: 'oldest'} and err == ''
+		assert (code, {number: line.partition(':')[0] for number, (line, _) in told(out).items()}) == (1, {number: 'cannot be read in the vault' for number in (2, 1, 0)}) and 'cannot be read: [Errno 5]' in err
 		# but where the entry found is a link of the vault's for another name, no more than that is known: it is told, and no link is restored for it
 		code, _, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'README'), destination(tmp_path, 'link'), '--version', '0')
 		assert code == rv.EXIT_COMMAND_FAILED and os.strerror(errno.EIO) in err and os.listdir(tmp_path / 'link') == []

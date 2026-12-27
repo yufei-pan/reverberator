@@ -2956,7 +2956,7 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		tl.info(log_text(f'Parsed rules: \n{rules}'))
 	if not rules:
 		if read_only:
-			raise RuleFileError(f'Rule file {rule_file} has no rules.')
+			raise RuleFileError(f'Rule file {rule_file} has no rules. {RULE_FILE_HOLDS}')
 		tl.teeerror(log_text(f'Error: Rule file {rule_file} appears empty after parsing.'))
 		daemon_error_log(f'rule file {rule_file} has no rules')
 		sys.exit(EXIT_ALL_STOPPED)
@@ -21624,9 +21624,9 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 	The rule monitoring path, and path relative to its monitored path: (rule, rel), rel '' for the monitored path
 	itself, with no leading or trailing slash. A relative path is relative to the working folder, or to the job's
 	monitored path when job_name names the job. Of the jobs whose monitored path holds the path (on a folder
-	boundary), the one with the longest monitored path is taken. A path under none is looked for again with the links
+	boundary), the one with the longest monitored path is taken, but where a link of one's own on the way leads into another job's folder, that one: its files are there. A path under none is looked for again with the links
 	on its folders followed, and then, where each link on it is one's own, with its last name followed too, as a row can
-	name its job by such a link. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
+	name its job by such a link. Each other job in whose folder the path lies is named on stderr, with the words that ask it. Raises CommandError, naming what there is, when no job fits, and, with restoring, when path
 	is under no job's path as the rules hold it and leads under one through a link another user can turn (resolve_through_own_links()).
 	A path that goes through more than 40 links leads nowhere: only its text can put it under one.
 
@@ -21658,25 +21658,34 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 			if (path == mon_path or path.startswith(mon_path + '/')) and (best is None or len(mon_path) > len(best[1])):
 				best = (rule, mon_path)
 		return best
-	best = holder(path)
-	if best is None and path != '/':
+	best, typed = holder(path), path
+	if path != '/':
 		# typed through a symlink above a monitored path: the path with the longest folder of it that exists resolved
 		# (the name itself is kept, as a monitored symlink is backed up as one)
 		folder, reason = resolve_through_own_links(os.path.dirname(path))
 		resolved = os.path.join(folder, os.path.basename(path))
-		best = holder(resolved)
-		if best is not None and reason is not None and restoring:
+		led = holder(resolved)
+		if best is None and led is not None and reason is not None and restoring:
 			raise CommandError(f'{path}: {reason}; give it by its real path, {resolved}, once you have looked that it is the one you mean')
-		if best is None:
+		if best is None and led is None:
 			# the job's own path, as its row has it where it is a link of one's own: nothing is backed up under that name, so it is followed too
 			resolved, reason = resolve_through_own_links(path)
-			best = holder(resolved) if reason is None else None
-		if best is not None:
-			path = resolved
+			led = holder(resolved) if reason is None else None
+		if led is not None and (best is None or reason is None and led[0] is not best[0]):
+			best, path = led, resolved
 	if best is None:
 		where = f"job {job_name}'s monitored path ({candidates[0].mon_path})" if job_name is not None else f"any job's monitored path ({', '.join(rule.mon_path for rule in rules if rule.job_name)})"
 		raise CommandError(f'{path} is not under {where}')
+	for rule in candidates:
+		mon_path = rule.mon_path.rstrip('/')
+		named = next((name for name in (typed, path) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
+		if named is not None:
+			print(shown(f"{named} lies in the folder of job {rule.job_name} too: for what that one keeps of it, {job_words(rule, named[len(mon_path) + 1:] or '.')}"), file=sys.stderr)
 	return best[0], path[len(best[1]) + 1:]
+
+def job_words(rule:ReverbRule, rel:str) -> str:
+	'''The words of a command that ask for rel in rule's job, for a shell. One that begins with a - would be read as an option.'''
+	return f'--job {rule.job_name} {shlex.quote("./" + rel if rel.startswith("-") else rel)}'
 
 # timestamp: when its backup ended, as far as that can be told (list_versions()); begun: when that began, the time in the folder's name
 KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'], defaults=[None])
@@ -21715,7 +21724,7 @@ def list_versions(job_vault:str) -> list:
 	The versions job_vault keeps, oldest first, as KeptVersion. A version is kept when its folder and its change list are
 	both there, the folder a folder and not a link, and the list a regular file, as read_job_vault() and version_change_list() take
 	them (a link named like a version folder is refused there, and a folder or a link named like a list is no list); one without the
-	other, such as an unfinished backup, is left out and left alone.
+	other, such as an unfinished backup, is left out and left alone. One whose folder cannot be looked at is kept: each look into it says why.
 	A version's timestamp, the one time that every command goes by, is when its backup ended: a backup cut on Monday and finished on Thursday holds Thursday's files in a folder with Monday's
 	name. That is the time of its change list, which is written last and only renamed after, where it lies after the folder's and not after the next version's folder's, and where the same
 	is so of the version before it; else the folder's. So a vault copied without its times reads by its folders: the lists of its older versions are all later than the next one's folder.
@@ -21729,7 +21738,11 @@ def list_versions(job_vault:str) -> list:
 					continue
 				number, folder_name, timestamp, size, inodes = parsed
 				path = os.path.join(job_vault, folder_name)
-				if os.path.isdir(path) and not os.path.islink(path):
+				try:
+					kept = kind_at(path) == 'd'
+				except OSError:
+					kept = True
+				if kept:
 					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name), timestamp))
 	except (FileNotFoundError, NotADirectoryError):
 		return []
@@ -21957,7 +21970,8 @@ def versions_of_a_batch(job_vault:str, job:'str | None', state_dir:str = None) -
 	while backup_is_running(job, state_dir):
 		wanting = version_without_folder(job_vault)
 		if wanting is None or (versions and vault_version_number(wanting) < versions[0].number):
-			break
+			# the second rename can have come between the two looks
+			return list_versions(job_vault)
 		wait_for_backup(job, state_dir)
 		versions = list_versions(job_vault)
 	return versions
@@ -22214,13 +22228,17 @@ def read_status(state_dir:str) -> DaemonStatus:
 
 JOB_STATES = ('starting', 'running', 'waiting', 'retrying', 'stopped')
 
+# for a machine that has the vault alone. A row of three cells is whole: the rest take their defaults
+RULE_FILE_HOLDS = ('A rule file holds a first line, which is not read, and a line for each job, with a tab between its cells: the name of its folder in the vault, the path it backed up '
+	'(the first line of a change list names it), and the folder that its folder is in')
+
 def command_rule_path(args, status:DaemonStatus) -> str:
 	'''The rule file a command reads: --rule, else the one the daemon recorded (running or not), else a CommandError.'''
 	if args.rule:
 		return args.rule
 	if status.record is not None and status.record.get('rule_path'):
 		return status.record['rule_path']
-	raise CommandError('No running daemon recorded a rule file here: give the rule file with --rule PATH')
+	raise CommandError(f'No running daemon recorded a rule file here: give the rule file with --rule PATH. {RULE_FILE_HOLDS}')
 
 def load_command_rules(rule_path:str, looks:bool = True) -> list:
 	'''The rules in the rule file for a command, read without changing anything and without printing anything. looks: parse_rules()'s.'''
@@ -22233,10 +22251,10 @@ def load_command_rules(rule_path:str, looks:bool = True) -> list:
 	except (OSError, ValueError) as e:
 		raise CommandError(f'Cannot read rule file {rule_path}: {e}')
 	if not rules:
-		raise CommandError(f'Rule file {rule_path} has no jobs')
+		raise CommandError(f'Rule file {rule_path} has no jobs. {RULE_FILE_HOLDS}')
 	return rules
 
-VaultNumbers = namedtuple('VaultNumbers', ['present', 'versions', 'size', 'inodes', 'size_limit', 'inode_limit', 'keep_n'])
+VaultNumbers = namedtuple('VaultNumbers', ['present', 'size', 'inodes', 'size_limit', 'inode_limit'])
 
 def rule_keep_n(rule:ReverbRule) -> int:
 	'''
@@ -22254,8 +22272,7 @@ def vault_numbers(rule:ReverbRule, versions:list = None) -> VaultNumbers:
 	if versions is None:
 		versions = list_versions(job_vault_path(rule))
 	size_limit, inode_limit = get_backup_limits_from_str(rule.backup_size_limit, *get_path_fs_info(rule.vault_path))
-	return VaultNumbers(os.path.isdir(job_vault_path(rule)), len(versions), sum(v.size for v in versions),
-		sum(v.inodes for v in versions), size_limit, inode_limit, rule_keep_n(rule))
+	return VaultNumbers(os.path.isdir(job_vault_path(rule)), sum(v.size for v in versions), sum(v.inodes for v in versions), size_limit, inode_limit)
 
 def show_size(size:int, limit:int = None) -> str:
 	'''
@@ -22549,7 +22566,7 @@ HistoryRow = namedtuple('HistoryRow', ['version', 'event', 'size', 'source', 'co
 # what a change list row can record, as a folder's history counts them
 CHANGE_EVENTS = ('create', 'modify', 'attrib', 'move', 'delete')
 
-PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'recopied', 'made_above'])
+PathChanges = namedtuple('PathChanges', ['row', 'moved_from', 'moved_to', 'counts', 'files', 'made_above'])
 
 def follow_moves(name:str, moves:list) -> 'str | None':
 	'''
@@ -22595,8 +22612,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	to (moved_to), else None; whether a row makes a folder above it (made_above); and for a folder, how many rows lie below it by event (counts) and each one's
 	(event, path below the folder) in the list's order, folders keeping their trailing '/' (files; None unless
 	list_files, and where the counts have 'elsewhere', below). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
-	('moved_away', the path it left). A file the version copied again from the vault is no change: its recopy row is
-	neither the path's row nor counted, and only sets recopied. For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
+	('moved_away', the path it left). For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
 	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
 	older: None, or where the vault takes names that differ in case alone for one, path as the version below holds it. What lies below the folder is then told under either name, in any case: a batch
 	that renames the folder in case, or in how an accent is written, names entries by both, and a row can name it by a third spelling.
@@ -22620,13 +22636,9 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	deleted_at = above_at = above = None
 	counts = dict.fromkeys(CHANGE_EVENTS, 0) if folder else None
 	files = [] if folder and list_files else None
-	recopied = False
 	made_above = False
 	for row in iter_change_list(change_list):
 		its_own = row.path.rstrip('/') == own
-		if row.event == 'recopy':
-			recopied = recopied or its_own
-			continue
 		if row.event == 'delete' and deleted_at is None and its_own:
 			deleted_at = len(move_rows)
 		elif row.event == 'delete' and above_at is None and row.path.endswith('/') and prefix.startswith(row.path):
@@ -22659,7 +22671,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 		deleted_at = above_at
 	moved_from = follow_moves(own, move_rows[::-1])
 	moved_to = follow_moves(own, [(source, path) for path, source in move_rows[:deleted_at]])
-	return PathChanges(row_found, moved_from, moved_to, counts, files, recopied, made_above)
+	return PathChanges(row_found, moved_from, moved_to, counts, files, made_above)
 
 def of_change_list(read, job_vault:str, version:KeptVersion, reading:VaultReading):
 	'''
@@ -22692,26 +22704,31 @@ def made_under(job_vault:str, version:KeptVersion, reading:VaultReading) -> 'lis
 def same_landing(first:Walked, second:Walked) -> bool:
 	'''
 	Whether two versions hold one entry at a path, as their walks say (plan S8): the walks land on one inode. A forward link lands
-	there by construction, and a migrated version or a record by hard link by sharing the inode.
+	there by construction, and a migrated version or a record by hard link by sharing the inode. Where what the second, the older, holds
+	cannot be read, only the change list can say that the first is another: they are one unless the first is unreadable at another place.
 	'''
+	if second.kind == 'unreadable':
+		return first.kind != 'unreadable' or first.path == second.path
 	return first.st is not None and second.st is not None and same_inode(first.st, second.st)
 
 def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 	'''
-	(event, source) for a version that holds a path and changed it: its change list row's event when that fits a path
+	(event, source) for a version that holds a path and changed it: 'unreadable', with the error for a source, where what it holds cannot be read; else its change list row's event when that fits a path
 	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, or
-	'changed'. An entry that cannot be read is 'changed' unless its row says more. An attrib row of an entry
+	'changed'. A create row of a file that the version below held is a modify: a file is replaced so by git, tar and many editors. An attrib row of an entry
 	that a move brought there in the same version (mv e d, then a chmod of d/f or of a folder in d) reads as that move,
 	from where it came: the row says what the batch applied to the entry, not how it arrived. A folder's history reads
 	its own row so too.
 	'''
 	row = changes.row
+	if walked.kind == 'unreadable':
+		return 'unreadable', walked.detail
 	if row is not None and row.event == 'attrib' and changes.moved_from is not None:
 		return 'move', changes.moved_from
+	if row is not None and row.event == 'create' and held_before and changes.counts is None:
+		return 'modify', None
 	if row is not None and row.event in ('create', 'modify', 'attrib', 'move'):
 		return row.event, changes.moved_from if row.event == 'move' else None
-	if walked.kind == 'unreadable':
-		return 'changed', None
 	if changes.moved_from is not None:
 		return 'move', changes.moved_from
 	return ('changed' if held_before else 'create'), None
@@ -22729,7 +22746,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
-	unread, when given, gets the line that says so for each version where what the path is cannot be read: history's, of a vault on a mergerfs pool, one of whose disks may hold it.
+	unread, when given, gets the line that says so for each version where what the path is cannot be read: history's.
 	'''
 	if not versions:
 		return
@@ -22763,17 +22780,18 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 		made_as = None if monitor_path in (then, *also) else path
 		if not index:
 			# not a change: what it changed from is no longer kept, so no more of its change list is read
-			yield HistoryRow(version, 'oldest', size, None, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
+			event, source = ('unreadable', walked.detail) if walked.kind == 'unreadable' else ('oldest', None)
+			yield HistoryRow(version, event, size, source, dict.fromkeys(CHANGE_EVENTS, 0) if folder else None,
 				[] if folder and list_files else None, made_as)
 			continue
 		changes = of_change_list(lambda change_list: path_changes(change_list, path, folder, list_files, then, os.path.join(then, older) if reading.listed is not None and rel else None), job_vault, version, reading)
 		if held:
-			# a file is unchanged when it is the entry the version below holds, or a copy of it made again from the vault. A folder is changed by its rows, and where a folder above it was made anew or moved into its
+			# a file is unchanged when it is the entry the version below holds. A folder is changed by its rows, and where a folder above it was made anew or moved into its
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
 			# the same name any move brought another, and under another name all but the move from that very name did, no move at all among them
 			came = changes.moved_from != (None if name == older else os.path.join(then, older))
 			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
-				or (not folder and not same_landing(walked, below) and not changes.recopied))
+				or (not folder and not same_landing(walked, below)))
 			if changed:
 				event, source = held_event(changes, walked, held_before)
 				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
@@ -22842,6 +22860,8 @@ def history_label(row:HistoryRow) -> str:
 		return f'moved from {row.source}' if row.source else 'moved'
 	if row.event == 'moved_away':
 		return f'moved to {row.source}'
+	if row.event == 'unreadable':
+		return f'cannot be read in the vault: {row.source}'
 	return HISTORY_LABELS.get(row.event, row.event)
 
 def counts_phrase(counts:dict) -> str:
@@ -22886,10 +22906,6 @@ def history_lines(rule:ReverbRule, job_vault:str, rows, kind:str, show_files:boo
 			for event, rel in row.files:
 				yield shown(f'    {event} {rel}')
 
-def format_history(rule:ReverbRule, job_vault:str, rows:list, kind:str, show_files:bool) -> str:
-	'''The history command's text: history_lines() joined.'''
-	return '\n'.join(history_lines(rule, job_vault, rows, kind, show_files))
-
 def warn_past_limit(versions:list, path:str, rel:str) -> None:
 	'''
 	One line on stderr of a command that reads path (rel, in the vault) from versions, where rel's path in the newest of them passes PATH_LIMIT: no look reaches
@@ -22899,13 +22915,21 @@ def warn_past_limit(versions:list, path:str, rel:str) -> None:
 		print(shown(f'Warning: the path of {path} in V{versions[-1].number} is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a version that holds it there '
 			'reads as one without it, and a shorter path of the vault shows it'), file=sys.stderr)
 
-def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool = False) -> str:
+def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool, versions:list, reading:'VaultReading | None') -> str:
 	'''
-	Say the path at rel was never backed up, naming the pattern that skips it when the job's skip list reads and has one.
-	A folder is what the live tree says, or what the path was typed as (typed_folder: it ended with a slash), as a
+	Say that no kept version (versions, oldest first) holds the path at rel: never backed up where the job's first version is still kept, else as from when the versions are, as
+	an older one can have held it. With the pattern that skips it when the job's skip list reads and has one. A
+	folder is what the live tree says, or what the path was typed as (typed_folder: it ended with a slash), as a
 	folder skipped and since removed has no live tree; no kept version holds the path, so none can tell.
+	A path that goes through a link of the monitored folder is at no place of a version: it says so, and where the link leads.
 	'''
 	path = os.path.join(rule.mon_path, rel) if rel else rule.mon_path
+	parts = rel.split('/')
+	for depth in range(1, len(parts) if versions else 0):
+		above = walk_folder(job_vault_path(rule), versions[-1].name, '/'.join(parts[:depth]), reading.listed, reading.tell)
+		if above.kind == 'symlink':
+			link = os.path.join(rule.mon_path, *parts[:depth])
+			return shown(f'{path} goes through {link}, which is a link and backed up as one: ask for {os.path.normpath(os.path.join(os.path.dirname(link), above.detail, *parts[depth:]))}, where it leads')
 	skip_list_path = resolve_skip_list_path(rule.skip_list_file, rule_path)
 	pattern = None
 	if skip_list_path is not None:
@@ -22915,7 +22939,10 @@ def never_backed_up(rule:ReverbRule, rule_path:str, rel:str, typed_folder:bool =
 			skip_list = None
 		if skip_list is not None:
 			pattern = skip_list.deciding_pattern(rel, typed_folder or (os.path.isdir(path) and not os.path.islink(path)))
-	message = f'{path} was never backed up'
+	if versions and not versions[0].number:
+		message = f'{path} was never backed up'
+	else:
+		message = f'no kept version holds {path}: ' + (f'the oldest is V{versions[0].number} of {show_version_time(versions[0])}' if versions else f'there is none in {job_vault_path(rule)}')
 	return shown(message if pattern is None else f'{message}; it matches the skip pattern {pattern}')
 
 # what each lock does, for the error of a command that cannot take it
@@ -23397,7 +23424,7 @@ def history_command(args) -> int:
 			if kind is not None:
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
 				# so pruning waits for the output to be read (in a pager, say)
-				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True, unread=unread if reading.tell else None)
+				rows = path_history(job_vault, versions, rule.mon_path, rel, folder=kind == 'folder', list_files=args.files and kind == 'folder', reading=reading, say=True, unread=unread)
 				lines = history_lines(rule, job_vault, rows, kind, args.files)
 				# an OSError from the next line is the vault's; one from writing it is the reader's going away
 				for line in lines:
@@ -23421,7 +23448,7 @@ def history_command(args) -> int:
 		return EXIT_COMMAND_FAILED
 	if kind is None:
 		# the header alone, then why there is nothing to show
-		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
+		print(*history_lines(rule, job_vault, [], 'file', False), never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading), sep='\n')
 	# once, after the output: a cut the daemon's next scan finishes, unless a batch of the job writes (its writing lock), as the reads
 	# above waited for one; and [Q129] the daemon's last refusal of the vault its status record keeps, whether or not a batch writes
 	try:
@@ -23563,8 +23590,7 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 		then = names[0]
 		line, place = f'V{version.number} was made while the job went by {then}: restoring its {os.path.join(then, rel) if rel else then}', os.path.relpath(typed, then)
 		if walk_folder(job_vault, version.name, place, reading.listed).kind != 'missing':
-			# a place that begins with a - would be read as an option
-			line += f'; its {typed} is --job {rule.job_name} {shlex.quote("./" + place if place.startswith("-") else place)}'
+			line += f'; its {typed} is {job_words(rule, place)}'
 			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
 		print(shown(line), file=sys.stderr)
 
@@ -26615,7 +26641,7 @@ def restore_command(args) -> int:
 					if kind is None:
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 				if kind is None:
-					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
+					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading))
 			holds = lambda version: read_walked(job_vault, version.name, rel, reading).kind != 'missing'
 			if pick_refused(versions, holds, args.version, args.at):
 				# a version asked for that choose_version() refuses below (pick_refused()): not kept, or not holding the path, or none holding it
