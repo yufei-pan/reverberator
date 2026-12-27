@@ -3386,18 +3386,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** it is met, or a vault goes on a pool.
 - **Approved:** chief's decision, 2026-12-24 (Q177 (a)); undo words: "stop the job until every disk is listed".
 
-### A restore onto a pool whose disk with the restore's marker is full to the last block fails though every file is there
-
-- **Kind:** known limitation.
-- **What the operator sees:** another program fills the disk of a mergerfs pool that holds the restore's marker to the last block while the restore runs: exit 1, `its marker could not be
-  rewritten and made durable after the sync: [Errno 28] No space left on device`, though every file is there. (Run in the test VM, before the file below was kept.) From round 0.56.7 a restore keeps a file beside its marker, with room for it, and writes the marker's rewrite into that, so a disk that its own copies fill does not end so
-  (run in the test VM on ext4, XFS, btrfs and f2fs, and on a pool; not on ZFS, which writes nothing in place).
-  Way out: free some room on that disk and run the same restore again, which copies everything again and then ends.
-- **Why:** from 0.56.4 the marker is rewritten on the disk that holds it alone; 0.56.3 wrote it through the pool. Rare: mergerfs creates no new
-  file on a disk with less than `minfreespace` free (4 GB by default), though the files on it can fill it further. A way on without that write was drafted, and is out: a restore stopped while its folders get their owners could then be finished by no command (run).
-- **Revisit when:** somebody meets it.
-- **Approved:** chief's decision, 2026-12-24 (Q173 (a)); undo words: "build the fix for the full disk".
-
 ### Files taken out of the newest version by hand while the daemon runs are told at its next start
 
 - **Kind:** known limitation.
