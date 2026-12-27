@@ -26917,9 +26917,10 @@ def restore_command(args) -> int:
 					try:
 						version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
 					except CommandError as e:
-						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
-						if marker:
-							raise CommandError(f'{target} holds the unfinished restore of V{number}, and no run can finish it without: {e.message}. '
+						cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
+						# a version that is only away comes back: that no run can finish is said only where nothing says that the vault may be incomplete
+						if marker and incomplete is None and cut is None:
+							raise CommandError(f'{target} holds the unfinished restore of V{number}, and no run can finish it: {e.message}. '
 								+ (f'Move {target} aside and restore it fresh' if marker.get('made') else 'Restore into a new folder instead'))
 						raise
 				reading = unlocked

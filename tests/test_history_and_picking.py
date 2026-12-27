@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from collections import OrderedDict
 
 import pytest
@@ -606,10 +607,25 @@ def test_a_restore_whose_version_was_pruned_says_that_no_run_can_finish_it(job, 
 	top = out / os.path.basename(job.monitor)
 	for accept in ((), ('--accept',)):
 		code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out), *accept)
-		assert (code, err) == (rv.EXIT_USAGE, f'{top} holds the unfinished restore of V5, and no run can finish it without: V5 is not kept; the kept versions are V8-V10. Move {top} aside and restore it fresh\n')
+		assert (code, err) == (rv.EXIT_USAGE, f'{top} holds the unfinished restore of V5, and no run can finish it: V5 is not kept; the kept versions are V8-V10. Move {top} aside and restore it fresh\n')
 	# as it says
 	top.rename(tmp_path / 'aside')
 	assert command(capsys, tmp_path, 'restore', job.monitor, str(out), '--version', '8')[0] == 0
+
+
+@pytest.mark.parametrize('away', ['cut', 'disk'])
+def test_a_restore_whose_version_is_only_away_is_not_said_to_be_past_finishing(away, job, tmp_path, capsys, monkeypatch):
+	# `Move <target> aside` was said too of a version that a later scan, or a disk that comes back, gives back
+	out = an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch)
+	five = versions(job)[2]
+	waiting = tempfile.mkdtemp(prefix=rv.WHOLE_LIST_FOLDER_PREFIX, dir=job.job_vault)
+	os.rename(five.change_list, os.path.join(waiting, os.path.basename(five.change_list)))
+	if away == 'disk':
+		# the pool's warning alone says so: its list is as gone as one a disk took with it
+		monkeypatch.setattr(rv, 'cut_backup_warning', lambda *args, **kwargs: None)
+		monkeypatch.setattr(rv, 'vault_pool_warning', lambda *args: 'disk /mnt/disk1 of pool /mnt/pool is not mounted')
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, str(out))
+	assert code == rv.EXIT_USAGE and err.endswith('V5 is not kept; the kept versions are V3-V4, V6-V7\n') and 'no run can finish' not in err and 'aside' not in err, err
 
 
 def test_what_the_command_line_alone_tells_to_be_wrong_is_told_first(job, tmp_path, capsys, monkeypatch):
