@@ -21927,7 +21927,8 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 		raise CommandError(f'{path} is not under {where}')
 	for rule in candidates:
 		mon_path = rule.mon_path.rstrip('/')
-		named = next((name for name in (typed, path) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
+		# by where the links lead first: a job holds a link of its tree as one, so what it keeps of a path through it is there
+		named = next((name for name in (path, typed) if rule is not best[0] and (name + '/').startswith(mon_path + '/')), None)
 		if named is not None:
 			print(shown(f"{named} lies in the folder of job {rule.job_name} too: for what that one keeps of it, {job_words(rule, named[len(mon_path) + 1:] or '.')}"), file=sys.stderr)
 	return best[0], path[len(best[1]) + 1:]

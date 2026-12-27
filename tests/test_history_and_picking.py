@@ -450,6 +450,17 @@ def test_a_path_through_ones_own_link_into_another_jobs_folder_is_asked_of_that_
 	assert command(capsys, tmp_path, 'history', '--job', 'home', 'photos/a.jpg')[1].splitlines()[0] == f'job home, vault {home.job_vault}'
 
 
+def test_the_words_for_another_job_go_by_where_a_link_leads(tmp_path, capsys):
+	# home/alias leads into home/sub, which sub backs up too: the words named home's path through the link, which home refuses
+	monitor = tmp_path / 'one' / 'monitor'
+	home, sub = two_jobs(tmp_path, str(monitor / 'alias'), str(monitor / 'sub'))
+	path = f'{monitor}/alias/a.jpg'
+	code, out, err = command(capsys, tmp_path, 'history', path)
+	assert out.splitlines()[0] == f'job sub, vault {sub.job_vault}'
+	assert (code, err) == (0, f'{monitor}/sub/a.jpg lies in the folder of job home too: for what that one keeps of it, --job home sub/a.jpg\n')
+	assert 'oldest kept copy' in command(capsys, tmp_path, 'history', '--job', 'home', 'sub/a.jpg')[1]
+
+
 def test_another_job_that_holds_the_path_is_named(tmp_path, capsys):
 	# a job added over a folder that another one backs up hides that one's versions
 	home, sub = two_jobs(tmp_path, None, str(tmp_path / 'one' / 'monitor' / '-sub'))
