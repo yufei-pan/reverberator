@@ -1554,7 +1554,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
 				# what tells of the row's cell only while the flag is down: a cell that names no disk ( 'N/A', blank, auto ) has its flag set, as one has whose disk is there, and then the path is just not there yet
-				said = what if flag is not None and not flag.is_set() else what.partition(':')[0]
+				said = what if flag is not None and not flag.is_set() else what.partition(', or ')[0]
 				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else getattr(flag, 'look_error', None) or said
 			if waits is not None:
 				waits()
