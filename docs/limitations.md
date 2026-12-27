@@ -1072,6 +1072,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** somebody needs such entries kept on a vault that refuses their kind.
 - **Approved:** chief's decision, 2026-12-26; undo words: "the job waits until such an entry is removed or skipped".
 
+### A changed file whose copy cannot be read waits for its next change
+
+- **Kind:** deferred.
+- **What the operator sees:** a changed file cannot be read as the backup copies it (a disk's error; an NFS or SMB server that was away for a moment): one `UNREADABLE` line, and this version and those after it hold its last copy until the file changes again, reverberator is started again, or the whole tree is compared, which a job does by itself only with a Full Comparison Interval. A file closed to the daemon is not one of these: a chmod that opens it is a change of its own. Way out: `touch` the file, or restart reverberator.
+- **Why:** to read it once more at once serves only an error that is gone within a moment, and holds up a stop where hundreds of files failed together (built, and taken out); to read it again at the next backup makes a version that holds no change where it fails again, and Keep N Versions prunes an old one for it (run).
+- **Revisit when:** the release after 0.56.7.
+
 ### A path the vault can't hold is left out
 
 - **Kind:** known limitation.
@@ -1977,7 +1984,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   fails earlier (a bad sector under its first part, say, or a read error of a FUSE or network filesystem there), when
   it is the only difference a full comparison finds or the only entry of a batch, makes one version that changes nothing
   each time, with its UNREADABLE line (the file keeping its last backed-up copy, or, when it is new, left out): at every
-  full comparison (every start, each Full Comparison Interval, when events were lost) and at every batch of its events. From 0.56.7 such a file is read once more at once, so a read that fails once makes none.
+  full comparison (every start, each Full Comparison Interval, when events were lost) and at every batch of its events.
   With Keep N Versions each such version pushes the oldest one out: in a probe on 0.55.5 with Keep 3 (a stand-in for cp
   that fails as GNU cp does on a read error; not run on a failing device), three full comparisons left the three kept
   versions holding one content of the file where they had held three. This is not the race the entry above accepts: the
