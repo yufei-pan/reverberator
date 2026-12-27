@@ -22,7 +22,7 @@ def start(tmp_path, monkeypatch):
 		monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
 		monkeypatch.setenv('REVERB_STATE_DIR', str(tmp_path / 'state'))
 		# what run_daemon() sets and leaves set
-		for name in ('tl', 'BACKUP_SEMAPHORE', 'COMPARE_THREADS', 'POLL_WAIT_SECONDS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD', 'POOL_BRANCHES'):
+		for name in ('tl', 'COMPARE_THREADS', 'POLL_WAIT_SECONDS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD', 'POOL_BRANCHES'):
 			monkeypatch.setattr(rv, name, getattr(rv, name))
 		started = {}
 		def stand_in(which):
@@ -73,6 +73,13 @@ def _crossed(tmp_path, a_vault='b/vaults', b_vault='a/vaults', a_list='', b_list
 	path = tmp_path / 'rules.tsv'
 	path.write_text(''.join('\t'.join(row) + '\n' for row in (rv.REVERB_RULE_TSV_HEADER[:12], *jobs)))
 	return str(path)
+
+
+@pytest.mark.parametrize('given, copies', [((), 2 * os.cpu_count()), (('-t', '0'), 200000), (('-t', '-3'), 3 * os.cpu_count()), (('--threads', '5'), 5)], ids=['default', '0', 'below_0', 'above_0'])
+def test_each_job_has_the_copies_at_once_that_threads_gives(tmp_path, start, given, copies):
+	# FAILS: one set of that size, for all jobs together
+	sets = [backuper[-1].copy_permits for _, backuper in start(_crossed(tmp_path, 'vaults', 'vaults'), jobs=2, extra=given).values()]
+	assert [permits._value for permits in sets] == [copies, copies] and sets[0] is not sets[1]
 
 
 def _entangled(out):

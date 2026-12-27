@@ -13,7 +13,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, run_backup, seed_monitor, shm_held
+from tests.harness import committed_versions, create_job, run_backup, seed_monitor, shm_held, wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -106,6 +106,31 @@ def test_a_first_backup_too_large_for_its_disk_gives_the_room_back_and_waits(job
 	# nothing is remembered of it: the next attempt is made as any is
 	os.remove(os.path.join(job.monitor, 'b.img'))
 	assert attempt(job, control) is None and control.least_delay == 0 and len(committed_versions(job)) == 1
+
+
+def test_a_small_backup_beside_one_that_fills_the_disk_does_not_queue_behind_it(tmp_path, small, monkeypatch):
+	# FAILS: the small copy waited for a permit until the large ones had filled the disk, so its job failed too, and waited 24 times as long as they had taken
+	big, little = (create_job(str(tmp_path / name), name)._replace(vault=small, job_vault=os.path.join(small, name)) for name in ('big', 'little'))
+	seed_monitor(little, {'a.txt': 'a'})
+	run_backup(little)
+	image(little, 'b.dat', 8 * MIB)
+	image(big, 'a.img', 40 * MIB)
+	image(big, 'b.img', 40 * MIB)
+	# a large copy takes until the small backup is made; one that waited 10 s for it in vain notes that with a line more
+	real, began, made = rv.copy_command, tmp_path / 'began', tmp_path / 'made'
+	def command(source, dest):
+		slow = ['sh', '-c', 'echo >> "$0"; for i in $(seq 100); do [ -e "$1" ] && break; sleep 0.1; done; [ -e "$1" ] || echo >> "$0"; shift; exec "$@"', str(began), str(made)] if source.endswith('.img') else []
+		return slow + real(source, dest)
+	monkeypatch.setattr(rv, 'copy_command', command)
+	control, other, said = rv.JobControl('big', copies=2), rv.JobControl('little', copies=2), []
+	thread = threading.Thread(target=lambda: said.append(attempt(big, control)))
+	thread.start()
+	wait_until(lambda: began.exists() and len(began.read_text().splitlines()) == 2)
+	why = attempt(little, other)
+	made.touch()
+	thread.join(60)
+	assert (why, other.least_delay, len(committed_versions(little)), len(began.read_text().splitlines())) == (None, 0, 2, 2)
+	assert full_disk(said[0]) and control.least_delay > 0
 
 
 def test_a_later_backup_too_large_for_its_disk_gives_the_room_back_and_is_finished_once_there_is_room(job, clock):
