@@ -830,3 +830,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: the mode of a version folder is the daemon's own and says nothing of the monitored folder, whose own could be 0700.
 - Original design was wrong because: it filled a gap with a value that was at hand and looked like an answer.
 - Lesson: what nothing tells of is given the closed form and said: opening it is one command, and a guess is not told from the truth later.
+
+## 2026-12-26 reverberator 0.56.7: a skip list is read as git reads it
+- Changed: of the lines of a Skip List File that fit an entry itself the last decides, as in a .gitignore (`SkipList._line_that_skips()`, which `skips()` and `deciding_pattern()` both ask). `*`, `!*/`, `!*.jpg` backs up the pictures at any depth, where it left out every folder; `logs/**` leaves out what is in `logs` and not `logs`; a `!` line that fits a folder no longer keeps the folders in it that another line leaves out (`cache/`, `!/www/`: `/www/cache` was backed up), nor does one with `/**` keep the folder itself (`/*`, `!/www/**`: `www` was backed up). `?` and a set stand for one byte. The fingerprint of a list is what it was.
+- Why we had to change: a list written to keep the pictures alone backed up those at the top of the folder and no other, with no line, in every release.
+- Original design was wrong because: it asked a library about each folder by itself, where that library is made to be asked about files, with their folders judged inside its answer. For files alone its answers are git's.
+- Lesson: a rule that says "as that program does" is held against that program, by lists and names drawn at random, before it is written down; and a library is asked only what it is made to answer.
