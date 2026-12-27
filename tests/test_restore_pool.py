@@ -791,7 +791,7 @@ def test_a_restore_onto_a_pool_with_a_listed_disk_not_mounted_is_refused_and_eac
 		return
 	assert code == 0, (code, out, err)
 	# the whole job says on stderr where it writes, as before
-	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, on the filesystem mounted at {pool.pool} ')
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target} from V') and f', on the filesystem mounted at {pool.pool} ' in err
 	assert_restored(form, target)
 
 
@@ -2148,7 +2148,7 @@ def test_a_restored_folder_is_handed_over_on_each_disk_of_its_pool_whatever_the_
 	owners, _ = union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
 	assert code == 0, (code, out, err)
-	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, ') and err.count('\n') == 1, err
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target} from V') and err.count('\n') == 1, err
 	assert [option for _, option in fake_pool.option_reads] == (['func.rename'] * 2 if form == 'over_a_folder' else [])
 	assert_restored(HANDED_OVER[form], target)
 	folders = {'the_whole_job': ['.', 'proj', 'proj/sub'], 'accepted': ['.']}.get(form, ['.', 'sub'])

@@ -355,6 +355,12 @@ def as_an_older_release_wrote(*kept) -> None:
 		relist(version.change_list, lambda first, rest: b'path' + CHANGE_LIST_COLUMNS + rest)
 
 
+def dated_by_their_folders(*kept) -> None:
+	'''The change list of each version (list_versions()) with the time in its folder's name, by which releases before 0.56.7 date it: a backup can end in the minute after.'''
+	for version in kept:
+		os.utime(version.change_list, (version.begun, version.begun))
+
+
 def write_committed_version(job: JobPaths, version: int, tree: dict,
 		timestamp: str = '2021-01-01_00-00-00_-0800', current: bool = True, rows=None, monitor: str = None) -> str:
 	'''
