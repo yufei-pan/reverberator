@@ -611,8 +611,8 @@ def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, fo
 
 # ---- lines that say what is so, and a way out that can be taken
 
-@pytest.mark.parametrize('recopy', [False, True], ids=['its_copies_synced', 'its_copies_not_known_to_be_on_disk'])
-def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_restored(recopy, job, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('recopy, made', [(False, True), (True, True), (True, False)], ids=['its_copies_synced', 'its_copies_not_known_to_be_on_disk', 'and_no_restore_made_the_folder'])
+def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_restored(recopy, made, job, tmp_path, capsys, monkeypatch):
 	# FAILS: "nothing in it was restored" of a folder that is whole, as the run that restored it was killed among the folders' owners: --accept ends it, which the line did not say. Where the marker
 	# holds a recopy, --accept is refused, and the line said it all the same
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
@@ -622,11 +622,11 @@ def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_re
 	target = os.path.join(out, 'proj')
 	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
 	os.chmod(target, 0o700)
-	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True, unsynced=recopy)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=made, unsynced=recopy)
 	another_users(monkeypatch, f'{target}/sub')
 	another_users(monkeypatch, f'{version_path(job, 0)}/proj/sub')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	way = f': move {target} aside and restore it fresh' if recopy else ', which --accept finishes'
+	way = ', which --accept finishes' if not recopy else f': move {target} aside and restore it fresh' if made else ': restore into a new folder instead'
 	assert code == 1 and f'FAILED proj/sub: the folder in its place belongs to uid 1234: an earlier run was stopped as it gave the folders their owners{way}\n' in err, err
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 	assert (code, err) == (0, '') if not recopy else code == rv.EXIT_USAGE, (stdout, err)
