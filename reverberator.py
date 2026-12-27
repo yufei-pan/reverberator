@@ -25183,7 +25183,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice. listed: walk_folder()'s.
 	'''
 	report.version, report.rel, report.target, report.aside = version, rel, target, aside
-	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(max(1, threads)), quiet=True)
+	mcae = multiCMD.AsyncExecutor(semaphore=threading.Semaphore(threads), quiet=True)
 	pending = []
 	# (vault folder, restored folder, rel) in walk order: each folder before what is in it
 	folders = []
@@ -25369,7 +25369,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						except OSError as e:
 							reason, raised = str(e), e
 						if reason is not None:
-							report.fail(entry_rel, f'{reason}: nothing in it was restored', error=raised)
+							there = os.lstat(dest) if marked and raised is None else None
+							# its version's owner has it: only a hand-over gives it that, and all in it was restored by then
+							handed = there is not None and stat.S_ISDIR(there.st_mode) and (there.st_uid, there.st_gid) == (walked.st.st_uid, walked.st.st_gid)
+							report.fail(entry_rel, f'{reason}: ' + ('an earlier run was stopped as it gave the folders their owners, which --accept finishes' if handed else 'nothing in it was restored'), error=raised)
 							refused.add(entry_rel)
 						else:
 							if marked:
@@ -25946,7 +25949,7 @@ def require_empty_root(root:str):
 		if not stat.S_ISDIR(st.st_mode):
 			raise CommandError(f'{root} is not a folder: {instead}')
 		if st.st_uid != os.geteuid():
-			raise CommandError(f'{root} belongs to uid {st.st_uid}: not restoring into it; {instead}')
+			raise CommandError(f'{root} belongs to uid {st.st_uid}: not restoring into it; make it yours first (chown {os.geteuid()} {shlex.quote(root)}), as the restore gives it the owner that the version has, or {instead}')
 		empty = holds_nothing(root)
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
@@ -25986,7 +25989,8 @@ def refuse_accept_unsynced(target:str, marker:dict) -> None:
 def check_marker_matches(target:str, marker:dict, job_name:str, rel:str, version:KeptVersion = None) -> None:
 	'''A CommandError unless marker, which read_restore_marker() read at target, is the one of a restore of rel of job_name (from version, once it is picked).'''
 	if (marker['job'], marker['path']) != (job_name, rel) or (version is not None and marker['version'] != version.name):
-		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or move it out of the way')
+		way = 'move all it holds, hidden names too, out of it (it is a mount point)' if os.path.ismount(target) else 'move it out of the way'
+		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or {way}')
 
 def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:bool = False) -> dict:
 	'''
@@ -26516,7 +26520,7 @@ def restore_command(args) -> int:
 		raise CommandError('Give a destination folder or --in-place, not both')
 	if not args.in_place and args.dest is None:
 		raise CommandError('Give the folder to restore into, or --in-place')
-	if args.threads is None or args.threads < 1:
+	if args.threads < 1:
 		raise CommandError('--threads must be at least 1')
 	# judged as it was typed, and resolved once: the typed path is not looked at again, whatever its symlinks point to later
 	dest, reason = (None, None) if args.in_place else resolve_through_own_links(args.dest)

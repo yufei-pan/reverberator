@@ -12,8 +12,8 @@ import pytest
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
-from tests.test_restore import backup, destination, restore, tree, version_path, versions, write
-from tests.test_restore_in_place import asides, twenty_files
+from tests.test_restore import another_users, backup, destination, restore, tree, version_path, versions, write
+from tests.test_restore_in_place import asides, mark, twenty_files
 from tests.test_status_command import daemon_record, job_record, write_state
 
 pytestmark = pytest.mark.unit
@@ -315,3 +315,55 @@ def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, fo
 	line = (f'Warning: V{version} goes with {says}, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it\n'
 		if says and form == 'in_place' else '')
 	assert (code, err) == (0, line), stdout
+
+
+# ---- lines that say what is so, and a way out that can be taken
+
+def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_restored(job, tmp_path, capsys, monkeypatch):
+	# FAILS: "nothing in it was restored" of a folder that is whole, as the run that restored it was killed among the folders' owners: --accept ends it, which the line did not say
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
+	os.chmod(target, 0o700)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True)
+	another_users(monkeypatch, f'{target}/sub')
+	another_users(monkeypatch, f'{version_path(job, 0)}/proj/sub')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 1 and 'FAILED proj/sub: the folder in its place belongs to uid 1234: an earlier run was stopped as it gave the folders their owners, which --accept finishes\n' in err, err
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert (code, err) == (0, ''), stdout
+
+
+@pytest.mark.parametrize('mounted', [True, False], ids=['a_mount_point', 'a_folder'])
+def test_the_way_out_of_another_restores_marker_can_be_taken(mounted, job, tmp_path, capsys, monkeypatch):
+	# FAILS [a_mount_point]: "or move it out of the way", which a mount point, as a job's folder often is, cannot be
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'a.txt': 'b'})
+	backup(job, ('a.txt', 'modify'))
+	write_rule(job)
+	shutil.rmtree(job.monitor)
+	v0 = versions(job)[0]
+	mark(job.monitor, job, '', v0.name)
+	ismount = os.path.ismount
+	monkeypatch.setattr(os.path, 'ismount', lambda path: path == job.monitor if mounted else ismount(path))
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '1')
+	way = 'move all it holds, hidden names too, out of it (it is a mount point)' if mounted else 'move it out of the way'
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and err.endswith(f'version {v0.name}: run that restore again to finish it, or {way}\n'), err
+	os.unlink(f'{job.monitor}/{rv.RESTORE_MARKER_NAME}')
+	assert restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '1')[0] == 0
+
+
+def test_a_root_that_another_user_owns_is_told_how_it_can_be_restored_into(job, tmp_path, capsys, monkeypatch):
+	# FAILS: only "restore the whole job into a folder instead". A home folder that was made again belongs to its user: one chown does it, as the restore gives the owner back
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	write_rule(job)
+	os.unlink(f'{job.monitor}/a.txt')
+	another_users(monkeypatch, job.monitor)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and err == (f'{job.monitor} belongs to uid 1234: not restoring into it; make it yours first (chown {os.geteuid()} {job.monitor}), as the restore '
+		'gives it the owner that the version has, or restore the whole job into a folder instead\n')
