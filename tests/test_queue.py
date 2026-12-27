@@ -128,10 +128,10 @@ def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	(cgroup / 'system.slice' / 'memory.current').write_text(f'{3 << 30}\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == (1 << 30, 4 << 30, 12.0)
 	# what the copies left in the page cache is given back before anything runs short: 2 of the 3 GiB in use
-	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 30}\nfile {2 << 30}\ninactive_anon 0\ninactive_file {2 << 30}\nactive_file 0\n')
+	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 29}\nfile {(2 << 30) + (1 << 29)}\ninactive_anon 0\ninactive_file {2 << 30}\nactive_file {1 << 29}\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == (3 << 30, 4 << 30, 12.0)
 	# and so is what the kernel keeps of the files and folders that were looked up, a walk of the whole tree's
-	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon {1 << 29}\nfile {2 << 30}\ninactive_file {2 << 30}\nslab {1 << 29}\nslab_reclaimable {1 << 29}\n')
+	(cgroup / 'system.slice' / 'memory.stat').write_text(f'anon 0\nfile {(2 << 30) + (1 << 29)}\ninactive_file {2 << 30}\nslab {1 << 29}\nslab_reclaimable {1 << 29}\n')
 	assert rv.read_memory_state(str(proc), str(cgroup)) == ((3 << 30) + (1 << 29), 4 << 30, 12.0)
 	assert rv.read_memory_state(str(tmp_path / 'missing'), str(tmp_path / 'missing')) == (None, None, None)
 
@@ -151,6 +151,19 @@ def test_memory_short_at_a_compaction_point_gives_up_the_queue_before_compacting
 	for t in range(21, 30):
 		queue.append(_ev(t, 'create', f'/m/f{t}'))
 	assert queue.full_scan_requested
+
+
+def test_the_next_compaction_waits_until_the_queue_has_doubled_by_what_its_events_count(monkeypatch):
+	# long paths count as several events each: had the next one waited for twice their number, every append from the first compaction on would compact again
+	monkeypatch.setattr(rv, 'QUEUE_COMPACT_EVENTS', 100)
+	compacted, compact = [], rv.ChangeEventQueue.compact
+	monkeypatch.setattr(rv.ChangeEventQueue, 'compact', lambda self: (compacted.append(len(self)), compact(self)))
+	queue = rv.ChangeEventQueue('/m')
+	long = '/m/' + 'x' * 1000
+	for t in range(200):
+		queue.append(_ev(t, 'create', f'{long}{t}'))
+	# at a count of 100, 200, 400 and 800, 4 an event
+	assert compacted == [25, 50, 100, 200]
 
 
 def test_a_long_path_counts_as_more_events(monkeypatch):
@@ -210,4 +223,4 @@ def test_the_queue_counts_what_its_batch_takes():
 		finally:
 			tracemalloc.stop()
 		counted = queue._load * rv.BATCH_EVENT_BYTES
-		assert held and measured / 3 < counted and measured < counted * 1.5, (length, measured // 4000, counted // 4000)
+		assert held and counted / 3 < measured < counted * 1.5, (length, measured // 4000, counted // 4000)
