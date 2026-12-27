@@ -19583,7 +19583,7 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 			state = 'trimmed'
 			tell(state, f'The extended attributes of {monitor_path} do not fit in one attribute of {version_path} ({e}): its record there has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended attributes')
 	except OSError as e:
-		tell('failed', f'Cannot keep the metadata of {monitor_path} on {version_path}: {e}; the version keeps the record its folder holds, or with none a whole-job restore of it gives the top folder the version folder\'s own', error=True)
+		tell('failed', f'Cannot keep the metadata of {monitor_path} on {version_path}: {e}; the version keeps the record its folder holds, or with none a whole-job restore of it gives the top folder the version folder\'s own owner and times, and closes it to other users (mode 0700)', error=True)
 		ROOT_META_TROUBLE[job] = 'failed'
 		return False
 	if state is not None:
