@@ -16,6 +16,7 @@ from tests.harness import a_mode_other_than, seed_monitor, run_backup, write_rul
 from tests.test_restore import (Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files, snapshot, stopped_during_its_copy, too_many_links,
 	turned_reason)
 from tests.test_status_command import write_state, daemon_record, job_record
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -223,6 +224,7 @@ def test_in_place_folder_taken_right_after_the_move_aside(job, tmp_path, capsys,
 	assert tree(os.path.join(job.monitor, aside)) == {'a.txt': 'a2'} and tree(target) == {'new.txt': 'new'}
 
 
+@pytest.mark.usefixtures('root_records')
 def test_in_place_root_needs_an_empty_root(job, frozen_disk, tmp_path, capsys):
 	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b', 'lost+found/': None})
 	os.chmod(f'{job.monitor}/lost+found', 0o700)
@@ -433,6 +435,7 @@ def test_in_place_rerun_does_not_move_aside_again(job, tmp_path, capsys, monkeyp
 	assert tree(os.path.join(job.monitor, aside))['f00.txt'] == 'edited'
 
 
+@pytest.mark.usefixtures('root_records')
 def test_in_place_root_asks_while_the_daemon_runs_the_job(job, frozen_disk, tmp_path, capsys, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
@@ -843,6 +846,7 @@ def test_in_place_root_shows_the_disk_and_refuses_too_little_space(job, frozen_d
 	assert os.listdir(job.monitor) == []
 
 
+@pytest.mark.usefixtures('root_records')
 def test_in_place_root_weighs_free_space_against_the_version_restored(job, tmp_path, capsys, monkeypatch):
 	# V1, the newest, holds the whole tree, V0 only what V1 changed, and reads the rest from V1: 201,000 bytes in all
 	seed_monitor(job, {'big.txt': 'a' * 200000, 'small.txt': 's' * 1000})
@@ -882,6 +886,7 @@ def test_in_place_root_weighs_free_space_against_the_version_restored(job, tmp_p
 
 
 @pytest.mark.parametrize('case', ['a_sparse_file_that_fits', 'a_file_that_does_not_fit'])
+@pytest.mark.usefixtures('root_records')
 def test_in_place_root_counts_what_the_versions_files_take_where_its_name_would_refuse(case, job, tmp_path, capsys, monkeypatch):
 	# FAILS: [a_sparse_file_that_fits] 0.56.3 refuses, exit 2: the version's name counts the file by its length, 64 MiB, more than the 16 MiB free, though the copy takes 1 MiB. Now what
 	# the files take decides. [the other] refused, with what the files take
@@ -1199,9 +1204,9 @@ def test_a_whole_job_restored_in_place_gets_its_top_folders_own_metadata(job, tm
 
 
 @root_only
-def test_a_version_without_the_roots_metadata_restores_its_top_folder_as_0_53_did(job, tmp_path, capsys):
+def test_a_version_without_the_roots_metadata_closes_its_top_folder_and_says_so(job, tmp_path, capsys):
 	# a version made before the root's metadata was kept on it (or where it could not be written): the job's top folder
-	# gets the version folder's own owner, mode and times
+	# gets the version folder's own owner and times, and is closed to other users, as nothing tells whether the monitored one was open; 0.56.6 gives it the version folder's 0755, with no line
 	seed_monitor(job, {'a.txt': 'a'})
 	os.chmod(job.monitor, 0o750)
 	if ROOT:
@@ -1215,8 +1220,8 @@ def test_a_version_without_the_roots_metadata_restores_its_top_folder_as_0_53_di
 	code, stdout, err = restore(tmp_path, capsys, job.monitor + '/', out, '--version', '0')
 	assert code == 0, err
 	top = os.path.join(out, os.path.basename(job.monitor))
-	assert metadata(top) == metadata(version) and xattrs(top) == {}
-	assert stat.S_IMODE(os.lstat(top).st_mode) == 0o755 and os.lstat(top).st_uid == os.geteuid()
+	assert metadata(top)[1:] == metadata(version)[1:] and xattrs(top) == {} and err.count('no record of the monitored folder') == 1
+	assert stat.S_IMODE(os.lstat(top).st_mode) == 0o700 and os.lstat(top).st_uid == os.geteuid()
 
 
 @root_only
@@ -1244,7 +1249,7 @@ def test_a_root_metadata_that_cannot_be_kept_is_one_error_and_the_version_falls_
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, job.monitor + '/', out, '--version', '0')
 	assert code == 0, err
-	assert metadata(os.path.join(out, os.path.basename(job.monitor))) == metadata(version)
+	assert metadata(os.path.join(out, os.path.basename(job.monitor))) == (stat.S_IFDIR | 0o700, *metadata(version)[1:])
 
 
 @root_only
@@ -1310,7 +1315,7 @@ def test_a_record_that_cannot_be_decoded_warns_once_and_the_top_folder_gets_the_
 	top = os.path.join(out, os.path.basename(job.monitor))
 	assert code == 0, err
 	assert err.count("its version folder's record of the monitored root cannot be read") == 1 and "it gets the version folder's own" in err
-	assert metadata(top) == metadata(version) and 'Traceback' not in err
+	assert metadata(top) == (stat.S_IFDIR | 0o700, *metadata(version)[1:]) and 'Traceback' not in err
 
 
 @root_only
@@ -1404,9 +1409,9 @@ def test_on_a_pool_the_first_disk_whose_record_decodes_wins_with_no_warning(tmp_
 
 
 @root_only
-def test_no_record_gives_the_folders_own_with_no_warning(tmp_path):
-	# pin: a version folder that holds no record (a version from before records, a filesystem without extended attributes) gives the top folder its
-	# own mode, owner and times, with no warning, on 0.56 (which finds no record in the listing) as here (where the read by its name finds none)
+def test_no_record_gives_the_folders_own_closed_with_one_warning(tmp_path):
+	# FAILS: a version folder that holds no record (a version from before records, a filesystem without extended attributes) gives the top folder its
+	# own mode too, 0751, with no warning. Its owner and times are what it gives; whether the monitored folder was open to others nothing tells
 	source, dest = tmp_path / 'held', tmp_path / 'made'
 	source.mkdir()
 	dest.mkdir()
@@ -1415,13 +1420,13 @@ def test_no_record_gives_the_folders_own_with_no_warning(tmp_path):
 	os.utime(source, ns=(5, 6))
 	why = []
 	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
-	assert given(dest) == (0o751, OTHER, OTHER, 5, 6) and why == []
+	assert given(dest) == (0o700, OTHER, OTHER, 5, 6) and len(why) == 1 and why[0].startswith('its version has no record of the monitored folder')
 
 
 @root_only
 def test_an_undecodable_record_warns_once(tmp_path):
 	# pin: a version folder whose record cannot be decoded, its listing left alone (root's names it): one warning, and the top folder gets the version
-	# folder's own mode, owner and times, on 0.56 (which reads the record as listed) as here (which reads it by its name)
+	# folder's own owner and times, closed to other users, on 0.56 (which reads the record as listed, and gives its mode too) as here (which reads it by its name)
 	source, dest = tmp_path / 'held', tmp_path / 'made'
 	source.mkdir()
 	dest.mkdir()
@@ -1431,8 +1436,8 @@ def test_an_undecodable_record_warns_once(tmp_path):
 	os.utime(source, ns=(5, 6))
 	why = []
 	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
-	assert len(why) == 1 and why[0].startswith("its version folder's record of the monitored root cannot be read: ") and why[0].endswith("; it gets the version folder's own")
-	assert given(dest) == (0o751, OTHER, OTHER, 5, 6)
+	assert len(why) == 1 and why[0].startswith("its version folder's record of the monitored root cannot be read: ") and why[0].endswith("; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes")
+	assert given(dest) == (0o700, OTHER, OTHER, 5, 6)
 
 
 def test_a_record_of_a_root_dated_before_1970_encodes_and_decodes(tmp_path):
@@ -3617,6 +3622,7 @@ def test_in_place_root_counts_folders_and_leaves_out_what_the_walk_cannot_read(c
 
 
 @pytest.mark.parametrize('form', ['a_file', 'a_folder', 'the_whole_job', 'accept', 'a_loop'])
+@pytest.mark.usefixtures('root_records')
 def test_in_place_refuses_a_job_whose_folder_became_a_link(form, job, tmp_path, capsys):
 	# Restore in place refuses a job whose folder became a link, whatever is restored, and writes nothing. The job's path, as the rule holds it, still finds the job, and a
 	# restore into a folder of one's own ends with it restored

@@ -1831,6 +1831,7 @@ def test_history_and_the_picker_show_every_version_whatever_path_its_records_nam
 
 
 @pytest.mark.parametrize('spelt', ['{top}/shared/./data', '{top}/shared//data/', '{top}/shared/data/.', 'shared/data'], ids=['a_dot', 'slashes', 'a_dot_at_the_end', 'relative'])
+@pytest.mark.usefixtures('root_records')
 def test_a_job_is_found_by_the_path_in_its_row_however_that_is_spelt(spelt, tmp_path, capsys, monkeypatch):
 	# a row a command keeps as it is written is found by --job and by a path under it, spelt with `.` or `//` or relative to the folder the command runs in, and the whole job
 	# restored into a folder has the row's name
@@ -2379,7 +2380,8 @@ def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsy
 	assert (code, err) == (0, '') and tree(out) == {'a.txt': 'a0'}
 	out = destination(tmp_path, 'folder')
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, out, '--version', '0')
-	assert (code, err) == (0, '') and tree(os.path.join(out, os.path.basename(job.monitor))) == {'a.txt': 'a0'}
+	# without root the version has no record of the monitored folder, which is said
+	assert (code, len(err.splitlines())) == (0, 0 if os.geteuid() == 0 else 1) and 'cut' not in err and tree(os.path.join(out, os.path.basename(job.monitor))) == {'a.txt': 'a0'}
 
 
 def test_a_read_that_lands_in_a_commit_waits_for_it_to_end(job, tmp_path, capsys, monkeypatch):

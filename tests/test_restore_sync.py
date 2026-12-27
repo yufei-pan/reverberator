@@ -35,6 +35,7 @@ from tests.harness import create_job, seed_monitor, run_backup, write_rule
 from tests.scratch_images import LoopImage, needs_ext4, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 from tests.test_restore_pool import gone_line, untold_line
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -4069,6 +4070,7 @@ def test_the_marker_gone_at_the_targets_step_of_a_whole_job_in_place_says_what_a
 
 @pytest.mark.unit
 @pytest.mark.parametrize('then', ['removed', 'a_file_in_its_place'])
+@pytest.mark.usefixtures('root_records')
 def test_a_folder_gone_at_the_hand_over_of_a_whole_job_in_place_says_what_a_run_there_takes(job, tmp_path, capsys, monkeypatch, then):
 	# fails on c6b86a0 (its line: `...: restore it again into another folder, or move <monitored path> aside and restore again`): the
 	# whole job restored in place into its emptied monitored path (a replaced disk), proj/empty removed as the hand-over starts, or a

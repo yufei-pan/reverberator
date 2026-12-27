@@ -4344,7 +4344,7 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a is unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept
 	# keeps it: exit 1, the top folder the version folder's own as the pool shows it (b's part), and one line saying a disk of the pool is not read
-	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own"
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes"
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='folder-pool-', dir=SCRATCH)
 	try:

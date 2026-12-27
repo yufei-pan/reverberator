@@ -535,3 +535,22 @@ def test_a_folder_or_a_link_of_the_markers_name_is_restored(kind, job, tmp_path,
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 	left = f'WARNING proj/{name}: something other than a folder is in its place: left as it is\n' if kind == 'folder' else ''
 	assert (code, err) == (0, left) and f'gave {3 if kind == "folder" else 2} folders their own metadata' in stdout, (stdout, err)
+
+
+# ---- a whole job from a version that kept no record of its top folder
+
+def test_a_top_folder_that_nothing_tells_of_is_closed_and_said(tmp_path):
+	# FAILS: mode 0755, the version folder's, which is the daemon's own and not the monitored folder's, with no line. In a folder below the top nothing changes
+	source, dest = tmp_path / 'held', tmp_path / 'made'
+	source.mkdir()
+	os.chmod(source, 0o755)
+	os.utime(source, ns=(5, 6))
+	for top, mode in ((True, 0o700), (False, 0o755)):
+		dest.mkdir()
+		said = []
+		assert rv.restore_folder_meta(str(source), str(dest), top=top, warn=said.append) is None
+		st = os.lstat(dest)
+		assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (mode, 6)
+		assert said == (["its version has no record of the monitored folder that this user can read; it gets the version folder's own owner and times, and is closed to other users (mode 0700), "
+			'which a chmod changes'] if top else [])
+		dest.rmdir()

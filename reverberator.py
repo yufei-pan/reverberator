@@ -19031,15 +19031,16 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
 	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
 	Linux answers for trusted.*; ENOTSUP, EINVAL: a filesystem without extended attributes) is passed over; so is a record that cannot be
-	decoded or read otherwise, the first of those, in the pool's order, told to warn(why) (warn None: told to none) only where no place
-	gives a record. Where no place gives one, none failed and a listed disk was passed over (no mount id: not mounted, a folder with no
-	marker included, failed, or unreadable), warn is told that a disk of the pool is not read, as it may hold the only record (round 0.56.2, spec section
-	9, [Q118]): one line a restore either way. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
+	decoded or read otherwise. Only where no place gives a record is warn(why) told (warn None: told to none), one line a restore: the first of those, in the pool's order; else that a
+	listed disk was passed over (no mount id: not mounted, a folder with no
+	marker included, failed, or unreadable), as it may hold the only record (round 0.56.2, spec section
+	9, [Q118]); else that there is none; and what the restored folder gets then. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
 	table alone) and one getxattr, on a pool one per mounted disk at most, on a whole-job restore once for each disk's part of its top folder and once through the pool.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
-		...     version_root_record(folder, print) is None
+		...     version_root_record(folder, lambda why: print(why.partition(';')[0])) is None
+		its version has no record of the monitored folder that this user can read
 		True
 	'''
 	real = real_path(folder)
@@ -19061,11 +19062,13 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 				first = e
 	if warn is None:
 		return None
+	why = 'its version has no record of the monitored folder that this user can read'
 	if first is not None:
-		warn(f"its version folder's record of the monitored root cannot be read: {first}; it gets the version folder's own")
+		why = f"its version folder's record of the monitored root cannot be read: {first}"
 	# [Q118] a listed disk passed over (no mount id: not mounted, a folder with no marker included, failed, or unreadable) may hold the only record
 	elif pool is not None and any(mount_id is None for _, mount_id in pool.ids):
-		warn("a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own")
+		why = 'a disk of its pool is not read, and the record of the monitored root may be on it'
+	warn(f"{why}; it gets the version folder's own owner and times, and is closed to other users (mode 0700), which a chmod changes")
 	return None
 
 # the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the
@@ -24090,12 +24093,9 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
 	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()). With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
-	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
+	trusted.reverberator.* names; source's own when it holds no record, its mode, which is the daemon's, cut to 0700: whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
-	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
-	once, before that fallback, and so is a listed disk of the pool that was not read (not mounted, failed or unreadable), where no place
-	gives one and none failed: it may hold the only record, and the version folder's own is what the top folder gets (round 0.56.2,
-	spec section 9); a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
+	that decodes (version_root_record()); where no place gives one, why is told to warn(why), once, before that fallback; a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
 	wrote of a root on ntfs3 holds ntfs3's own names and reads back with none of them), so that is what the top folder gets from it. Any other
 	folder of a restore is a monitored folder's own and gets all its names, a copy of a vault inside the monitored tree
 	included. All of it is done on dest as
@@ -24139,7 +24139,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 		# the record by its name, on a pool from each disk's place: ntfs-3g leaves it out of the listing, and a pool can show a part without it
 		meta = version_root_record(source, warn) if top else None
 		if meta is None:
-			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode), held.st_atime_ns, held.st_mtime_ns, None)
+			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, None)
 		for name in names if meta.xattrs is None else meta.xattrs:
 			if top and name.startswith(ROOT_META_PREFIX):
 				continue

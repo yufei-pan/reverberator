@@ -24,6 +24,7 @@ from tests.harness import as_an_older_release_wrote, CHANGE_LIST_COLUMNS as COLU
 from tests.test_history import history, versions, write
 from tests.test_restore import destination, restore, Terminal, tree
 from tests.vault_oracle import check_vault, snapshot_tree
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -336,6 +337,7 @@ def test_the_lines_are_safe_to_print(job, tmp_path, capsys):
 	assert (code, err) == (0, f"V1 was made while the job went by another path: what is restored for {green}/sub may be another folder's\n"), out
 
 
+@pytest.mark.usefixtures('root_records')
 def test_the_picker_and_a_whole_job_say_it_too_and_accept_does_not(job, tmp_path, capsys, monkeypatch):
 	# FAILS on 0.56.4: no line. The whole job in place is asked about after it, and --accept copies nothing
 	old, new = by_two_paths(job, 'down')
@@ -683,6 +685,7 @@ def random_batch(draw, job, folders, number):
 @pytest.mark.parametrize('lists', ['new', 'both', 'old'])
 @pytest.mark.parametrize('by', ['events', 'comparison'])
 @pytest.mark.parametrize('seed', range(3))
+@pytest.mark.usefixtures('root_records')
 def test_where_the_path_never_changed_every_word_is_0_56_4s(seed, by, lists, release_0564, job, tmp_path, capsys, monkeypatch):
 	# pin: random jobs whose folder has a name that is there again below it. Every history, and restores by version and by the picker, with this release's lists, an older one's, and both in one vault.
 	# They swap no two folders in one batch, after which a history has a `moved from` row that 0.56.4's has not, as it should
