@@ -14406,7 +14406,7 @@ def refused_by_vault(st:os.stat_result, job_vault:str) -> 'int | None':
 	with the file, which costs a moment, and a vault with less room answers ENOSPC). A FIFO, a socket or a device node for its kind (REFUSED_KIND_ERRORS): one is made as cp makes it, by mknod.
 	None for any other error, as a copy is tried then, which says what it is. On a pool the probe lands where the
 	create policy puts it, as a copy would, so one of mixed filesystems can leave out an entry that another disk would take, with its line. Asked through
-	VaultNames.refusal(), of a file of LONG_FILE_FROM or more alone.
+	VaultNames.refusal(), of a file of LONG_FILE_FROM or more, and of a FIFO, a socket or a device node.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
@@ -14864,7 +14864,7 @@ class VaultNames:
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
 	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
-	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length is asked of a pool too, in
+	written on a pool's disks to ask about a name: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay (a length, and a kind of entry, are asked of a pool too, in
 	staging: refusal()). answers: the vault's answer for each name
 	asked this batch (probe()), and for each length and kind of entry (refusal()).
 	disk [Q60]: (mount point, type) of the first mount, of a type of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), that cannot
