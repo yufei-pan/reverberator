@@ -10673,11 +10673,12 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 			timestamp = datetime.datetime.strptime(name.partition('--')[2], VAULT_TIMESTAMP_FORMAT).timestamp()
 			versions[number] = VaultEntry(number, folders[name], timestamp, size, inodes)
 			change_lists[number] = os.path.join(job_vault_path, change_list)
-		if versions and len(versions) != max(versions) - min(versions) + 1:
+		# a number whose folder is there, its list lost, is no gap: the scan's count rule says how it is kept (read_job_vault_r())
+		if versions and (missing := set(range(min(versions), max(versions) + 1)) - set(numbered)):
 			# versions are made newest + 1 and pruned oldest first: a gap is a version deleted by hand or one the listing
 			# left out, and pruning past it would take the version after it for the next one
 			# the way out: the versions below the last gap link forward into a version that is gone, so they go out of the job vault, kept
-			last_gap = max(set(range(min(versions), max(versions) + 1)) - set(versions))
+			last_gap = max(missing)
 			first = 'List every disk of the pool first, as one out of its list can hide a version; if it is still refused, move' if pool else 'Move'
 			raise VaultScanError(f'versions are missing in {job_vault_path} between the committed versions {min(versions)} and {max(versions)}, of which '
 				f'{len(versions)} are there. {first} the versions numbered below {last_gap} (their folders and change lists) out of the job vault, keeping them, '
@@ -12138,8 +12139,18 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# said first: where it is that folder's own list, giving it its name back keeps the version, which moving both out does not
 				owners = ', or '.join(f'{name} is {of_number[vault_version_number(name)]}\'s change list' for name in beside)
 				back = f'if {owners} under another name, give it its name back; '
+			# a folder below the newest version is a version whose list was lost, whatever the others are: an empty list keeps it, where moving it out would take every older one with it
+			lost = [path for number, path in ((vault_version_number(os.path.basename(path)), path) for path in refused) if newest is not None and number < newest
+				and number not in map(vault_version_number, beside) and not any(os.path.basename(path) in names for names in folders.values())]
+			step = ''
+			if lost:
+				step = (f'make an empty file {", ".join(change_list_path(path, 0, 0) for path in lost)}, which keeps {"that version" if len(lost) == 1 else "those versions, one each"} '
+					f'(history then shows of {"it" if len(lost) == 1 else "them"} only what the version folders tell)')
 			# "has" for one folder named, "have" for more; "of it" for one folder; "keeping it" for one folder with nothing moving with it, "keeping them" otherwise
-			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off ({back}if it is still refused once every disk of the vault is there, move {held}what is wrong out of the job vault, keeping {"it" if len(listing.orphans) == 1 and not held else "them"}, and the next attempt goes on, or names what is next)')
+			if not lost or refused_orphans([path for path in refused if path not in lost], newest + 1):
+				step += f'{", and " if step else ""}move {held}what is{" else" if step else ""} wrong out of the job vault, keeping {"it" if len(listing.orphans) == 1 and not held else "them"}'
+			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off '
+				f'({back}if it is still refused once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
 		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder
 		if not place_lone_private_list(job_vault, listing, orphan, manifest, guard):

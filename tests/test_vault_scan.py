@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
+from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import OPTIONS, put_text
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
@@ -2031,3 +2032,61 @@ def test_a_cut_off_commit_is_still_refused_while_a_disk_is_missing(tmp_path, mon
 # --- round 9, Task 3 fix round 3: a failed commit leaves its records and its unplaced list to the scan ---
 
 
+
+
+@pytest.mark.parametrize('lost', [(1,), (0,), (0, 2)], ids=['one_in_between', 'the_oldest', 'two'])
+@pytest.mark.parametrize('beside', [False, True], ids=['alone', 'beside_a_cut_backup'])
+def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, root_records, lost, beside, monkeypatch):
+	# FAILS on 0.56.6: [one_in_between] "versions are missing", with the step to move every version before it out, and once they were out this one too; [the_oldest], [two] to move them out. The step printed is
+	# done, once: every version reads as before, and the next backup commits. A cut backup's folder at the number after the newest is no reason to move anything
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 3)
+	if beside:
+		put_text(job.monitor, 'b/y.txt', 'changed in 4')
+		def cut(*args, **kwargs):
+			raise rv.JobFailure('cut')
+		with monkeypatch.context() as patched, pytest.raises(rv.JobFailure, match='cut'):
+			patched.setattr(rv, 'prepare_change_list', cut)
+			run_backup(job)
+		rv.VAULTS_WITH_VERSIONS.clear()
+	folders = [os.path.basename(folder_of(job, number)) for number in lost]
+	for number in lost:
+		os.remove(os.path.join(vault, list_of(job, number)))
+	named = folders + ([os.path.basename(folder_of(job, 4))] if beside else [])
+	empty = [os.path.join(vault, zero_list(folder)) for folder in folders]
+	it, them = ('that version', 'it') if len(lost) == 1 else ('those versions, one each', 'them')
+	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still '
+		f'refused once every disk of the vault is there, make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell){GOES_ON})')
+	for path in empty:
+		open(path, 'x').close()
+	assert sorted(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+	put_text(job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(job.monitor)
+	run_backup(job)
+	assert kept_versions_wrong(job, expected) == []
+	# each empty list says 0 bytes of its version
+	view_truth.WRONG.clear()
+
+
+def test_a_lost_change_list_and_a_folder_that_is_no_versions_get_a_step_each(tmp_path, root_records):
+	# FAILS on 0.56.6: both are moved out. V1's list lost, and a folder with none two numbers past the newest
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	versions_to(job, 3)
+	os.remove(os.path.join(vault, list_of(job, 1)))
+	v1, v5 = os.path.basename(folder_of(job, 1)), os.path.basename(write_incomplete_version(job, 5, {'x': 'y'}))
+	refused_at_both_doors(job, f'{v1}, {v5} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is '
+		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move what is else wrong out of the job vault, keeping them{GOES_ON})')
+
+
+def test_a_gap_below_a_version_whose_list_is_lost_is_still_one(tmp_path, root_records):
+	# V1 is gone, V2's list lost: what lies below V1 goes out, and V2 is kept by the next step. FAILS on 0.56.6, which took V2 for the gap
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	versions_to(job, 3)
+	os.remove(os.path.join(vault, list_of(job, 1)))
+	shutil.rmtree(folder_of(job, 1))
+	os.remove(os.path.join(vault, list_of(job, 2)))
+	with pytest.raises(rv.VaultScanError, match='versions are missing .* of which 2 are there. Move the versions numbered below 1 '):
+		rv.get_vault_info(vault)
