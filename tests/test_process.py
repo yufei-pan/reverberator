@@ -217,6 +217,28 @@ def test_failing_job_retries_and_others_keep_running(job, tmp_path, run_reverber
 	assert proc.poll() is None
 
 
+def test_a_job_whose_copies_wait_for_their_source_holds_up_no_other_job(job, tmp_path, run_reverberator, process_env):
+	# FAILS: --threads 2 was two copies for all jobs together, so with two that waited no other job made a backup. A copy of the first job's files waits here as one does whose disk does not answer
+	tools, waiting, other = tmp_path / 'tools', tmp_path / 'waiting', create_job(str(tmp_path / 'other'), 'other')
+	tools.mkdir()
+	waiting.mkdir()
+	(tools / 'cp').write_text(f'#!/bin/sh\ncase "$*" in *" {job.monitor}/"*) : > "{waiting}/$$"; exec sleep 90;; esac\nexec {shutil.which("cp")} "$@"\n')
+	(tools / 'cp').chmod(0o755)
+	process_env['PATH'] = f'{tools}:{process_env["PATH"]}'
+	seed_monitor(job, {f'{number}.txt': 'x' for number in range(4)})
+	seed_monitor(other, {'a.txt': 'a'})
+	write_rule(job, extra_rows=[rule_row(other)])
+	proc = run_reverberator(job.rule_path, ['--threads', '2'])
+	wait_until(lambda: len(os.listdir(waiting)) == 2, timeout=15, message='the first job copies nothing')
+	wait_for_committed_count(other, 1, timeout=15)
+	seed_monitor(other, {'b.txt': 'b'})
+	wait_for_committed_count(other, 2, timeout=15)
+	# the job that waits keeps to its two, and a stop ends them
+	assert len(os.listdir(waiting)) == 2 and committed_versions(job) == []
+	proc.terminate()
+	assert proc.wait(timeout=30) == 0
+
+
 def test_every_job_stopped_exits_3(job, run_reverberator):
 	seed_monitor(job, {'a.txt': 'a'})
 	open(os.path.join(job.root, 'skip.txt'), 'w').write('[z-a]\n')
@@ -343,7 +365,7 @@ def test_a_copy_and_a_restore_run_cp_alone_in_the_c_locale_and_no_posix_mode(job
 	out.mkdir()
 	ran = subprocess.run([sys.executable, reverberator_script(), 'restore', f'{job.monitor}/a.txt', str(out), '--version', '0', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']],
 		env=process_env, capture_output=True, text=True, timeout=60)
-	assert (ran.returncode, ran.stderr) == (0, '') and (out / 'a.txt').read_text() == 'a'
+	assert ran.returncode == 0 and re.fullmatch(r'Restoring V0 of .+\n', ran.stderr) and (out / 'a.txt').read_text() == 'a', ran.stderr
 	assert log.read_text().splitlines() == ['cp C []']
 
 

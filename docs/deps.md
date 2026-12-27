@@ -335,8 +335,8 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   limits.
 - `AsyncExecutor`, for a backup's or a restore's copies (`cp -dR --preserve=all -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs) and
   removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
-  executors take their permits from the one semaphore every job shares (`BACKUP_SEMAPHORE`: twice the CPU count, or
-  `--threads`), so it bounds the copies running at once across jobs.
+  executors take their permits from the job's own semaphore (`JobControl.copy_permits`: twice the CPU count, or
+  `--threads`), so it bounds the copies one job runs at once, and one job's copies never wait for another's.
 - `pretty_format_table()`, for debug lines only.
 
 **Quirks and pitfalls.**

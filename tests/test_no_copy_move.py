@@ -7,7 +7,7 @@ and old_copy(); and the full compare (spec section 4): same_file() and its seams
 move through do_backup() with raw events (spec sections 3 to 6): the estimate leaves out what the copy step will link, the copy step
 links (copy_or_link() in do_reverb_backup()), the size books after it, and the line.
 '''
-import errno, os, shutil, stat, subprocess, threading, time
+import errno, functools, os, shutil, stat, subprocess, threading, time
 from collections import deque
 from types import SimpleNamespace                       # old_copy()'s test below builds a key with it; Task 4's helpers use it too
 
@@ -1627,6 +1627,27 @@ def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
 	assert not one_inode(job, 'big/a', 'n/big/a') and not one_inode(job, 'big/b', 'n/big/b') and one_inode(job, 'big/c', 'n/big/c')
 	assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False
 	sem.release()
+	assert_right(job, expected)
+
+
+def test_a_jobs_copies_and_compares_take_permits_of_the_jobs_own(job, monkeypatch):
+	# FAILS: its copies, a first version's and a later one's, and its compare took theirs from the set of all jobs, which holds none here
+	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(0))
+	control = rv.JobControl(job.job_name, copies=1)
+	control.start_attempt()
+	monkeypatch.setattr(rv, 'do_backup', functools.partial(rv.do_backup, job=control))
+	compared = compares(monkeypatch)
+	# one that waits for a permit of the other set ends here, uncommitted, in place of never
+	hung = threading.Timer(20, rv.GREEN_LIGHT.clear)
+	hung.start()
+	try:
+		expected = first_version(job, {'big/a': os.urandom(5000)})
+		mv(job, 'big', 'n/big')
+		put(job.monitor, 'z/new', os.urandom(5000))
+		assert batch(job, expected, into_new('big', 'n') + [(True, 'create', 'z', None)])
+	finally:
+		hung.cancel()
+	assert len(compared.calls) == 1 and one_inode(job, 'big/a', 'n/big/a') and control.copy_permits._value == 1
 	assert_right(job, expected)
 
 

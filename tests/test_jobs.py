@@ -831,7 +831,7 @@ def test_a_job_that_starts_behind_a_link_into_its_own_vault_holds_the_signature_
 	monkeypatch.setattr(sys, 'argv', ['reverberator.py', '--no_log', '--quiet', '-ld', str(tmp_path / 'logs'), job.rule_path])
 	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
 	# what run_daemon() sets and leaves set
-	for name in ('tl', 'BACKUP_SEMAPHORE', 'COMPARE_THREADS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD'):
+	for name in ('tl', 'COMPARE_THREADS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD'):
 		monkeypatch.setattr(rv, name, getattr(rv, name))
 	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['ITS-OWN-UUID'])
 	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: True)

@@ -733,12 +733,14 @@ class JobControl:
 	The threads report a failure here instead of clearing GREEN_LIGHT, so only this job stops; the first failure of an
 	attempt is the one kept. committed is set once the attempt has committed a backup.
 	'''
-	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None):
+	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None, copies:int = 2*os.cpu_count()):
 		self.job_name = job_name
 		# the job's monitored path and its own folder in the vault, which own_vault_problem() asks of
 		self.monitor_path, self.job_vault = monitor_path, job_vault
 		# what the job's marker lines call it: row-<n> for a job whose cleaned name is empty, which log alerts accept
 		self.shown_name = job_name if shown_name is None else shown_name
+		# the permits that its copies, its removals beside them and its compares ( same_file() ) take, across attempts: a set of its own, so a job that waits for its source holds up no other
+		self.copy_permits = threading.Semaphore(copies)
 		self.running = threading.Event()
 		self.failure = None
 		self.committed = threading.Event()
@@ -1350,7 +1352,7 @@ META_RETRY_MODE = -1
 # number: (st_dev, st_ino) of source_path as the copy was queued (drop_given_list()), None where the look failed
 PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link', 'new', 'read', 'number'], defaults=(False, True, None, None))
 
-# by defualt, set the max backup threads to 2* the number of cores
+# the permits of a backup made with no job, 2 for each core; a job has a set of its own ( JobControl.copy_permits )
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
 
 DEFAULT_SNAPSHOT_DELAY = 60
@@ -1929,7 +1931,6 @@ def main(argv:list = None):
 		sys.exit(1)
 
 def run_daemon():
-	global BACKUP_SEMAPHORE
 	global COMPARE_THREADS
 	global tl
 	global GREEN_LIGHT
@@ -1976,14 +1977,8 @@ def run_daemon():
 	if os.geteuid() != 0:
 		tl.teeerror(log_text('Warning: reverberator is not run as root, dynamic nofile tuning will not work. And file permissions can cause errors.'))
 	irm = inotify_resource_manager()
-	if args.threads == 0:
-		# set the max backup threads to 200k, which is usually about the max for a user set in ulimit. pratically unlimited.
-		BACKUP_SEMAPHORE = threading.Semaphore(200000)
-	elif args.threads < 0:
-		# set the max backup threads to -threads * number of cores
-		BACKUP_SEMAPHORE = threading.Semaphore(-args.threads * os.cpu_count())
-	else:
-		BACKUP_SEMAPHORE = threading.Semaphore(args.threads)
+	# the copies each job makes at once: below 0 that many for each core, and for 0 200k, which is usually about the max for a user set in ulimit, practically unlimited
+	copies = args.threads if args.threads > 0 else -args.threads * os.cpu_count() or 200000
 	COMPARE_THREADS = max(1, args.compare_threads)
 	# parse the rule file
 	rules = parse_rules(args.rule_path)
@@ -2051,7 +2046,7 @@ def run_daemon():
 			dict(full_comparison_interval=full_comparison_interval))
 		interval_text = f'{full_comparison_interval:.15g}s' if full_comparison_interval else 'off'
 		tl.info(log_text(f'Backup thread will use only sync attributes: {only_sync_attributes}, keep n versions: {keep_n_versions}, backup size limit: {backup_size_limit}, full comparison interval: {interval_text}'))
-		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule))
+		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule), copies=copies)
 		supervisor = threading.Thread(target=supervise_job,args=(results,index,control,start_attempt),name=f'{job_name} supervisor',daemon=True)
 		supervisor.start()
 		supervisors.append(supervisor)
@@ -2136,10 +2131,10 @@ def get_args(args = None):
 			"  reverberator status\n"
 			"  reverberator history PATH\n"
 			"  reverberator restore PATH [DEST | --in-place]\n\n"
-			"Thread mode:\n"
+			"Thread mode, the copies that each job makes at once:\n"
 			"  --threads < 0 : multiplier of CPU count (e.g. -2 => 2x CPU count)\n"
-			"  --threads = 0 : use a very large worker pool (200000)\n"
-			"  --threads > 0 : exact worker thread count"
+			"  --threads = 0 : a very large number (200000)\n"
+			"  --threads > 0 : exactly that many"
 		),
 		formatter_class=lambda prog: MixedHelpFormatter(
 			prog,
@@ -2154,7 +2149,7 @@ def get_args(args = None):
 	parser.add_argument('-nl','--no_log', action='store_true', help='Disable writing log files to disk.')
 	parser.add_argument('-v','--verbose','--debug', action='store_true', help='Enable verbose debug logging.')
 	parser.add_argument('-V', '--version', action='version', version=f"%(prog)s {__version__} with {lib_vers}; reverb (REcursive VERsioning Backup) generator by pan@zopyr.us")
-	parser.add_argument('-t','--threads', type=int, help='Worker thread count policy for backup processing (see thread mode details below).', default=-2)
+	parser.add_argument('-t','--threads', type=int, help='Copies that each job makes at once, counted for each job, not for all together (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help='Write backup actions to a journal file in the vault path.')
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
@@ -7963,7 +7958,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			 backup_size_limit:str = DEFAULT_BACKUP_SIZE_LIMIT, log_journal:bool = False, startup:JobStartup = None, job:JobControl = None,
 			 full_comparison_interval:float = 0):
 	# full_comparison_interval: seconds between whole-tree comparisons, 0 for none (the rule's Full Comparison Interval).
-	global BACKUP_SEMAPHORE
 	global BACKUP_ENTRY_VALUES_HEADER
 	global GREEN_LIGHT
 	# main function for handling the backup for one reverb. with a job, a failure stops only that job, and so does the job failing
@@ -9061,7 +9055,6 @@ def do_backup(backup_entries:dict,
 	# next batch that does; one that returns uncommitted after the step (its version folder's name taken, or the backup cut part way) has
 	# run the finish
 	global DEBUG
-	global BACKUP_SEMAPHORE
 	global BACKUP_JOURNAL_HEADER
 	global VAULT_TIMESTAMP_FORMAT
 	global CONTENT_FILE_EXTENSION_NAME
@@ -9072,6 +9065,7 @@ def do_backup(backup_entries:dict,
 	# a batch with no entries and no touched scopes compares the whole tree; taken before any entry drops out
 	came_empty = not backup_entries
 	job_vault = os.path.join(vault_path,job_name)
+	permits = BACKUP_SEMAPHORE if job is None else job.copy_permits
 	if pool_guard is None:
 		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault)
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
@@ -9181,7 +9175,7 @@ def do_backup(backup_entries:dict,
 			log_to_journal(journalPath,monitor_path,f'start_reverb_backup_{len(backup_entries)}_enties',job_vault)
 		backuperTeeLogToTl(job_name,'-'* 60)
 		backuperTeeLogToTl(job_name,f'Backing up {monitor_path} to {job_vault}')
-		# NOTE: intentionally not holding BACKUP_SEMAPHORE here: the AsyncExecutors below
+		# NOTE: intentionally not holding one of permits here: the AsyncExecutors below
 		# acquire permits from the same semaphore per command, and holding a permit while
 		# waiting for them deadlocks when permits are exhausted (e.g. --threads 1).
 		# The no-copy move's compare ( same_file() ) takes one of its own on the replay's thread, which holds none when it calls
@@ -9245,7 +9239,7 @@ def do_backup(backup_entries:dict,
 				log_to_journal(journalPath,monitor_path,'initial_complete_backup',backup_folder)
 			manifest.reset(backup_folder)
 			first = TreeWriter(backup_folder,vault_names=vault_names)
-			mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
+			mcae = multiCMD.AsyncExecutor(semaphore=permits,quiet=True)
 			pending = []
 			try:
 				# the walk yields each folder before its contents
@@ -9620,7 +9614,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied,growth=growth,names=names,vault_names=vault_names)
+				applied=applied,growth=growth,names=names,vault_names=vault_names,permits=permits)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -18358,7 +18352,7 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None)) -> 'tuple | None':
+def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (None, None), permits:threading.Semaphore = None) -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
 	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
@@ -18368,13 +18362,13 @@ def same_file(source:str, kept:str, blocks:tuple, unit:int = 1, tells:tuple = (N
 	COMPARE_BLOCK_BYTES, the caller's to reuse.
 
 	Each file is opened once, and its metadata and then its bytes are read through that handle, as cp reads a file: a change
-	after the open is one after the take, and a file replaced at its path after the open is not read. One BACKUP_SEMAPHORE
-	permit is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
+	after the open is one after the take, and a file replaced at its path after the open is not read. One of permits
+	(do_backup()'s; None: BACKUP_SEMAPHORE) is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
 	copies, and it is given back before this returns. Where both files are sparse, a range that is a hole in both is skipped,
 	as cp --sparse=always copies by data. tells: PoolGuard.tell and vault_tell, for a file with holes on a pool to be read on its disk (read_where()), where one more look at each finds
 	what the pool shows: kept's number is the pool's then.
 	'''
-	permit = BACKUP_SEMAPHORE
+	permit = permits or BACKUP_SEMAPHORE
 	if not GREEN_LIGHT.is_set():
 		return None
 	# waited for as multiCMD's dispatcher waits for a copy's permit (acquire(timeout=0.1) in a loop, looking at its stop between),
@@ -21114,7 +21108,7 @@ def settle_ops(folders, sweep = (), version_bytes:int = None, *, vault_names:'Va
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
 					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None,
-					 growth:tuple = None,names:dict = None,*,vault_names:'VaultNames') -> VaultManifest:
+					 growth:tuple = None,names:dict = None,*,vault_names:'VaultNames',permits:threading.Semaphore) -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -21190,8 +21184,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	( BatchSizes.alone() ) and it compares equal to the monitored file, metadata (its mtime at the vault's time unit) and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
 	ended with no stop, one line names the files the version holds by such links and their bytes.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
+	permits, do_backup()'s, is the set that each copy, removal and compare here takes one of.
 	'''
-	global BACKUP_SEMAPHORE
 	global GREEN_LIGHT
 	if reported is None:
 		reported = set()
@@ -21312,8 +21306,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# the batch's two buffers, made at its first compare: one compare at a time uses them, on this thread
 			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
 		try:
-			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
-			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell))
+			# its own of permits, which this thread does not hold when it calls it ( do_backup()'s note )
+			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit,tells=(None if vault_names is None else vault_names.tell,writer.tell),permits=permits)
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -22041,7 +22035,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
-		mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
+		mcae = multiCMD.AsyncExecutor(semaphore=permits,quiet=True)
 		leave = growth_scan()
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 		leave_out_grown(leave,mcae)
@@ -24883,7 +24877,7 @@ def read_restore_marker(target:str):
 # copies was killed or cut before any sync of them succeeded (restore_entry())
 RESTORE_RECOPY_REASONS = ('sync failed', 'cut')
 
-def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None) -> str:
+def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion, unsynced:bool = False, recopy:str = None, made:bool = False, new:bool = False, denied:list = None, disks:list = None, kept:str = '') -> str:
 	'''
 	Mark target, the folder a restore of rel of job_name from version writes into, or its place on a disk of its pool
 	(marker_places()), as the restore's own unfinished output, and return the marker's path. It is written under a partial name, readable by this user alone, and renamed into place,
@@ -24898,9 +24892,12 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given. disks, the branches of the mergerfs pool the
 	restore began on (claim_parts()), is written where there is such a list (not None), which every restore of 0.56.3 has, an empty one off a pool, as a marker
 	without it, 0.56.2's, counts every disk as begun on: one written off a pool that named none would read so once its folder is on a pool.
+	kept, a file restore_entry() keeps for this, is written into in the partial's place where it lies in target and is there: opened as it is, the record written
+	at its start and it cut to the record's length, it asks the disk for no new file, and, where a filesystem writes kept room in place, for no new block up to the length kept.
 	'''
 	marker = os.path.join(target, RESTORE_MARKER_NAME)
-	temp = partial_copy_path(marker)
+	in_kept = os.path.dirname(kept) == os.path.dirname(marker) and os.path.lexists(kept)
+	temp = kept if in_kept else partial_copy_path(marker)
 	# ASCII, a name that is not UTF-8 included
 	record = {'job': job_name, 'path': rel, 'version': version.name}
 	if unsynced:
@@ -24912,10 +24909,11 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	if disks is not None:
 		record['disks'] = disks
 	data = json.dumps(record).encode('ascii')
-	fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+	fd = os.open(temp, os.O_WRONLY | os.O_NOFOLLOW | (0 if in_kept else os.O_CREAT | os.O_EXCL), 0o600)
 	try:
 		with os.fdopen(fd, 'wb') as f:
 			f.write(data)
+			f.truncate()
 			f.flush()
 			# a restore stopped by a crash is picked up from it
 			os.fsync(f.fileno())
@@ -25795,8 +25793,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	claim (or before a file target's copy). A sync through an
 	fd opened after a writeback error may not hear of it, as another sync of the disk (the daemon's own vault flush) may
 	have met it first; one opened before always does. The marker's record of what is on disk lives as follows. Written at
-	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps one block, which goes right before each rewrite of the marker, and as the run ends, so copies that fill the disk
-	leave the rewrite its block. Once a sync of the target succeeds after the copies, the marker is
+	the claim, before any copy, it holds "unsynced". Beside it a file of a partial copy's name keeps room for a record: the next rewrite of the marker in its folder is written into it, which is then renamed over the
+	marker (write_restore_marker()), so a disk that the copies filled need make no new file for it; where no rewrite takes it, it goes as the run ends. Once a sync of the target succeeds after the copies, the marker is
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
@@ -25844,7 +25842,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	private = None
 	# set once a signal stopped the run
 	stopped = False
-	# a file beside the marker, kept for its block: the marker's rewriting takes it on a disk that the copies filled
+	# a file beside the marker, kept for its inode and blocks: the marker's rewrite is written into it on a disk that the copies filled
 	spare = ''
 
 	def mark(unsynced:bool = False, recopy:str = None, new:bool = False):
@@ -25852,13 +25850,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		if report.moved:
 			# the target's path leads to another filesystem now: nothing is written there, and the claim's marker stays as it is
 			return
-		with contextlib.suppress(OSError):
-			os.unlink(spare)
 		denied = []
 		try:
 			# the claim's through the pool, each of whose disks it just asked; each one after it on the disk that holds it
 			for place in marker_places(target, disks) if report.marker is not None else [target]:
-				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks)
+				write_restore_marker(place, os.path.basename(job_vault), rel, version, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied, disks=report.disks, kept=spare)
 		finally:
 			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, whose error
 			# fails this step as their own fsync's would
@@ -26017,11 +26013,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			if marked:
 				remove_stale_partials(target, resolved.path, report, rel)
 			with contextlib.suppress(OSError):
-				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. one block, as the marker is written in one: a job, a path, a version and a pool's disks
-				spare = partial_copy_path(os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME))
+				# on the disk that holds the marker, a partial by its name, so a run again removes a killed one's. as long as the claim's record, as a job, a path and a pool's disks can pass a block, and the 8 bytes a rewrite's can be longer by ('sync failed' in the place of 'cut')
+				claimed = os.path.join(marker_places(target, disks)[0], RESTORE_MARKER_NAME)
+				spare = partial_copy_path(claimed)
 				fd = os.open(spare, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 				try:
-					os.posix_fallocate(fd, 0, 4096)
+					os.posix_fallocate(fd, 0, os.lstat(claimed).st_size + 8)
 				finally:
 					os.close(fd)
 			for entry_rel, walked in walk:

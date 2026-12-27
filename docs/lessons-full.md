@@ -950,3 +950,16 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: it guarded a consequence with a stop, where the consequence itself could be ended. The stop then stayed after its reason went, as nobody asked which guards a new repair makes needless.
 - What is lost: a file changed twice since the cut loses its first state, in this one state (the user's "Finish, never undo" of 2026-12-17 no longer holds there).
 - Lesson: when a repair is built, look for the refusals that stood in for it, and take them out with it: a refusal whose harm is mended is one more way for a job to stand still. It corrects this repo's lesson of 2026-12-19 on such a list, for the states where a version shows or the database names none.
+
+## 2026-12-27 reverberator 0.56.7: --threads counts the copies of each job
+- Changed: the daemon's `--threads` (default -2: two for each CPU core) counts the copies that each job makes at once, where it counted those of all jobs together. Each job has a set of permits of its own (`JobControl.copy_permits`), which its copies, its removals beside them and its compares of moved files take. Every form of the option means for each job what it meant for all.
+- Why we had to change: one set for all jobs made each job's backup wait for every other job's copies: a small job beside a large first backup came last, whatever its interval.
+- Original design was wrong because: the number was taken as a bound on the disk, which it never was where the vaults lie on several disks, and it was also what kept the jobs apart, which nobody had asked of it.
+- Cost: jobs that back up at the same moment make up to that many copies each: four jobs with `--threads 6` up to 24, on one disk where their vaults share one. Nothing bounds them all together but the open files, the tasks and the memory that the service may have.
+- Lesson: a limit that several workers share lets the one that waits hold up the others. Give each its own, and say in the option's help what the number counts.
+
+## 2026-12-27 reverberator 0.56.7: the status records and the vault's database are the daemon's user's alone
+- Changed: the daemon's records in its state folder (`daemon.json`, `job-<name>.json`, `pool-disks.json`) and the vault's database with its journal are 0600, where the records were 0644 and the database had the mode that the umask gave it. One that an older release left is closed as the daemon next writes or opens it. `status`, `history` and `restore` of another user stop with one line, exit 1, that names the record and says as whom to run the command; `status` showed such a user the jobs, exit 0.
+- Why we had to change: the user's answer, 2026-12-27, "Close both (Recommended)".
+- Original design was wrong because: the records were written for our own commands, which root types, and got the mode that lets everybody read them only because nobody had asked who does.
+- Lesson: a file that a daemon writes for its own commands gets the narrowest mode from its first day, as closing it later changes what a command answers. And a command that cannot read one says that it is closed, and to whom it is open, never that there is none.
