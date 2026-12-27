@@ -1992,7 +1992,8 @@ def test_a_pool_branch_gone_while_the_put_back_looks_for_a_link_to_write_fails_t
 	own = os.path.join(previous, 'd', 'inner.txt')
 	assert os.path.isfile(own) and not os.path.islink(own) and read_bytes(own) == b'i0'
 	assert read_bytes(os.path.join(tree, 'd', 'inner.txt')) == b'i1'
-	on_c = os.path.join(branches[2], r_job.job_name, os.path.basename(previous), 'd', 'inner.txt')
+	# off c's folder: a disk that is not mounted has nothing at its place, so its own look says nothing of the entry, and only the check of the pool does
+	on_c = os.path.join(r_job.root, 'off-c', 'inner.txt')
 	folder_times = os.stat(os.path.dirname(own))
 	real_put_back, real_lstat = rv.put_back_forward_links, os.lstat
 	armed, dropped = [], []
