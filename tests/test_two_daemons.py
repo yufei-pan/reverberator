@@ -32,11 +32,11 @@ class Daemon:
 		self.job = job
 		self.info, self.manifest = rv.get_vault_info(job.job_vault), rv.VaultManifest(job.job_vault)
 
-	def back_up(self, entries):
+	def back_up(self, entries, keep_n_versions=0):
 		# a second later, as a folder of the same second is told by its name
 		time.sleep(1.1)
 		self.info, self.manifest, committed = rv.do_backup(entries, job_name=self.job.job_name, monitor_path=self.job.monitor, vault_path=self.job.vault, only_sync_attributes=True,
-			keep_n_versions=0, backup_size_limit='0', vaultInfo=self.info, manifest=self.manifest)
+			keep_n_versions=keep_n_versions, backup_size_limit='0', vaultInfo=self.info, manifest=self.manifest)
 		assert committed
 
 
@@ -93,6 +93,26 @@ def test_a_second_daemons_comparison_takes_no_version_it_did_not_make(job, monke
 	one.manifest.close()
 	other.manifest.close()
 	assert numbers(job) == ['V0', 'V1'] and views() == made and len(rv.get_vault_info(job.job_vault).vault_info_dict) == 2
+
+
+@pytest.mark.parametrize('kind', ['events', 'whole'])
+def test_a_second_daemon_takes_no_version_for_a_limit_before_it_is_stopped(job, kind):
+	# FAILS on 0.56.6, the batch of events: under its Keep N it removed the oldest versions first and met the version that it did not know after that, so who then stopped the other daemon had lost them.
+	# A comparison is asked as it begins (pin)
+	seed_monitor(job, {'a.txt': 'first', 'b.txt': 'kept'})
+	run_backup(job)
+	for text in ('one', 'two'):
+		# a second later, as a folder of the same second is told by its name
+		time.sleep(1.1)
+		run_backup(job, change(job, text))
+	one, other = Daemon(job), Daemon(job)
+	one.back_up(change(job, 'three'))
+	entries = change(job, 'four')
+	with pytest.raises(rv.JobFailure, match='V3--.*another one backs up into it. Stop one of the two'):
+		other.back_up(entries if kind == 'events' else OrderedDict(), keep_n_versions=2)
+	one.manifest.close()
+	other.manifest.close()
+	assert numbers(job) == ['V0', 'V1', 'V2', 'V3']
 
 
 @pytest.mark.parametrize('meanwhile', ['in_the_middle', 'done'])

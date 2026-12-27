@@ -9462,6 +9462,10 @@ def do_backup(backup_entries:dict,
 			backup_limit_size, backup_limit_inode = get_backup_limits_from_str(backup_size_limit=backup_size_limit,vault_fs_size=vault_fs_size,vault_fs_inode=vault_fs_inode)
 			backuperTeeLogToTl(job_name,f'Calculated backup size limit {backup_limit_size} and backup inode limit {backup_limit_inode}')
 			backuperTeeLogToTl(job_name,f'Vault size {vault_size} and vault inodes {vault_inodes}')
+			if tree is None:
+				# another daemon's version is asked about before a version goes for a limit too, not only at the hand-over, in a transaction that writes nothing. A roll-forward asked as it began, and its transaction holds its rows
+				manifest.begin(latest_version_info.version_number)
+				manifest.rollback()
 			# round 0.56.2 (spec section 4): a prune cut after its rename that the scan did not finish (a history or restore reading the vault
 			# put it off, the version was the only one kept, or the finish's rename failed, prune_tree_version()'s line) is finished here,
 			# once, whatever the limits say, while another version is kept (prune_tree_version() never prunes the last), said first as the
