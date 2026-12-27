@@ -24690,7 +24690,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
 	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
-	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()), but with reached, a mergerfs pool's own call once dest's parts on its disks were given it all: no mode is then given. With top, dest is a whole job's top folder and source
+	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()), but with reached, a mergerfs pool's own call once dest's parts on its disks were given it all, and where source has an access list, as only there a disk's part can be narrower than the others: no mode is then given. With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
 	trusted.reverberator.* names; source's own when it holds no record, its mode, which is the daemon's, cut to 0700: whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
@@ -24739,7 +24739,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 		meta = version_root_record(source, warn) if top else None
 		if meta is None:
 			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, None)
-		if reached:
+		if reached and ACCESS_LIST in (names if meta.xattrs is None else meta.xattrs):
 			# each part has its own mode, narrowed where its disk took no access list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses the list through the pool)
 			meta = meta._replace(mode=None)
 		for name in names if meta.xattrs is None else meta.xattrs:
