@@ -4636,7 +4636,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		if fingerprint is not None and not os.path.isdir(mount_point):
 			# a disk that does not answer, or a user's mount that no other user can look into ( private_mount() ): nothing to watch, looked at again with the next table. No event tells what is there, so it is unwatched, which holds the
 			# matched time and has retry_unwatched() look at each take, once the mount is gone too
-			if unwatched is not None and mount_point not in unwatched:
+			# passed over in silence: one gone since the table was read, as a container's is, or hidden below a later mount, and a file or a link there now ( quiet_look(), as walk_again() asks )
+			if unwatched is not None and mount_point not in unwatched and quiet_look(mount_point) not in ('gone', 'other'):
 				watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} cannot be looked into, so nothing on it is backed up; the vault keeps what it holds of that folder',warning=True)
 				unwatched.add(mount_point)
 			continue

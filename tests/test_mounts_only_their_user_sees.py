@@ -170,3 +170,14 @@ def test_a_mount_that_appears_and_cannot_be_looked_into_is_said_once_and_unwatch
 		unmount()
 	if error == errno.EIO:
 		assert watcher.follow() == 1 and watcher.queued() == [('scan', folder)] and watcher.unwatched == set()
+
+
+def test_a_mount_that_is_gone_or_hidden_when_looked_at_is_passed_over(tmp_path, fake_mount_table, monkeypatch):
+	# fails with the line at each table and the folder unwatched, so that no batch claims that the vault matches the whole tree: the table names a mount point with nothing at it, as a mount that goes between the
+	# table's read and the look leaves it (a container's), or one hidden below a later mount. No line, nothing unwatched, nothing queued, as on 0.56.6
+	monitor = os.path.realpath(tmp_path / 'm')
+	os.makedirs(monitor)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	fake_mount_table.write(_mount_line(60, os.path.join(monitor, 'gone')))
+	for _ in range(2):
+		assert watcher.follow() == 0 and watcher.queued() == [] and watcher.unwatched == set() and watcher.lines == []
