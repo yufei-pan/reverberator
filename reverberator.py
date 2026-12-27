@@ -25101,7 +25101,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	be listed, where a disk is there now that was not there or not listed at the claim, or one of whose disks the claim recorded with an identity is unmounted or replaced since, or cannot be looked
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
-	came as the last batch went in place is named, and nothing else changes. A batch of which more than one copy found no room (report.no_room) stops the walk too. Once
+	came as the last batch went in place is named, and nothing else changes. A batch of which more than one copy found no room (report.no_room) stops the walk too. As the walk ends the vault's pool is
+	asked once more (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
@@ -25302,6 +25303,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				report.fail(rel, str(e), error=e)
 				return
 			disks = open_restore_disks(target, lock, report, rel)
+			# the pool of the vault as the walk begins, for one question once it ended
+			vault_pool = PoolGuard([job_vault])
 			try:
 				parts = claim_parts(target, lock, disks, marked, report, resume and not marked)
 			except CommandError as e:
@@ -25394,6 +25397,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				else:
 					sync_restore(disks, folder, report, rel)
 			return
+		# a disk of the vault's pool that went since the command asked (vault_pool_warning()) took what it holds along, with no error: an unmounted disk has no folder there
+		report.vault_incomplete = report.vault_incomplete or vault_pool.problem()
 		# the copies on disk before the marker goes: a crash after must not leave a finished-looking target with empty files.
 		# synced, the marker says so before anything is handed over, so a run stopped among the hand-over can be finished;
 		# a recopy is done only once every entry was copied again
@@ -26610,7 +26615,7 @@ def restore_command(args) -> int:
 			finally:
 				report.progress(sys.stderr, done=True)
 	print(report.summary())
-	return EXIT_COMMAND_FAILED if report.failed or incomplete else 0
+	return EXIT_COMMAND_FAILED if report.failed or report.vault_incomplete else 0
 
 def run_command(argv:list) -> int:
 	'''Run the command argv names and return its exit status; a CommandError prints its message on stderr.'''

@@ -7,6 +7,7 @@ import os
 import pytest
 
 import reverberator as rv
+from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
 from tests.test_restore import destination, restore, tree
 from tests.test_restore_in_place import twenty_files
 
@@ -87,3 +88,46 @@ def test_one_file_too_big_for_the_disk_does_not_stop_the_rest(job, tmp_path, cap
 	code, stdout, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, len(tried)) == (1, 20) and len(tree(os.path.join(out, 'proj'))) == len(wanted), stdout
 	assert '1 failed: run the same restore again to retry them, or again with --accept to keep the result as it is. ' in stdout
+
+
+# ---- a disk of the vault's pool that goes while the restore runs
+
+@pytest.mark.parametrize('when', ['before_the_walk', 'in_the_walk'])
+def test_a_disk_of_the_vaults_pool_that_went_while_a_restore_ran_is_said(when, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: exit 0 with b1 to b3 alone, the marker gone, no line: a disk unmounted has no folder there, so it tells nothing, as one that never held any
+	v1, out = vault.at('v1'), destination(tmp_path)
+	shelf = str(tmp_path / 'unmounted')
+	restore_entry, make_restore_folder, went = rv.restore_entry, rv.make_restore_folder, []
+
+	def goes():
+		if not went:
+			went.append(True)
+			vault.hide('v1', vault.rel)
+			os.rename(v1, shelf)
+			os.mkdir(v1)
+			fake_pool.drop(v1)
+
+	def restoring(*args, **kwargs):
+		if when == 'before_the_walk':
+			goes()
+		return restore_entry(*args, **kwargs)
+
+	def making(dest):
+		if when == 'in_the_walk':
+			goes()
+		return make_restore_folder(dest)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'restore_entry', restoring)
+		patched.setattr(rv, 'make_restore_folder', making)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')
+	target = os.path.join(out, 'photos')
+	assert went and code == 1, (stdout, err)
+	assert sorted(name for name, text in tree(target).items() if text is not None and name != rv.RESTORE_MARKER_NAME) == ['2019/b1', '2019/b2', '2019/b3']
+	assert f'The vault may be incomplete: disk {v1} of pool {job.vault} is not mounted. So entries this run did not meet may be missing: run the same restore again once that is fixed' in stdout
+	assert marker_of(target) is not None
+	os.rmdir(v1)
+	os.rename(shelf, v1)
+	fake_pool.mount(v1)
+	vault.show('v1')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')
+	assert (code, err) == (0, '') and sorted(name for name, text in tree(target).items() if text is not None) == [f'2019/{name}' for name in ('a1', 'a2', 'a3', 'b1', 'b2', 'b3')], stdout
