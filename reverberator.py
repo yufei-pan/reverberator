@@ -903,7 +903,7 @@ def boot_id() -> 'str | None':
 
 def process_start_ticks(pid:int) -> 'int | None':
 	'''
-	When process pid started, in clock ticks after boot (field 22 of its /proc stat), or None when unreadable.
+	When process pid started, in clock ticks after boot (field 22 of its /proc stat), or None when unreadable, and for a process that has ended and is not gone yet (state Z or X): it runs nothing.
 	With the pid it tells a running daemon from a stale file whose pid another process took.
 	>>> process_start_ticks(os.getpid()) > 0
 	True
@@ -912,7 +912,8 @@ def process_start_ticks(pid:int) -> 'int | None':
 		with open(f'/proc/{pid}/stat', 'rb') as f:
 			text = f.read().decode('utf-8', 'replace')
 		# the command name in the first fields can hold spaces and brackets, so count from the last )
-		return int(text[text.rindex(')') + 1:].split()[19])
+		fields = text[text.rindex(')') + 1:].split()
+		return None if fields[0] in ('Z', 'X') else int(fields[19])
 	except (OSError, ValueError, IndexError):
 		return None
 

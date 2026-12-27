@@ -100,9 +100,11 @@ def test_a_second_daemon_on_the_same_rule_file_ends_before_it_writes_anything(jo
 	said = ''.join(second._err_buf)
 	assert said == f'reverberator EXITING with error: a daemon already runs {other_name} (pid {first.pid}): `reverberator status` shows it\n' and alerting_lines(said)
 	assert not second._out_buf and record.read_bytes() == before and first.poll() is None
-	# the service's own restart: the old daemon is gone and its record stays, so the next starts
+	# the service's own restart: the old daemon has ended and its record stays, so the next starts. FAILS without its line while the old one's parent has not asked for its end (state Z in /proc), as here:
+	# it kept its pid and start ticks, so status said running and each start exited 1
 	first.send_signal(signal.SIGKILL)
-	first.wait(timeout=10)
+	os.waitid(os.P_PID, first.pid, os.WEXITED | os.WNOWAIT)
+	assert not rv.read_status(str(tmp_path / 'state')).alive
 	third = run_reverberator(job.rule_path)
 	wait_until(lambda: json.loads(record.read_bytes())['pid'] == third.pid, message='the start over a dead daemon\'s record')
 	assert third.poll() is None
