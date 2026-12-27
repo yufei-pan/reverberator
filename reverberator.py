@@ -2132,7 +2132,7 @@ def get_args(args = None):
 			"  reverberator status\n"
 			"  reverberator history PATH\n"
 			"  reverberator restore PATH [DEST | --in-place]\n\n"
-			"Thread mode, the copies that each job makes at once (each job has a number of its own):\n"
+			"Thread mode, the copies that each job makes at once:\n"
 			"  --threads < 0 : multiplier of CPU count (e.g. -2 => 2x CPU count)\n"
 			"  --threads = 0 : a very large number (200000)\n"
 			"  --threads > 0 : exactly that many"
