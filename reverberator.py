@@ -8847,7 +8847,7 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	check_monitored_mount(monitor_path,walked_table,root_mount)
 	seen, left = (set(), set()) if job is None else (job.inner_mounts_seen(), job.inner_mounts_left())
 	listed = set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool)
-	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) | (left & inner_mount_rels(walked_table,monitor_path,skip,pool=pool))
+	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) | (left & inner_mount_rels(walked_table,monitor_path,skip,pool=pool) if left else set())
 	unmounted -= paused
 	if unmounted:
 		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted])
