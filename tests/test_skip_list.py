@@ -620,3 +620,27 @@ def test_fingerprint_is_the_utf8_hash_of_the_patterns(tmp_path):
 	import xxhash
 	sl = rv.SkipList(str(tmp_path), ['*.tmp', 'ünïcode/'])
 	assert sl.fingerprint == xxhash.xxh64('*.tmp\nünïcode/'.encode('utf-8')).hexdigest()
+
+
+@pytest.mark.parametrize('lines, said', [
+	(['www/'], ('{}/www/ and 2 more', 'them')),
+	(['*.log'], ('{}/a.log and 1 more', 'them')),
+	(['c'], ('{}/www/c', 'it')),
+	(['*.tmp'], None),
+], ids=['a_folder_with_all_in_it', 'two_files', 'one_file', 'nothing_held'])
+def test_what_the_list_leaves_out_of_the_next_version_is_said_once(job, poll_fast, capsys, lines, said):
+	# FAILS but the last: only 'Deleted file/folder', a line an entry, as of what is gone from the tree
+	seed_monitor(job, {'a.log': 'a', 'gone': 'g', 'www/b.log': 'b', 'www/c': 'c'})
+	_backup(job)[1].close()
+	# one that is only gone is not counted
+	os.remove(os.path.join(job.monitor, 'gone'))
+	sl = rv.SkipList(job.monitor, lines)
+	for turn in range(2):
+		capsys.readouterr()
+		_backup(job, skip_list=sl)[1].close()
+		out = ''.join(capsys.readouterr())
+		if said is None or turn:
+			assert 'The skip list leaves out' not in out
+		else:
+			first, it = said
+			assert f'The skip list leaves out {first.format(job.monitor)}, which the newest version holds: the next version is made without {it}, and older ones keep {it}' in out

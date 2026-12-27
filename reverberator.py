@@ -17696,6 +17696,11 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
 			drop_entries_under(backup_entries, [os.path.join(monitor_path, rel).rstrip('/') + '/' for rel in kept])
 			deleted = [rel for rel in deleted if rel not in kept and kept.isdisjoint(scope_folders(rel))]
+		# what the newest version holds and the list leaves out now is not gone from the tree: the list, or how it is read, changed, and its lines below would not tell
+		skipped = [rel for rel in deleted if skipped_rel(given_skip, rel)]
+		if skipped:
+			more, it = (f' and {len(skipped) - 1:,} more', 'them') if skipped[1:] else ('', 'it')
+			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'The skip list leaves out {os.path.join(monitor_path,skipped[0])}{more}, which the newest version holds: the next version is made without {it}, and older ones keep {it}')
 		for rel in deleted:
 			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
