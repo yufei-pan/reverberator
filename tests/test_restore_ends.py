@@ -4,14 +4,15 @@ How a restore ends: with what it could do, a line for what it could not, and nev
 import errno
 import os
 import shutil
+from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
 from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
-from tests.test_restore import backup, destination, restore, tree
-from tests.test_restore_in_place import twenty_files
+from tests.test_restore import backup, destination, restore, tree, version_path, versions
+from tests.test_restore_in_place import asides, twenty_files
 
 pytestmark = pytest.mark.unit
 
@@ -215,3 +216,33 @@ def test_a_whole_job_in_place_is_asked_for_the_room_of_the_version_it_restores(n
 	else:
 		assert (code, stdout) == (rv.EXIT_USAGE, '') and f' has {rv.show_size(200_000)} free, less than the {rv.show_size(size)} that V0 takes in the vault; ' in err, (stdout, err)
 		assert os.listdir(job.monitor) == []
+
+
+# ---- what a restore in place moves aside
+
+def test_what_was_moved_aside_is_left_out_where_its_old_name_was(job, tmp_path, capsys):
+	# FAILS: the next version holds the cache, under the name the restore gave the folder, as the pattern says where it lies: 300 GB of it can push every old version out of a size limit
+	skip_list = rv.SkipList(job.monitor, ['/www/cache/', '/www/*.log'])
+	seed_monitor(job, {'www/index': 'v0', 'www/cache/big': 'b' * 1000, 'www/a.log': 'l'})
+	run_backup(job, skip_list=skip_list)
+	write_rule(job)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/www', '--in-place', '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	[aside] = asides(job.monitor, 'www')
+	backup(job, (aside + '/', 'move', 'www/'), ('www/', 'create'), skip_list=skip_list)
+	wanted = {'www/': None, 'www/index': 'v0', f'{aside}/': None, f'{aside}/index': 'v0'}
+	assert tree(version_path(job, 1)) == wanted
+	assert os.path.exists(f'{job.monitor}/{aside}/cache/big')
+	# and so by a comparison of the whole tree, which finds nothing to do
+	assert rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0',
+		skip_list=skip_list)[2] is not True or tree(version_path(job, versions(job)[-1].number)) == wanted
+
+
+def test_a_pattern_for_what_restores_move_aside_goes_on_matching():
+	# pin: a list that leaves them out by the name the restore gave. FAILS: the second list, below an aside; a name that only looks like one is a name of its own
+	aside = 'www.before-restore-2026-12-26_15-00-00'
+	skip_list = rv.SkipList('/m', ['*.before-restore-*'])
+	assert skip_list.skips(aside + '/') and skip_list.skips(f'a/{aside}-2') and not skip_list.skips('www/')
+	skip_list = rv.SkipList('/m', ['/www/cache/'])
+	assert [skip_list.skips(rel) for rel in (f'{aside}/cache/', f'{aside}-3/cache/', f'{aside}{aside[3:]}/cache/', f'{aside}x/cache/', 'www.before-restore-mine/cache/', f'a/{aside}/cache/')] == [
+		True, True, True, False, False, False]

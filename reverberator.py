@@ -483,9 +483,14 @@ def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.L
 	with to_process_lock:
 		to_process.append(event)
 
+# what a restore in place adds to the name of what it moves aside, before the time and, where that name is taken too, a number (move_aside())
+ASIDE_ENDING = '.before-restore-'
+ASIDE_ENDINGS = re.compile(r'(?:\.before-restore-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?)+(?=/|\Z)')
+
 class SkipList:
 	'''A gitignore-style list of paths below a monitored folder that are not backed up.
-	Patterns match paths relative to the monitored folder, folders carrying a trailing "/". The monitored folder itself is never skipped.'''
+	Patterns match paths relative to the monitored folder, folders carrying a trailing "/". The monitored folder itself is never skipped.
+	What a restore in place moved aside is skipped where its old name or the new one is: the program chose the new one, so a pattern that says where a folder lies goes on leaving it out.'''
 	def __init__(self, monitor_path:str, lines=(), source:str = ''):
 		self.monitor_path = monitor_path
 		self.source = source
@@ -528,12 +533,16 @@ class SkipList:
 		Callers guarantee its parent folder is not skipped, so only the entry itself is checked.'''
 		if rel in ('', '/') or not self.patterns:
 			return False
-		return self._spec.match_file(rel)
+		return self._spec.match_file(rel) or ASIDE_ENDING in rel and self._spec.match_file(ASIDE_ENDINGS.sub('', rel))
 
 	def deciding_pattern(self, rel:str, is_dir:bool) -> 'str | None':
 		'''
 		The pattern that skips a root-relative path, or the first skipped folder above it, as the walk never goes into a
 		skipped folder; None when nothing skips it.
+		>>> aside = 'www.before-restore-2026-12-26_15-00-00'
+		>>> skip = SkipList('/m', ['/www/cache/', '*.before-restore-*/'])
+		>>> [skip.deciding_pattern(rel, True) for rel in ('www/cache', f'{aside}/cache', 'x/www/cache')], SkipList('/m', ['/www/cache/']).deciding_pattern(f'{aside}-1/cache', True)
+		(['/www/cache/', '*.before-restore-*/', None], '/www/cache/')
 		>>> skip = SkipList('/m', ['build/', '*.tmp', '!keep.tmp', 'cache/', '!cache/keep'])
 		>>> [skip.deciding_pattern(rel, is_dir) for rel, is_dir in (('build/x', False), ('cache/keep', False),
 		...     ('a/b.tmp', False), ('a/keep.tmp', False), ('build', True), ('build', False), ('', True))]
@@ -542,9 +551,10 @@ class SkipList:
 		parts = rel.strip('/').split('/') if self.patterns and rel.strip('/') else []
 		for depth in range(1, len(parts) + 1):
 			entry = '/'.join(parts[:depth]) + ('/' if depth < len(parts) or is_dir else '')
-			result = self._spec.check_file(entry)
-			if result.include:
-				return self._spec.patterns[result.index].pattern
+			for name in (entry, ASIDE_ENDINGS.sub('', entry)):
+				result = self._spec.check_file(name)
+				if result.include:
+					return self._spec.patterns[result.index].pattern
 		return None
 
 	def skips_path(self, path:str, is_dir:bool) -> bool:
@@ -24291,13 +24301,13 @@ def move_aside(path:str) -> str:
 	>>> shutil.rmtree(top)
 	'''
 	stamp = time.strftime('%Y-%m-%d_%H-%M-%S')
-	aside = f'{path}.before-restore-{stamp}'
+	aside = f'{path}{ASIDE_ENDING}{stamp}'
 	number = 0
 	# the restored path's folder is one only root or this user can write in (unsafe_folder_on_path()), or a sticky one
 	# where another user could only take this name for an entry of their own, which the rename would replace
 	while os.path.lexists(aside):
 		number += 1
-		aside = f'{path}.before-restore-{stamp}-{number}'
+		aside = f'{path}{ASIDE_ENDING}{stamp}-{number}'
 	os.rename(path, aside)
 	return aside
 
