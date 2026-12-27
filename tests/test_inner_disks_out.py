@@ -8,6 +8,7 @@ import reverberator as rv
 from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor, wait_until, write_fstab
 from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _recorded, fake_mount_table,
 	ONCE_VENUES)
+from tests.test_io_errors import _Batches
 from tests.test_pool_pause import _at_the_start, _pool_of_folders, _told, _write, UNMOUNTED
 
 
@@ -63,6 +64,51 @@ def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds
 		assert not os.path.lexists(os.path.join(newest, 'disk'))
 	else:
 		assert os.listdir(os.path.join(newest, 'disk')) == ['log.txt']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('ends', ['its line taken out of fstab', 'the disk mounted again'])
+def test_what_was_written_into_a_paused_disks_folder_is_compared_once_the_pause_ends(job, poll_fast, monkeypatch, ends):
+	# fails with no comparison of the folder after the pause (disk/log.txt is then in no version until the next start or whole comparison, and the alert has ended): disk/, a disk in /etc/fstab, is out, a service writes
+	# log.txt into its bare folder, whose event is dropped, and the line is taken out of fstab as the alert says: the batch after that queues a comparison of the folder. The disk mounted again instead is compared as
+	# the watcher queues it, in that batch and no second time
+	folder = os.path.join(os.path.realpath(job.monitor), 'disk')
+	write_fstab(folder)
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	batches = _Batches(job)
+	try:
+		aside = os.path.join(job.root, 'the-disk')
+		_fake_mounts(monkeypatch, job, [])
+		os.rename(folder, aside)
+		_write(folder, 'log.txt', 'written while the disk was out')
+		said = _told(monkeypatch)
+		seed_monitor(job, {'a.txt': '1'})
+		batches.batch((False, 'create', 'disk/log.txt'), (False, 'modify', 'a.txt'))
+		assert said and not os.path.lexists(os.path.join(committed_versions(job)[-1], 'disk', 'log.txt'))
+		events = [(False, 'modify', 'a.txt')]
+		if ends == 'the disk mounted again':
+			shutil.rmtree(folder)
+			os.rename(aside, folder)
+			_fake_mounts(monkeypatch, job, ['disk/'])
+			events.append((True, 'scan', 'disk'))
+		else:
+			write_fstab()
+		lines = _lines(monkeypatch)
+		seed_monitor(job, {'a.txt': '2'})
+		batches.batch(*events)
+		with batches.lock:
+			queued = [(event.event, event.path) for event in batches.queue]
+		assert not [line for line in lines if 'unmounted during' in line], lines
+		if ends == 'the disk mounted again':
+			assert queued == []
+		else:
+			assert queued == [('scan', os.path.join(job.monitor, 'disk'))]
+			batches.batch()
+			newest = committed_versions(job)[-1]
+			assert os.listdir(os.path.join(newest, 'disk')) == ['log.txt'] and _read(os.path.join(newest, 'disk', 'log.txt')) == 'written while the disk was out'
+	finally:
+		batches.stop()
 
 
 @pytest.mark.unit

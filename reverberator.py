@@ -709,6 +709,8 @@ class JobControl:
 		self._inner_mounts_seen = set()
 		# those of the newest of these tables, whenever it came, and those a table has lacked since the set was emptied that the one before it showed ( inner_mounts_left() )
 		self._inner_mounts_last, self._inner_mounts_left = set(), set()
+		# the paused folders the last batch's start said that they hold entries which are not backed up
+		self.paused_told = set()
 		# the lost roots noted ( note_lost_root(): the watcher's, a batch's mount check, a problem of the monitored folder's pool ) since a
 		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
 		# until a full comparison with nothing held commits ( backuper(), spec 14, C-n ). In memory, across attempts, only until that batch
@@ -810,8 +812,17 @@ class JobControl:
 			self._inner_mounts_seen.clear()
 			self._inner_mounts_left.clear()
 
+	def told_paused(self, told:set, kept:set):
+		'''
+		told: the paused folders that this batch's start says hold entries which are not backed up; kept: those paused or mounted now. One told before and in neither is a folder as others
+		(retired), and what was written into it meanwhile has no event left: compared after the batch, as those that left. A disk mounted again is compared as the watcher sees it come.
+		'''
+		with self._lock:
+			self._inner_mounts_left |= self.paused_told - kept
+			self.paused_told = told
+
 	def inner_mounts_left(self) -> set:
-		'''A copy of the inner mount points that went from one table to the next since the set was emptied, mounted again since or not.'''
+		'''A copy of the inner mount points that went from one table to the next since the set was emptied, mounted again since or not, with the paused folders retired since (told_paused()).'''
 		with self._lock:
 			return set(self._inner_mounts_left)
 
@@ -8080,7 +8091,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 							job.fail('backup did not commit')
 					break
 				for rel in () if job is None else sorted(job.inner_mounts_left()):
-					# out and back while the batch ran, and left out of it ( drop_unmounted_entries() ): compared in a batch of its own, as the watcher queues no scan of one whose watches held
+					# out and back while the batch ran, and left out of it ( drop_unmounted_entries() ), or a paused folder that is one as others now ( told_paused() ): compared in a batch of its own, as the watcher queues no scan of
+					# one whose watches held, nor of a folder retired by its fstab line
 					with to_process_lock:
 						to_process.append(ChangeEvent(time.monotonic(),True,'scan',os.path.join(monitor_path,rel.rstrip('/')),None))
 				if full_comparison:
@@ -8957,6 +8969,9 @@ def do_backup(backup_entries:dict,
 		if paused:
 			backuperTeeLogToTl(job_name,f'Inner mounts not mounted, keeping their last backed-up contents: {", ".join(sorted(paused))}')
 		report_paused_places(job_name,monitor_path,alerts)
+		if job is not None:
+			# the table is asked what is mounted only where a folder was told before: usually none was
+			job.told_paused(set(alerts), paused | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if job.paused_told else paused)
 		walk_skip = skip_paused(skip,paused)
 		def to_remember(*tables) -> list:
 			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
