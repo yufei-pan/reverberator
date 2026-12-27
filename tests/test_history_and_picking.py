@@ -310,14 +310,41 @@ def test_the_version_and_its_time_are_said_before_the_copy_whichever_way_it_is_p
 
 
 @pytest.mark.parametrize('answer', ['y', 'n'])
-def test_the_question_about_a_whole_job_in_place_follows_the_versions_line(answer, job, tmp_path, capsys, monkeypatch):
+def test_the_question_about_a_whole_job_in_place_names_the_version_and_its_time(answer, job, tmp_path, capsys, monkeypatch):
+	emptied(job)
+	when = rv.show_version_time(versions(job)[2])
+	monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, '--in-place', '--version', '5')
+	assert code == (0 if answer == 'y' else rv.EXIT_COMMAND_FAILED) and err.startswith(f'Restoring the whole job into {job.monitor} from V5 of {when}, on '), err
+	# and the line of every restore follows the yes, once
+	assert err.endswith('Continue? [y/N] ' + (f'Restoring V5 of {when}\n' if answer == 'y' else 'Cancelled\n')) and err.count('Restoring V') == (answer == 'y'), err
+
+
+def emptied(job):
+	'''five_versions() with the monitored folder emptied, as a whole job restored in place needs it.'''
 	five_versions(job)
 	for name in os.listdir(job.monitor):
 		os.remove(f'{job.monitor}/{name}')
-	line = f'Restoring V5 of {rv.show_version_time(versions(job)[2])}\n'
-	monkeypatch.setattr(sys, 'stdin', Terminal(f'{answer}\n'))
-	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, '--in-place', '--version', '5')
-	assert code == (0 if answer == 'y' else rv.EXIT_COMMAND_FAILED) and err.startswith(line) and err.count('Restoring V') == 1 and 'Continue? [y/N] ' in err, err
+
+
+def test_the_marker_of_another_version_refuses_a_whole_job_in_place_before_the_question(job, tmp_path, capsys, monkeypatch):
+	# it said `Restoring V6`, the free space and `Continue? [y/N]`, and refused after the yes
+	emptied(job)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', lambda source, dest: ['false'])
+		assert command(capsys, tmp_path, 'restore', job.monitor, '--in-place', '--version', '5', '--yes')[0] == 1
+	monkeypatch.setattr(sys, 'stdin', Terminal('y\n'))
+	code, _, err = command(capsys, tmp_path, 'restore', job.monitor, '--in-place', '--version', '6')
+	assert code == rv.EXIT_USAGE and err.startswith(f'{job.monitor} holds the unfinished restore of '), err
+
+
+@pytest.mark.parametrize('rel', ['d/x', 'd'], ids=['a_file', 'a_folder'])
+def test_a_restore_in_place_says_the_version_and_its_time(rel, job, tmp_path, capsys):
+	seed_monitor(job, {'d/x': 'x'})
+	run_backup(job)
+	write_rule(job)
+	code, _, err = command(capsys, tmp_path, 'restore', f'{job.monitor}/{rel}', '--in-place', '--version', '0')
+	assert code == 0 and err.count(f'Restoring V0 of {rv.show_version_time(versions(job)[0])}\n') == 1, err
 
 
 def test_a_time_at_which_the_path_was_gone_says_so(job, tmp_path, capsys, monkeypatch):

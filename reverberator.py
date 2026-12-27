@@ -26697,7 +26697,7 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 	otherwise: the marker of another restore, or a destination's name already taken. With accept, whatever is there
 	but a marker is nothing to accept (nothing_to_accept()): the marker is read once, here, and 'resume' is the only
 	answer that goes on. A look at the target that fails (an OSError: EIO, EACCES on its folder, say) is a CommandError naming the
-	target, never the vault, at either of restore_command()'s two looks, not a traceback.
+	target, never the vault, at each of restore_command()'s looks, not a traceback.
 	'''
 	try:
 		marker = read_restore_marker(target)
@@ -26726,7 +26726,7 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list, root:str, status:DaemonStatus, yes:bool, resuming:bool, stdin = None, stderr = None):
 	'''
 	Before the whole job is restored in place into root from version, one of versions (the kept ones, oldest first): say
-	which filesystem that writes to (the mount holding root as the mount table has it, so an empty mount point whose
+	the version and its time, which filesystem that writes to (the mount holding root as the mount table has it, so an empty mount point whose
 	disk is not mounted shows the disk under it) with its free space and what the versions holding its files took in the
 	vault, and while status shows the daemon alive and job_name not stopped, that the job will back the restore up as
 	one large change; then, unless yes, ask whether to go on. The newest version's recorded size is the whole tree, and each
@@ -26769,7 +26769,7 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 		if free < newest:
 			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(newest)} the newest kept version, V{whole.number}, takes in the vault; is the right disk mounted there? Restore into a folder instead')
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
-	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
+	lines = [f'Restoring the whole job into {root} from V{version.number} of {show_version_time(version)}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
 	if not resuming and free < most:
 		lines.append(f'V{version.number} may not fit: its files can come from any of {took}, more than the free space')
 	record = status.jobs.get(job_name)
@@ -26933,8 +26933,8 @@ def restore_command(args) -> int:
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 		if args.in_place and not rel and not args.accept:
-			# the question is about this version, so it is said before it
-			say_picked(version)
+			# the question is about this version: the marker of another one refuses before it is asked, not after its answer
+			check_target(target, rule.job_name, rel, args.in_place, version)
 			# the daemon as it is now, not before the picking; asked before the monitored path is looked at for the last
 			# time, as an answer can take a while
 			confirm_whole_job_in_place(rule.job_name, version, versions, target, read_status(state_dir_path(args.state_dir)), args.yes, first == 'resume', sys.stdin, sys.stderr)
@@ -26976,9 +26976,8 @@ def restore_command(args) -> int:
 				warn_left_copies(target, args.state_dir)
 				if found == 'move aside':
 					aside = move_target_aside(target)
-			# after the refusals above, a marker of another version among them (claim_parts() can still refuse after it), and before the first copy; a whole job in place said it
-			# before its question
-			if not args.accept and (rel or not args.in_place):
+			# after the refusals above, a marker of another version among them, and before the first copy; the claim of the target can still refuse after it (claim_restore_target(), another run's lock among them, and claim_parts())
+			if not args.accept:
 				say_picked(version)
 			report = RestoreReport(vault_incomplete=incomplete)
 			try:
