@@ -19542,8 +19542,8 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 
 	One that cannot be written at all, or whose root cannot be read when meta is None, logs an error line. The version then keeps the
 	record its folder holds (the version before's, which the tree carried; at a roll-forward the tree's, which a cut batch may have
-	written), so a whole-job restore of it gives the top folder what that record holds; a first version, with none, gives the version
-	folder's own. Each trouble is logged on the first batch of a monitored path that has it, not again while it lasts, and an info
+	written), so a whole-job restore of it gives the top folder what that record holds; of a first version, with none, the version
+	folder's owner and times, and mode 0700. Each trouble is logged on the first batch of a monitored path that has it, not again while it lasts, and an info
 	line says when it works again. A record equal byte for byte to the one version_path holds is not written again (on relatime the
 	root's atime moves at the first read after its mtime or ctime moved, and otherwise once a day).
 
