@@ -690,6 +690,12 @@ class MonitoredMountChanged(JobFailure):
 	def __init__(self, reason:str):
 		super().__init__(reason, permanent=False)
 
+class StepStopped(JobFailure):
+	'''
+	A step that gave up because the daemon is told to stop, where going on would harm what it has not done yet (TreeWriter.hard_link_tree()): no failure of the job, and the only one that the backuper says as
+	no error. Any other that comes as the daemon stops is said as any is.
+	'''
+
 class JobControl:
 	'''
 	One job's state across its attempts, shared by its watcher and backuper.
@@ -8257,11 +8263,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if log_journal:
 				journalPath = os.path.join(vault_path,job_name,'journal.tsv')
 				log_events_to_journal(backupEntries,journalPath)
+	except StepStopped as e:
+		# the next start goes on
+		backuperTeeLogToTl(job_name, f'Stopping: {e.reason}')
 	except JobFailure as e:
-		if not GREEN_LIGHT.is_set():
-			# told to stop: what a step gave up on for that is no failure of the job, and the next start goes on
-			backuperTeeLogToTl(job_name, f'Stopping: {e.reason}')
-			return
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
 		damaged = damaged_database(os.path.join(vault_path, job_name), manifest, e)
 		# a database started over is said, whatever the scan made of the damaged page that it met
@@ -20416,7 +20421,7 @@ class TreeWriter:
 	def hard_link_tree(self, source:str, dest:str, rel:str) -> None:
 		'''
 		A new folder at dest, on its way to rel in the previous version, holding what the folder at source holds, its folders made anew with their metadata, everything else hard linked. A stop is asked for at
-		each link, as a pool or a share takes minutes for 100,000: it raises JobFailure, as the caller would take away from the tree what the previous version does not hold yet; what is made lies in staging, which the next scan empties.
+		each link, as a pool or a share takes minutes for 100,000: it raises StepStopped, as the caller would take away from the tree what the previous version does not hold yet; what is made lies in staging, which the next scan empties.
 		'''
 		folders = []
 		pending = [(source, dest, rel)]
@@ -20427,7 +20432,7 @@ class TreeWriter:
 			self.sizes.folder_made(0)
 			for entry in vault_entries(from_folder, self.tell):
 				if not GREEN_LIGHT.is_set():
-					raise JobFailure(f'stopped as {rel} was recorded in {self.previous}{KEEP_CUT_FOLDER}')
+					raise StepStopped(f'stopped as {rel} was recorded in {self.previous}{KEEP_CUT_FOLDER}')
 				entry_rel = f'{to_rel}/{entry.name}'
 				if entry.is_dir(follow_symlinks=False):
 					pending.append((entry.path, os.path.join(to_folder, entry.name), entry_rel))

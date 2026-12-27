@@ -91,6 +91,23 @@ def stop_at_the_tenth_link(patched):
 	return made
 
 
+def one_batch_of_a_backuper(job, arm, event):
+	'''A backuper that has made its start's comparison takes one batch of the one event, with arm() called right before it comes. The job's control, once the backuper has ended.'''
+	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
+	thread.start()
+	wait_until(flag.idle.is_set, message='the backuper never waited for a batch')
+	arm()
+	with lock:
+		queue.append(event)
+	flag.set()
+	thread.join(30)
+	rv.GREEN_LIGHT.set()
+	assert not thread.is_alive()
+	return control
+
+
 @pytest.mark.parametrize('renames', ['one_exchange', 'two_renames'])
 def test_a_stop_in_the_middle_of_a_folders_record_is_no_failure_of_the_job(job, monkeypatch, capsys, renames):
 	# FAILS before: [one_exchange] a clean stop was logged as "Job failed: stopped as d was recorded ..." at error level, by a record made as the tree changed. pin: [two_renames], where the records are a phase's
@@ -100,22 +117,33 @@ def test_a_stop_in_the_middle_of_a_folders_record_is_no_failure_of_the_job(job, 
 		monkeypatch.setattr(rv, 'rename_exchange', refused)
 	seed_monitor(job, {f'd/{n}.txt': str(n) for n in range(20)})
 	run_backup(job)
-	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
-	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
-	thread.start()
-	wait_until(flag.idle.is_set, message='the backuper never waited for a batch')
 	d, e = os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e')
-	os.rename(d, e)
-	made = stop_at_the_tenth_link(monkeypatch)
-	capsys.readouterr()
-	with lock:
-		queue.append(rv.ChangeEvent(time.monotonic(), True, 'move', e, d))
-	flag.set()
-	thread.join(30)
-	rv.GREEN_LIGHT.set()
-	assert not thread.is_alive() and len(made) == 10 and control.failure is None
+	made = []
+	def arm():
+		nonlocal made
+		os.rename(d, e)
+		made = stop_at_the_tenth_link(monkeypatch)
+		capsys.readouterr()
+	control = one_batch_of_a_backuper(job, arm, rv.ChangeEvent(time.monotonic(), True, 'move', e, d))
+	assert len(made) == 10 and control.failure is None
 	assert 'Job failed' not in capsys.readouterr().out
+
+
+def test_a_failure_that_comes_with_a_stop_is_said_as_any_is(job, monkeypatch, capsys):
+	# FAILS before: a disk that failed a sync as the daemon was told to stop was said at the info level alone, and with --no_log nowhere
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'a.txt')
+	def failing(*args):
+		rv.GREEN_LIGHT.clear()
+		raise rv.JobFailure('/dev/sdz failed a sync')
+	def arm():
+		with open(path, 'w') as f:
+			f.write('changed')
+		monkeypatch.setattr(rv, 'flush_copies', failing)
+		capsys.readouterr()
+	one_batch_of_a_backuper(job, arm, rv.ChangeEvent(time.monotonic(), False, 'modify', path, None))
+	assert [line for line in capsys.readouterr().out.splitlines() if line.startswith('[ERROR] ') and 'Job failed: /dev/sdz failed a sync' in line]
 
 
 @pytest.mark.parametrize('event', ['delete', 'move'])
