@@ -260,6 +260,20 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").
 
+## f2fs
+
+The kernel's filesystem, which a vault or a disk of its pool can be on. One fault of it shapes how links are written (read in its source, `f2fs_symlink()`, Linux 7.0).
+
+**The fault.** `symlink(2)` puts the name in under one lock and writes the text after it, so a checkpoint that falls inside the call, followed by a power cut, keeps a link with no text: lstat says link, readlink answers
+ENOENT, and fsck.f2fs does not see it. Once the call has returned the text is written, and a checkpoint that keeps a hard link or a rename of the name keeps the text too.
+
+**What we do.** No link is made where a reader of a version would meet it half written: each is made in staging, under a temporary name, or, off a pool, in the new version's folder before the hand-over exchanges it in, and renamed,
+exchanged or hard linked into its place after `symlink(2)` returned (`TreeWriter`, `hand_over()`, `give_links_back()`), or goes with a version that its commit flushes. So such a link can be left in staging, or off a pool in such a new
+folder, where it records nothing: the next scan removes that folder whole. Three clauses take it for that: `put_back_staged_links()` passes over it, `empty_staging()` removes it (it keeps any
+other link it cannot read, as a pool answers the same for a link on a disk that is out), and `is_skeleton()` does not count it. Each reads the link once more first (`text_of_link()`), as a single look at a pool can miss a name.
+
+**Revisit when** a kernel carries the fix (reported to the f2fs maintainers and list on 2026-12-21, with a patch): then the three clauses can go.
+
 ## One line each
 
 - **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. Its patterns are regular expressions compiled without flags, so a line end in a name is no `.` and ends a name for `$`, where git takes it as any character:
@@ -388,7 +402,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 
 **What we use.**
 - `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
-  reads (`rule_file_header()` hands it that file's own header), and `openFileAsCompressed()` to read the rule file's first
+  reads (that file's own first line is handed to it as the header), and `openFileAsCompressed()` to read the rule file's first
   line and its whole text again: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
   `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
   and reads its compressed bytes as they are.
@@ -410,7 +424,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 - Each row is padded or cut to the header's column count.
 - Reading, a line starting `#` is a comment but `#_defaults_#`, whose cells fill the blank cells of later lines; a later
   line with the same first cell replaces an earlier one, and a line with a name and no other cell drops that name (the
-  daemon warns of a job name on more than one line, naming the line it uses, `repeated_job_names()`).
+  daemon warns of a job name on more than one line, naming the line it uses, by `rule_lines()`).
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising, and so is a header whose write fails after the open (a full disk), which leaves a 0-byte file that a flush
   (`fsync_path()`) passes: the flush that follows raises where the file is missing; an fsync can fail for its own reasons too.
