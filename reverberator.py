@@ -2018,7 +2018,7 @@ def get_args(args = None):
 	lib_vers = f'inotify_simple {inotify_simple.__version__}; xxhash {xxhash.VERSION}; Tee_Logger {Tee_Logger.__version__}; multiCMD {multiCMD.__version__}; TSVZ {TSVZ.__version__}'
 	class MixedHelpFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawTextHelpFormatter):
 		pass
-	parser = argparse.ArgumentParser(
+	parser = ShownErrorParser(
 		description=(
 			"reverberator watches source paths from a TSV rule file and creates recursive, "
 			"versioned backups in configured vault locations."
@@ -22156,6 +22156,11 @@ def iter_change_list(path:str):
 
 # --- the commands: status here, history and restore behind the same front door ---
 
+class ShownErrorParser(argparse.ArgumentParser):
+	'''A parser whose error lines print what was typed as every other line does (shown()): a pattern that the shell filled in brings names with it.'''
+	def error(self, message:str):
+		super().error(shown(message))
+
 def get_command_args(argv:list) -> argparse.Namespace:
 	'''
 	Parse a command's arguments: argv[0] is the command.
@@ -22176,7 +22181,7 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	where = argparse.ArgumentParser(add_help=False)
 	where.add_argument('path', help='A file or folder under a monitored path')
 	where.add_argument('--job', metavar='NAME', default=None, help='The job, when the path is relative to its monitored path')
-	parser = argparse.ArgumentParser(prog='reverberator.py', description='Look at what the daemon backs up, and restore it')
+	parser = ShownErrorParser(prog='reverberator.py', description='Look at what the daemon backs up, and restore it')
 	commands = parser.add_subparsers(dest='command', required=True)
 	status = commands.add_parser('status', parents=[common], help='Show the daemon and each job')
 	status.add_argument('--json', action='store_true', help='Print it as one JSON object, made from the same data as the text')

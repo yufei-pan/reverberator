@@ -650,3 +650,14 @@ def test_every_printed_command_quotes_its_names_one_way():
 	with open(rv.__file__, encoding='utf-8') as f:
 		calls = [node for node in ast.walk(ast.parse(f.read())) if isinstance(node, ast.FunctionDef) and any(isinstance(sub, ast.Attribute) and sub.attr == 'quote' and getattr(sub.value, 'id', None) == 'shlex' for sub in ast.walk(node))]
 	assert [node.name for node in calls] == ['shell_word']
+
+
+@pytest.mark.parametrize('argv', [['history', '/m/a'], ['restore', '/m/a', '/out', '--version'], ['--threads', '2', 'rule.tsv']], ids=['history', 'restore', 'the_daemon'])
+def test_a_usage_error_prints_what_was_typed_escaped(argv, capsys):
+	# history /m/*, where two names match
+	odd = 'b\x1b[31m\nreverberator job x\udcff'
+	with pytest.raises(SystemExit) as ended:
+		(rv.get_args if argv[0].startswith('-') else rv.get_command_args)(argv + [odd])
+	err = capsys.readouterr().err
+	assert ended.value.code == 2 and 'b\\x1b[31m\\x0areverberator job x\\xff' in err
+	assert not [c for c in err if c != '\n' and not c.isprintable()] and not [line for line in err.splitlines() if line.startswith('reverberator job x')]
