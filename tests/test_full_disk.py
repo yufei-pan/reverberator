@@ -135,6 +135,22 @@ def test_a_later_backup_too_large_for_its_disk_gives_the_room_back_and_is_finish
 	assert sorted(os.listdir(v1)) == ['a.img', 'b.img', 'd', 'kept.txt'] and open(os.path.join(v1, 'kept.txt')).read() == 'changed' and open(os.path.join(v0, 'old.txt')).read() == 'old'
 
 
+def test_a_full_disk_met_as_an_old_copy_is_kept_on_a_vault_with_no_hard_links_is_said_as_one(job, clock, monkeypatch):
+	# FAILS on 0.56.6, and before this: the line had cp's words and no way out, and what was copied stayed
+	def refused(*args, **kwargs):
+		raise PermissionError(errno.EPERM, 'Operation not permitted')
+	monkeypatch.setattr(os, 'link', refused)
+	image(job, 'big.img', 20 * MIB)
+	run_backup(job)
+	image(job, 'big.img', 20 * MIB)
+	with open(os.path.join(job.vault, 'filler'), 'wb') as f:
+		os.posix_fallocate(f.fileno(), 0, free(job) - 10 * MIB)
+	before, control = free(job), rv.JobControl(job.job_name)
+	clock[0] = 600
+	why = attempt(job, control)
+	assert 'by a copy, as it cannot be hard linked' in why and full_disk(why) and why.endswith(WAY_OUT) and control.least_delay and before - free(job) < MIB, why
+
+
 def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_any(job, clock, monkeypatch):
 	# the next attempt's own scan gives it back then: a longer wait would leave the disk full that long
 	image(job, 'a.img', 20 * MIB)

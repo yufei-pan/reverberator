@@ -15536,9 +15536,12 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = Non
 def copy_refused(temp_path:str, lines:list, codes:tuple) -> bool:
 	'''
 	Whether the lines cp wrote for a failed copy into temp_path say the filesystem written into refused it with one of codes (errnos): one
-	names this copy's own partial file and ends, after the last quoted path, with that error's message (cp runs with the C locale).
+	names this copy's own partial file and ends, after the last quoted path, with that error's message (cp runs with the C locale). With
+	temp_path '' the file a line names is not asked (link_or_copy(), which writes to the entry's own name too, one cp may print otherwise than it is).
 
 	Examples:
+		>>> copy_refused('', ["cp: error writing '/v/caf'$'\\303\\251': No space left on device"], (errno.ENOSPC,))
+		True
 		>>> temp = '/v/.0f.reverberator-partial'
 		>>> line = f"cp: cannot create symbolic link '{temp}': Invalid argument"
 		>>> copy_refused(temp, [line], (errno.EINVAL, errno.EILSEQ)), copy_refused(temp, [line], (errno.ENAMETOOLONG,)), copy_refused(temp, ["cp: cannot stat '/x': Invalid argument"], (errno.EINVAL,))
@@ -19602,7 +19605,9 @@ def link_or_copy(source:str, dest:str) -> bool:
 			raise
 		task = multiCMD.run_command(copy_command(source, dest),quiet=True,return_object=True)
 		if task.returncode != 0:
-			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed: ' + ('; '.join(line.strip() for line in task.stderr if line.strip()) or f'cp exited with {task.returncode}'))
+			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed: ' + ('; '.join(line.strip() for line in task.stderr if line.strip()) or f'cp exited with {task.returncode}')
+				# out_of_room() asks it: cp's word for a full disk, whatever file it names
+				) from (OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) if copy_refused('', task.stderr, NO_ROOM) else e)
 		return False
 
 def rename_exchange(a:str, b:str, flag:int = RENAME_EXCHANGE) -> None:
