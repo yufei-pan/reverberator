@@ -19994,8 +19994,8 @@ class TreeWriter:
 		self.recorded = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
-		# whether a folder of the version gives each new entry an access list, by its path: drop_given_list()'s
-		self.gives_lists = {}
+		# the folder of the version that drop_given_list() asked last, and whether it gives each new entry an access list: the copies end in the walk's order, and a table of every folder of a first version would grow with the tree
+		self.gives_lists = (None, False)
 		self.pooled = bool(pooled)
 		self.tell = tell
 		if previous is not None:
@@ -20596,17 +20596,17 @@ class TreeWriter:
 	def drop_given_list(self, source:str, temp:str, number:tuple) -> None:
 		'''
 		Take off the finished copy at temp the access list that its folder gave it as it was made, where source has none: cp does not (coreutils 9.7). Asked of a folder with a default list alone, which is
-		asked for that once a batch. The list goes alone (system.posix_acl_access), and only where what is at source is still what was copied (number, its st_dev and st_ino as the copy was queued), has no list
+		asked for that once for the copies that follow one another in it. The list goes alone (system.posix_acl_access), and only where what is at source is still what was copied (number, its st_dev and st_ino as the copy was queued), has no list
 		and has the copy's mode: else the copy keeps what cp gave it. Raises OSError.
 		'''
 		folder = os.path.dirname(temp)
-		if folder not in self.gives_lists:
+		if folder != self.gives_lists[0]:
 			try:
-				self.gives_lists[folder] = bool(os.getxattr(folder, 'system.posix_acl_default', follow_symlinks=False))
+				self.gives_lists = folder, bool(os.getxattr(folder, 'system.posix_acl_default', follow_symlinks=False))
 			except OSError:
 				# none (ENODATA), or a filesystem that keeps none
-				self.gives_lists[folder] = False
-		if self.gives_lists[folder]:
+				self.gives_lists = folder, False
+		if self.gives_lists[1]:
 			# the list first, the look after it: what had none is then what the look shows
 			try:
 				os.getxattr(source, 'system.posix_acl_access', follow_symlinks=False)

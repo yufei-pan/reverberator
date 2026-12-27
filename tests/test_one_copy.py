@@ -826,3 +826,16 @@ def test_a_copy_keeps_the_access_list_of_the_file_it_was_made_of(job, monkeypatc
 	copy = os.path.join(versions(job)[-1].path, 'd', 'new')
 	assert ('system.posix_acl_access' in os.listxattr(copy), os.getxattr(copy, 'user.kept'), os.lstat(copy).st_mode) == (listed, b'1', mode)
 	assert held(job, 'd/new') == 'n'
+
+
+def test_the_folders_that_were_asked_for_a_default_list_are_not_all_kept(tmp_path):
+	# a first version of a million folders would hold some 285 MB of them
+	writer = rv.TreeWriter(str(tmp_path))
+	tracemalloc.start()
+	try:
+		for number in range(2000):
+			writer.drop_given_list('/nowhere', f'{tmp_path}/{number}/.temp', None)
+		kept, _ = tracemalloc.get_traced_memory()
+	finally:
+		tracemalloc.stop()
+	assert kept < 1 << 16
