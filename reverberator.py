@@ -19351,10 +19351,9 @@ def forward_text(rel:str, next_name:str) -> str:
 	ups = rel.count('/') + 1
 	return f"{'../' * ups}{next_name}/{rel}"
 
-# a name of a device (aux.c, CON), and a short name such as a Samba server with its default settings lists one under, and finds it by too (AHY9U3~9.C, CSHOFG~F: hash2_name_to_8_3() and
-# is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the name's ending where that is one to three of the
-# characters the server takes there (.C); any other ending is not in it (prn.html is listed as PVF8EX~S)
-DEVICE_NAME = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.[^/]*)?', re.IGNORECASE)
+# a short name such as a Samba server with its default settings lists the name of a device (aux.c, CON: the last class of WINDOWS_RESERVED) under, and finds it by too (AHY9U3~9.C, CSHOFG~F:
+# hash2_name_to_8_3() and is_mangled_component(), source3/smbd/mangle_hash2.c, read in 4.22; run on a real share): the name's first letter, five more, ~, one more, and the name's ending where that is one
+# to three of the characters the server takes there (.C); any other ending is not in it (prn.html is listed as PVF8EX~S)
 SHORT_NAME = re.compile(r'[^/]{6}~[^/](?:\.[^/]{1,3})?')
 SHORT_ENDING = re.compile(r'(?:\.[\w$~-]{1,3})?\Z', re.ASCII)
 
@@ -19369,7 +19368,7 @@ def short_of(short:str, name:str) -> bool:
 		>>> [short_of(short, name) for short, name in (('BHY9U3~9.C', 'aux.c'), ('AHY9U3~9.H', 'aux.c'), ('PVF8EX~S.HTM', 'prn.html'), ('AHY9U3~9.C', 'aut.c'), ('aux.c', 'aux.c'))]
 		[False, False, False, False, False]
 	'''
-	return DEVICE_NAME.fullmatch(name) is not None and SHORT_NAME.fullmatch(short) is not None and (short[0] + short[8:]).lower() == (name[0] + SHORT_ENDING.search(name)[0]).lower()
+	return WINDOWS_RESERVED[-1][0].match(name) is not None and SHORT_NAME.fullmatch(short) is not None and (short[0] + short[8:]).lower() == (name[0] + SHORT_ENDING.search(name)[0]).lower()
 
 def by_names_of(text:str, rel:str) -> str:
 	'''
