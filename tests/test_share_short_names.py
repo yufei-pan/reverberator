@@ -398,7 +398,7 @@ def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypa
 		# the client goes on with what it knew, as the mount stays where the daemon alone is killed; a change of the setting comes with a new one
 		memory, linked = pickle.loads((tmp_path / 'client').read_bytes())
 		vars(vault.folding).update(memory)
-		# but a kill between the two renames of such a folder's record and a start within a second is a known limit (docs/limitations.md has it): that one start comes a second later
+		# but a kill between the two renames of such a folder's record and a start within a second is a known limit (docs/limitations.md has it): the start after any cut that leaves a link in staging comes a second later
 		if linked:
 			vault.folding.later()
 		if turned:
