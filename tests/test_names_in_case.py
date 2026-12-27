@@ -52,9 +52,15 @@ class Vault:
 		self.options = {'keep_n_versions': 0, 'only_sync_attributes': False, **options}
 		self.folding = Folding(monkeypatch, os.path.realpath(job.root if whole else job.vault), mode, one_name)
 		self.out, self.skipped, self.said, self.lines, log, tee = {}, skipped, [], [], rv.job_log, rv.backuperTeeLogToTl
-		monkeypatch.setattr(rv, 'job_log', lambda name, text: self.said.append(text) or log(name, text))
+		def marked(name, text):
+			# (the marker for the rest is a count, and names none)
+			if not re.search('^NOT BACKED UP: [0-9,]+ more entr', text):
+				self.said.append(text)
+			return log(name, text)
+		monkeypatch.setattr(rv, 'job_log', marked)
 		def told(path, message, **kwargs):
-			self.lines.append(message)
+			# past the first 20 of a cause an entry's line is in the log file alone
+			(self.said if message.startswith('NOT BACKED UP: ') else self.lines).append(message)
 			tee(path, message, **kwargs)
 		monkeypatch.setattr(rv, 'backuperTeeLogToTl', told)
 		self.write(tree)

@@ -4872,6 +4872,48 @@ def feed_unread(reported:set, path:str, error:OSError):
 	if error.errno != errno.ENAMETOOLONG:
 		reported.add(('unread', path))
 
+class Reported(set):
+	'''
+	What a batch has said of the entries that it could not read or leaves out: each path once, and feed_unread()'s pairs. causes: for say_entry(), under (marker, cause) how many entries it named so far,
+	and how many of those past the first ones lie in each folder.
+	'''
+	def __init__(self):
+		super().__init__()
+		self.causes = {}
+
+def say_entry(job_name:str, marker:str, path:str, cause:str, ending:str, reported:'set | None', kind:str = None):
+	'''
+	The line of path, an entry that a backup could not read or leaves out for cause; marker is UNREADABLE or NOT BACKED UP, which log alerts act on. Of each cause (of each kind, where the cause's own text names
+	the entry) a batch gives the first RESTORE_SUMMARY_LINES entries that marker, and the others a line in the log file alone, which say_the_rest() counts in one: a folder of 3,000 raises no 3,000 alerts, and
+	hides no entry of another cause. With no Reported each entry has its marker.
+	'''
+	said = getattr(reported, 'causes', {}).setdefault((marker, kind or cause), [0, Counter()])
+	said[0] += 1
+	if said[0] <= RESTORE_SUMMARY_LINES:
+		job_log(job_name, f'{marker}: {path}: {cause}; {ending}')
+	else:
+		said[1][os.path.dirname(path)] += 1
+		backuperTeeLogToTl(job_name, f'{marker}: {path}: {cause}; {ending}')
+
+def say_the_rest(job_name:str, reported:set):
+	'''As a batch ends, one marker for each cause of which say_entry() named more entries in the log file alone: how many, and the folder that holds the most of them.'''
+	causes = getattr(reported, 'causes', {})
+	for (marker, cause), (_, folders) in causes.items():
+		if folders:
+			(folder, most), rest = folders.most_common(1)[0], folders.total()
+			job_log(job_name, f'{marker}: {rest:,} more {"entry" if rest == 1 else "entries"}, {most:,} of them in {folder}: {cause}; each is named in the log file')
+	causes.clear()
+
+def unreadable_kind(error) -> str:
+	'''
+	What an UNREADABLE line's error (an OSError, or cp's lines) says without the path it names.
+
+	Examples:
+		>>> unreadable_kind(OSError(errno.EIO, 'on /mnt/disk1/f: Input/output error', '/m/f')), unreadable_kind("cp: error reading '/m/f': Input/output error")
+		('Input/output error', 'Input/output error')
+	'''
+	return os.strerror(error.errno) if getattr(error, 'errno', None) else cp_error(str(error)).strip(': ')
+
 def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
@@ -4888,7 +4930,7 @@ def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 			if path in reported:
 				continue
 			reported.add(path)
-		job_log(job_name, f'UNREADABLE: {path}: {error}; {UNREADABLE_END}')
+		say_entry(job_name, 'UNREADABLE', path, error, UNREADABLE_END, reported, unreadable_kind(error))
 
 
 def unreadable_end(dest_path:str, previous_path:'str | None') -> str:
@@ -7904,7 +7946,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# whether scanned folders were walked since the waits
 			walked = False
 			# an unreadable path is reported once for the batch, by its comparison or its backup
-			reported = set()
+			reported = Reported()
 			if unread and not full_comparison:
 				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
 				# its folders gone), so what reads is compared in this batch: a file alone, never through its folder ( spec §16 ). [Q59] the
@@ -7979,6 +8021,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# look and failed again in its scan keeps its key; a full comparison's is the set from now on
 			if full_comparison:
 				unread.clear()
+			# of a comparison of scans with nothing to back up, which do_backup() did not see
+			say_the_rest(job_name, reported)
 			for path in unread_paths(reported):
 				unread.setdefault(os.path.dirname(path), set()).add(path)
 			backupEntries.clear()
@@ -8782,7 +8826,7 @@ def do_backup(backup_entries:dict,
 			return vaultInfo, manifest, False
 	# a manifest opened here is closed here if the backup raises, as the caller never gets it back
 	if reported is None:
-		reported = set()
+		reported = Reported()
 	# the entries whose metadata could not be copied, which may lack their extended attributes in the new version: the commit marks
 	# their rows for one retry ( META_RETRY_MODE ), a file's, folder's or 'o' row, never a link's
 	unsynced = []
@@ -9541,6 +9585,7 @@ def do_backup(backup_entries:dict,
 	finally:
 		locks.release()
 		unit.close()
+		say_the_rest(job_name, reported)
 
 def first_error(error:'BaseException | None') -> 'OSError | sqlite3.Error | None':
 	'''The system's error, or SQLite's, that error is or was raised from or beside: the first there is, as one behind it was dealt with when that one came. None for none.'''
@@ -13188,7 +13233,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 			elif name.startswith(NAME_BACKSLASH):
 				# [Q102] the name can be stored; only the vault's links to it read back wrong
 				ending = NAME_BACKSLASH_END
-			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {ending}')
+			say_entry(job_name, 'NOT BACKED UP', path, name, ending, reported)
 		return
 	key = ('too long', path)
 	if key in reported:
@@ -13200,7 +13245,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 			"folder can fail the job's backups until the vault's path is short enough to hold it again")
 	elif kept:
 		ending = 'this version keeps it'
-	job_log(job_name, f'NOT BACKED UP: {path}: its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes); ' + ending)
+	say_entry(job_name, 'NOT BACKED UP', path, f'its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes)', ending, reported)
 
 def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
@@ -13225,7 +13270,7 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 		if key in reported:
 			return
 		reported.add(key)
-	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
+	say_entry(job_name, 'NOT BACKED UP', path, cause, 'left out of this version', reported)
 
 def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
 	'''
@@ -13293,7 +13338,7 @@ def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | 
 		if key in reported:
 			return
 		reported.add(key)
-	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; the vault keeps what it holds of it, and this version adds nothing of it')
+	say_entry(job_name, 'NOT BACKED UP', path, cause, 'the vault keeps what it holds of it, and this version adds nothing of it', reported)
 
 def unreadable_reported(reported:set) -> bool:
 	'''
@@ -14216,10 +14261,11 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		reported.add(path)
 		if kind == 'unreadable folder':
 			# the replay's walk prints it so: the line of a folder asks nothing of a version
-			job_log(job_name, f'UNREADABLE: {path}: {error}; {UNREADABLE_END}')
+			ending = UNREADABLE_END
 		else:
 			held = os.path.join(newest_path, os.path.relpath(path, monitor_path))
-			job_log(job_name, f'UNREADABLE: {path}: {error}; {unreadable_end(held, held)}')
+			ending = unreadable_end(held, held)
+		say_entry(job_name, 'UNREADABLE', path, error, ending, reported, unreadable_kind(error))
 	return True
 
 # the causes of the NOT BACKED UP line of a symlink the vault's filesystem refuses, before its end "; left out of this version": its text or
@@ -15050,7 +15096,7 @@ class VaultNames:
 					continue
 			if (cause := self.second_name(name)) not in said:
 				said.add(cause)
-				job_log(self.job_name, f'NOT BACKED UP: {os.path.join(self.monitor_path, name)}: {cause}; {NAME_TAKEN_END}')
+				say_entry(self.job_name, 'NOT BACKED UP', os.path.join(self.monitor_path, name), cause, NAME_TAKEN_END, self.reported, f'{NAME_TAKEN}another')
 		if self.short_path is not None:
 			backuperTeeLogToTl(self.job_name, f"{os.path.join(self.monitor_path, self.short_path)}: the vault's share lists a name that Windows reserves for a device under a short one, so older versions do not keep what such a file held once it changes or goes; mangled names = no for the share in the server's smb.conf ends it", warning=True)
 
@@ -15594,7 +15640,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if reported is None or copy.source_path not in reported:
 							if reported is not None:
 								reported.add(copy.source_path)
-							job_log(job_name, f'UNREADABLE: {copy.source_path}: {error or "copy failed"}; {unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel))}')
+							say_entry(job_name, 'UNREADABLE', copy.source_path, error or 'copy failed', unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel)), reported, unreadable_kind(error))
 					# nothing there, or only through a link or a file in a folder's place: the version holds none of it
 					if not real or kind_in_version(copy.dest_path) is None:
 						manifest.discard(rel)
