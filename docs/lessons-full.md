@@ -854,3 +854,10 @@ entries go last, in the same commit as the change:
 - Why we had to change: a file with more attributes than ext4 and f2fs have room for (some 4 KiB; a Mac's or Samba's can be larger) lost them in every version and every restore, with no word.
 - Original design was wrong because: it was accepted on 2026-12-14 on the ground that telling it needs both sides' attributes read after every copy. For a copy `cp` knows it, and only the short form of its options kept it quiet.
 - Lesson: a shorthand option of a tool can bring a silence along with what it stands for: spell out what is wanted. And before a check is called too dear, ask whether the tool that does the work knows the answer already.
+
+## 2026-12-26 reverberator 0.56.7: every commit flushes the vault's disks first
+- Changed: a version's commit flushes the vault's disks before the change list is written, whatever the batch changed; before, only where a copy was placed (`copies_unsynced`), at a roll-forward and on two renames. The mark is gone, with the five places that set, read or cleared it. A batch that finds nothing to back up writes and flushes nothing, as before.
+- Why we had to change: a batch of a delete, a move or a chmod alone left what it changed to the order in which the vault's filesystem writes things out. f2fs, ext4 and XFS keep that order behind the change list's own flush; btrfs does not, and a pool's disks keep none between them.
+- Original design was wrong because: the mark was made for copies, whose data a checkpoint does not keep, and the condition around it had to be widened for each other thing that needs the flush too.
+- What it costs: one flush more for a batch that copies nothing (on f2fs a checkpoint).
+- Lesson: a mark that spares a step has to stand for all that the step does. Where the step is one call a batch, drop the mark and make the call.

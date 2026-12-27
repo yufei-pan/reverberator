@@ -926,27 +926,21 @@ def test_a_first_version_flushes_before_its_commit_point(r_job, commit_steps):
 	assert commit_steps == ['flush', 'list', 'commit']
 
 
-def test_a_first_version_of_folders_alone_does_not_flush(r_job, commit_steps):
+def test_a_first_version_of_folders_alone_flushes_too(r_job, commit_steps):
+	# FAILS on 0.56.6: no flush, as nothing was copied
 	os.mkdir(at(r_job.monitor, 'empty'))
 	run_backup(r_job, OrderedDict(), **KEPT)
-	assert commit_steps == ['list', 'commit']
+	assert commit_steps == ['flush', 'list', 'commit']
 
 
 @pytest.mark.parametrize('item, options', [(move_file, {}), (move_folder, {}), (delete_file, {}), (delete_folder, {}), (new_folder, {}),
 	(chmod_folder, {}), (chmod_file, {'only_sync_attributes': True})], ids=['move', 'folder_move', 'delete', 'folder_delete', 'new_folder', 'folder_attrib', 'attrib_in_place'])
-def test_a_batch_that_copied_nothing_does_not_flush(r_job, commit_steps, item, options):
+def test_a_batch_that_copied_nothing_flushes_too(r_job, commit_steps, item, options):
+	# FAILS on 0.56.6: the renames, the removal or the mode was left to the order that the vault's filesystem keeps, which btrfs does not
 	build_base(r_job, **KEPT)
 	# a moved row carries its record, which the verification compares, and syncs nothing
 	backup_events(r_job, item(r_job.monitor), **KEPT, **options)
-	assert commit_steps == ['list', 'commit']
-
-
-def test_a_copy_that_failed_is_no_copy_to_flush(r_job, commit_steps, monkeypatch):
-	build_base(r_job, **KEPT)
-	monkeypatch.setattr(rv, 'copy_command', failing_copy_command(rv.copy_command))
-	put_text(r_job.monitor, f'never{UNREADABLE}', 'n')
-	backup_events(r_job, delete_file(r_job.monitor) + [(False, 'create', f'never{UNREADABLE}', None)], **KEPT)
-	assert commit_steps == ['list', 'commit']
+	assert commit_steps == ['flush', 'list', 'commit']
 
 
 def newest_version(job):
@@ -1065,12 +1059,6 @@ def test_a_record_made_by_a_copy_is_flushed_before_the_change_list(r_job, commit
 	assert commit_steps == ['flush', 'list', 'commit']
 	assert not os.path.islink(os.path.join(r_job.job_vault, folder_of(r_job, 2), 'a/x.txt'))
 
-
-def test_a_record_made_by_a_link_adds_no_flush(r_job, commit_steps, new_copies_fail):
-	build_base(r_job, **KEPT)
-	new_copies_fail()
-	backup_events(r_job, modify_file(r_job.monitor), **KEPT)
-	assert commit_steps == ['list', 'commit']
 
 
 @pytest.mark.parametrize('item', [move_file, move_folder], ids=['move', 'folder_move'])

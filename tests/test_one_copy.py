@@ -343,3 +343,35 @@ def test_a_restore_names_an_attribute_that_its_target_refuses(job, tmp_path, mon
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out, '--version', '0')
 	assert code == 0 and tree(out) == {'d/': None, 'd/a': 'a', 'd/b': 'b'}
 	assert err.count('WARNING d/a: copied without all of its metadata: cp: setting attribute') == 1 and 'WARNING d/b' not in err
+
+
+BATCHES = {
+	'a mode': (lambda monitor: os.chmod(os.path.join(monitor, 'f'), 0o600), [(False, 'attrib', 'f', None)]),
+	'a delete': (lambda monitor: os.remove(os.path.join(monitor, 'f')), [(False, 'delete', 'f', None)]),
+	'a folder renamed': (lambda monitor: os.rename(os.path.join(monitor, 'd'), os.path.join(monitor, 'e')), [(True, 'move', 'e', 'd')]),
+	'a copy': (lambda monitor: write_tree(monitor, {'f': 'f2'}), [(False, 'modify', 'f', None)]),
+	'nothing new': (lambda monitor: None, [(False, 'attrib', 'f', None)]),
+}
+
+
+@pytest.mark.parametrize('case', BATCHES)
+def test_every_commit_of_a_version_flushes_the_vault_first(job, monkeypatch, case):
+	# a rename, a removal and a mode were left to the order in which the vault's filesystem writes things out
+	change, events = BATCHES[case]
+	steps = []
+	flush, prepare, commit = rv.flush_copies, rv.prepare_change_list, rv.VaultManifest.commit
+	monkeypatch.setattr(rv, 'flush_copies', lambda *args: steps.append('flush') or flush(*args))
+	monkeypatch.setattr(rv, 'prepare_change_list', lambda *args, **kwargs: steps.append('list') or prepare(*args, **kwargs))
+	monkeypatch.setattr(rv.VaultManifest, 'commit', lambda self, version=None: (version and steps.append('commit')) or commit(self, version))
+	os.makedirs(os.path.join(job.monitor, 'empty'))
+	run_backup(job)
+	assert steps == ['flush', 'list', 'commit']
+	write_tree(job.monitor, {'f': 'f', 'd/a': 'a'})
+	run_backup(job)
+	steps.clear()
+	change(job.monitor)
+	backup_events(job, events, only_sync_attributes=True)
+	if case == 'nothing new':
+		assert 'flush' not in steps and 'list' not in steps
+	else:
+		assert steps == ['flush', 'list', 'commit']

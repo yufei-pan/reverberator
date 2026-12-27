@@ -2612,10 +2612,7 @@ def prepare_change_list(content_file_name:str, rows, pool:bool, monitor_path:str
 	(discard_change_list() of the list's own path, so both names go, whichever step failed), and the error raised, so nothing is committed.
 	private: the empty private folder the caller made earlier in the job vault (do_backup() makes it before the copies' flush, chief's
 	decision of 2026-12-16: on f2fs that flush's checkpoint covers the folder's creation, so the temporary name's fsync makes none of its own and the
-	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here, in a batch that runs
-	that flush. A batch runs it where it placed a copy, is a roll-forward or is one of two renames (a pool's, or a filesystem with no
-	RENAME_EXCHANGE); off a pool and outside a roll-forward, one that places no copy runs none, and there the folder is expected to cost what
-	it did made here, a checkpoint more than 0.56's commit: an expectation, measured in the test VM only for a batch with a copy); None: it
+	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here); None: it
 	is made here, as the tests' direct calls do. Given, it is discarded on an error as one made here is.
 	rows: any iterable of rows (entry_row()), read once, as they are written: tsvz gets MANIFEST_BATCH_SIZE of them at a time, as it holds
 	four copies of what it is given. The whole list and those copies were a large batch's peak in memory (round 0.56.4, spec E1).
@@ -6961,18 +6958,17 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	empty, and one left stale (by an attempt that failed after its rename, an older release's commit, a cut) is written again.
 	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
 	old file or the new one, and maybe the temp, which the job's vault scan removes. The job vault's folder is synced after the
-	rename (fsync_vault_folder(): on each disk of a pool its own check listed), only when the set changes: the commit's own flush runs only when the
-	batch placed a copy, rolls a cut batch forward or makes two renames, so a commit with no differences, or a version commit of
-	deletes alone off a pool, has none to cover the rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
+	rename (fsync_vault_folder(): on each disk of a pool its own check listed), only when the set changes: the commit's own flush comes before it, and a commit with no differences has none, so
+	a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
 	file and the error, when it cannot be written, or its folder cannot be synced after the rename (said so: "cannot sync the folder
 	of ..."): the commit does not go on past a file that says another set. The folder's flush asks the pool's own check, whose PoolNotReady passes as it is, with the pool's text. Either way the rename
 	stands, and the next attempt finds the file holding the set and does not flush it again, which is no issue (round 0.56), for four
 	reasons: (1) a later step writes the folder out anyway (on a pool every hand-over syncs each disk three times; off a pool the next
-	commit that placed a copy), and the old file counts only with the vault database lost too; (2) a flush that failed on the pool's
+	version's commit), and the old file counts only with the vault database lost too; (2) a flush that failed on the pool's
 	problem still synced each disk fsync_vault_folder() reached, and one it could not reach was unmounted, or lazily unmounted while in
 	use; (3) after an I/O error a flush again proves nothing, as Linux reports a writeback error once; (4) a write a power cut lost is
 	redone with no mark: the next commit finds the old set and writes the file again. A mark of a flush owed would be state kept for
-	this alone, and a flush at every commit would cost an f2fs checkpoint per backup. From round 0.56.1 on every commit that writes a change
+	this alone. From round 0.56.1 on every commit that writes a change
 	list flushes its private folder after this file's rename (prepare_change_list() [Q105]: on f2fs a checkpoint, on ext4 and XFS a journal
 	commit, each carrying the earlier metadata of its filesystem, this rename among it where the file is on that filesystem, as off a pool),
 	so reason (1), that a later step writes the folder out anyway, holds at every such commit. A commit with no differences writes no list
@@ -9393,27 +9389,21 @@ def do_backup(backup_entries:dict,
 		# Cost): on f2fs that flush is a checkpoint, which then covers the folder's creation, so the temporary name's fsync later makes no
 		# checkpoint of its own, and the folder's flush after the rename makes the one the list needs: a one-file batch off a pool makes 3
 		# checkpoints, where a folder made after the flush (inside prepare_change_list()) made 4 (measured in the test VM on a prototype of
-		# this order). the flush below runs where the batch placed a copy, is a roll-forward or is one of two renames (a pool's, or a
-		# filesystem with no RENAME_EXCHANGE): off a pool and outside a roll-forward, a batch that places no copy and makes no two renames
-		# runs none, and there the folder costs a checkpoint more than 0.56's commit (Task 19 step 17, a deletion: 3 checkpoints against 2).
+		# this order).
 		# prepare_change_list() takes it; a failure before that removes it, empty, in
 		# the handler at the end, and a cut there leaves an empty marked folder, which the next scan removes as it removes any private folder:
 		# nothing reads one as a list, and a placement takes a list only where one has its name
 		private_folder = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
-		# a commit says its copies are on the disk (spec section 2.6). they are flushed before the change list is written, as the
+		# a commit says that its version is on the disk (spec section 2.6). all of it is flushed before the change list is written, as the
 		# list's fsyncs (its temporary name's, then its private folder's [Q105]) are checkpoints, which keep a new file's size and not its
-		# data, and a list at its name says the tree it describes is complete: whenever the batch placed a copy
-		# (manifest.copies_unsynced), through the handles its unit opened before its first write, so a write error another
-		# program's sync met first is still heard. a roll-forward always flushes: it commits what the cut batch left in the tree,
-		# and nothing tells which of it is on the disk yet. so does a batch of two renames: a disk's own order says nothing of the
-		# manifest's on another, whatever the batch changed
-		if tree is not None or manifest.copies_unsynced or (writer is not None and writer.two_renames):
-			try:
-				flush_copies(job_vault,job_name,backup_folder)
-			except JobFailure:
-				manifest.rollback()
-				raise
-		manifest.copies_unsynced = False
+		# data, and a list at its name says the tree it describes is complete: at every commit, whatever the batch changed, as the database's own fsync says nothing of a rename, a removal or a
+		# mode set before it, on another disk of a pool or on a filesystem that keeps no order between them (btrfs). through the handles its unit opened before its first write, so a write error
+		# another program's sync met first is still heard
+		try:
+			flush_copies(job_vault,job_name,backup_folder)
+		except JobFailure:
+			manifest.rollback()
+			raise
 		# [Q105] the order before the commit point, which a list taken by its name alone rests on (spec Q105 (a2), section 1.4): the pool check,
 		# the file of inner mount points, the change list, the pool check again, then the manifest's commit. So wherever a list has its name,
 		# the file holds that version's set, as the commit promises, and the list is whole and flushed, written only after the tree is
@@ -9525,9 +9515,9 @@ def do_backup(backup_entries:dict,
 
 def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	'''
-	The copies of the version at version_path written out before its commit (flush_vault_disks()). On f2fs a checkpoint keeps a
+	What the batch wrote into the version at version_path, and into the one before it, written out before its commit (flush_vault_disks()). On f2fs a checkpoint keeps a
 	new file's size and not its data, and a folder's fsync in the commit is a checkpoint: a power cut within the writeback window
-	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
+	would leave its copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
 	`status --json`, outside this repo) cuts a reason short, when a sync failed: the caller commits nothing.
 	'''
 	# none for a first version: no version is before it
@@ -15557,8 +15547,6 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					if not real or kind_in_version(copy.dest_path) is None:
 						manifest.discard(rel)
 			done += 1
-		if copied:
-			manifest.copies_unsynced = True
 	finally:
 		# an error above leaves no partial file of the copies it did not reach
 		rest = pending[done:]
@@ -16176,9 +16164,6 @@ class VaultManifest:
 
 	def __init__(self, job_vault:str):
 		self.path = os.path.join(job_vault, MANIFEST_FILE_NAME)
-		# whether a copy placed in the version being written may not be on the disk yet: finish_copies() and a record made by a copy set it, and the
-		# commit's flush (do_backup()) clears it. a batch commits only copies that are on the disk
-		self.copies_unsynced = False
 		# the vault's time unit in ns (vault_time_unit()), at which a comparison takes a monitored time against one the vault keeps (times_differ()):
 		# set once a batch from the batch's mount table, by do_backup() and compare_scanned_folders(); 1, exact, until then
 		self.time_unit = 1
@@ -20009,10 +19994,6 @@ class TreeWriter:
 		'''The file or link at source of the tree, held at dest on its way to rel in the previous version (link_or_copy()), and counted. A file the tree shares counts when the tree lets it go.'''
 		st = os.lstat(source)
 		linked = link_or_copy(source, dest)
-		if not linked and self.manifest is not None:
-			# a copy where hard links are refused is written like any copy: the commit's flush puts it on the disk (spec section 2.6).
-			# record(), hl_record(), unfold() and hard_link_tree() all come through here
-			self.manifest.copies_unsynced = True
 		if stat.S_ISLNK(st.st_mode):
 			self.sizes.record_dropped(0, 1)
 		elif linked:
