@@ -562,3 +562,32 @@ def test_a_moved_file_with_holes_is_compared_on_its_disk(job, tmp_path, fake_poo
 	tells = (tell, None) if side == 'the monitored folder' else (None, tell)
 	assert rv.same_file(source, kept, blocks, tells=tells) == (st.st_dev, st.st_ino)
 	assert opened == ([place, kept] if side == 'the monitored folder' else [source, place])
+
+
+@pytest.mark.parametrize('how', ['into a folder', 'in place'])
+@pytest.mark.parametrize('error, kind, again', [(errno.EPERM, 'a link', False), (errno.EPERM, 'a FIFO', False), (errno.EOPNOTSUPP, 'a link', False), (errno.EPERM, 'a file', True), (errno.EIO, 'a link', True)])
+def test_a_restore_onto_a_disk_that_has_no_entries_of_a_kind_ends(job, tmp_path, monkeypatch, capsys, how, error, kind, again):
+	# exFAT and FAT take no link and no FIFO, and a share neither: a run again meets the same
+	seed_monitor(job, {'d/a': 'a', 'd/s/b': 'b'})
+	path = os.path.join(job.monitor, 'd', 'x')
+	if kind == 'a link':
+		os.symlink('a', path)
+	elif kind == 'a FIFO':
+		os.mkfifo(path)
+	else:
+		write_tree(job.monitor, {'d/x': 'x'})
+	run_backup(job)
+	write_rule(job)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', f"cp: cannot create it '{dest}': {os.strerror(error)}"]
+		if source.endswith('/d/x') else copy_command(source, dest))
+	if how == 'in place':
+		target, asked = os.path.join(job.monitor, 'd'), ['--in-place']
+	else:
+		out = destination(tmp_path)
+		target, asked = os.path.join(out, 'd'), [out]
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', *asked, '--version', '0')
+	assert code == 1 and [line for line in err.splitlines() if line.startswith('FAILED ')] == [line for line in err.splitlines() if line.startswith('FAILED d/x: cp: cannot create it ')] != []
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) is again
+	assert ('run the same restore again' in stdout + err) is again, stdout + err
+	assert {rel for rel in tree(target) if rel != rv.RESTORE_MARKER_NAME} == {'a', 's/', 's/b'}

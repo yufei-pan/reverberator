@@ -24073,10 +24073,12 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again, as is a file longer than the target's filesystem takes: the failure is cp's own words, and counted final (a step into place that failed has the OSError's
-				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
+				# refused again by a run again, as is a file longer than the target's filesystem takes, and an entry of a kind that it has not (a link, a FIFO, a socket or a device node on FAT or exFAT: EPERM;
+				# on a share: EOPNOTSUPP): the failure is cp's own words, and counted final (a step into place that failed has the OSError's
+				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8 or one that Windows reserves)
 				refused_again = refused_again or copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
-					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG))
+					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG)
+					or copy_refused(copy.temp_path, lines, (errno.EPERM, errno.EOPNOTSUPP)) and (copy.link or not os.path.isfile(copy.source_path)))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
 			done += 1
