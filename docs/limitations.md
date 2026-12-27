@@ -1377,6 +1377,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** reverberator goes by the names that the vault's folders list.
 - **Revisit when:** it is decided whether the older versions are mended or this stays as it is; until then a backup says so in its log, and no more.
 
+### Two names that differ in case alone, on a vault that takes them for one: two states at the edge
+
+- **Kind:** known limitation.
+- **What the operator sees:** the vault is on a share, or in a folder with casefold, and the monitored folder holds two names that differ in case alone; the second is left out with its line. (1) Two new names of that kind, made in
+  one backup together with a third between them, can fail every backup until one of the two is renamed; where one of the two is a file moved onto the other, the version made can hold one file's text under the other's name, with no
+  line, until the next start. (2) Once the held one of two such names is renamed away, the next version can still lack the other, with its line, until it changes or reverberator starts anew. No version made before loses anything.
+  (1) was run on a stand-in of a share, (2) on a real one, 2026-12-26; both are as in the releases before.
+- **Why:** each mend that was tried cost more than it gave, and one made a new fault on a real share.
+- **Revisit when:** a vault on such a filesystem has to take trees with many such names.
+- **Approved:** chief's decision, 2026-12-26; undo words: "name the one to be mended".
+
 ### A vault that takes two ways to write an accent for one and tells the cases apart is not asked about two names
 
 - **Kind:** deferred.
@@ -3427,12 +3438,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** the monitored folder is on, or holds, a mergerfs pool that a user other than root or the daemon's own mounted. reverberator backs it up and waits for its disks as for any pool, but where one of its
-  disks cannot read a folder, what only that disk holds there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies, as on every pool before round 0.56.6. Way out:
+  disks cannot read a folder, what only that disk holds there is recorded as deleted in the new version, with no line, and Keep N Versions or a size limit can later remove its last copies, as on every pool before round 0.56.6. Where the vault
+  itself is on such a pool and one of its disks cannot read a folder, a backup that changes or deletes something in it can leave older versions without what that disk holds there, for good, with no line. Way out:
   mount the pool as root (an fstab line does).
 - **Why:** which disks to ask is the pool's own word, so the word of whoever serves it, and it is taken from root and the daemon's user alone.
 - **Revisit when:** a pool that is backed up has to be another user's.
 - **Approved:** chief's decision, 2026-12-25; undo words: "ask such a pool's disks too, and trust the list". For this one case it goes against the user's words of 2026-10-23, "neither side's gap is ever recorded as deletions or acted
-  on", which they are told.
+  on", which they are told. For the vault: chief's decision, 2026-12-26; undo words: "ask such a pool's disks too, and trust the list"; it goes against the same words.
+
+### A disk of the vault's pool that cannot read a folder stops the job's backups
+
+- **Kind:** known limitation.
+- **What the operator sees:** the vault is on a mergerfs pool, and one of the pool's disks cannot read a folder of the vault that a backup needs (the newest version's own folder where something changes, the staging folder and the
+  job's own folder at every start). The job then makes no backup at all, of its other folders neither: each attempt says FAILED, names the disk and the folder, and is tried again. It goes on by itself once the disk reads the folder
+  again, or after the disk is taken out of the pool for good. A folder of the vault that no change reaches stops nothing.
+- **Why:** what such a disk holds is in the versions, and to go on without it is to record it as gone: until 0.56.6 the backup went on, and older versions could lose what that disk held.
+- **Revisit when:** a pool has to run for long with such a disk; backing up the other folders meanwhile wants a design of its own.
+- **Approved:** chief's decision, 2026-12-26; undo words: "back up the other folders meanwhile".
+
+### Two mergerfs pools without a name are not told apart
+
+- **Kind:** known limitation.
+- **What the operator sees:** a mergerfs pool mounted with no `fsname=` names itself by the list of its disks, so a File System Signature filled in from `auto` was that list, and each change of the disks held the job up. From 0.56.7
+  the cell gets `mergerfs`, which every pool answers to: another pool mounted in the place of the one that is meant is taken for it. A bare mount folder is still told. Way out: give the pool a name of its own (`fsname=` in its mount
+  options), then set the cell to `auto` once and restart reverberator.
+- **Why:** such a pool has nothing else to be known by that stays when its disks change.
+- **Revisit when:** somebody swaps two such pools at one place.
+- **Approved:** chief's decision, 2026-12-26; undo words: "the list of the disks stays in the row".
 
 ### A daemon that is not run as root, on a mergerfs pool of root's
 
