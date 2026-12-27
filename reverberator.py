@@ -24059,17 +24059,21 @@ ACCESS_LIST = 'system.posix_acl_access'
 
 def mode_without_list(mode:int, value:bytes) -> int:
 	'''
-	The mode an entry gets where its access list, value, is not taken: the group's bits no wider than what the list gives the owning group itself, as without the list they are that group's alone.
+	The mode an entry gets where its access list, value, is not taken: the group's bits no wider than what the list gives the owning group itself, as without the list they are that group's alone,
+	and the others' no wider than what it gives each named user and group: without its list an entry is given no more than each of those had.
 
 	Examples:
-		>>> entries = ((1, 7), (2, 7), (4, 5), (16, 7), (32, 0))
-		>>> value = bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 255, 255, 255, 255)) for tag, rights in entries)
+		>>> acl = lambda *entries: bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 255, 255, 255, 255)) for tag, rights in entries)
+		>>> value = acl((1, 7), (2, 7), (4, 5), (16, 7), (32, 0))
 		>>> oct(mode_without_list(0o770, value)), oct(mode_without_list(0o710, value)), oct(mode_without_list(0o770, b''))
 		('0o750', '0o710', '0o700')
+		>>> oct(mode_without_list(0o775, acl((1, 7), (2, 0), (4, 5), (8, 7), (16, 7), (32, 5)))), oct(mode_without_list(0o755, acl((1, 7), (8, 7), (4, 5), (16, 5), (32, 5))))
+		('0o750', '0o755')
 	'''
-	# entries of 8 bytes after a header of 4: the kind in two bytes, 4 the owning group's, then its rights in two (linux/posix_acl_xattr.h)
-	rights = {value[at]: value[at + 2] for at in range(4, len(value) - 7, 8)}
-	return mode & (~0o070 | rights.get(4, 0) << 3)
+	# entries of 8 bytes after a header of 4: the kind in two bytes (2 a named user, 4 the owning group, 8 a named group, 16 the mask, which bounds what each of those gets), then its rights in two (linux/posix_acl_xattr.h)
+	entries = [(value[at], value[at + 2]) for at in range(4, len(value) - 7, 8)]
+	rights = dict(entries)
+	return mode & (~0o077 | rights.get(4, 0) << 3 | functools.reduce(int.__and__, (given & rights.get(16, 7) for tag, given in entries if tag in (2, 8)), 7))
 
 def narrow_a_copy(source:str, copy:str) -> None:
 	'''mode_without_list() for copy, cp's copy of the vault file source that could not be given all of its metadata, not followed: where source has an access list and copy ends without one.'''
@@ -24078,17 +24082,18 @@ def narrow_a_copy(source:str, copy:str) -> None:
 		fd = os.open(copy, os.O_PATH | os.O_NOFOLLOW)
 		try:
 			held = f'/proc/self/fd/{fd}'
-			if ACCESS_LIST not in os.listxattr(held):
+			# one on a filesystem that lists no attributes holds none either (xattr_names())
+			if ACCESS_LIST not in xattr_names(copy):
 				os.chmod(held, mode_without_list(stat.S_IMODE(os.fstat(fd).st_mode), value))
 		finally:
 			os.close(fd)
 
-def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
+def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, reached:bool = False):
 	'''
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
 	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
-	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()). With top, dest is a whole job's top folder and source
+	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()), but with reached, a mergerfs pool's own call once dest's parts on its disks were given it all: no mode is then given. With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
 	trusted.reverberator.* names; source's own when it holds no record, its mode, which is the daemon's, cut to 0700: whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
@@ -24154,8 +24159,9 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 				if (e.errno not in passed or name == ACCESS_LIST) and first is None:
 					first = e
 				if name == ACCESS_LIST:
-					meta = meta._replace(mode=mode_without_list(meta.mode, value))
-		for step in (lambda: os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
+					# each part has its own mode, narrowed where its disk took no list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses it through the pool)
+					meta = meta._replace(mode=None if reached else mode_without_list(meta.mode, value))
+		for step in (lambda: meta.mode is None or os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
 			try:
 				step()
 			except FileNotFoundError:
@@ -25576,7 +25582,7 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 			for part in parts:
 				with contextlib.suppress(FileNotFoundError, NotADirectoryError):
 					errors.append(restore_folder_meta(source, os.path.normpath(os.path.join(part, below)), top=entry_rel == ''))
-			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why))
+			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why), reached=bool(errors))
 			# given part by part, the pool's own call may fail all the same (a part on a disk of mode RO alone): its error counts only where no part was reached
 			errors = errors or [shown]
 		except (FileNotFoundError, NotADirectoryError) as e:

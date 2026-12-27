@@ -552,22 +552,24 @@ def access_list(owner, user, group, mask, other):
 	return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
 
 
-@pytest.mark.parametrize('group, narrowed', [(0, 0o700), (5, 0o750)], ids=['closed_to_the_group', 'readable_by_the_group'])
-def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_gave_it(group, narrowed, job, tmp_path, capsys, monkeypatch):
-	# FAILS: mode 0770, exit 0, and for the folder no line: with a list the group's bits are its mask, so they came out as rights of the group. The refusal is stood in for, both the restore's
-	# own call and cp's; what the list gave stays on an entry whose list was taken
+@pytest.mark.parametrize('user, group, other, narrowed, listing', [(7, 0, 0, 0o700, 'lists'), (7, 5, 0, 0o750, 'lists'), (0, 5, 5, 0o750, 'lists'), (7, 0, 0, 0o700, 'lists_none')],
+	ids=['closed_to_the_group', 'readable_by_the_group', 'a_named_user_with_less', 'a_target_that_lists_no_attributes'])
+def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_gave_it(user, group, other, narrowed, listing, job, tmp_path, capsys, monkeypatch):
+	# FAILS: mode 0770, exit 0, and for the folder no line: with a list the group's bits are its mask, so they came out as rights of the group. Without its list an entry is given no more than each of
+	# the list's entries had, and on a target that lists no attributes (sshfs, say) a file is narrowed too. The refusal is stood in for, both the restore's own call and cp's; what the list gave stays on an
+	# entry whose list was taken
 	seed_monitor(job, {'proj/sub/a.txt': 'a', 'proj/plain.txt': 'p'})
-	value = access_list(7, 7, group, 7, 0)
+	value = access_list(7, user, group, 7, other)
 	for rel in ('proj/sub', 'proj/sub/a.txt'):
 		try:
 			os.setxattr(f'{job.monitor}/{rel}', 'system.posix_acl_access', value)
 		except OSError:
 			pytest.skip('no access lists here')
-		assert stat.S_IMODE(os.lstat(f'{job.monitor}/{rel}').st_mode) == 0o770
+		assert stat.S_IMODE(os.lstat(f'{job.monitor}/{rel}').st_mode) == 0o770 | other
 	os.chmod(f'{job.monitor}/proj/plain.txt', 0o660)
 	run_backup(job)
 	write_rule(job)
-	setxattr, copy_command = os.setxattr, rv.copy_command
+	setxattr, listxattr, copy_command = os.setxattr, os.listxattr, rv.copy_command
 
 	def refusing(path, name, *args, **kwargs):
 		if name == 'system.posix_acl_access':
@@ -579,9 +581,17 @@ def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_
 			return ['sh', '-c', 'cp --preserve=ownership,timestamps "$1" "$2"; chmod 770 "$2"; echo "cp: preserving permissions for \'$2\': Operation not supported" >&2; exit 1', 'sh', source, dest]
 		return copy_command(source, dest)
 	out = destination(tmp_path)
+
+	def listing_none(path=None, *args, **kwargs):
+		# by its path, or by a handle on it
+		if (os.readlink(path) if str(path).startswith('/proc/self/fd/') else str(path)).startswith(out):
+			raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+		return listxattr(path, *args, **kwargs)
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'setxattr', refusing)
 		patched.setattr(rv, 'copy_command', copying)
+		if listing == 'lists_none':
+			patched.setattr(os, 'listxattr', listing_none)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	mode = lambda rel: stat.S_IMODE(os.lstat(f'{out}/proj/{rel}').st_mode)
 	assert (code, mode('sub'), mode('sub/a.txt'), mode('plain.txt')) == (0, narrowed, narrowed, 0o660), err
@@ -590,7 +600,50 @@ def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_
 	shutil.rmtree(f'{out}/proj')
 	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
 	for rel in ('sub', 'sub/a.txt'):
-		assert mode(rel) == 0o770 and os.getxattr(f'{out}/proj/{rel}', 'system.posix_acl_access') == value
+		assert mode(rel) == 0o770 | other and os.getxattr(f'{out}/proj/{rel}', 'system.posix_acl_access') == value
+
+
+def test_a_copy_that_kept_its_list_and_lost_something_else_keeps_its_mask(job, tmp_path, capsys, monkeypatch):
+	# pin: cp says it could not keep the owner or a time; a narrowing of the mode would cut the mask of the list it did keep
+	seed_monitor(job, {'proj/a.txt': 'a'})
+	value = access_list(7, 7, 0, 7, 0)
+	try:
+		os.setxattr(f'{job.monitor}/proj/a.txt', 'system.posix_acl_access', value)
+	except OSError:
+		pytest.skip('no access lists here')
+	run_backup(job)
+	write_rule(job)
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'cp -a "$1" "$2"; echo "cp: preserving times for \'$2\': Operation not permitted" >&2; exit 1', 'sh', source, dest])
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == 0 and 'WARNING proj/a.txt: copied without all of its metadata: ' in err, (stdout, err)
+	assert stat.S_IMODE(os.lstat(f'{out}/proj/a.txt').st_mode) == 0o770 and os.getxattr(f'{out}/proj/a.txt', 'system.posix_acl_access') == value
+
+
+def test_a_pool_that_refuses_the_list_does_not_narrow_what_its_disks_took(tmp_path, monkeypatch):
+	# FAILS: the folder's part on a disk took the list, then the pool's own call (xattr=nosys) refused it and narrowed the mode through the pool, which cuts the list's mask: named users lose
+	# their rights with no line. The one folder stands for a part and for what the pool shows of it
+	source, dest = str(tmp_path / 'held'), str(tmp_path / 'made')
+	value = access_list(7, 7, 0, 7, 0)
+	os.mkdir(source)
+	os.mkdir(dest)
+	try:
+		os.setxattr(source, 'system.posix_acl_access', value)
+	except OSError:
+		pytest.skip('no access lists here')
+	setxattr, asked = os.setxattr, []
+
+	def refusing(path, name, *args, **kwargs):
+		if name == 'system.posix_acl_access':
+			asked.append(path)
+			if len(asked) > 1:
+				raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
+		return setxattr(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'setxattr', refusing)
+	report = rv.RestoreReport()
+	report.target = dest
+	rv.hand_over_folders([(source, dest, 'proj')], report, parts=[dest])
+	assert len(asked) == 2 and stat.S_IMODE(os.lstat(dest).st_mode) == 0o770 and os.getxattr(dest, 'system.posix_acl_access') == value and report.warned == 0
 
 
 # ---- a FIFO, a socket or a device node restored alone
