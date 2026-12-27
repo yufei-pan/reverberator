@@ -23297,7 +23297,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			# it says nothing: the walks still tell whether a file changed, and of a folder it is said that nothing tells
 			changes = PathChanges(None, None, None, {'unread': 1} if folder else None, None, False)
 			if unread is not None:
-				unread.append(f'Warning: the change list of V{version.number} cannot be read: {e}; a move in it shows as a delete')
+				unread.append(f'Warning: the change list of V{version.number} cannot be read, so a move in it shows as a delete and a create: {e}')
 		if held:
 			# a file is unchanged when it is the entry the version below holds. A folder is changed by its rows, and where a folder above it was made anew or moved into its
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under

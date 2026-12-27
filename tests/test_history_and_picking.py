@@ -722,7 +722,7 @@ def test_a_change_list_that_cannot_be_read_says_nothing_and_stops_nothing(error,
 	code, out, err = command(capsys, tmp_path, 'history', path)
 	# the walks tell that V5 holds another one
 	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V7', 'modified  8 B'], ['V5', 'changed  8 B'], ['V3', 'oldest kept copy  8 B']]
-	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read: {why}: '{five.change_list}'; a move in it shows as a delete\n")
+	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read, so a move in it shows as a delete and a create: {why}: '{five.change_list}'\n")
 	code, out, err = command(capsys, tmp_path, 'history', job.monitor)
 	assert (code, [line.split('  ', 2)[2] for line in out.splitlines() if line.startswith('V5')]) == (1, ['what changed, if anything, cannot be told: its change list cannot be read'])
 	found, err = picked(capsys, tmp_path, monkeypatch, path, '5\n')
@@ -740,7 +740,7 @@ def test_the_warning_says_how_many_more_could_not_be_read(job, tmp_path, capsys,
 		return real(change_list)
 	monkeypatch.setattr(rv, 'iter_change_list', rows)
 	code, _, err = command(capsys, tmp_path, 'history', path)
-	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read: [Errno 5] Input/output error: '{lost[1]}'; a move in it shows as a delete (and 1 more)\n")
+	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read, so a move in it shows as a delete and a create: [Errno 5] Input/output error: '{lost[1]}' (and 1 more)\n")
 
 
 def an_unfinished_restore_of_v5(job, tmp_path, capsys, monkeypatch):
