@@ -11585,8 +11585,6 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			# real_folders_to( strict=True )): it raises, and the scan fails with the link kept
 			if rel is None or not real_folders_to(previous, rel, strict=True):
 				continue
-			# past what an SMB client keeps: a device's entry has two names, and for a second it can answer by one for the link that the cut batch moved by the other, and no link was given back then
-			there_now(os.path.join(previous, rel))
 			if kind_in_version(os.path.join(previous, rel)) is None and kind_in_version(os.path.join(tree, rel)) is not None:
 				# once: a link kept in staging and a later cut at its rel leave two
 				due.add(rel)
