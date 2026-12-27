@@ -1294,3 +1294,15 @@ def test_a_start_stopped_at_a_link_with_no_text_says_the_command_that_removes_it
 	os.remove(link)
 	assert rv.get_vault_info(cut.job.job_vault).tree is not None and os.readlink(link) == text
 	view_truth.WRONG.clear()
+
+
+@pytest.mark.parametrize('what', ['no_text', 'missing', 'has_its_text'])
+def test_only_a_link_with_no_text_gets_the_command_that_removes_it(tmp_path, monkeypatch, what):
+	# pin. The name has a space: the command as printed must remove that link and no other file
+	link = str(tmp_path / 'report 2')
+	if what != 'missing':
+		os.symlink('x', link)
+	if what == 'no_text':
+		textless_at(monkeypatch, link)
+	said = rv.textless_link_way_out(FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), link))
+	assert said == (f". Remove that link alone, which has no text, so that nothing reads through it: rm '{link}'" if what == 'no_text' else '')

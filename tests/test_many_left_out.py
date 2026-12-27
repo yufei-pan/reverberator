@@ -153,6 +153,8 @@ def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job
 		for n in range(25):
 			on_folder_open(monkeypatch, os.path.join(job.monitor, 'd', str(n)), failing)
 		capsys.readouterr()
+		# before the batch comes: the thread can have said it all by the next line here
+		monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
 		with lock:
 			queue.append(rv.ChangeEvent(time.monotonic(), True, 'scan', os.path.join(job.monitor, 'd'), None))
 		flag.set()
@@ -160,7 +162,6 @@ def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job
 		def told():
 			said.extend(markers(capsys, 'UNREADABLE'))
 			return any('more entries' in line for line in said)
-		monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
 		wait_until(told, message='the rest was not told')
 	finally:
 		control.fail('the test is over')
