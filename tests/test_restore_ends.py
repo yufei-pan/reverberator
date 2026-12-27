@@ -14,6 +14,7 @@ from tests.harness import run_backup, seed_monitor, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
 from tests.test_restore import backup, destination, restore, tree, version_path, versions, write
 from tests.test_restore_in_place import asides, twenty_files
+from tests.test_status_command import daemon_record, job_record, write_state
 
 pytestmark = pytest.mark.unit
 
@@ -290,3 +291,27 @@ def test_a_name_with_a_line_end_is_judged_as_git_judges_it(tmp_path):
 				(repo / rel).mkdir(exist_ok=True) if rel.endswith('/') else (repo / rel).write_text('')
 			said = subprocess.run(['git', '-C', str(repo), 'check-ignore', '--no-index', '-z', '--stdin'], input='\0'.join(rel.rstrip('/') for rel in rels), capture_output=True, text=True).stdout.split('\0')
 			assert [rel.rstrip('/') in said for rel in rels] == skipped, patterns
+
+
+# ---- a version that Keep N Versions takes
+
+@pytest.mark.parametrize('form', ['in_place', 'accept', 'into_a_folder', 'a_stopped_job'])
+@pytest.mark.parametrize('version, says', [(3, None), (2, 'the backup after the next'), (1, 'the next backup')])
+def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, form, job, tmp_path, capsys):
+	# FAILS: no line. A tree brought back piece by piece makes a version a piece, and the one it comes from went before the last piece
+	for number in range(4):
+		seed_monitor(job, {'proj/a.txt': f'v{number}'})
+		backup(job, *([('proj/a.txt', 'modify')] if number else []))
+	write_rule(job, keep_n_versions='3')
+	write_state(tmp_path, 'daemon.json', daemon_record(job))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, state='stopped' if form == 'a_stopped_job' else 'running'))
+	target = f'{job.monitor}/proj'
+	argv = {'into_a_folder': [destination(tmp_path)]}.get(form, ['--in-place'])
+	if form == 'accept':
+		os.chmod(target, 0o700)
+		rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[version], made=True)
+		argv.append('--accept')
+	code, stdout, err = restore(tmp_path, capsys, target, *argv, '--version', str(version))
+	line = (f'Warning: V{version} goes with {says}, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it\n'
+		if says and form == 'in_place' else '')
+	assert (code, err) == (0, line), stdout

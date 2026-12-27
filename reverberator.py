@@ -26381,6 +26381,33 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 	except OSError as e:
 		raise CommandError(f'{target} cannot be looked at: {e}', EXIT_COMMAND_FAILED) from e
 
+def backs_up(status:DaemonStatus, job_name:str) -> bool:
+	'''Whether status shows the daemon alive and job_name not stopped, so that it backs up what a restore in place changes.'''
+	record = status.jobs.get(job_name)
+	return status.alive and (record is None or record['state'] != 'stopped')
+
+def keep_n_warning(rule:ReverbRule, version:KeptVersion, versions:list, status:DaemonStatus) -> 'str | None':
+	'''
+	The line that a restore in place from version says where Keep N Versions takes it within two backups: this restore makes one, and the next piece that is restored so another,
+	so a tree brought back piece by piece would lose the version it comes from on the way. None where it stays longer, with no such limit, or where no backup comes (backs_up()).
+	versions: the kept ones. A Backup Size Limit can take it too, and nothing tells when.
+
+	Examples:
+		>>> rule = lambda keep: ReverbRule('j', '/m', '/v', *[''] * 5, keep, *[''] * 3)
+		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, 0, 0, None) for number in range(4)]
+		>>> said = lambda number, keep, alive=True: keep_n_warning(rule(keep), kept[number], kept, DaemonStatus({}, alive, {}))
+		>>> said(2, '3')
+		'V2 goes with the backup after the next, and what a restore in place changes is backed up (Keep N Versions 3): to restore more of it, stop reverberator until you have it'
+		>>> said(1, '3').split(',')[0], said(0, '3').split(',')[0], said(3, '3'), said(1, '0'), said(1, '3', False)
+		('V1 goes with the next backup', 'V0 goes with the next backup', None, None, None)
+	'''
+	keep = rule_keep_n(rule)
+	left = keep - sum(kept.number > version.number for kept in versions)
+	if not keep or left > 2 or not backs_up(status, rule.job_name):
+		return None
+	return (f'V{version.number} goes with {"the backup after the next" if left == 2 else "the next backup"}, and what a restore in place changes is backed up (Keep N Versions {keep}): '
+		'to restore more of it, stop reverberator until you have it')
+
 def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list, root:str, status:DaemonStatus, yes:bool, resuming:bool, stdin = None, stderr = None):
 	'''
 	Before the whole job is restored in place into root from version, one of versions (the kept ones, oldest first): say
@@ -26421,8 +26448,7 @@ def confirm_whole_job_in_place(job_name:str, version:KeptVersion, versions:list,
 			raise CommandError(f'Not restoring the whole job into {root}: {where} has {show_size(free)} free, less than the {show_size(taken)} that V{version.number} takes in the vault; is the right disk mounted there? Restore into a folder instead')
 	took = f'V{holders[0].number}' if len(holders) == 1 else f'V{holders[0].number} to V{holders[-1].number}'
 	lines = [f'Restoring the whole job into {root}, on {where}: {show_size(free)} free, {took} took {show_size(most)} in the vault']
-	record = status.jobs.get(job_name)
-	if status.alive and (record is None or record['state'] != 'stopped'):
+	if backs_up(status, job_name):
 		lines.append(f'reverberator is running job {job_name}, which will back the restore up as one large change')
 	if not yes and (stdin is None or not stdin.isatty()):
 		raise CommandError(f'{"; ".join(lines)}: give --yes to go on, as there is no terminal to ask on')
@@ -26607,6 +26633,8 @@ def restore_command(args) -> int:
 					refuse_pool_split(target)
 				# past the refusals above (claim_parts() can still refuse after it) and before the first change, so it is said whatever comes of the restore
 				warn_left_copies(target, args.state_dir)
+				if args.in_place and not args.accept and (warning := keep_n_warning(rule, version, versions, read_status(state_dir_path(args.state_dir)))):
+					print(shown(f'Warning: {warning}'), file=sys.stderr)
 				if found == 'move aside':
 					aside = move_target_aside(target)
 			report = RestoreReport(vault_incomplete=incomplete)
