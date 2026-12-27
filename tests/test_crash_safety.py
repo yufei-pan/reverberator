@@ -1,6 +1,5 @@
 import os
 import shutil
-from collections import deque
 from collections import OrderedDict
 import threading
 
@@ -74,7 +73,7 @@ def test_watcher_clears_green_light_when_watchfolder_fails(tmp_path, monkeypatch
 	rv.watcher(
 		monitor_fs_flag,
 		str(tmp_path),
-		deque(),
+		rv.ChangeEventQueue(str(tmp_path)),
 		threading.Lock(),
 		threading.Event(),
 		rv.inotify_resource_manager(),

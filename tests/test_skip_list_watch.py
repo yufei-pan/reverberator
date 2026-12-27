@@ -383,6 +383,8 @@ def test_a_file_written_before_the_watch_of_a_folder_read_before_the_take_is_in_
 			os.mkdir(tmp_path / 'outside')
 			os.rename(tmp_path / 'outside', sub)
 		assert at.wait(10)
+		# the backuper had met the signal above just before the watcher read of the folder took it back
+		flag.set()
 		_back_up_batch(job, to_process, lock, flag, skip_list)
 		open(os.path.join(sub, 'z'), 'w').write('z')
 		go.set()
@@ -609,3 +611,33 @@ def test_many_events_in_a_new_folder_log_one_discard_line(job, poll_fast, monkey
 		assert [event.path for event in _paths(to_process, lock, '/traces')] == [new]
 	finally:
 		_stop(thread)
+
+
+def test_a_skipped_file_that_is_written_all_the_time_holds_no_backup_back(job, poll_fast):
+	# through the kernel's own events: a log written every 0.1 s and one document saved, quiet after 1 s; a minute's maximum
+	to_process, lock, flag, stop = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
+	watching = threading.Event()
+	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=to_process, to_process_lock=lock, to_process_flag=flag,
+		irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=1, max_shapshot_delay_seconds=60, skip_list=rv.SkipList(job.monitor, ['*.log']), watching=watching), daemon=True)
+	def write():
+		while not stop.wait(0.1):
+			with open(os.path.join(job.monitor, 'a.log'), 'a') as f:
+				f.write('x')
+	writer = threading.Thread(target=write, daemon=True)
+	thread.start()
+	try:
+		assert watching.wait(10)
+		writer.start()
+		time.sleep(0.3)
+		with open(os.path.join(job.monitor, 'doc'), 'w') as f:
+			f.write('d')
+		saved = time.time_ns()
+		assert flag.wait(8), 'no backup signalled within 8 s'
+		with lock:
+			assert {event.path for event in to_process} == {os.path.join(job.monitor, 'doc')}
+			# the time its batch vouches for moved on past the save, though every read since then brought events
+			assert to_process.read_wall_ns > saved
+	finally:
+		stop.set()
+		_stop(thread)
+		writer.join(2)

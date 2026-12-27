@@ -23,7 +23,6 @@ LISTERS = {
 	'what it removes is what it lists: a name left out stays': 'sweep_version_folder remove_cut_prunes_part',
 	'words a refusal, or how a share lists a link': 'layout_refusal first_version_link version_entries',
 	'a name left out makes a copy in place of a link, or a vault that folds names': 'old_copy names_in',
-	'a folder it has just made, never on a pool': 'VaultNames.probe',
 	'the part left at the old name after a rename, which takes two faults at once': 'part_left',
 	'a command, which changes nothing and asks the disks to warn': 'version_without_folder list_versions vault_reading walk_version newest_folder_number iter_folder_entries read_status job_view whole_lists_waiting cut_backup_problems',
 	'no vault: the monitored folder, a restore\'s target, the daemon\'s own files': 'folder_gone quiet_look inner_folder_look entries_all_drop_out remove_stale_partials holds_nothing look_apart',

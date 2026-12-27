@@ -16,6 +16,7 @@ import pytest
 
 import reverberator as rv
 from tests.harness import run_backup, wait_until, watch_map_errors
+from tests.test_inner_mounts import _mount_line, fake_mount_table  # noqa: F401 (fake_mount_table is the fixture)
 from tests.test_moves_into_new_folders import live_view, session, version_view  # noqa: F401 (session is the fixture)
 
 pytestmark = pytest.mark.inotify
@@ -316,7 +317,7 @@ def test_a_big_move_out_fits_a_real_queue_of_64(session, job, tmp_path, monkeypa
 def test_the_maximum_delay_counts_on_across_overflows(job, monkeypatch, poll_fast):
 	'''
 	While events never pause only the maximum delay takes a batch: a watch started again after an overflow counts it from the
-	old watch's last take, so overflows that keep coming (a sysctl that cannot be raised) never put the batch off for ever.
+	first change that waits, so overflows that keep coming (a sysctl that cannot be raised) never put the batch off for ever.
 	'''
 	monitor = job.monitor
 	os.makedirs(os.path.join(monitor, 'd'), exist_ok=True)
@@ -764,6 +765,136 @@ def test_a_move_self_between_an_ancestors_move_out_and_its_pair(session, job, tm
 	one.back_up_next()
 	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list)
 	assert state['done'] and not wrong(job) and not stale and not missing, (state['seen'], wrong(job), stale, missing)
+
+
+@pytest.mark.parametrize('during', [True, False], ids=['during_settle', 'after_settle'])
+def test_a_subfolder_that_leaves_between_the_settles_placement_and_its_walk(session, job, tmp_path, monkeypatch, during):
+	'''
+	The window that round 22 reasoned about and never ran: settle() puts n/big and n/big/sub in place (step 1), and sub leaves the tree before step 5's walk of
+	n/big. Its move-out is read on a new folder's watch and discarded, with no cookie, and the walk does not meet it: only its IN_MOVE_SELF tells, and the watch
+	goes. What is written in it outside is then no change of the folder made at its place since.
+	'''
+	maps = latest_map(monkeypatch)
+	one = session({'big/a': 'a' * 100, 'big/sub/b': 'b' * 100, 'other/o': 'o'})
+	m, outside = job.monitor, tmp_path / 'outside'
+	outside.mkdir()
+	state = {'moved': False, 'walked': False}
+	real_init = rv.initializeFolderWatchers
+	def init(inotify_obj, path, *args, **kwargs):
+		by_settle = sys._getframe(1).f_code.co_name == 'settle' and path.rstrip('/') == f'{m}/n/big'
+		if by_settle and during and not state['moved']:
+			state['moved'] = True
+			os.rename(f'{m}/n/big/sub', outside / 'sub')
+		result = real_init(inotify_obj, path, *args, **kwargs)
+		state['walked'] |= by_settle
+		return result
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', init)
+	with one.unread():
+		os.mkdir(f'{m}/n')
+		os.rename(f'{m}/big', outside / 'big')
+		os.rename(outside / 'big', f'{m}/n/big')
+		os.mkdir(f'{m}/big')
+	wait_until(lambda: state['walked'], message='the settle did not walk n/big')
+	if not during:
+		os.rename(f'{m}/n/big/sub', outside / 'sub')
+	one.back_up_next()
+	assert not wrong(job)
+	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list)
+	assert not stale and not missing, (stale, missing)
+	one.apply(('mkdir', 'n/big/sub'))
+	one.back_up_next()
+	with open(outside / 'sub' / 'b', 'a') as f:
+		f.write('outside')
+	batch = one.take()
+	assert not [event for event in relative(batch, m) if event[1].startswith('n/big/sub')]
+	one.back_up(batch)
+	assert not wrong(job)
+
+
+@pytest.mark.parametrize('when', ['before_its_create_is_read', 'after'])
+def test_a_folder_made_during_the_walk_after_an_overflow_whose_subfolder_leaves(session, job, tmp_path, monkeypatch, when):
+	'''
+	test_a_folder_made_during_the_first_walk_whose_subfolder_leaves(), through the walk that an overflow's new watch begins with, which round 22 reasoned to be
+	the same and never ran: a/n/w is made once that walk watches a and before it lists it, and w leaves the tree before a/n's create is read, or after.
+	'''
+	maps = latest_map(monkeypatch)
+	outside = tmp_path / 'outside'
+	outside.mkdir()
+	m = job.monitor
+	one = session({'a/x': 'x', 'other/o': 'o'})
+	lose(monkeypatch, {'trigger'})
+	real_add, real_read = rv.inotify_simple.INotify.add_watch, rv.inotify_simple.INotify.read
+	state = {'made': False, 'moved': False}
+	def add_watch(inotify, path, mask):
+		wd = real_add(inotify, path, mask)
+		if not state['made'] and inotify is not first and path.rstrip('/') == f'{m}/a' and not probing():
+			state['made'] = True
+			os.makedirs(f'{m}/a/n/w')
+		return wd
+	def read(inotify, *args, **kwargs):
+		if when == 'before_its_create_is_read' and state['made'] and not state['moved']:
+			state['moved'] = True
+			os.rename(f'{m}/a/n/w', outside / 'w')
+		return real_read(inotify, *args, **kwargs)
+	first = maps[-1][0]
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read)
+	with one.unread():
+		# not into the read that was under way as the stand-ins came
+		open(f'{m}/trigger', 'w').close()
+	wait_until(lambda: state['made'] and one.queue.full_scan_requested, message='no walk after an overflow')
+	# as long as a full scan waits, the queue names no later event: what is read by now shows by the signal of a quiet tree
+	one.flag.clear()
+	wait_until(one.flag.is_set, message='watcher did not signal the backuper')
+	if when == 'after':
+		os.rename(f'{m}/a/n/w', outside / 'w')
+	with one.lock:
+		batch = one.queue.take()
+	one.flag.clear()
+	assert batch.full_scan_requested and len(maps) == 2
+	back_up_batch(one, job, batch)
+	one.apply(('write', 'a/n/late', 'l'))
+	back_up_batch(one, job, one.take())
+	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list, add_watch=real_add)
+	assert not wrong(job) and not stale and not missing, (wrong(job), stale, missing)
+
+
+@pytest.mark.parametrize('told', ['at_once', 'later'])
+def test_a_disk_mounted_below_a_new_folder_whose_parent_moves_out_is_watched_no_more(session, job, tmp_path, monkeypatch, fake_mount_table, told):  # noqa: F811
+	'''
+	The third of the cases that round 22 reasoned about: new/p/disk is a mount point below a folder made in the batch, and its watches are not among the new
+	folders' own (its walk keeps its events). p leaves the tree, disk with it: its move-out is read on a new folder's watch and discarded, and the settle's pass
+	over the map finds what lies under it. The mount table tells the mount gone from there at once, or a backup later. The mount is a line of the test's table.
+	'''
+	maps = latest_map(monkeypatch)
+	one = session({'other/o': 'o'})
+	m, outside = job.monitor, tmp_path / 'outside'
+	outside.mkdir()
+	for step in ('new', 'new/p', 'new/p/disk', 'new/p/disk/in'):
+		one.apply(('mkdir', step))
+	one.settle()
+	disk = f'{m}/new/p/disk'
+	fake_mount_table.write(_mount_line(40, disk))
+	wait_until(lambda: any(event.event == 'scan' and event.path == disk for event in one.events()), message='the mount was not followed')
+	os.rename(f'{m}/new/p', outside / 'p')
+	if told == 'at_once':
+		fake_mount_table.write()
+	one.back_up_next()
+	if told == 'later':
+		fake_mount_table.write()
+		one.back_up_next()
+	assert not [path for path in maps[-1][1].values() if path.startswith(f'{m}/new/p')]
+	# and another folder at its place is told of what is done there alone
+	for step in ('new/p', 'new/p/disk', 'new/p/disk/in'):
+		one.apply(('mkdir', step))
+	one.back_up_next()
+	(outside / 'p' / 'disk' / 'in' / 'x').write_text('outside')
+	one.apply(('write', 'new/p/disk/in/y', 'y'))
+	batch = one.take()
+	assert [event[1] for event in relative(batch, m) if event[1].startswith('new/p') and event[0] == 'create'] == ['new/p/disk/in/y']
+	one.back_up(batch)
+	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list)
+	assert not wrong(job) and not stale and not missing, (wrong(job), stale, missing)
 
 
 @contextlib.contextmanager
