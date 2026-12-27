@@ -21987,12 +21987,10 @@ def list_versions(job_vault:str) -> list:
 					continue
 				number, folder_name, timestamp, size, inodes = parsed
 				path = os.path.join(job_vault, folder_name)
-				try:
-					kept = kind_at(path) == 'd'
-				except OSError:
-					kept = True
-				if kept:
-					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name), timestamp))
+				with contextlib.suppress(OSError):
+					if kind_at(path) != 'd':
+						continue
+				versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name), timestamp))
 	except (FileNotFoundError, NotADirectoryError):
 		return []
 	versions.sort(key=lambda version: version.number)
