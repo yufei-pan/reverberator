@@ -535,23 +535,24 @@ def test_an_entry_that_cannot_be_read_is_told_so_not_as_a_change(job, tmp_path, 
 	assert command(capsys, tmp_path, 'history', job.monitor)[::2][0] == 1
 
 
-@pytest.mark.parametrize('what', ['file', 'folder'])
-def test_a_file_unlinked_and_made_again_is_modified(what, job, tmp_path, capsys):
-	# as git pull, tar and many editors replace one; a list has a create row for it, in the versions made before this release too
-	seed_monitor(job, {'d/a.txt': 'one'})
-	run_backup(job)
-	os.remove(f'{job.monitor}/d/a.txt')
-	write(job, 'd/a.txt', 'another')
-	write(job, 'd/new.txt', 'new')
-	backup(job, ('d/a.txt', 'create'), ('d/new.txt', 'create'))
-	write_rule(job)
-	assert [row.event for row in rv.iter_change_list(versions(job)[1].change_list)] == ['create', 'create']
-	said = lambda rel: command(capsys, tmp_path, 'history', f'{job.monitor}/{rel}')[1].splitlines()[1].split('  ', 2)[2]
-	if what == 'file':
-		assert said('d/a.txt') == 'modified  7 B' and said('d/new.txt') == 'created  3 B'
+@pytest.mark.parametrize('listed', ['by_this_release', 'by_an_older_one'])
+def test_a_file_unlinked_and_made_again_is_modified(listed, job, tmp_path, capsys):
+	# as git pull, tar and many editors replace one. This release's lists say so themselves; those made before it have a create row for it, by which history tells the file, and a folder's counts are the list's rows
+	if listed == 'by_this_release':
+		seed_monitor(job, {'d/a.txt': 'one'})
+		run_backup(job)
+		os.remove(f'{job.monitor}/d/a.txt')
+		write(job, 'd/a.txt', 'another')
+		write(job, 'd/new.txt', 'new')
+		backup(job, ('d/a.txt', 'create'), ('d/new.txt', 'create'))
 	else:
-		# a folder's counts are its list's rows
-		assert said('d') == '2 created, 0 modified, 0 deleted'
+		write_committed_version(job, 0, {'d/a.txt': 'one'}, timestamp='2021-01-03_10-00-00_+0000', current=False)
+		write_committed_version(job, 1, {'d/a.txt': 'another', 'd/new.txt': 'new'}, timestamp='2021-01-04_10-00-00_+0000', current=False, rows=[('d/a.txt', 'create', None), ('d/new.txt', 'create', None)])
+	write_rule(job)
+	rows, folder = (['modify', 'create'], '1 created, 1 modified, 0 deleted') if listed == 'by_this_release' else (['create', 'create'], '2 created, 0 modified, 0 deleted')
+	assert [row.event for row in rv.iter_change_list(versions(job)[1].change_list)] == rows
+	said = lambda rel: command(capsys, tmp_path, 'history', f'{job.monitor}/{rel}')[1].splitlines()[1].split('  ', 2)[2]
+	assert (said('d/a.txt'), said('d/new.txt'), said('d')) == ('modified  7 B', 'created  3 B', folder)
 
 
 @pytest.mark.parametrize('before', ['a_file', 'a_folder'])
