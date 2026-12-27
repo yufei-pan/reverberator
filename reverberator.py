@@ -15396,7 +15396,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
 	a copy that succeeded of a source that was a link, or whose look failed (its PendingCopy's link) has the source's text read (one readlink), and where that
 	holds a backslash the copy's (one more), and every copy placed that is a link has its own text read besides (TreeWriter.keep_link_text(): one readlink); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
-	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
+	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR, and ELOOP or ENAMETOOLONG for a folder above it that changed) or no longer a link
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
 	the next attempt copying the link again; a look at the version that fails otherwise than as an absence VersionLookError (spec 7), and the
@@ -15465,8 +15465,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						# gone (ENOENT, ENOTDIR) or no longer a link (EINVAL): the source changed since its copy, which is placed as now, its event
 						# the next batch's. any other error (EIO, EACCES) is a look that failed, no answer: it fails the attempt, as the copy's own
 						# failed readlink below does, and the next attempt copies the link again, so a source that stays unreadable fails its copy,
-						# which says what it is
-						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+						# which says what it is. a folder above it that is a loop of links by now, or leads on to a path too long (ELOOP, ENAMETOOLONG), is a change too
+						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ELOOP, errno.ENAMETOOLONG):
 							raise JobFailure(f'reading the text of {copy.source_path} to read its copy back failed: {e}; the next attempt goes on with it') from e
 				if text is not None and '\\' in text:
 					try:

@@ -624,3 +624,23 @@ def test_a_file_dated_past_what_the_vaults_filesystem_keeps_makes_one_version(jo
 	os.utime(os.path.join(job.monitor, 'd', 'a'), (late, late))
 	run_backup(job)
 	assert len(versions(job)) == 2 and held(job, 'd/a') == 'a2'
+
+
+@pytest.mark.parametrize('how', ['a loop', 'a path too long'])
+def test_a_link_whose_folder_changed_after_its_copy_fails_no_backup(job, monkeypatch, how):
+	# the folder above it is a link by then: one that leads to itself, or on to a path that is too long
+	seed_monitor(job, {'d/x': 'x', 'b': 'b'})
+	folder, link = os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'd', 'l')
+	os.symlink('x', link)
+	finish_copies = rv.finish_copies
+	def turned(*args, **kwargs):
+		if not os.path.islink(folder):
+			shutil.rmtree(folder)
+			os.symlink('d' if how == 'a loop' else '/' + 'a' * 300, folder)
+		return finish_copies(*args, **kwargs)
+	monkeypatch.setattr(rv, 'finish_copies', turned)
+	run_backup(job)
+	with pytest.raises(OSError) as failed:
+		os.readlink(link)
+	assert failed.value.errno == (errno.ELOOP if how == 'a loop' else errno.ENAMETOOLONG)
+	assert held(job, 'b') == 'b' and os.readlink(os.path.join(versions(job)[0].path, 'd', 'l')) == 'x'
