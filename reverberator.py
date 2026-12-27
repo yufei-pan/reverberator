@@ -13495,7 +13495,7 @@ def unreadable_reported(reported:set) -> bool:
 def remove_entry(path:str, tell = None):
 	'''
 	Remove what is at path, a folder with everything in it; nothing there is fine. With tell (PoolGuard.vault_tell) a folder that a name keeps from being emptied, as one that no listing of a mergerfs pool gives, goes by the
-	names its disks tell (whole_listing()).
+	names its disks tell too (whole_listing()): each folder is opened in the one before it, and not through a link, and each entry is removed by the handle of the folder it is in, never by a path.
 	'''
 	try:
 		# one lstat: os.path.isdir() would follow a link first, and a stat of where it leads can hang on a dead mount
@@ -13505,8 +13505,26 @@ def remove_entry(path:str, tell = None):
 			except OSError as e:
 				if tell is None or e.errno != errno.ENOTEMPTY:
 					raise
-				for left, _, is_dir in reversed([(path, '', True), *iter_tree_entries(path, follow_root=False, tell=tell)]):
-					(os.rmdir if is_dir else os.remove)(left)
+				# the folders still to empty, each [its handle, its path, its name in the one before, its entries left]: a list and no recursion, as iter_tree_entries() walks a tree of any depth
+				folders = []
+				def enter(name:str, folder:str, before:int = None):
+					folders.append([os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=before), folder, name, None])
+					with os.scandir(folders[-1][0]) as listing:
+						folders[-1][3] = list(whole_listing(listing, folder, tell))
+				try:
+					enter(path, path)
+					while folders:
+						fd, folder, name, entries = folders[-1]
+						if not entries:
+							os.close(folders.pop()[0])
+							os.rmdir(name, dir_fd=folders[-1][0] if folders else None)
+						elif (entry := entries.pop()).is_dir(follow_symlinks=False):
+							enter(entry.name, os.path.join(folder, entry.name), fd)
+						else:
+							os.unlink(entry.name, dir_fd=fd)
+				finally:
+					for left in folders:
+						os.close(left[0])
 		else:
 			os.remove(path)
 	except FileNotFoundError:

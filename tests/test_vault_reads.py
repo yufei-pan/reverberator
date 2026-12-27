@@ -19,7 +19,7 @@ LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exist
 # every function that lists a folder by itself, and why it may
 LISTERS = {
 	'the door': 'vault_entries listed_names iter_tree_entries',
-	'asks each disk, lists a disk\'s own folder, or hands its listing to whole_listing()': 'disks_tell folders_missed entries_on_disks finish_tree_rename finish_skeleton_rename put_back_staged_links TreeWriter.unfold',
+	'asks each disk, lists a disk\'s own folder, or hands its listing to whole_listing()': 'disks_tell folders_missed entries_on_disks finish_tree_rename finish_skeleton_rename put_back_staged_links TreeWriter.unfold remove_entry',
 	'what it removes is what it lists: a name left out stays': 'sweep_version_folder remove_cut_prunes_part',
 	'words a refusal, or how a share lists a link': 'layout_refusal first_version_link version_entries',
 	'a name left out makes a copy in place of a link, or a vault that folds names': 'old_copy names_in',

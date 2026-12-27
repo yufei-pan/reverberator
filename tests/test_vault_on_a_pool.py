@@ -1005,6 +1005,45 @@ def test_rms_own_line_stays_where_what_it_left_does_not_go_either(tmp_path):
 	assert why.startswith('rm: '), why
 
 
+def test_what_an_rm_leaves_on_a_pool_is_removed_through_the_folders_own_handles(tmp_path, monkeypatch):
+	# FAILS: what rm left went by its path once a walk had listed all of it, not by the handle of the folder it is in. rmtree finds the folder not empty, as on a pool
+	version, outside = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800'), str(tmp_path / 'outside')
+	for folder in (os.path.join(version, 'kept'), outside):
+		os.makedirs(folder)
+		for name in ('one', 'two'):
+			open(os.path.join(folder, name), 'x').close()
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	def tell(folder):
+		# the question to the disks comes once a folder is listed: from here on a link stands where the folder stood
+		if folder.rstrip('/').endswith('kept') and not os.path.islink(folder):
+			os.rename(folder, str(tmp_path / 'aside'))
+			os.symlink(outside, folder)
+		return ()
+	with contextlib.suppress(OSError):
+		rv.remove_entry(version, tell)
+	assert sorted(os.listdir(outside)) == ['one', 'two']
+	assert os.listdir(str(tmp_path / 'aside')) == []
+
+
+def test_what_only_a_pools_disks_tell_goes_with_what_is_in_it(tmp_path, monkeypatch):
+	# pin: a folder that only the disks name, and a file in it that only they name too, are removed
+	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')
+	os.makedirs(os.path.join(version, 'hidden', 'deeper'))
+	open(os.path.join(version, 'hidden', 'unseen'), 'x').close()
+	scandir, rmtree = os.scandir, shutil.rmtree
+	def short(where='.'):
+		with scandir(where) as entries:
+			return _Listing([entry for entry in entries if entry.name not in ('hidden', 'unseen')])
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(os, 'scandir', short)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	rv.remove_entry(version, lambda folder: [(name, OSError('left out')) for name in ('hidden/', 'unseen') if os.path.lexists(os.path.join(folder, name.rstrip('/')))])
+	assert not os.path.lexists(version)
+
+
 # ---- what a disk hides where a start decides what to remove, to rename in or to count
 
 def whole_list_waiting(vault):
