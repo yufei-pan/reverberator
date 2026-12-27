@@ -3521,7 +3521,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** nothing but fstab tells a disk that is only out from one that a person took away for good. With the folder compared by itself for every disk, one file written into the bare folder had the disk's own files
   recorded as deleted while it was out (run).
 - **Revisit when:** somebody meets it.
-- **Approved:** chief's decision, 2026-12-26; undo words: "a full comparison of the job once such a disk is back". What was asked then said that the file waits once the disk is mounted again too, which does not happen: narrowed on 2026-12-27.
+- **Approved:** chief's decision, 2026-12-26; undo words: "a full comparison of the job once such a disk is back". What was asked then said that the file waits once the disk is mounted again too, which does not happen: narrowed, chief's decision, 2026-12-27.
 
 ### An idle job does not wait for a failed disk that holds its own folder in the vault alone
 
