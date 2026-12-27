@@ -740,13 +740,13 @@ class JobControl:
 		self.many_names_told = False
 		# whether this start has said which limits the vault passes ( say_limits_passed() ), across attempts
 		self.limits_told = False
-		# after an attempt that ran out of space ( do_backup() ), None once a backup was committed: (the most bytes that a look after such a failure found free on the vault's disk, the monotonic time from which a backup is
-		# tried all the same, None until the next look). room_to_copy() asks it
-		self.ran_out = None
+		# the seconds that run_job() waits at least before the next attempt: do_backup() sets it for an attempt whose copies ran out of space
+		self.least_delay = 0
 
 	def start_attempt(self):
 		with self._lock:
 			self.failure = None
+			self.least_delay = 0
 			self.committed.clear()
 			self.running.set()
 
@@ -762,7 +762,6 @@ class JobControl:
 
 	def mark_committed(self):
 		self.committed.set()
-		self.ran_out = None
 		with self._lock:
 			self.last_success = time.time()
 			record = self._publish()
@@ -1690,7 +1689,7 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 	start_attempt(job, attempt) starts an attempt's threads and returns them. An attempt ends when the job fails or one
 	of its threads ends, and all of its threads have exited before anything else happens, so the next attempt never
 	races them. A failure only a config change can fix stops the job. Any other is retried after job_retry_delay, which
-	grows with each failed attempt in a row and starts over once an attempt ran JOB_RETRY_RESET_SECONDS. Each attempt
+	grows with each failed attempt in a row and starts over once an attempt ran JOB_RETRY_RESET_SECONDS, or after JobControl.least_delay where that is longer. Each attempt
 	compares the whole tree first, so a failed one's queue, kept in memory, needs nothing saved at a stop.
 	'''
 	global GREEN_LIGHT
@@ -1741,7 +1740,7 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 			job.set_state('stopped', failure.reason, failures=failures)
 			return 'stopped'
 		failures = 1 if ran >= JOB_RETRY_RESET_SECONDS else failures + 1
-		delay = job_retry_delay(failures)
+		delay = max(job_retry_delay(failures), job.least_delay)
 		job_log(job.job_name, f'FAILED: {failure.reason}; retrying in {int(delay)}s')
 		job.set_state('retrying', failure.reason, time.time() + delay, failures)
 		deadline = time.monotonic() + delay
@@ -8266,7 +8265,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
 		damaged = damaged_database(os.path.join(vault_path, job_name), manifest, e)
 		# a database started over is said, whatever the scan made of the damaged page that it met
-		reason = damaged or (scan_refusal if scan_refusal is not None else job_failure_reason(e, os.path.join(vault_path, job_name)))
+		reason = damaged or (scan_refusal if scan_refusal is not None else job_failure_reason(e, os.path.join(vault_path, job_name))) + (NO_ROOM_WAY_OUT if out_of_room(e) else '')
 		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
 		if job is None:
 			GREEN_LIGHT.clear()
@@ -8288,7 +8287,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		job_vault = os.path.join(vault_path, job_name)
 		line = held_name_line(e, job_vault) or damaged_database(job_vault, manifest, e) or DATABASE_FAILURES.get(getattr(e, 'sqlite_errorcode', None))
 		if line is None and out_of_room(e):
-			line = f'no room is left on a disk, or a quota is used up ({e}): free some, or leave folders out (Skip List File)'
+			line = f'no room is left on a disk, or a quota is used up ({e}){NO_ROOM_WAY_OUT}'
 		if line is not None:
 			backuperTeeLogToTl(job_name, f'Job failed: {line}', error=True)
 		else:
@@ -8953,6 +8952,9 @@ DATABASE_FAILURES = {
 # copies, or as its copies are flushed, goes without it: no version is before that one, and the next scan removes its folder
 KEEP_CUT_FOLDER = '; do not remove that folder by hand: it can hold the only copy of files that older versions show'
 
+# the end of the line of each failure for space, cp's words of a copy or SQLite's before it
+NO_ROOM_WAY_OUT = '; free some room, or leave folders out (Skip List File); a restart of reverberator tries again at once'
+
 def do_backup(backup_entries:dict,
 			 job_name:str,monitor_path:str,vault_path:str,
 			 only_sync_attributes:bool, keep_n_versions:int , 
@@ -9047,6 +9049,8 @@ def do_backup(backup_entries:dict,
 	locks = BackupLocks(job_name, job=job)
 	# [Q105] the private folder of the change list, made before the copies' flush (the commit below) and None until then
 	private_folder = None
+	# when this backup began to write its version, under the locks; None until then
+	began = None
 	try:
 		if not vaultInfo or not vaultInfo.vault_info_dict:
 			# the scan can change the vault: under the locks, which a vault with no version keeps for its first backup. the
@@ -9168,7 +9172,7 @@ def do_backup(backup_entries:dict,
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
 			backup_folder = os.path.join(job_vault,f'V0--{this_timestamp}')
 			latest_version_info = None
-			room_to_copy(job,job_vault)
+			began = time.monotonic()
 			manifest.begin(-1)
 			# on the disk before V0's folder (the second witness: off a pool a vault whose database is lost reads as design R by it, with a
 			# change list showing, layout_refusal(); on a pool a lost database is refused first, and the vault database is the key)
@@ -9514,7 +9518,7 @@ def do_backup(backup_entries:dict,
 			if tree is None and not GREEN_LIGHT.is_set():
 				# a stop until here leaves the vault as it is; one after it leaves a cut backup, which the next start finishes
 				return VaultInfo(vault_info_dict, vault_size, vault_inodes, cut_prune=carried_prune(vaultInfo.cut_prune, vault_info_dict)), manifest, False
-			room_to_copy(job,job_vault,estimated_backup_size,tree)
+			began = time.monotonic()
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
 			backup_folder = os.path.join(job_vault,f'V{this_version_number}--{this_timestamp}')
 			if tree is not None:
@@ -9755,8 +9759,6 @@ def do_backup(backup_entries:dict,
 			log_to_journal(journalPath,monitor_path,f'end_reverb_backup_{tracked_files}files_{tracked_folders}folders_tracked',job_vault)
 		return VaultInfo(vault_info_dict,vault_size,vault_inodes,cut_prune=carried_prune(vaultInfo.cut_prune,vault_info_dict)), manifest, True
 	except BaseException as e:
-		if job is not None and out_of_room(e):
-			job.ran_out = (job.ran_out or (0,))[0], None
 		if private_folder is not None:
 			# [Q105] the change list's private folder removed while it is empty, as a failure before prepare_change_list() took it leaves it (the
 			# flush of the copies, the first pool check, the file of inner mount points): rmdir() fails on one that holds the list and on one
@@ -9766,6 +9768,16 @@ def do_backup(backup_entries:dict,
 			# left by a failure after the commit point is placed by the next scan (finish_r_commit(); over a database since lost, as above)
 			with contextlib.suppress(OSError):
 				os.rmdir(private_folder)
+		if began is not None and out_of_room(e):
+			# what it copied goes now, by the scan that the next attempt begins with, so that the other jobs of that disk have the room meanwhile; a scan that fails here fails there with its line, and that attempt comes as
+			# soon as any
+			with contextlib.suppress(OSError, sqlite3.Error, JobFailure):
+				manifest.rollback()
+				info = get_vault_info(job_vault,manifest)
+				if job is not None and (info.tree or not info.vault_info_dict):
+					# the next one copies as much again (not where the scan found the version whole, with no room for its commit alone): 24 times what this one took lie between them, an hour's copying a day, so that a
+					# backup too large for its disk does not write to it without pause; a day at most, the longest that a change waits for its backup by default
+					job.least_delay = min(24 * (time.monotonic() - began), DEFAULT_MAX_DELAY)
 		if opened_manifest:
 			manifest.close()
 		raise
@@ -9776,7 +9788,8 @@ def do_backup(backup_entries:dict,
 
 def first_error(error:'BaseException | None') -> 'OSError | sqlite3.Error | None':
 	'''The system's error, or SQLite's, that error is or was raised from or beside: the first there is, as one behind it was dealt with when that one came. None for none.'''
-	while error is not None and not isinstance(error, (OSError, sqlite3.Error)):
+	# one with no number is a library's own, raised over the system's: TSVZ's FileNotFoundError('Failed to create file') of a change list with no room for it
+	while error is not None and (not isinstance(error, (OSError, sqlite3.Error)) or getattr(error, 'errno', 0) is None):
 		error = error.__cause__ or error.__context__
 	return error
 
@@ -9792,26 +9805,6 @@ def out_of_room(error:BaseException) -> bool:
 	'''
 	error = first_error(error)
 	return getattr(error, 'errno', None) in NO_ROOM or getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL
-
-def room_to_copy(job:'JobControl | None', job_vault:str, takes:int = None, tree:str = None) -> None:
-	'''
-	Before a backup's copies: JobFailure where the one before it ran out of space (JobControl.ran_out) and no more is free on the disk of job_vault than at the first look after it, once what it took was
-	given back, but for what the tree of a cut backup keeps: it would fill the disk once more and fail, at each attempt, and every other job on that disk with it. Not where takes, the estimate that a
-	later version has, fits. After a day one is tried all the same: a clone, or a vault that compresses, takes less than any estimate, and a quota used up shows in no number here. tree is the folder
-	of a cut backup that this one was to finish.
-	'''
-	if job is None or job.ran_out is None:
-		return
-	st = os.statvfs(job_vault)
-	# with what ext4 keeps back for root
-	free = st.f_frsize * st.f_bfree
-	most, until = job.ran_out
-	if until is None:
-		# a day: the default Maximum snapshot interval, the longest that a change waits for its backup by default
-		job.ran_out = most, until = max(most, free), time.monotonic() + DEFAULT_MAX_DELAY
-	if free <= most and (takes is None or takes > free) and time.monotonic() < until:
-		raise JobFailure(f'the last backup ran out of space on the disk of {job_vault}, which has {show_size(free)} free' + (f', and this one takes about {show_size(takes)}' if takes else '')
-			+ ': free some, or leave folders out (Skip List File). A backup is tried again when more is free, after a day, or at a restart of reverberator' + (f'. {os.path.basename(tree)} there is that backup{KEEP_CUT_FOLDER}' if tree else ''))
 
 def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	'''

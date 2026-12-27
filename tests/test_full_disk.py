@@ -1,13 +1,15 @@
 '''
-A vault whose disk is full: a backup too large for it fills it once, not at every attempt (round 0.56.7).
+A vault whose disk is full: a backup too large for it gives back at once what it had copied, and the next attempt waits by what it took (round 0.56.7).
 '''
 import errno
 import fcntl
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -56,14 +58,16 @@ def free(job):
 
 
 @pytest.fixture
-def copies(monkeypatch):
-	'''The sources copied into the vault, each noted as its copy is made ready.'''
-	real, tried = rv.copy_command, []
-	def copying(source, dest):
-		tried.append(os.path.basename(source))
-		return real(source, dest)
-	monkeypatch.setattr(rv, 'copy_command', copying)
-	return tried
+def clock(monkeypatch):
+	'''What the next batch's copies take by the clock, in seconds, put in by a test: added once, as they are waited for.'''
+	real, wait, takes, passed = time.monotonic, rv.finish_copies, [0], [0]
+	def waiting(*args, **kwargs):
+		passed[0] += takes[0]
+		takes[0] = 0
+		return wait(*args, **kwargs)
+	monkeypatch.setattr(rv, 'finish_copies', waiting)
+	monkeypatch.setattr(time, 'monotonic', lambda: real() + passed[0])
+	return takes
 
 
 def full_disk(why):
@@ -88,60 +92,102 @@ def attempt(job, control):
 	return failure and failure.reason
 
 
-def test_a_first_backup_too_large_for_its_disk_fills_it_once(job, copies):
-	# FAILS on 0.56.6: each attempt copied until the disk was full, for ever
-	image(job, 'a.img', 40 * MIB)
-	image(job, 'b.img', 40 * MIB)
-	control = rv.JobControl(job.job_name)
-	assert full_disk(attempt(job, control)) and sorted(copies) == ['a.img', 'b.img']
-	copies.clear()
-	for _ in range(2):
-		why = attempt(job, control)
-		assert copies == [], why
-		assert why.startswith(f'the last backup ran out of space on the disk of {job.job_vault}, which has {rv.show_size(free(job))} free: '), why
-		# the other jobs of that disk have it to themselves
-		assert free(job) > 60 * MIB and not committed_versions(job)
-	# it has no estimate of its own to tell that it fits now: it is tried after a day, or at a restart, whose count is a new one
+WAY_OUT = '; free some room, or leave folders out (Skip List File); a restart of reverberator tries again at once'
+
+
+def test_a_first_backup_too_large_for_its_disk_gives_the_room_back_and_waits(job, clock):
+	# FAILS on 0.56.6: what was copied stayed on the disk until the next attempt, 60 s to an hour later, which copied it again
+	seed_monitor(job, {f'{number:03}': 'x' * 1000 for number in range(100)})
+	image(job, 'a.img', 20 * MIB)
+	image(job, 'b.img', 60 * MIB)
+	before, control = free(job), rv.JobControl(job.job_name)
+	clock[0] = 44 * 60
+	why = attempt(job, control)
+	assert full_disk(why) and why.endswith(WAY_OUT), why
+	assert not [name for name in os.listdir(job.job_vault) if name.startswith('V')] and before - free(job) < MIB
+	# 44 minutes, 400 GB at 150 MB/s: 17.6 hours
+	assert 24 * 44 * 60 <= control.least_delay < 24 * 45 * 60
+	clock[0] = 5 * 3600
+	assert full_disk(attempt(job, control)) and control.least_delay == 86400
+	# nothing is remembered of it: the next attempt is made as any is
 	os.remove(os.path.join(job.monitor, 'b.img'))
-	assert attempt(job, control) is not None and copies == []
-	control.ran_out = control.ran_out[0], 0
-	assert attempt(job, control) is None and copies == ['a.img'] and len(committed_versions(job)) == 1 and control.ran_out is None
+	assert attempt(job, control) is None and control.least_delay == 0 and len(committed_versions(job)) == 1
 
 
-def test_a_later_backup_too_large_for_its_disk_waits_for_room_and_then_is_finished(job, copies, monkeypatch):
+def test_a_later_backup_too_large_for_its_disk_gives_the_room_back_and_is_finished_once_there_is_room(job, clock):
 	# FAILS on 0.56.6 as the first backup does
-	seed_monitor(job, {'old.txt': 'old', 'kept.txt': 'kept'})
+	seed_monitor(job, {'old.txt': 'old', 'kept.txt': 'kept', 'd/in.txt': 'in'})
 	run_backup(job)
 	filler = os.path.join(job.vault, 'filler')
 	with open(filler, 'wb') as f:
-		os.posix_fallocate(f.fileno(), 0, 20 * MIB)
-	image(job, 'new.img', 50 * MIB)
+		os.posix_fallocate(f.fileno(), 0, 10 * MIB)
+	seed_monitor(job, {'kept.txt': 'changed', 'd/new.txt': 'new'})
+	image(job, 'a.img', 20 * MIB)
+	image(job, 'b.img', 40 * MIB)
 	os.remove(os.path.join(job.monitor, 'old.txt'))
-	control = rv.JobControl(job.job_name)
-	copies.clear()
-	assert full_disk(attempt(job, control)) and copies == ['new.img']
-	copies.clear()
+	before, control = free(job), rv.JobControl(job.job_name)
+	clock[0] = 600
 	why = attempt(job, control)
-	cut = next(name for name in os.listdir(job.job_vault) if name.startswith('V1--'))
-	assert copies == [] and f' free, and this one takes about {rv.show_size(50 * MIB)}: ' in why and f'{cut} there is that backup; do not remove that folder by hand' in why, why
-	# more is free than that backup had: it is tried, however large the estimate still is, as a clone takes no room
+	assert full_disk(why) and why.endswith(WAY_OUT) and 4 * 3600 <= control.least_delay < 5 * 3600, why
+	assert before - free(job) < MIB
+	# the version before reads whole beside the tree, which keeps nothing of the batch
+	v0, = committed_versions(job)
+	assert {name: open(os.path.join(v0, name)).read() for name in ('old.txt', 'kept.txt', 'd/in.txt')} == {'old.txt': 'old', 'kept.txt': 'kept', 'd/in.txt': 'in'}
+	tree = next(name for name in os.listdir(job.job_vault) if name.startswith('V1--'))
+	assert sorted(os.listdir(os.path.join(job.job_vault, tree))) == ['d', 'kept.txt', 'old.txt']
 	os.remove(filler)
-	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda **kwargs: (1 << 40, 1))
-	assert attempt(job, control) is None and copies == ['new.img']
+	assert attempt(job, control) is None
 	v0, v1 = committed_versions(job)
-	assert sorted(os.listdir(v1)) == ['kept.txt', 'new.img'] and open(os.path.join(v0, 'old.txt')).read() == 'old'
+	assert sorted(os.listdir(v1)) == ['a.img', 'b.img', 'd', 'kept.txt'] and open(os.path.join(v1, 'kept.txt')).read() == 'changed' and open(os.path.join(v0, 'old.txt')).read() == 'old'
 
 
-def test_a_later_backup_that_fits_is_made_at_once(job, copies):
-	# what was too large went from the monitored folder
+def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_any(job, clock, monkeypatch):
+	# the next attempt's own scan gives it back then: a longer wait would leave the disk full that long
+	image(job, 'a.img', 20 * MIB)
+	image(job, 'b.img', 60 * MIB)
+	control, scan, failed = rv.JobControl(job.job_name), rv.get_vault_info, []
+	def failing(*args, **kwargs):
+		if sys.exc_info()[1] is None:
+			return scan(*args, **kwargs)
+		failed.append(1)
+		raise rv.VaultScanError('a disk is out')
+	monkeypatch.setattr(rv, 'get_vault_info', failing)
+	clock[0] = 3600
+	why = attempt(job, control)
+	assert full_disk(why) and 'a disk is out' not in why and failed and control.least_delay == 0
+
+
+def test_a_version_that_is_whole_and_had_no_room_for_its_commit_alone_is_kept_and_no_longer_wait_follows(job, clock, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
-	image(job, 'new.img', 70 * MIB)
-	control = rv.JobControl(job.job_name)
-	assert full_disk(attempt(job, control)) and attempt(job, control) is not None
-	os.remove(os.path.join(job.monitor, 'new.img'))
 	seed_monitor(job, {'b.txt': 'b'})
-	assert attempt(job, control) is None and sorted(os.listdir(committed_versions(job)[-1])) == ['a.txt', 'b.txt']
+	def full(*args, **kwargs):
+		monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', real)
+		error = sqlite3.OperationalError('database or disk is full')
+		error.sqlite_errorcode = sqlite3.SQLITE_FULL
+		raise error
+	real = rv.VaultManifest.set_rule_count
+	monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', full)
+	clock[0], control = 3600, rv.JobControl(job.job_name)
+	assert full_disk(attempt(job, control)) and control.least_delay == 0 and len(committed_versions(job)) == 2
+
+
+def test_the_next_attempt_waits_at_least_what_the_last_one_asked(monkeypatch, poll_fast):
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
+	delays, set_state = [], rv.JobControl.set_state
+	def noting(self, state, detail='', retry_at=None, failures=0):
+		if state == 'retrying':
+			delays.append(retry_at - time.time())
+		set_state(self, state, detail, retry_at, failures)
+	monkeypatch.setattr(rv.JobControl, 'set_state', noting)
+	def start_attempt(job, attempt):
+		if attempt == 1:
+			job.least_delay = 0.3
+		job.fail('x', permanent=attempt == 3)
+		return []
+	assert rv.run_job(rv.JobControl('j'), start_attempt) == 'stopped'
+	# asked by that attempt alone
+	assert delays[0] > 0.2 and delays[1] < 0.1
 
 
 def test_a_disk_that_sqlite_is_the_first_to_meet_is_said_in_one_line(job):
@@ -154,56 +200,16 @@ def test_a_disk_that_sqlite_is_the_first_to_meet_is_said_in_one_line(job):
 		os.remove(os.path.join(job.monitor, f'{number:03}.txt'))
 	control = rv.JobControl(job.job_name)
 	why = attempt(job, control)
-	assert why == 'no room is left on a disk, or a quota is used up (database or disk is full): free some, or leave folders out (Skip List File)' and control.ran_out is not None
+	assert why == 'no room is left on a disk, or a quota is used up (database or disk is full)' + WAY_OUT
 
 
-def test_a_try_that_fails_for_space_keeps_the_highest_mark(job, monkeypatch):
+def test_a_backup_that_failed_for_another_reason_waits_no_longer_than_any(job, clock, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a'})
-	run_backup(job)
-	seed_monitor(job, {'b.txt': 'b'})
-	def full(*args, **kwargs):
-		raise OSError(errno.ENOSPC, 'No space left on device')
-	monkeypatch.setattr(rv, 'finish_copies', full)
-	control = rv.JobControl(job.job_name)
-	# a day has passed since a look found this much free: it is tried
-	control.ran_out = 1 << 40, 0
-	assert full_disk(attempt(job, control)) and control.ran_out == (1 << 40, None)
-
-
-def test_an_estimate_alone_refuses_no_backup(job, copies, monkeypatch):
-	# pin: a clone, or a vault that compresses, takes less than the estimate; so an attempt that failed for another reason says nothing of the room
-	seed_monitor(job, {'a.txt': 'a'})
-	run_backup(job)
-	image(job, 'new.img', MIB)
-	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda **kwargs: (1 << 40, 1 << 40))
-	real = rv.finish_copies
 	def failing(*args, **kwargs):
-		monkeypatch.setattr(rv, 'finish_copies', real)
 		raise rv.JobFailure('copying it into the vault failed: No space left on device, says its name') from OSError(errno.EIO, 'Input/output error')
 	monkeypatch.setattr(rv, 'finish_copies', failing)
 	control = rv.JobControl(job.job_name)
-	assert 'says its name' in attempt(job, control)
-	assert attempt(job, control) is None and len(committed_versions(job)) == 2
-
-
-@pytest.mark.parametrize('ran_out, takes, waits', [(None, 1 << 60, False), ((0, None), None, True), ((0, None), 101, True), ((0, None), 100, False), ((200, None), None, True), ((100, 60), None, True),
-	((99, 60), None, False), ((100, 0), None, False)], ids=['nothing_ran_out', 'the_first_look', 'too_large', 'it_fits', 'more_was_free_before', 'no_more_is_free', 'more_is_free', 'a_day_has_passed'])
-def test_what_a_backup_after_one_that_ran_out_waits_for(ran_out, takes, waits, tmp_path, monkeypatch):
-	import time
-	import types
-	control = rv.JobControl('job')
-	# ext4 keeps 5% that root writes into: none is free for others, 100 bytes for the daemon
-	monkeypatch.setattr(os, 'statvfs', lambda path: types.SimpleNamespace(f_frsize=1, f_bfree=100, f_bavail=0))
-	if ran_out is not None:
-		control.ran_out = ran_out[0], None if ran_out[1] is None else time.monotonic() + ran_out[1]
-	if waits:
-		with pytest.raises(rv.JobFailure, match='ran out of space on the disk of .*, which has 100 B free'):
-			rv.room_to_copy(control, str(tmp_path), takes)
-	else:
-		rv.room_to_copy(control, str(tmp_path), takes)
-	if ran_out is not None and ran_out[1] is None:
-		# the highest mark of the looks is kept
-		assert control.ran_out[0] == max(ran_out[0], 100)
+	assert attempt(job, control).endswith('says its name') and control.least_delay == 0
 
 
 def test_a_full_disk_is_told_by_the_systems_and_sqlites_own_word():
@@ -211,3 +217,7 @@ def test_a_full_disk_is_told_by_the_systems_and_sqlites_own_word():
 	full.sqlite_errorcode = sqlite3.SQLITE_FULL
 	assert rv.out_of_room(full) and rv.out_of_room(OSError(errno.ENOSPC, 'x')) and rv.out_of_room(OSError(errno.EDQUOT, 'x'))
 	assert not rv.out_of_room(sqlite3.OperationalError('database or disk is full')) and not rv.out_of_room(None)
+	# what TSVZ raises over the system's error, for a change list that the disk has no room to begin
+	over = FileNotFoundError('Failed to create file')
+	over.__context__ = OSError(errno.ENOSPC, 'x')
+	assert rv.out_of_room(over) and not rv.out_of_room(FileNotFoundError('Failed to create file'))
