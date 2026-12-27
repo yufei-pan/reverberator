@@ -1013,20 +1013,6 @@ def whole_list_waiting(vault):
 	return tree_of(vault.job), private
 
 
-def test_a_whole_list_whose_folder_does_not_show_is_kept_where_its_private_folder_lists_short(job, root_records, fake_pool, monkeypatch):
-	# FAILS: V2's folder is on a disk out of the pool's list and its whole list waits: the private folder, listed short once, shows none, and the folder is removed with it
-	vault = Vault(job, fake_pool, monkeypatch, 'made_real')
-	tree, private = whole_list_waiting(vault)
-	shutil.move(tree, os.path.join(job.root, 'aside'))
-	held = os.listdir(private)
-	vault.pool.alone = set(held)
-	short_at(vault, private, 'private_change_lists')
-	with pytest.raises(rv.JobFailure, match='change list'):
-		run_backup(job)
-	view_truth.WRONG.clear()
-	assert vault.pool.once is None and os.listdir(private) == held
-
-
 @pytest.mark.parametrize('what', ['a_disk_that_cannot_list', 'a_name_no_look_finds'])
 @pytest.mark.parametrize('whose', ['the_tree', 'the_version_before'])
 def test_a_start_places_a_whole_list_past_a_folder_that_cannot_be_told(job, root_records, fake_pool, monkeypatch, what, whose):
