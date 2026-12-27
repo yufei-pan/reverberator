@@ -1810,6 +1810,9 @@ def main(argv:list = None):
 	# os.makedirs(), and the shutil.rmtree() of Python 3.11 and 3.12.3, call themselves once a folder, and Python stops at 1,000 calls: a path holds up to 2,047 folders ( PATH_LIMIT ), and 5,000 is
 	# over twice that. without it a deeper tree that a cut backup left in the vault fails every later scan of its job there
 	sys.setrecursionlimit(5000)
+	# every command run from here speaks the C locale's words, which finish_copies() reads of cp, and none goes by POSIXLY_CORRECT, under which cp keeps to other rules than copy_command() counts on
+	os.environ['LC_ALL'] = 'C'
+	os.environ.pop('POSIXLY_CORRECT', None)
 	argv = sys.argv[1:] if argv is None else argv
 	if argv and argv[0] in COMMANDS:
 		sys.exit(run_command(argv))
@@ -15073,17 +15076,16 @@ class VaultNames:
 
 def copy_command(source_path:str, dest_path:str) -> list:
 	'''
-	The cp command copying source_path to dest_path, run with the C locale so it reports in the words finish_copies() reads, and without POSIXLY_CORRECT, under
-	which cp keeps to other rules than the ones below.
+	The cp command copying source_path to dest_path, which speaks the C locale's words, those finish_copies() reads (main() sets the environment).
 
 	With -T and --remove-destination cp removes what stands at dest_path (never a folder, where it fails) and makes the file itself: it writes through no link
 	and into no file or folder it did not make, at no system call more (coreutils 9.7: one lstat in place of the open that asked whether the name is a folder).
 
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
 def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
 	'''

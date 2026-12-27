@@ -20,6 +20,11 @@ REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 # the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
 REAL_ROOM_SETTLED_SECONDS = getattr(rv, 'ROOM_SETTLED_SECONDS', None)
 
+# the environment that main() gives the program, for the tests that call it without main(). a daemon that a test starts gets the one the tests were given (process_env)
+GIVEN_LOCALE = os.environ.setdefault('REVERB_GIVEN_LC_ALL', os.environ.get('LC_ALL', ''))
+os.environ['LC_ALL'] = 'C'
+os.environ.pop('POSIXLY_CORRECT', None)
+
 # the seconds the harness gives a wait that ends by itself on a right tree (a crash child's answer, a mount's start, a thread's end) before it
 # takes it for hung: a hang stop, not a speed check, so at least twice the slowest such wait of a healthy run on a contended host. A crash
 # child's answer took over 3.4 s there so far, the others 0.421 s at most: 30 s leaves room for a busier host, and a lower number would gain only a faster
@@ -233,6 +238,9 @@ def poll_fast():
 @pytest.fixture
 def process_env(tmp_path):
 	env = os.environ.copy()
+	del env['LC_ALL']
+	if GIVEN_LOCALE:
+		env['LC_ALL'] = GIVEN_LOCALE
 	env['REVERB_STATE_DIR'] = str(tmp_path / 'state')
 	env['REVERB_POLL_WAIT_SECONDS'] = '0.05'
 	env['PYTHONUNBUFFERED'] = '1'

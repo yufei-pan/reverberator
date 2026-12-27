@@ -340,7 +340,7 @@ def test_metadata_only_failure_accepts_the_copy(job, capsys, temp_content):
 	assert not _partial_files(job.vault)
 
 
-def test_copies_run_cp_with_the_c_locale(job, monkeypatch):
+def test_every_copy_runs_cp_by_the_same_rules(job, monkeypatch):
 	src = os.path.join(job.monitor, 'a.txt')
 	open(src, 'w').write('a')
 	version = os.path.join(job.job_vault, 'V1--x')
@@ -358,14 +358,7 @@ def test_copies_run_cp_with_the_c_locale(job, monkeypatch):
 	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
 	rv.cp_af_copy_path(src, os.path.join(version, 'b.txt'))
 	for command in (task.command, commands[0]):
-		assert command[:5] == ['env', '-u', 'POSIXLY_CORRECT', 'LC_ALL=C', 'cp'] and command[5:10] == ['-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
-
-
-def test_a_copy_does_not_take_on_the_environments_posix_mode():
-	# fails on a draft of round 0.56.4: with POSIXLY_CORRECT set where the daemon or a restore runs, cp goes by other rules than the ones copy_command() counts on
-	command = rv.copy_command('source', 'dest')
-	seen = subprocess.run([*command[:command.index('cp')], 'env'], env={'PATH': os.environ['PATH'], 'POSIXLY_CORRECT': '1', 'LC_ALL': 'de_DE.UTF-8'}, capture_output=True, text=True, check=True).stdout
-	assert 'LC_ALL=C' in seen.splitlines() and 'POSIXLY_CORRECT' not in seen
+		assert command[:6] == ['cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
 
 
 @pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])

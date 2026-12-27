@@ -321,6 +321,32 @@ def test_names_that_are_not_text_are_kept_exactly_and_never_alert(job, run_rever
 	assert '\x1b[31mred' not in output and not any('\udc80' <= c <= '\udcff' for c in output)
 
 
+def test_a_copy_and_a_restore_run_cp_alone_in_the_c_locale_and_no_posix_mode(job, tmp_path, run_reverberator, process_env):
+	# FAILS on 0.56.6: a second program (env) for each copied file. With POSIXLY_CORRECT set where the daemon or a restore runs, cp would go by other rules than copy_command() counts on,
+	# and in another language its lines could not be read
+	tools, log = tmp_path / 'tools', tmp_path / 'log'
+	tools.mkdir()
+	(tools / 'cp').write_text(f'#!/bin/sh\necho "cp $LC_ALL [$POSIXLY_CORRECT]" >> {log}\nexec {shutil.which("cp")} "$@"\n')
+	(tools / 'env').write_text(f'#!/bin/sh\necho env >> {log}\nexec {shutil.which("env")} "$@"\n')
+	for tool in tools.iterdir():
+		tool.chmod(0o755)
+	process_env.update(PATH=f'{tools}:{process_env["PATH"]}', LC_ALL='de_DE.UTF-8', LANG='de_DE.UTF-8', LANGUAGE='de', POSIXLY_CORRECT='1')
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	write_rule(job)
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=15)
+	assert log.read_text().splitlines() == ['cp C []'] * 2
+	proc.send_signal(signal.SIGTERM)
+	proc.wait(timeout=15)
+	log.unlink()
+	out = tmp_path / 'out'
+	out.mkdir()
+	ran = subprocess.run([sys.executable, reverberator_script(), 'restore', f'{job.monitor}/a.txt', str(out), '--version', '0', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']],
+		env=process_env, capture_output=True, text=True, timeout=60)
+	assert (ran.returncode, ran.stderr) == (0, '') and (out / 'a.txt').read_text() == 'a'
+	assert log.read_text().splitlines() == ['cp C []']
+
+
 def test_the_daemon_follows_a_link_another_user_can_turn_and_leaves_its_row(tmp_path, run_reverberator, capsys):
 	# FAILS: the change lists named the files where the link led. The daemon backs up what the link leads to and says so at each start, the rule file stays as it is, and the change lists
 	# and the commands go by the path in the row
