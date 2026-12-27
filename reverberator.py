@@ -23652,8 +23652,6 @@ class RestoreReport:
 		# the first line comes a period after the start, so a quick restore writes none
 		self.progress_at = time.monotonic()
 		self.progress_width = 0
-		# set once a write of the progress fails (a closed pipe, a hung-up terminal): it is not tried again
-		self.progress_failed = False
 
 	@property
 	def recopy(self) -> 'str | None':
@@ -23678,14 +23676,10 @@ class RestoreReport:
 
 	def say(self, line:str) -> None:
 		'''Write line on stderr now, starting a line of its own where a progress line is being rewritten.'''
-		try:
-			if self.progress_width and sys.stderr.isatty():
-				sys.stderr.write('\r' + ' ' * self.progress_width + '\r')
-			sys.stderr.write(shown(line) + '\n')
-			sys.stderr.flush()
-		except (OSError, ValueError):
-			# nowhere to write it: the summary has the first of the failures and warnings
-			pass
+		if self.progress_width and sys.stderr.isatty():
+			sys.stderr.write('\r' + ' ' * self.progress_width + '\r')
+		sys.stderr.write(shown(line) + '\n')
+		sys.stderr.flush()
 
 	def fail(self, rel:str, reason:str, rerun:bool = True, error:OSError = None) -> None:
 		'''
@@ -23731,8 +23725,6 @@ class RestoreReport:
 		Write the progress line on stream: rewritten in place on a terminal, at most every RESTORE_PROGRESS_TERMINAL_SECONDS,
 		and a line every RESTORE_PROGRESS_LINE_SECONDS anywhere else. done ends a terminal's line once the restore is over.
 		'''
-		if self.progress_failed:
-			return
 		terminal = stream.isatty()
 		if done and not (terminal and self.progress_width):
 			return
@@ -23741,17 +23733,13 @@ class RestoreReport:
 			return
 		self.progress_at = now
 		line = f'restored {self.restored} entries, {show_size(self.bytes)}'
-		try:
-			if terminal:
-				# padded over what a longer line before it left
-				stream.write('\r' + line.ljust(self.progress_width) + ('\n' if done else ''))
-				self.progress_width = max(self.progress_width, len(line))
-			else:
-				stream.write(line + '\n')
-			stream.flush()
-		except (OSError, ValueError):
-			# a broken pipe, or EIO once the terminal hung up: the restore carries on without progress lines
-			self.progress_failed = True
+		if terminal:
+			# padded over what a longer line before it left
+			stream.write('\r' + line.ljust(self.progress_width) + ('\n' if done else ''))
+			self.progress_width = max(self.progress_width, len(line))
+		else:
+			stream.write(line + '\n')
+		stream.flush()
 
 	def summary(self) -> str:
 		'''What was restored, from which version to where, then each entry restored without all of its metadata and each one not restored.'''
@@ -26051,16 +26039,42 @@ def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:b
 	check_marker_matches(target, marker, job_name, rel, version)
 	return marker
 
-def tell(line:str) -> None:
+class LetGoStream:
 	'''
-	Print line, what a restore did, on stdout. Where that cannot be written (a pipe whose reader ended, a full disk), it and what is printed after it go to stderr: the restore goes on, and
-	what it moved aside is not left untold.
+	A command's stdout or stderr where what cannot be written ends nothing: a write or a flush that fails (a pipe whose reader ended, a full disk) is let go, and a write's text goes to other,
+	where one is given. So no restore ends half way, with the folder it moved aside untold, and Python's own flush at the end does not exit 120. Every other attribute (isatty, encoding,
+	fileno, ...) is the wrapped stream's.
+
+	Examples:
+		>>> import io
+		>>> class Full(io.StringIO):
+		...     def write(self, text):
+		...         raise OSError(errno.ENOSPC, 'No space left on device')
+		>>> other = io.StringIO()
+		>>> print('said', file=LetGoStream(Full(), other)), print('lost', file=LetGoStream(Full()))
+		(None, None)
+		>>> other.getvalue()
+		'said\\n'
 	'''
-	try:
-		print(line, flush=True)
-	except OSError:
-		sys.stdout = sys.stderr
-		print(line, flush=True)
+	def __init__(self, stream, other = None):
+		self.stream, self.other = stream, other
+
+	def __getattr__(self, name):
+		return getattr(self.stream, name)
+
+	def write(self, text:str) -> int:
+		try:
+			self.stream.write(text)
+			# at once: what failed only at a later flush would be lost, and not go to other
+			self.stream.flush()
+		except (OSError, ValueError):
+			if self.other is not None:
+				self.other.write(text)
+		return len(text)
+
+	def flush(self):
+		with contextlib.suppress(OSError, ValueError):
+			self.stream.flush()
 
 def move_target_aside(target:str):
 	'''
@@ -26093,7 +26107,7 @@ def move_target_aside(target:str):
 	finally:
 		if lock is not None:
 			os.close(lock)
-	tell(shown(f'Moved {target} aside to {aside}'))
+	print(shown(f'Moved {target} aside to {aside}'))
 	return aside
 
 def target_pool(target:str, table:list) -> 'str | None':
@@ -26578,6 +26592,11 @@ def restore_command(args) -> int:
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
+	# a restore goes on whatever its output takes (LetGoStream): a name that stdout's encoding lacks is written escaped, as stderr writes it, and what stdout does not take goes to stderr
+	with contextlib.suppress(AttributeError, OSError, ValueError):
+		sys.stdout.reconfigure(errors='backslashreplace')
+	sys.stderr = LetGoStream(sys.stderr)
+	sys.stdout = LetGoStream(sys.stdout, sys.stderr)
 	if args.in_place and args.dest is not None:
 		raise CommandError('Give a destination folder or --in-place, not both')
 	if not args.in_place and args.dest is None:
@@ -26724,7 +26743,7 @@ def restore_command(args) -> int:
 				raise CommandError(f'Interrupted: run the same restore again to pick it up, or again with --accept to keep what it restored as it is. {unfinished_note(target)}', EXIT_COMMAND_FAILED)
 			finally:
 				report.progress(sys.stderr, done=True)
-	tell(report.summary())
+	print(report.summary())
 	return EXIT_COMMAND_FAILED if report.failed or report.vault_incomplete else 0
 
 def run_command(argv:list) -> int:

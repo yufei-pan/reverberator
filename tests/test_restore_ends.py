@@ -2,7 +2,6 @@
 How a restore ends: with what it could do, a line for what it could not, and never "done" over a short result (round 0.56.7).
 '''
 import errno
-import io
 import json
 import os
 import shutil
@@ -740,23 +739,62 @@ def test_in_place_never_moves_the_jobs_folder_in_the_vault_aside(job, tmp_path, 
 
 # ---- output that cannot be written
 
-class Closed(io.StringIO):
-	'''A stream whose reader is gone, or on a full disk.'''
-	def write(self, text):
-		raise OSError(errno.EPIPE, os.strerror(errno.EPIPE))
+def run_for_real(argv, out, err, **env):
+	'''The program run as a process, stdout and stderr each: 'seen' (read back), 'full' (a full disk), 'gone' (a pipe whose reader ended), 'closed' (no descriptor), or for err 'stdout' (the same).'''
+	command = [sys.executable, rv.__file__, *argv]
+	if out == 'closed':
+		command = ['bash', '-c', 'exec "$@" >&- 2>&-', 'bash', *command]
+	reader, gone = os.pipe()
+	os.close(reader)
+	try:
+		with open('/dev/full', 'w') as full:
+			ends = {'seen': subprocess.PIPE, 'full': full, 'gone': gone, 'closed': None, 'stdout': subprocess.STDOUT}
+			return subprocess.run(command, stdout=ends[out], stderr=ends[err], env={**os.environ, **env}, timeout=120)
+	finally:
+		os.close(gone)
 
 
-def test_a_restore_in_place_whose_output_cannot_be_written_is_finished(job, tmp_path, capsys, monkeypatch):
-	# FAILS: a traceback once the live folder was moved aside: its place is empty, nothing was restored, and nothing says where it went
-	seed_monitor(job, {'proj/a.txt': 'v0'})
+def restoring(job, tmp_path, *argv):
+	return ['restore', *argv, '--version', '0', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')]
+
+
+@pytest.mark.parametrize('out, err', [('full', 'stdout'), ('gone', 'stdout'), ('full', 'seen'), ('seen', 'full'), ('closed', 'closed'), ('gone', 'seen')],
+	ids=['both_on_a_full_disk', 'both_down_a_pipe_that_ended', 'stdout_on_a_full_disk', 'stderr_on_a_full_disk', 'both_closed', 'stdout_down_a_pipe_that_ended'])
+@pytest.mark.parametrize('form', ['in_place', 'into_a_folder'])
+def test_a_restore_whose_output_cannot_be_written_is_finished(form, out, err, job, tmp_path):
+	# FAILS [both on a full disk, both down a pipe]: exit 120, in place once the live folder was moved aside: its place is empty, nothing was restored, and nothing says where it went
+	wanted = twenty_files(job)
+	where = destination(tmp_path) if form == 'into_a_folder' else '--in-place'
+	ran = run_for_real(restoring(job, tmp_path, f'{job.monitor}/proj', where), out, err)
+	place = f'{job.monitor}/proj' if form == 'in_place' else os.path.join(where, 'proj')
+	assert ran.returncode == 0 and tree(place) == wanted, ran
+	if err == 'seen':
+		# what stdout does not take is not lost
+		said = ran.stderr.decode()
+		assert f'Restored 21 entries' in said and (form == 'into_a_folder' or f'Moved {place} aside to ' in said), said
+
+
+@pytest.mark.parametrize('out, err', [('full', 'stdout'), ('gone', 'stdout'), ('seen', 'full')], ids=['both_full', 'both_gone', 'stderr_full'])
+def test_a_restore_from_a_version_about_to_go_with_no_stderr_is_finished(out, err, job, tmp_path):
+	# FAILS: exit 120 at the warning about Keep N Versions, before anything was restored
+	for number in range(4):
+		seed_monitor(job, {'proj/a.txt': f'v{number}'})
+		backup(job, *([('proj/a.txt', 'modify')] if number else []))
+	write_rule(job, keep_n_versions='3')
+	write_state(tmp_path, 'daemon.json', daemon_record(job))
+	write_state(tmp_path, f'job-{job.job_name}.json', job_record(job, state='running'))
+	ran = run_for_real(['restore', f'{job.monitor}/proj', '--in-place', '--version', '1', '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')], out, err)
+	assert ran.returncode == 0 and tree(f'{job.monitor}/proj') == {'a.txt': 'v1'}, ran
+
+
+def test_a_name_that_the_outputs_encoding_lacks_ends_nothing(job, tmp_path):
+	# FAILS: a traceback at the line that says where the folder went, once it was moved aside: nothing is restored
+	seed_monitor(job, {'名/a.txt': 'v0'})
 	run_backup(job)
 	write_rule(job)
-	write(job, 'proj/a.txt', 'edited')
-	monkeypatch.setattr(sys, 'stdout', Closed())
-	code, _, err = restore(tmp_path, capsys, f'{job.monitor}/proj', '--in-place', '--version', '0')
-	[aside] = asides(job.monitor, 'proj')
-	assert code == 0 and tree(f'{job.monitor}/proj') == {'a.txt': 'v0'} and tree(f'{job.monitor}/{aside}') == {'a.txt': 'edited'}
-	assert err.splitlines() == [f'Moved {job.monitor}/proj aside to {job.monitor}/{aside}', f'Restored 2 entries (2 B) from V0 to {job.monitor}/proj']
+	ran = run_for_real(restoring(job, tmp_path, f'{job.monitor}/名', '--in-place'), 'seen', 'seen', PYTHONIOENCODING='iso-8859-1:strict')
+	assert ran.returncode == 0 and tree(f'{job.monitor}/名') == {'a.txt': 'v0'}, ran
+	assert f'Moved {job.monitor}/\\u540d aside to ' in ran.stdout.decode('latin-1'), ran
 
 
 @pytest.mark.parametrize('stream', ['stdout', 'stderr'])

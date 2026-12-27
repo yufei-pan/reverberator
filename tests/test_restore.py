@@ -1374,22 +1374,6 @@ def test_a_streamed_failure_starts_a_line_of_its_own_on_a_terminal(monkeypatch):
 	assert text.endswith('\r' + ' ' * report.progress_width + '\rFAILED a: gone\n')
 
 
-def test_a_failed_progress_write_stops_the_progress(capsys):
-	class Broken(io.StringIO):
-		writes = 0
-		def write(self, text):
-			Broken.writes += 1
-			raise BrokenPipeError(32, 'Broken pipe')
-	report = rv.RestoreReport()
-	stream = Broken()
-	report.progress_at -= rv.RESTORE_PROGRESS_LINE_SECONDS
-	report.progress(stream)
-	report.progress_at -= rv.RESTORE_PROGRESS_LINE_SECONDS
-	report.progress(stream)
-	report.progress(stream, done=True)
-	assert Broken.writes == 1
-
-
 def test_a_stop_during_the_metadata_pass_is_noticed(job, tmp_path, capsys, monkeypatch):
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b', 'proj/sub/deeper/c.txt': 'c'})
 	run_backup(job)
