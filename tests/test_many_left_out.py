@@ -12,6 +12,7 @@ import pytest
 import reverberator as rv
 from tests.folding import Folding
 from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.test_history import needs_unreadable
 from tests.test_jobs import IdleFlag
 
 pytestmark = pytest.mark.unit
@@ -112,6 +113,7 @@ def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file,
 		for folder, cause in (('/m/d', 'the pool did not show'), ('/m', 'Permission denied'))]
 
 
+@needs_unreadable
 @pytest.mark.parametrize('met_by', ['the_copies', 'the_look_that_drops_them_all'])
 def test_files_that_do_not_open_are_counted_too(job, capsys, in_the_log_file, met_by):
 	seed_monitor(job, {f'd/{n:02}': 'x' for n in range(25)})
