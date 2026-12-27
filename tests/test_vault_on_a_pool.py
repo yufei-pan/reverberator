@@ -1053,6 +1053,24 @@ def test_what_an_rm_leaves_on_a_pool_is_removed_through_the_folders_own_handles(
 	assert os.listdir(str(tmp_path / 'aside')) == []
 
 
+def test_a_name_that_is_gone_meanwhile_ends_no_removal(tmp_path, monkeypatch):
+	# FAILS: the first name found gone ended the whole removal without a word, and left the folder
+	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')
+	os.makedirs(os.path.join(version, 'kept'))
+	for rel in ('one', 'gone', 'kept/two'):
+		open(os.path.join(version, rel), 'x').close()
+	def not_empty(path, *args, **kwargs):
+		raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+	monkeypatch.setattr(shutil, 'rmtree', not_empty)
+	def tell(folder):
+		# gone once it is listed, before its turn
+		with contextlib.suppress(FileNotFoundError):
+			os.unlink(os.path.join(version, 'gone'))
+		return ()
+	rv.remove_entry(version, tell)
+	assert not os.path.lexists(version)
+
+
 def test_what_only_a_pools_disks_tell_goes_with_what_is_in_it(tmp_path, monkeypatch):
 	# pin: a folder that only the disks name, and a file in it that only they name too, are removed
 	version = str(tmp_path / 'V2--2021-01-01_00-00-00_-0800')

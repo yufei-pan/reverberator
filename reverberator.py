@@ -13505,13 +13505,15 @@ def remove_entry(path:str, tell = None):
 					enter(path, path)
 					while folders:
 						fd, folder, name, entries = folders[-1]
-						if not entries:
-							os.close(folders.pop()[0])
-							os.rmdir(name, dir_fd=folders[-1][0] if folders else None)
-						elif (entry := entries.pop()).is_dir(follow_symlinks=False):
-							enter(entry.name, os.path.join(folder, entry.name), fd)
-						else:
-							os.unlink(entry.name, dir_fd=fd)
+						# a name gone since its listing is gone, and the next one's turn has come
+						with contextlib.suppress(FileNotFoundError):
+							if not entries:
+								os.close(folders.pop()[0])
+								os.rmdir(name, dir_fd=folders[-1][0] if folders else None)
+							elif (entry := entries.pop()).is_dir(follow_symlinks=False):
+								enter(entry.name, os.path.join(folder, entry.name), fd)
+							else:
+								os.unlink(entry.name, dir_fd=fd)
 				finally:
 					for left in folders:
 						os.close(left[0])
