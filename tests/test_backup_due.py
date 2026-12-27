@@ -119,6 +119,14 @@ def test_a_change_after_a_long_quiet_time_waits_until_the_tree_is_quiet(job, mon
 	assert [event.path for event in watched.queue] == [f'{job.monitor}/{name}' for name in 'abc']
 
 
+def test_a_signal_that_a_running_backup_has_not_met_goes_once_the_tree_is_busy_again(job, monkeypatch):
+	# a backup is copying, so nothing takes: a document is saved and the tree is quiet (signalled), then a folder is being copied in. The next version waits until
+	# that is done too, and holds it whole
+	doc, more = [(flags.MODIFY, 'doc', 0)], [(flags.CREATE, 'f', 0)]
+	watched = Watched(job, monkeypatch, [(1, doc), (61, [])] + [(40, more)] * 5 + [(61, [])])
+	assert watched.signals == [62, 62 + 5 * 40 + 61]
+
+
 def test_the_maximum_delay_counts_from_the_first_change_that_waits(job, monkeypatch):
 	# a tree that is never quiet, a change each 40 s: the first came at 40, and the first after the take at 720
 	write = [(flags.MODIFY, 'log', 0)]

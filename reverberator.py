@@ -4051,6 +4051,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					to_process_flag.set()
 				continue
 			lastReadTime = time.monotonic()
+			if since is None or lastReadTime - since <= max_shapshot_delay_seconds:
+				# a signal that a running backup has not met yet: the tree is not quiet any more
+				to_process_flag.clear()
 			if DEBUG:
 				decodedEvents = [[event.wd, flags.from_mask(event.mask),event.cookie, event.name] for event in events]
 				watcherTeeLogToTl(monitor_path,'\n'+multiCMD.pretty_format_table(decodedEvents,header=['wd', 'mask','cookie','name']))

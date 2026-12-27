@@ -383,6 +383,8 @@ def test_a_file_written_before_the_watch_of_a_folder_read_before_the_take_is_in_
 			os.mkdir(tmp_path / 'outside')
 			os.rename(tmp_path / 'outside', sub)
 		assert at.wait(10)
+		# the backuper had met the signal above just before the watcher read of the folder took it back
+		flag.set()
 		_back_up_batch(job, to_process, lock, flag, skip_list)
 		open(os.path.join(sub, 'z'), 'w').write('z')
 		go.set()
