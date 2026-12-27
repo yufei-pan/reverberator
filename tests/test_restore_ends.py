@@ -502,3 +502,36 @@ def test_a_fifo_whose_place_is_taken_meanwhile_leaves_nothing_beside_it(job, tmp
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: (open(f'{out}/pipe', 'w').close(), copy_command(source, dest))[1])
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/pipe', out, '--version', '0')
 	assert code == 1 and f'FAILED pipe: {out}/pipe appeared while restoring; left untouched\n' in err and os.listdir(out) == ['pipe'], (stdout, err, os.listdir(out))
+
+
+# ---- the marker's name in a version
+
+@pytest.mark.parametrize('kind', ['folder', 'symlink'])
+def test_a_folder_or_a_link_of_the_markers_name_is_restored(kind, job, tmp_path, capsys):
+	# FAILS: left out with all in it, exit 0, as "the marker of a restore under way when this version was taken", which only a file is. At the restore's own top its marker has the place: that one
+	# entry fails, and the rest is finished
+	name = rv.RESTORE_MARKER_NAME
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
+	for folder in ('proj', 'proj/sub'):
+		if kind == 'folder':
+			seed_monitor(job, {f'{folder}/{name}/kept.txt': 'k'})
+		else:
+			os.symlink('b.txt', f'{job.monitor}/{folder}/{name}')
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	line = f"FAILED proj/{name}: this restore's own marker has that place: restore that entry alone into another folder"
+	there = {f'sub/{name}/': None, f'sub/{name}/kept.txt': 'k'} if kind == 'folder' else {f'sub/{name}': ('->', 'b.txt')}
+	assert code == 1 and err == line + '\n' and tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'sub/': None, 'sub/b.txt': 'b', **there}, (stdout, err)
+	assert stat.S_IMODE(os.lstat(os.path.join(out, 'proj')).st_mode) == stat.S_IMODE(os.lstat(f'{job.monitor}/proj').st_mode)
+	alone = destination(tmp_path, 'alone')
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj/{name}', alone, '--version', '0')[0] == 0
+	assert tree(alone) == ({f'{name}/': None, f'{name}/kept.txt': 'k'} if kind == 'folder' else {name: ('->', 'b.txt')})
+	# --accept hands such a folder over as any other, but for the one whose place the marker has
+	target = os.path.join(out, 'proj')
+	os.chmod(target, 0o700)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	left = f'WARNING proj/{name}: something other than a folder is in its place: left as it is\n' if kind == 'folder' else ''
+	assert (code, err) == (0, left) and f'gave {3 if kind == "folder" else 2} folders their own metadata' in stdout, (stdout, err)

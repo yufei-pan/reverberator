@@ -25360,7 +25360,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				below = entry_rel[len(rel):].lstrip('/')
 				dest = os.path.join(target, below)
 				try:
-					if os.path.basename(below) == RESTORE_MARKER_NAME:
+					# a marker is a file: a folder or a link of its name is somebody's own
+					own = walked.kind in ('folder', 'symlink')
+					if below == RESTORE_MARKER_NAME and own:
+						report.fail(entry_rel, "this restore's own marker has that place: restore that entry alone into another folder", rerun=False)
+						refused.add(entry_rel)
+					elif os.path.basename(below) == RESTORE_MARKER_NAME and not own:
 						# backed up while a restore into the monitored path was under way: this restore's own stays in its
 						# place, and one deeper down marks an unfinished restore that is none of this one's
 						report.warn(entry_rel, 'not restored: it is the marker of a restore under way when this version was taken')
@@ -25628,7 +25633,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 					report.warn(entry_rel, f'{e}: left as it is')
 					continue
 				reason = folder_refusal(st)
-				if reason is None and os.path.basename(below) != RESTORE_MARKER_NAME:
+				if reason is None and below != RESTORE_MARKER_NAME:
 					look()
 					remove_stale_partials(dest, walked.path, report, entry_rel)
 					folders.append((walked.path, dest, entry_rel))
