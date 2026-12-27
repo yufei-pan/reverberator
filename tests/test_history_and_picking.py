@@ -1,9 +1,11 @@
 '''
 Round 0.56.7: a person finds the version they mean by the time they remember, picks it by its own number, and is told the truth where something cannot be read or was never there.
 '''
+import ast
 import io
 import json
 import os
+import subprocess
 import sys
 from collections import OrderedDict
 
@@ -414,13 +416,13 @@ def test_a_path_through_a_link_of_the_tree_is_told_where_the_link_leads(job, tmp
 	assert command(capsys, tmp_path, 'history', f'{job.monitor}/releases/5/none')[1].endswith('none was never backed up\n')
 
 
-def two_jobs(tmp_path, own, others):
+def two_jobs(tmp_path, own, others, name='a.jpg'):
 	'''Two jobs, `home` over the folder home/ and `sub` over the folder sub, in one rule file; each with a backup of what its folder holds.'''
 	home = create_job(str(tmp_path / 'one'), 'home')
 	sub = create_job(str(tmp_path / 'two'), 'sub')._replace(monitor=others)
 	seed_monitor(home, {'k': 'k'})
 	os.makedirs(others, exist_ok=True)
-	write(sub, 'a.jpg', 'of sub')
+	write(sub, name, 'of sub')
 	if own:
 		os.symlink(others, own)
 	run_backup(home)
@@ -615,3 +617,36 @@ def test_a_relative_path_in_a_folder_that_is_gone_is_told_so(argv, job, tmp_path
 	os.rmdir(tmp_path / 'gone')
 	assert command(capsys, tmp_path, *(word.format(path=path) for word in argv)) == (rv.EXIT_USAGE, '', 'The folder this command runs in is gone: give whole paths\n')
 	assert command(capsys, tmp_path, 'history', path)[0] == 0
+
+
+def read_by_bash(words):
+	'''The arguments bash reads in words, a piece of a command line as it was printed, as os.fsdecode() gives them.'''
+	done = subprocess.run(['bash', '-c', f"printf '%s\\0' {words}"], capture_output=True, check=True)
+	return os.fsdecode(done.stdout).split('\0')[:-1]
+
+
+ODD_NAMES = ['tab\there', 'line\nend', 'a byte \udcff8', "it's\tone", 'back\\slash\t', '\x1b[31mred', 'é\udce9\u202e$x', '\r', '-x\ty', 'plain', 'two words', "it's", 'back\\slash', 'é']
+
+
+@pytest.mark.parametrize('name', ODD_NAMES)
+def test_a_name_in_a_printed_command_is_read_back_by_the_shell(name):
+	word = rv.shell_word(name)
+	# as it is printed: the line goes through shown(), or log_text(), whole
+	assert rv.shown(word) == rv.log_text(word) == word
+	assert read_by_bash(rv.shown(f'chmod 700 {word}')) == ['chmod', '700', name]
+
+
+@pytest.mark.parametrize('name', ODD_NAMES)
+def test_the_words_that_a_restore_prints_lead_to_the_place(name, tmp_path, capsys):
+	# a tab was printed as \x09 within quotes, which names another file
+	home, sub = two_jobs(tmp_path, None, str(tmp_path / 'one' / 'monitor' / 'sub'), name)
+	err = command(capsys, tmp_path, 'history', f'{sub.monitor}/{name}')[2]
+	words = read_by_bash(err.removesuffix('\n').rpartition(' keeps of it, ')[2])
+	assert words == ['--job', 'home', f'sub/{name}']
+	assert 'oldest kept copy' in command(capsys, tmp_path, 'history', *words)[1]
+
+
+def test_every_printed_command_quotes_its_names_one_way():
+	with open(rv.__file__, encoding='utf-8') as f:
+		calls = [node for node in ast.walk(ast.parse(f.read())) if isinstance(node, ast.FunctionDef) and any(isinstance(sub, ast.Attribute) and sub.attr == 'quote' and getattr(sub.value, 'id', None) == 'shlex' for sub in ast.walk(node))]
+	assert [node.name for node in calls] == ['shell_word']

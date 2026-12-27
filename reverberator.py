@@ -6236,7 +6236,7 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 	if setting is None:
 		return (f'pool {pool} does not answer ignorepponrename (a mergerfs too old for it), and its create policy {kept}: waiting for a create '
 			"policy that keeps no path (pfrd, the default since mergerfs 2.41.0)")
-	way_out = (f'setfattr -n user.mergerfs.ignorepponrename -v true {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and ignorepponrename=true '
+	way_out = (f'setfattr -n user.mergerfs.ignorepponrename -v true {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and ignorepponrename=true '
 		"in the pool's mount options")
 	if policy is not None:
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
@@ -6266,7 +6266,7 @@ def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 		mount -o remount,rw '/mnt/disk 1/inner'; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation
 	'''
 	# quoted for the shell the command is pasted into; the words after it name a disk as the list has it
-	remount = f'mount -o remount,rw {shlex.quote(disk)}'
+	remount = f'mount -o remount,rw {shell_word(disk)}'
 	if branch:
 		mode, out = ('its mode', 'the disk') if folder is None else (f'the mode of {folder}', folder)
 		return (f'{remount}, or {mode} set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
@@ -6287,7 +6287,7 @@ def action_policies_way_out(pool:str) -> str:
 		>>> print(action_policies_way_out('/mnt/my pool'))
 		setfattr -n user.mergerfs.category.action -v epall '/mnt/my pool/.mergerfs', and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default
 	'''
-	return (f'setfattr -n user.mergerfs.category.action -v epall {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and category.action=epall '
+	return (f'setfattr -n user.mergerfs.category.action -v epall {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}, and category.action=epall '
 		"in the pool's mount options, after any func. option of that category; epall is mergerfs's default")
 
 # [Q104] the reason of the job vault's wait on the pool's action policies
@@ -7036,7 +7036,7 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	except (OSError, ValueError) as e:
 		if isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP):
 			return []
-		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {shlex.quote(newest_path)}, lets the backup go on without them)')
+		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {shell_word(newest_path)}, lets the backup go on without them)')
 	if meta.xattrs_left_out is None:
 		return [] if meta.inner_mounts is None else meta.inner_mounts
 	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {INNER_MOUNTS_WAY_OUT}')
@@ -7646,7 +7646,7 @@ def command_to_close(job_vault:str) -> str:
 		>>> top = tempfile.mkdtemp()
 		>>> vault = os.path.join(top, 'job')
 		>>> os.mkdir(vault)
-		>>> def asked(above, own): os.chmod(top, above); os.chmod(vault, own); return command_to_close(vault) == f'chmod 700 {shlex.quote(vault)}'
+		>>> def asked(above, own): os.chmod(top, above); os.chmod(vault, own); return command_to_close(vault) == f'chmod 700 {shell_word(vault)}'
 		>>> asked(0o755, 0o755), asked(0o755, 0o710), asked(0o755, 0o744), asked(0o755, 0o700), asked(0o700, 0o755)
 		(True, True, False, False, False)
 		>>> shutil.rmtree(top)
@@ -7662,7 +7662,7 @@ def command_to_close(job_vault:str) -> str:
 		folder = os.path.dirname(folder)
 	if folder != '/':
 		return ''
-	quoted = shlex.quote(job_vault)
+	quoted = shell_word(job_vault)
 	return f'chmod 700 {quoted}' if vault.st_uid == daemon else f'chown root {quoted}; chmod 700 {quoted}'
 
 def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
@@ -21685,7 +21685,7 @@ def find_job(rules:list, path:str, job_name:str = None, restoring:bool = False) 
 
 def job_words(rule:ReverbRule, rel:str) -> str:
 	'''The words of a command that ask for rel in rule's job, for a shell. One that begins with a - would be read as an option.'''
-	return f'--job {rule.job_name} {shlex.quote("./" + rel if rel.startswith("-") else rel)}'
+	return f'--job {rule.job_name} {shell_word("./" + rel if rel.startswith("-") else rel)}'
 
 # timestamp: when its backup ended, as far as that can be told (list_versions()); begun: when that began, the time in the folder's name
 KeptVersion = namedtuple('KeptVersion', ['number', 'path', 'name', 'timestamp', 'size', 'inodes', 'change_list', 'begun'], defaults=[None])
@@ -22385,6 +22385,17 @@ def shown(text) -> str:
 			code -= 0xdc00
 		pieces.append(f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
 	return ''.join(pieces)
+
+def shell_word(text:str) -> str:
+	'''
+	text as one word of a command that is printed to be pasted: shlex.quote()'s, or, where shown() would print a character of it otherwise (a tab, a line end, a byte that is not UTF-8), $'...', in
+	which bash reads such a character by its bytes. shown() leaves either as it is, so what is pasted names what was meant.
+	>>> print(shell_word('/srv/it is'), shell_word("/srv/it's\\tone\\udcff"))
+	'/srv/it is' $'/srv/it\\'s\\x09one\\xff'
+	'''
+	if shown(text) == text:
+		return shlex.quote(text)
+	return "$'" + ''.join('\\' + c if c in "\\'" else c if shown(c) == c else ''.join(f'\\x{byte:02x}' for byte in os.fsencode(c)) for c in text) + "'"
 
 def record_number(record, key:str):
 	'''
@@ -24809,7 +24820,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				# the marker stays. what else is moved may be this restore's own copies, which --accept would keep the folder without: a run without it copies them
 				but = f', but for {RESTORE_MARKER_NAME}' if marked else ''
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
-					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
+					f'written and run chmod go-w on {shell_word(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
 					f'option), and move away what it holds, hidden names too{but}: others could write there until now. Then run the restore again{kept()}', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
@@ -26130,10 +26141,10 @@ def taken_out_way_out(target:str, pool:str, out:list) -> str:
 		or, if the pool has another disk that takes new files (mode RW), take them out of the pool's list until the pool is mounted again (setfattr -n user.mergerfs.branches -v '-/mnt/c\\\\d:/mnt/disk [[]1]' /mnt/pool/.mergerfs) and run the restore again, but what the disks still hold of /mnt/pool/x shows again once they are back, beside what is restored or in place of it
 	'''
 	many = len(out) > 1
-	# read by the shell (shlex.quote()), then by setfattr, which stores two backslashes as one, then by mergerfs, which takes out every branch a name
+	# read by the shell (shell_word()), then by setfattr, which stores two backslashes as one, then by mergerfs, which takes out every branch a name
 	# matches as an fnmatch(3) pattern, where a backslash escapes too
 	names = ':'.join(glob.escape(name.replace('\\', '\\\\')) for name in out).replace('\\', '\\\\')
-	command = f'setfattr -n user.mergerfs.branches -v {shlex.quote("-" + names)} {shlex.quote(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
+	command = f'setfattr -n user.mergerfs.branches -v {shell_word("-" + names)} {shell_word(os.path.join(pool, MERGERFS_CONTROL_FILE))}'
 	return (f"or, if the pool has another disk that takes new files (mode RW), take {'them' if many else 'it'} out of the pool's list until the pool is mounted "
 		f'again ({command}) and run the restore again, but what {"the disks still hold" if many else "the disk still holds"} of {target} shows again once '
 		f'{"they are" if many else "it is"} back, beside what is restored or in place of it')
