@@ -19122,6 +19122,8 @@ class WrittenFolders:
 # root can read or write, so no user's attribute can pass for it. no name under ROOT_META_PREFIX is restored to a whole job's
 # top folder, which gets the record instead; any other folder keeps all its names ( restore_folder_meta() )
 ROOT_META_XATTR = 'trusted.reverberator.root'
+# the longest value an attribute takes (include/uapi/linux/limits.h), so the most a record can ever hold
+XATTR_SIZE_MAX = 65536
 ROOT_META_PREFIX = 'trusted.reverberator.'
 
 # what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
@@ -19264,35 +19266,38 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	The monitored root's own metadata now, as a record keeps it (record_root_meta()): read from the folder monitor_path names (a link to
 	it is followed), its owner, mode (permission bits), times and extended attributes of the kernel's namespaces (xattr_names(): ntfs3's
 	own names on a root on ntfs3 are none), those under ROOT_META_PREFIX left out and one removed since its listing (ENODATA) too; none
-	read with xattrs False ({}). No inner mounts. A list of names past what a listing answers (64 KiB, E2BIG) reads as none, xattrs_left_out True, else False. Raises OSError.
+	read with xattrs False ({}). No inner mounts. More of them than one attribute, the record's, can ever hold are none, xattrs_left_out True, else False: values that take more than XATTR_SIZE_MAX in all, which are not
+	read past it, and one, or a list of names, too long to be read at all (E2BIG). Raises OSError.
 	'''
 	real = real_path(monitor_path)
 	st = os.lstat(real)
-	found, names, left_out = {}, [], False
+	found, room = {}, XATTR_SIZE_MAX
 	try:
-		names = xattr_names(real) if xattrs else []
+		for name in xattr_names(real) if xattrs else ():
+			if name.startswith(ROOT_META_PREFIX):
+				continue
+			try:
+				found[name] = os.getxattr(real, name, follow_symlinks=False)
+				room -= len(found[name])
+			except OSError as e:
+				# removed since it was listed
+				if e.errno != errno.ENODATA:
+					raise
+			if room < 0:
+				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), real)
 	except OSError as e:
 		if e.errno != errno.E2BIG:
 			raise
-		left_out = True
-	for name in names:
-		if name.startswith(ROOT_META_PREFIX):
-			continue
-		try:
-			found[name] = os.getxattr(real, name, follow_symlinks=False)
-		except OSError as e:
-			# removed since it was listed
-			if e.errno != errno.ENODATA:
-				raise
-	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, left_out)
+		found, room = {}, -1
+	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, room < 0)
 
 def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
 	Whether the monitored root as read now (root_meta_now()) differs from the record kept, the one rule a batch judges its root by:
 	owner, mode, the mtime when mtime says the batch compares it (a full comparison does, as it does every folder's; a batch that
 	names changes by their events leaves every folder's mtime out, a create in a folder moving it), and the extended attributes
-	unless the record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them). Ones that cannot be read
-	at all (now.xattrs_left_out) differ from those a record holds. Never the atime, which relatime moves.
+	unless the record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them). Ones that no record can hold,
+	not read whole (now.xattrs_left_out), differ from those a record holds. Never the atime, which relatime moves.
 
 	Examples:
 		>>> kept = RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'1'}, None, False)
@@ -19410,7 +19415,7 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 			kept = None
 		try:
 			if meta.xattrs_left_out:
-				# a list of names that cannot be read: more than any attribute holds
+				# more than any attribute holds: not even read whole ( root_meta_now() )
 				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG))
 			if kept != record:
 				os.setxattr(version_path, ROOT_META_XATTR, record, follow_symlinks=False)

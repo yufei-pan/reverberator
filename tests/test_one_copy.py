@@ -801,23 +801,26 @@ def test_a_list_of_names_of_the_monitored_folders_attributes_past_what_can_be_li
 	assert len(versions(job)) == 1
 
 
-@pytest.mark.parametrize('how', ['their values', 'their names'])
+@pytest.mark.parametrize('how', ['their values', 'their names', 'one value too long to read'])
 def test_attributes_that_the_monitored_folder_gets_past_what_a_record_holds_make_a_version_that_says_so(job, monkeypatch, how):
-	# the record is one attribute: 64 KiB at most
+	# the record is one attribute: 64 KiB at most. more than that is not read whole
 	root_meta_store(monkeypatch, limit=1 << 16)
 	seed_monitor(job, {'a': 'a'})
 	os.makedirs(job.vault, exist_ok=True)
 	run_backup(job)
 	top = os.path.realpath(job.monitor)
-	if how == 'their values':
-		holding_attributes(monkeypatch, top)
-	else:
-		listxattr = os.listxattr
-		def listing(path=None, **kwargs):
-			if not isinstance(path, int) and os.path.realpath(path) == top:
+	if how != 'their names':
+		holding_attributes(monkeypatch, top, count=200 if how == 'their values' else 1)
+	if how != 'their values':
+		call = 'listxattr' if how == 'their names' else 'getxattr'
+		real = getattr(os, call)
+		def refusing(path=None, *args, **kwargs):
+			if not isinstance(path, int) and os.path.realpath(path) == top and (how == 'their names' or args[0] == 'user.0'):
 				raise OSError(errno.E2BIG, os.strerror(errno.E2BIG), path)
-			return listxattr(path, **kwargs)
-		monkeypatch.setattr(os, 'listxattr', listing)
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(os, call, refusing)
+	meta, taken = peak_of(lambda: rv.root_meta_now(job.monitor))
+	assert (meta.xattrs, meta.xattrs_left_out) == ({}, True) and taken < 1 << 20
 	run_backup(job)
 	assert rv.ROOT_META_TROUBLE[job.monitor, job.job_vault] == 'trimmed' and rv.load_root_meta(versions(job)[-1].path).xattrs_left_out is True
 	run_backup(job)
