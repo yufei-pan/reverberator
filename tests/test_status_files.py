@@ -40,6 +40,18 @@ def test_status_board_writes_the_daemon_record(tmp_path):
 
 
 @pytest.mark.unit
+def test_the_daemons_record_notes_the_rule_file_it_read(tmp_path):
+	rules = tmp_path / 'r.tsv'
+	rules.write_text('x')
+	os.utime(rules, ns=(5, 1_700_000_000_123_456_789))
+	board = rv.StatusBoard(str(tmp_path / 's'), str(rules))
+	first = _read(tmp_path / 's' / 'daemon.json')
+	board.note_rule_file(rv.rule_file_stamp(str(rules)))
+	assert _read(tmp_path / 's' / 'daemon.json') == {**first, 'rule_file': [1_700_000_000_123_456_789, 1]}
+	assert rv.rule_file_stamp(str(tmp_path / 'gone')) is None
+
+
+@pytest.mark.unit
 def test_status_board_never_raises(tmp_path):
 	(tmp_path / 'file').write_text('x')
 	board = rv.StatusBoard(str(tmp_path / 'file'), '/r.tsv')
@@ -206,7 +218,7 @@ def test_a_failed_status_write_leaves_no_temp_file_and_logs_once(tmp_path, capsy
 	board.write_job('j', {'state': object()})
 	board.write_job('k', {'state': object()})
 	assert sorted(os.listdir(state)) == ['daemon.json', 'job-j.json']
-	assert _read(state / 'job-j.json') == {'state': 'running'}
+	assert _read(state / 'job-j.json') == {'state': 'running', 'start_ticks': rv.process_start_ticks(os.getpid())}
 	assert capsys.readouterr().out.count('Cannot write status files') == 1
 
 

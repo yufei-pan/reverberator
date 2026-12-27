@@ -14,6 +14,7 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.harness import create_job, seed_monitor, run_backup, event_entry, write_rule
+from tests.vault_oracle import users_text
 
 pytestmark = pytest.mark.unit
 
@@ -62,7 +63,7 @@ def chain_text(version_name, rel):
 
 
 def holds_user_link(job, version, rel, text):
-	'''Whether version holds the user's link rel -> text: the link itself. The loop below follows 0.54's backward chain links down to it, which a
+	'''Whether version holds the user's link rel -> text: the link itself, with ./ before a text of the form of the vault's own (users_text()). The loop below follows 0.54's backward chain links down to it, which a
 	design R vault never holds (the daemon's links point forward), so its second step never matches.'''
 	below = {kept.number: kept for kept in rv.list_versions(job.job_vault)}
 	while True:
@@ -70,7 +71,7 @@ def holds_user_link(job, version, rel, text):
 		if not os.path.islink(path):
 			return False
 		found = os.readlink(path)
-		if found == text:
+		if users_text(found) == text:
 			return True
 		version = below.get(version.number - 1)
 		if version is None or found != chain_text(version.name, rel):
@@ -400,7 +401,7 @@ def test_an_attribute_sync_of_a_users_link_lands_on_its_own_copy_and_records_the
 	text = f'../../{before.name}/{target_rel}'
 	v_link = add_user_link(job, 'a/U', text)
 	record = record_of(job, 'a/U')
-	assert (record.kind, record.link) == ('l', text)
+	assert (record.kind, record.link) == ('l', './' + text)
 	own = os.path.join(v_link.path, 'a/U')
 	monitored = os.path.join(job.monitor, 'a/U')
 	os.lchown(monitored, 4242, 4242)
@@ -408,9 +409,9 @@ def test_an_attribute_sync_of_a_users_link_lands_on_its_own_copy_and_records_the
 	run_backup(job, OrderedDict([event_entry(job, 'a/U', 'attrib')]))
 	st = os.lstat(target)
 	assert (st.st_uid, st.st_mtime_ns) == (target_before.st_uid, target_before.st_mtime_ns)
-	assert (os.lstat(own).st_uid, os.lstat(own).st_mtime_ns, os.readlink(own)) == (4242, 1_000_000_000, text)
+	assert (os.lstat(own).st_uid, os.lstat(own).st_mtime_ns, os.readlink(own)) == (4242, 1_000_000_000, './' + text)
 	record = record_of(job, 'a/U')
-	assert (record.kind, record.link, record.uid) == ('l', text, 4242)
+	assert (record.kind, record.link, record.uid) == ('l', './' + text, 4242)
 	assert full_comparisons_make_no_version(job)
 
 
@@ -423,10 +424,11 @@ def test_a_users_link_is_recorded_as_a_link_and_not_copied_again(tmp_path, form)
 	text = {'one_up': f'../{v0.name}/D/secret', 'right_depth': f'../../{v0.name}/D/secret',
 		'absolute': os.path.join(job.job_vault, v0.name, 'D/secret')}[form]
 	add_user_link(job, 'a/U', text)
+	held = text if form == 'absolute' else './' + text
 	record = record_of(job, 'a/U')
-	assert (record.kind, record.link, record.size, record.hash) == ('l', text, None, None)
+	assert (record.kind, record.link, record.size, record.hash) == ('l', held, None, None)
 	assert full_comparisons_make_no_version(job, 4)
-	assert (record_of(job, 'a/U').kind, record_of(job, 'a/U').link) == ('l', text)
+	assert (record_of(job, 'a/U').kind, record_of(job, 'a/U').link) == ('l', held)
 
 
 def test_a_users_link_a_move_carries_keeps_its_text(tmp_path):
@@ -438,7 +440,7 @@ def test_a_users_link_a_move_carries_keeps_its_text(tmp_path):
 	os.symlink(text, os.path.join(job.monitor, 'a/U'))
 	run_backup(job, OrderedDict([event_entry(job, 'a/U', 'create'), event_entry(job, 'p/q/', 'move', 'a/')]))
 	v1 = latest(job)
-	assert os.readlink(os.path.join(v1.path, 'p/q/U')) == text
+	assert os.readlink(os.path.join(v1.path, 'p/q/U')) == './' + text
 	# the files the move carried read as before: the daemon's links point forward, and nothing is re-targeted
 	assert open(os.path.join(v1.path, 'p/q/old')).read() == 'o'
 
@@ -457,7 +459,7 @@ def test_a_users_link_made_where_a_folder_moved_from_is_never_retargeted(tmp_pat
 		rv.ChangeEvent(2.0, True, 'create', os.path.join(m, 'a'), None), rv.ChangeEvent(3.0, False, 'create', os.path.join(m, 'a/U'), None)])
 	v1 = latest(job)
 	# the new a/ is copied after the move ( round 9 ), so the move carries no copy of U, and the link keeps its text
-	assert os.readlink(os.path.join(v1.path, 'a/U')) == text and not os.path.lexists(os.path.join(v1.path, 'p/q/U'))
+	assert os.readlink(os.path.join(v1.path, 'a/U')) == './' + text and not os.path.lexists(os.path.join(v1.path, 'p/q/U'))
 	assert open(os.path.join(v1.path, 'p/q/old')).read() == 'o'
 
 

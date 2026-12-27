@@ -885,23 +885,26 @@ def test_a_look_that_fails_is_no_answer_that_the_vault_tells_the_two_apart(job, 
 	assert command == 'history' or os.listdir(tmp_path / 'out') == []
 
 
-def planted_links(job) -> None:
+def planted_links(job, monkeypatch) -> None:
 	'''Three versions of links of the monitored folder, on the vault's filesystem as it is: d holds 30 that say what a forward link of V2, where they are read, for the name in other letters would, e some of anyone's.'''
 	for name in ('d', 'e'):
 		os.makedirs(os.path.join(job.monitor, name))
 	for number in range(30):
 		os.symlink(forward_text(f'd/link{number}', version_name(3)), os.path.join(job.monitor, 'd', f'Link{number}'))
 		os.symlink(('elsewhere', '../k', '../../../lib/x')[number % 3], os.path.join(job.monitor, 'e', f'any{number}'))
-	for number in range(3):
-		with open(os.path.join(job.monitor, 'k'), 'w', encoding='utf-8') as f:
-			f.write('k' * number)
-		assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+	# the versions hold each with no ./, as a release before 0.56.7 kept it
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'stored_link_text', lambda text: text)
+		for number in range(3):
+			with open(os.path.join(job.monitor, 'k'), 'w', encoding='utf-8') as f:
+				f.write('k' * number)
+			assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
 	write_rule(job)
 
 
 def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_no_version_is_listed(job, monkeypatch, asked, restored, listings):
 	# FAILS: a link of the monitored folder that says what the vault's own for another name would had the folders above it listed, each time it was met
-	planted_links(job)
+	planted_links(job, monkeypatch)
 	# and a restore walks no version once more for the name that it lists
 	monkeypatch.setattr(rv, 'as_listed', lambda *args: pytest.fail('asked'))
 	walks, real = [], rv.read_walked
@@ -926,7 +929,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_by_one_lstat_a_command_and_
 
 def test_the_links_of_the_monitored_folder_cost_a_vault_that_folds_one_listing_a_folder(job, monkeypatch, restored, listings):
 	# FAILS: one listing a level for each link of that form. Each is restored as the link it is
-	planted_links(job)
+	planted_links(job, monkeypatch)
 	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold')
 	found = listings()
 	restored('e', '--version', '0')
