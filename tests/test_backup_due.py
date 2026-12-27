@@ -2,6 +2,7 @@
 When the watcher signals a backup: once the tree has been quiet for the Minimum snapshot interval, or, while it never is, once a change has waited for the
 Maximum one. The clock is the test's, so an interval of a day passes in no time: each read is a script's (scripted_watch()), with the seconds it takes.
 '''
+import random
 import threading
 import time
 
@@ -53,6 +54,61 @@ class Watched:
 		'''As the backuper takes its batch.'''
 		self.queue.take()
 		self.flag.clear()
+
+
+# (Minimum, Maximum snapshot interval) of the random runs below
+PAIRS = [(0, 5), (2.5, 40), (3, 3), (60, 60), (60, 600), (100, 30)]
+# what happens to the file f at a time of one of those runs: the events the kernel tells
+EVENTS = {
+	'write': lambda name, cookie: [(flags.MODIFY, name, 0)],
+	'skipped': lambda name, cookie: [(flags.MODIFY, 'a.log', 0)],
+	'rename': lambda name, cookie: [(flags.MOVED_FROM, name, cookie), (flags.MOVED_TO, name + 'b', cookie)],
+	'move out': lambda name, cookie: [(flags.MOVED_FROM, name, cookie)],
+	'move to a skipped name': lambda name, cookie: [(flags.MOVED_FROM, name, cookie), (flags.MOVED_TO, 'z.log', cookie)],
+}
+
+
+@pytest.mark.parametrize('seed', range(60))
+def test_every_change_is_backed_up_once_and_none_waits_past_the_maximum_delay(job, monkeypatch, seed):
+	# a random run of changes, renames, moves out and skipped files, each signal taken at once. A move out that no pair came for is queued long after it came, with its own
+	# time, and the maximum delay counts from that
+	rnd, (low, high) = random.Random(seed), PAIRS[seed % len(PAIRS)]
+	unit, at, schedule = max(low, 1), 0.0, []
+	for cookie in range(1, rnd.randint(2, 41)):
+		at += rnd.choice([0, 0.01, 0.3 * unit, 0.5 * unit, 0.9 * unit, 1.5 * unit, 5 * unit, 1.1 * high])
+		schedule.append((at, rnd.choice(['write', 'write', *EVENTS]), cookie))
+	clock, timeouts, takes = ScriptedClock(), [], []
+	monkeypatch.setattr(rv, 'time', clock)
+	start, waiting = clock.now, list(schedule)
+	queue, flag = rv.ChangeEventQueue(job.monitor), threading.Event()
+	def read(_):
+		if flag.is_set():
+			takes.append((clock.now - start, [(event.monotonic_time - start, event.event) for event in queue.take()]))
+			flag.clear()
+		until = clock.now - start + timeouts[-1] / 1000
+		events = []
+		if waiting and waiting[0][0] <= until:
+			clock.now = max(clock.now, start + waiting[0][0])
+			while waiting and start + waiting[0][0] <= clock.now:
+				_, what, cookie = waiting.pop(0)
+				events += EVENTS[what](f'f{cookie}', cookie)
+		else:
+			clock.now = start + until
+			# a move out still held is its delete by then, and in a batch soon after
+			if not waiting and not queue and until > at + max(low, rv.MOVE_PAIR_TIMEOUT_SECONDS) + 10:
+				rv.GREEN_LIGHT.clear()
+		return events
+	scripted_watch(monkeypatch, job.monitor, [read] * 40000, flag=flag, queue=queue, timeouts=timeouts, min_snapshot_delay_seconds=low, max_shapshot_delay_seconds=high,
+		skip_list=rv.SkipList(job.monitor, ['*.log']))
+	changes = [each for each, what, _ in schedule if what != 'skipped']
+	assert not queue and sorted(round(each, 3) for _, batch in takes for each, _ in batch) == [round(each, 3) for each in changes]
+	for taken, batch in takes:
+		first = min(each for each, _ in batch)
+		# a move out waits for its pair, or for the quiet, before it is a delete that can be signalled
+		longest = max(high, low, rv.MOVE_PAIR_TIMEOUT_SECONDS) if any(kind == 'delete' for _, kind in batch) else high
+		assert taken - first <= longest + 2 * rv.POLL_WAIT_SECONDS, ('late', taken, first, schedule)
+		# taken while the tree was not quiet only for the maximum
+		assert taken - max(each for each in changes if each <= taken + 0.001) > low or taken - first > high, ('early', taken, first, schedule)
 
 
 def test_a_change_after_a_long_quiet_time_waits_until_the_tree_is_quiet(job, monkeypatch):

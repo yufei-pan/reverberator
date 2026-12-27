@@ -386,7 +386,7 @@ class ChangeEventQueue:
 		return len(events), zlib.compress(marshal.dumps([tuple(event) for event in events]), 1)
 
 	def append(self, event:ChangeEvent):
-		if self.waiting_since is None:
+		if self.waiting_since is None or event.monotonic_time < self.waiting_since:
 			self.waiting_since = event.monotonic_time
 		if self._full_scan is not None:
 			# the backuper compares the whole tree for a full scan, which covers this event
