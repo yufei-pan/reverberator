@@ -11265,7 +11265,7 @@ def text_of_link(path:str) -> str:
 def give_links_back(previous:str, name:str, rels:list, guard:PoolGuard) -> bool:
 	'''
 	The forward link to the version folder name written at each of rels in previous, where nothing is, and whether there was one to write: the one act of both put-backs, after the pool's check
-	(PoolNotReady, with nothing written). Each is made in staging and hard linked in, never written at its place: a power cut on f2fs can keep a link without its text where a checkpoint fell
+	(PoolNotReady, with nothing written). Each is made in staging and hard linked in, and written at its place only where the filesystem refuses the hard link (cp then, which no f2fs does): a power cut on f2fs can keep a link without its text where a checkpoint fell
 	inside symlink(2) (docs/deps.md), and in staging such a one is let go. By a hard link and no rename, which would take the name off every other disk of a pool. A new link, not the
 	one a cut left in staging, as that one's disk can be read-only by now, where a pool makes a new one on a disk that is not. A cut leaves in staging a link that says where it goes
 	(put_back_staged_links()). Raises OSError, JobFailure or PoolNotReady.
@@ -15408,7 +15408,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
 	a copy that succeeded of a source that was a link, or whose look failed (its PendingCopy's link) has the source's text read (one readlink), and where that
-	holds a backslash the copy's (one more); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
+	holds a backslash the copy's (one more), and every copy placed has its own text read besides (TreeWriter.keep_link_text(): one readlink, a file's copy too); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
 	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
 	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
@@ -15468,7 +15468,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					manifest.discard(rel)
 			elif succeeded:
 				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
-				# such a text. the text the copy took is the source's now, read after the copy
+				# such a text ( keep_link_text() below reads every copy's own text once more ). the text the copy took is the source's now, read after the copy
 				text = back = None
 				if copy.link:
 					try:
@@ -23985,7 +23985,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	entry with the path it failed on and its error, a run again offered; a copy that reads as no link (EINVAL: the source changed
 	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
 	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
-	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
+	cp_af_copy_path()), one more where its text holds a backslash, and one more of the copy to take the ./ off (give_link_text()); nothing for a file or a folder that was looked at.
 	'''
 	done = 0
 	try:
@@ -24396,7 +24396,7 @@ def extended_attributes(path:str) -> dict:
 def already_restored(source:str, dest:str) -> bool:
 	'''
 	Whether dest is what restoring source, a vault file or a user's symlink, leaves: a regular file, or a symlink with
-	source's text, of source's type and mode, size, owner and extended attributes (extended_attributes()), and its mtime within one 100-ns
+	source's text as it is given back (given_link_text()), of source's type and mode, owner and extended attributes (extended_attributes()), a file's size (a link's is not asked, as the vault can hold its text two bytes longer), and its mtime within one 100-ns
 	unit (times_differ() at RESTORE_TIME_UNIT), the one unit whatever filesystem holds dest, which keeps a copy's time there on a target
 	that keeps ns or cuts it to 100 ns, as NTFS and a CIFS share do (L1, V-LX step 9); a pool's target may land on such a disk or another.
 	Neither is followed. A target that cuts coarser than 100 ns (1 s, 2 s or 10 ms) moves a copy out of its vault file's 100-ns bucket where

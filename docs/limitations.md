@@ -1002,7 +1002,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     filesystem can't hold is left out" says; its restore is in this entry, above.
   - A symlink whose text the vault's filesystem reads back otherwise (round 0.56.1): the copy of a symlink whose text holds a
     backslash is read back, on any vault (one readlink of the source for each link copied, one more of the copy where its text
-    holds a backslash), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
+    holds a backslash, and from 0.56.7 one readlink more of every copy, a file's too), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
     2026-12-15, with and without `windows_names`, the two measured: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`,
     `../V1--x/a/b` and `x//y/z`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
     whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version`, its partial
@@ -1024,7 +1024,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     text back as a slash`), its partial copy removed and nothing put at its place, and the restore finishes without it and
     exits 1, asking for no run again, as for a link too long; a readlink of the vault's link or of its copy that fails (but
     the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
-    error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
+    error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash, and from 0.56.7 one more of each, for the ./ that the vault can hold before it; run in the
     container with a stand-in for the target's read-back; onto a real ntfs3 target in the test VM, 2026-12-20, with and
     without `windows_names`, a folder holding such a link and the link itself, 20 runs of each case, every one passing (c94a676's
     code, with 905d96e's tests), where 0.56.1 restored the link with exit 0 and a link placed; that the placed link was slashed is
