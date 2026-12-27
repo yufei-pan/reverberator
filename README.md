@@ -37,7 +37,7 @@ What it is not:
 
 - Linux with GNU coreutils, and Python 3.11 or later. pip fetches six small packages.
 - root, to read everything and to keep owners and attributes.
-- A folder on a disk of this machine. Of a share (NFS, SMB, sshfs) the daemon hears only what this machine changes: what another one writes there is backed up at the next start, or as often as a 13th cell in the rule says (Full Comparison Interval, `1h` say; reference line 7).
+- A folder on a disk of this machine. Of a share (NFS, SMB, sshfs) the daemon hears only what this machine changes: what another one writes there waits for the next start, unless the rule has a 13th cell, the Full Comparison Interval (`1h`, say: compare everything every hour; reference line 7).
 - The vault's disk mounted, and best named in `/etc/fstab`: the job then waits while it is not there. A disk mounted some other way is known by its UUID, which the daemon writes into the rule at its first start if the vault's folder is there by then (the first `mkdir` below). Until then a backup can go into the bare folder.
 
 | The vault on | |

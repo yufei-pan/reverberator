@@ -359,11 +359,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** an xattr-only change made outside the watched folder (straight onto a disk of a mergerfs
   pool, such as /mnt/pool_disks/<disk>/..., or a remote write on a network filesystem) raises no event, and once a
   later batch moves the vault's matched time past it, no full comparison reads it: that xattr is missing from the
-  versions until the file changes again. Content changes are still caught, by size and mtime.
+  versions until the file changes again. Changed contents raise no event either: they are backed up at the next start, or at
+  the job's Full Comparison Interval (column 13 of its rule; none by default). Way out: set one.
 - **Why:** round 10's matched time bounds a full comparison's xattr reads to what changed since the vault last matched
   the whole tree, and that bound assumes every change goes through the watched folder.
 - **Revisit when:** a job monitors a network filesystem, or files are changed on a pool's disks directly.
-- **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
+- **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)". Widened by chief's decision, 2026-12-27 (undo: "a daily comparison by itself for jobs on a network share").
 
 ### A folder shown at two places by a bind mount is watched under one name
 
