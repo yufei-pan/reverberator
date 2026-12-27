@@ -2,6 +2,7 @@
 A vault whose disk is full: a backup too large for it gives back at once what it had copied, and the next attempt waits by what it took (round 0.56.7).
 '''
 import errno
+import fcntl
 import os
 import shutil
 import sqlite3
@@ -30,7 +31,8 @@ def _fast(poll_fast):
 @pytest.fixture
 def small():
 	'''A folder on SHM, which one test at a time fills.'''
-	if not os.path.ismount(SHM) or shutil.disk_usage(SHM).total > 128 * MIB:
+	# the sizes below fill one of 64 MiB
+	if not os.path.ismount(SHM) or shutil.disk_usage(SHM).total > 64 * MIB:
 		pytest.skip(f'{SHM} is not the small filesystem of a test container')
 	with shm_held(alone=True), tempfile.TemporaryDirectory(dir=SHM) as folder:
 		yield folder
@@ -53,13 +55,23 @@ def free(job):
 
 @pytest.fixture
 def clock(monkeypatch):
-	'''What the next batch's copies take by the clock, in seconds, put in by a test: added once, as they are waited for.'''
-	real, wait, takes, passed = time.monotonic, rv.finish_copies, [0], [0]
-	def waiting(*args, **kwargs):
-		passed[0] += takes[0]
-		takes[0] = 0
-		return wait(*args, **kwargs)
-	monkeypatch.setattr(rv, 'finish_copies', waiting)
+	'''
+	What the next batch's copies take by the clock, in seconds, put in by a test: added once, as they are waited for. Each wait for the job's locks
+	and each comparison takes an hour, which is no copying.
+	'''
+	real, takes, passed = time.monotonic, [0], [0]
+	def slow(owner, name, seconds):
+		step = getattr(owner, name)
+		def taking(*args, **kwargs):
+			passed[0] += seconds()
+			return step(*args, **kwargs)
+		monkeypatch.setattr(owner, name, taking)
+	def copying():
+		taken, takes[0] = takes[0], 0
+		return taken
+	slow(rv, 'finish_copies', copying)
+	slow(rv.BackupLocks, 'take', lambda: 3600)
+	slow(rv, 'delta_generate_backup_entries', lambda: 3600)
 	monkeypatch.setattr(time, 'monotonic', lambda: real() + passed[0])
 	return takes
 
@@ -160,8 +172,31 @@ def test_a_later_backup_too_large_for_its_disk_gives_the_room_back_and_is_finish
 	assert sorted(os.listdir(v1)) == ['a.img', 'b.img', 'd', 'kept.txt'] and open(os.path.join(v1, 'kept.txt')).read() == 'changed' and open(os.path.join(v0, 'old.txt')).read() == 'old'
 
 
-def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_any(job, clock, monkeypatch):
-	# the next attempt's own scan gives it back then: a longer wait would leave the disk full that long
+def test_a_full_disk_met_as_an_old_copy_is_kept_on_a_vault_with_no_hard_links_is_said_as_one(job, clock, monkeypatch):
+	# FAILS on 0.56.6, and before this: the line had cp's words and no way out, and what was copied stayed
+	def refused(*args, **kwargs):
+		raise PermissionError(errno.EPERM, 'Operation not permitted')
+	monkeypatch.setattr(os, 'link', refused)
+	image(job, 'big.img', 20 * MIB)
+	run_backup(job)
+	image(job, 'big.img', 20 * MIB)
+	with open(os.path.join(job.vault, 'filler'), 'wb') as f:
+		os.posix_fallocate(f.fileno(), 0, free(job) - 10 * MIB)
+	before, control = free(job), rv.JobControl(job.job_name)
+	clock[0] = 600
+	why = attempt(job, control)
+	assert 'by a copy, as it cannot be hard linked' in why and full_disk(why) and why.endswith(WAY_OUT) and control.least_delay and before - free(job) < MIB, why
+
+
+def no_room_for_its_database():
+	error = sqlite3.OperationalError('database or disk is full')
+	error.sqlite_errorcode = sqlite3.SQLITE_FULL
+	return error
+
+
+@pytest.mark.parametrize('met', [rv.VaultScanError('a disk is out'), no_room_for_its_database(), OSError(errno.EIO, 'a disk is out')], ids=['refused', 'sqlite', 'system'])
+def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_any(job, clock, monkeypatch, met):
+	# the next attempt's own scan gives it back then: a longer wait would leave the disk full that long. The line is the full disk's own
 	image(job, 'a.img', 20 * MIB)
 	image(job, 'b.img', 60 * MIB)
 	control, scan, failed = rv.JobControl(job.job_name), rv.get_vault_info, []
@@ -169,11 +204,11 @@ def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_an
 		if sys.exc_info()[1] is None:
 			return scan(*args, **kwargs)
 		failed.append(1)
-		raise rv.VaultScanError('a disk is out')
+		raise met
 	monkeypatch.setattr(rv, 'get_vault_info', failing)
 	clock[0] = 3600
 	why = attempt(job, control)
-	assert full_disk(why) and 'a disk is out' not in why and failed and control.least_delay == 0
+	assert 'No space left on device' in why and 'a disk is out' not in why and why.endswith(WAY_OUT) and failed and control.least_delay == 0, why
 
 
 def test_a_version_that_is_whole_and_had_no_room_for_its_commit_alone_is_kept_and_no_longer_wait_follows(job, clock, monkeypatch):
@@ -182,31 +217,71 @@ def test_a_version_that_is_whole_and_had_no_room_for_its_commit_alone_is_kept_an
 	seed_monitor(job, {'b.txt': 'b'})
 	def full(*args, **kwargs):
 		monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', real)
-		error = sqlite3.OperationalError('database or disk is full')
-		error.sqlite_errorcode = sqlite3.SQLITE_FULL
-		raise error
+		raise no_room_for_its_database()
 	real = rv.VaultManifest.set_rule_count
 	monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', full)
 	clock[0], control = 3600, rv.JobControl(job.job_name)
 	assert full_disk(attempt(job, control)) and control.least_delay == 0 and len(committed_versions(job)) == 2
 
 
+def test_a_disk_full_before_the_copying_began_is_not_scanned_again(job, clock, monkeypatch):
+	# nothing of the batch is on it yet
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'b.txt': 'b'})
+	def full(*args, **kwargs):
+		raise OSError(errno.ENOSPC, 'No space left on device')
+	scan, again = rv.get_vault_info, []
+	def looking(*args, **kwargs):
+		again.extend([1] if sys.exc_info()[1] else [])
+		return scan(*args, **kwargs)
+	monkeypatch.setattr(rv, 'get_backup_size_inode', full)
+	monkeypatch.setattr(rv, 'get_vault_info', looking)
+	control = rv.JobControl(job.job_name)
+	why = attempt(job, control)
+	assert why.endswith(WAY_OUT) and not again and control.least_delay == 0, why
+
+
+def test_the_room_is_given_back_under_the_jobs_locks(job, clock, monkeypatch, tmp_path):
+	# no restore reads the versions while the scan changes them
+	os.makedirs(tmp_path / 'state', exist_ok=True)
+	image(job, 'a.img', 20 * MIB)
+	image(job, 'b.img', 60 * MIB)
+	scan, held = rv.get_vault_info, []
+	def looking(*args, **kwargs):
+		if sys.exc_info()[1]:
+			fd = os.open(rv.job_lock_path(job.job_name, 'backup'), os.O_RDWR | os.O_CREAT, 0o600)
+			try:
+				fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				held.append(False)
+			except BlockingIOError:
+				held.append(True)
+			finally:
+				os.close(fd)
+		return scan(*args, **kwargs)
+	monkeypatch.setattr(rv, 'get_vault_info', looking)
+	assert full_disk(attempt(job, rv.JobControl(job.job_name))) and held == [True]
+
+
 def test_the_next_attempt_waits_at_least_what_the_last_one_asked(monkeypatch, poll_fast):
-	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
-	delays, set_state = [], rv.JobControl.set_state
+	# by a clock that only the waits move: when the next attempt starts, and what its record says of it
+	now, began, said, set_state = [0.0], [], [], rv.JobControl.set_state
 	def noting(self, state, detail='', retry_at=None, failures=0):
 		if state == 'retrying':
-			delays.append(retry_at - time.time())
+			said.append(retry_at - time.time())
 		set_state(self, state, detail, retry_at, failures)
 	monkeypatch.setattr(rv.JobControl, 'set_state', noting)
+	monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+	monkeypatch.setattr(time, 'sleep', lambda seconds: now.__setitem__(0, now[0] + seconds))
 	def start_attempt(job, attempt):
+		began.append(now[0])
 		if attempt == 1:
-			job.least_delay = 0.3
+			job.least_delay = 3600
 		job.fail('x', permanent=attempt == 3)
 		return []
 	assert rv.run_job(rv.JobControl('j'), start_attempt) == 'stopped'
-	# asked by that attempt alone
-	assert delays[0] > 0.2 and delays[1] < 0.1
+	# asked by that attempt alone: the next failure waits as any, a second one in a row here
+	assert said == pytest.approx([3600, 120], abs=1) and [began[1] - began[0], began[2] - began[1]] == pytest.approx(said, abs=1)
 
 
 def test_a_disk_that_sqlite_is_the_first_to_meet_is_said_in_one_line(job):

@@ -110,8 +110,9 @@ class Strict(Recorder):
 
 
 def test_write_held_skips_only_a_part_the_stream_cannot_write():
+	# one the daemon's stream cannot take is let go there (LetGoStream), not the rest
 	fake = Strict()
-	w = rv.WholeLineStream(fake)
+	w = rv.WholeLineStream(rv.LetGoStream(fake))
 	threads = [threading.Thread(target=w.write, args=(text,)) for text in ('one', 'bad \udcff', 'two')]
 	for thread in threads:
 		thread.start()

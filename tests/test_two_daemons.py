@@ -115,6 +115,31 @@ def test_a_second_daemon_takes_no_version_for_a_limit_before_it_is_stopped(job, 
 	assert numbers(job) == ['V0', 'V1', 'V2', 'V3']
 
 
+def test_no_other_daemon_commits_a_version_while_a_batchs_prunes_run(job, monkeypatch):
+	# the question before the prunes leaves its transaction open: the other daemon, with a state folder of its own, cannot commit between the answer and the hand-over
+	seed_monitor(job, {'a.txt': 'first', 'b.txt': 'kept'})
+	run_backup(job)
+	time.sleep(1.1)
+	run_backup(job, change(job, 'second'))
+	connect = sqlite3.connect
+	monkeypatch.setattr(rv.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **{**kwargs, 'timeout': 0.1}))
+	one, other = Daemon(job), Daemon(job)
+	entries = change(job, 'third')
+	real, met = rv.prune_oldest, []
+	def in_the_prune(*args, **kwargs):
+		monkeypatch.setattr(rv, 'prune_oldest', real)
+		with monkeypatch.context() as patched, pytest.raises(sqlite3.OperationalError, match='database is locked'):
+			patched.setattr(rv, 'job_lock_path', lambda *lock: str(job.root) + '/other-' + lock[1])
+			other.back_up(change(job, 'third'))
+		met.append(True)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'prune_oldest', in_the_prune)
+	one.back_up(entries, keep_n_versions=2)
+	one.manifest.close()
+	other.manifest.close()
+	assert met and numbers(job) == ['V1', 'V2']
+
+
 @pytest.mark.parametrize('meanwhile', ['in_the_middle', 'done'])
 def test_a_first_backup_beside_another_daemons_makes_no_second_folder(job, monkeypatch, meanwhile):
 	# FAILS on 0.56.6: two daemons that start on a new job at one moment each find no version. One made its V0 folder before it asked for the write lock, and asked nothing of the database: a second V0, whole or
