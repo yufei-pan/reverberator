@@ -109,9 +109,9 @@ def test_a_walk_of_the_root_tells_again_what_is_unwatched_in_an_inner_mount(tmp_
 ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 
 
-def _mount_line(mount_id, path, source='tmpfs'):
+def _mount_line(mount_id, path, source='tmpfs', root='/'):
 	# mountinfo octal-escapes spaces and the like; the test paths have none
-	return f'{mount_id} 22 0:{mount_id} / {path} rw - tmpfs {source} rw\n'
+	return f'{mount_id} 22 0:{mount_id} {root} {path} rw - tmpfs {source} rw\n'
 
 
 @pytest.fixture
@@ -219,6 +219,201 @@ def test_watcher_follows_inner_mounts_in_the_mount_table(job, poll_fast, fake_mo
 		rv.GREEN_LIGHT.set()
 	assert not thread.is_alive()
 	assert not fake_mount_table.monitor.subscribers
+
+
+class _Bind:
+	'''
+	mount --bind data mnt, both in the monitored folder, stood in for where the watcher meets it: while it is there the walk finds data's content below mnt, and a watch
+	of a path there is the one of the same folder in data, as the kernel keeps one for each folder. The walk meets mnt and data in the order given. With disk, a
+	disk mounted there all along holds data, which the bind's line then names by its path on that disk.
+	'''
+	def __init__(self, monitor, monkeypatch, table, first, data='data', mnt='mnt', disk=None):
+		self.data, self.mnt, self.there, self.table = os.path.join(monitor, data), os.path.join(monitor, mnt), False, table
+		self.disk = () if disk is None else (_mount_line(39, os.path.join(monitor, disk)),)
+		real_walk, real_add = rv.iter_tree_entries, rv.inotify_simple.INotify.add_watch
+		def walk(path, *args, **kwargs):
+			entries = [(shown, rel, is_dir) for shown, rel, is_dir in real_walk(self.real(path), *args, **kwargs)]
+			if path.rstrip('/') == self.mnt:
+				entries = [(self.mnt + shown[len(self.data):] if self.there else shown, rel, is_dir) for shown, rel, is_dir in entries]
+			elif path.rstrip('/') == monitor.rstrip('/'):
+				if self.there:
+					entries += [(self.mnt + shown[len(self.data):], mnt + rel[len(data):], is_dir) for shown, rel, is_dir in entries if shown.startswith(self.data + '/') and rel != data + '/']
+				entries.sort(key=lambda entry: (entry[0].split('/')[len(monitor.rstrip('/').split('/'))] != first, entry[0]))
+			yield from entries
+		monkeypatch.setattr(rv, 'iter_tree_entries', walk)
+		monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', lambda inotify, path, mask: real_add(inotify, self.real(path), mask))
+
+	def real(self, path):
+		return self.data + path[len(self.mnt):] if self.there and (path.rstrip('/') + '/').startswith(self.mnt + '/') else path
+
+	def mount(self):
+		self.there = True
+		self.table.write(*self.disk, _mount_line(40, self.mnt, root='/data'))
+
+	def umount(self):
+		self.there = False
+		self.table.write(*self.disk)
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('data,mnt,disk', [('data', 'mnt', None), ('big/data', 'www', 'big')], ids=['the tree', 'a disk in the tree'])
+@pytest.mark.parametrize('first', ['the folder', 'the mount'])
+@pytest.mark.parametrize('when', ['at the start', 'later'])
+def test_a_folder_bound_to_another_place_of_the_tree_stays_watched_once_that_goes(job, poll_fast, monkeypatch, fake_mount_table, when, first, data, mnt, disk):
+	# the kernel has one watch for a folder, whatever names it has: moved to the bind mount's name, it went with the mount, and nothing made or changed in data was
+	# backed up until a restart, with no line. A folder of a disk mounted in the tree is under a mount at both names: it is that disk's at its own
+	seed_monitor(job, {f'{data}/sub/': None, f'{mnt}/': None})
+	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, data.split('/')[0] if first == 'the folder' else mnt, data, mnt, disk)
+	if when == 'at the start':
+		bind.mount()
+	else:
+		fake_mount_table.write(*bind.disk)
+	thread, queue, lock = _start(job)
+	missed = []
+	def write(name):
+		path = os.path.join(job.monitor, data, name)
+		open(path, 'w').write('x')
+		try:
+			wait_until(lambda: any(event.path == path for event in _events(queue, lock)), timeout=4)
+		except AssertionError:
+			missed.append(name)
+	scans = lambda: sum(event.event == 'scan' for event in _events(queue, lock))
+	try:
+		if when == 'later':
+			bind.mount()
+			wait_until(lambda: scans() == 1, message='no scan on mount')
+		# what is made in data while it is bound is told under data, whose copy a person restores
+		write('bound')
+		write('sub/bound')
+		before = scans()
+		bind.umount()
+		wait_until(lambda: scans() == before + 1, message='no scan on unmount')
+		write('after')
+		write('sub/after')
+		assert not missed
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+def test_a_disk_and_a_bind_of_its_folder_that_one_table_brings_leave_the_watch_on_the_disk(job, poll_fast, monkeypatch, fake_mount_table):
+	# mounted in one go, as mount -a does: the watcher walks the new mounts by their paths, so a bind named before its disk gets the watches first, at the second
+	# name, and the disk's walk has to take them to its own
+	seed_monitor(job, {'awww/': None, 'big/data/sub/': None})
+	bind = _Bind(job.monitor, monkeypatch, fake_mount_table, 'big', 'big/data', 'awww', 'big')
+	mounted, walk = [], rv.iter_tree_entries
+	def empty_until_mounted(path, *args, **kwargs):
+		return (entry for entry in walk(path, *args, **kwargs) if mounted or not entry[0].startswith(os.path.join(job.monitor, 'big', '')))
+	monkeypatch.setattr(rv, 'iter_tree_entries', empty_until_mounted)
+	thread, queue, lock = _start(job)
+	scans = lambda: sum(event.event == 'scan' and event.path == bind.mnt for event in _events(queue, lock))
+	def settled():
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+	try:
+		for mount, seen in ((bind.mount, 1), (bind.umount, 2)):
+			mounted.append(True)
+			mount()
+			wait_until(lambda: scans() == seen, message='no scan of the bind')
+			settled()
+		with lock:
+			queue.take()
+		written = [os.path.join(job.monitor, 'big', 'data', name) for name in ('after', 'sub/after')]
+		for path in written:
+			open(path, 'w').write('x')
+		wait_until(lambda: set(written) <= {event.path for event in _events(queue, lock)}, timeout=4, message='nothing is heard of the disk\'s folder')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+def test_a_folder_made_and_moved_to_a_place_the_table_has_as_a_mount_stays_watched(job, poll_fast, fake_mount_table):
+	# on a mergerfs pool a disk mounted below one of its disks is an inner mount at the pool's path of it, and a rename into that path works, by another disk: a
+	# folder made in a new folder and moved there is watched where it is now, not taken for a second name of where it was
+	seed_monitor(job, {'disk/': None, 'a/': None})
+	fake_mount_table.write(_mount_line(40, os.path.join(job.monitor, 'disk')))
+	thread, queue, lock = _start(job)
+	new, moved = os.path.join(job.monitor, 'a', 'new'), os.path.join(job.monitor, 'disk', 'moved')
+	def settled():
+		# a read stamps its time once the watcher has settled what the events said before it
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+	try:
+		os.mkdir(new)
+		settled()
+		os.mkdir(os.path.join(new, 'sub'))
+		settled()
+		os.rename(os.path.join(new, 'sub'), moved)
+		settled()
+		# as the backuper takes its batch, which ends the discarding of what a new folder's copy holds
+		with lock:
+			queue.take()
+		open(os.path.join(moved, 'in'), 'w').write('x')
+		wait_until(lambda: any(event.path == os.path.join(moved, 'in') for event in _events(queue, lock)), timeout=4, message='nothing is heard of the folder')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('bound', [False, True], ids=['into a mount', 'inside a bound folder'])
+def test_a_folder_renamed_while_the_first_walk_runs_is_heard_at_its_new_name(job, poll_fast, monkeypatch, fake_mount_table, bound):
+	# on a mergerfs pool a disk mounted below one of its disks is an inner mount, and a rename from a folder the walk has passed into it works, by another disk: the walk
+	# meets the folder again there, and the name its watch holds is gone, so it is no second name of a folder a bind mount shows twice. A rename inside a bound folder moves
+	# both names
+	seed_monitor(job, {'a/x/sub/': None, 'disk/': None, 'zz/': None})
+	root = job.monitor.rstrip('/')
+	if bound:
+		bind = _Bind(job.monitor, monkeypatch, fake_mount_table, 'a', 'a', 'zz')
+		bind.mount()
+	else:
+		fake_mount_table.write(_mount_line(40, os.path.join(root, 'disk')))
+	second, new = ('zz', 'a/y') if bound else ('disk', 'disk/x')
+	walk = rv.iter_tree_entries
+	def renamed_behind_it(path, rel='', **kwargs):
+		if path.rstrip('/') != root:
+			yield from walk(path, rel, **kwargs)
+			return
+		for name in ('a', second):
+			if name == second:
+				os.rename(os.path.join(root, 'a', 'x'), os.path.join(root, new))
+			yield os.path.join(root, name, ''), name + '/', True
+			yield from walk(os.path.join(root, name, ''), name + '/', **kwargs)
+	monkeypatch.setattr(rv, 'iter_tree_entries', renamed_behind_it)
+	thread, queue, lock = _start(job)
+	def heard(name):
+		# as the backuper takes its batch, which ends the discarding of what a new folder's copy holds
+		with lock:
+			queue.take()
+		written = [os.path.join(root, new, name), os.path.join(root, new, 'sub', name)]
+		for path in written:
+			open(path, 'w').write('x')
+		wait_until(lambda: set(written) <= {event.path for event in _events(queue, lock)}, timeout=4, message='nothing is heard of the folder')
+	try:
+		# a read stamps its time once the watcher has settled what the events said before it
+		mark = time.time_ns()
+		wait_until(lambda: (queue.read_wall_ns or 0) > mark, message='the watcher read nothing more')
+		heard('one')
+		if bound:
+			bind.umount()
+			wait_until(lambda: any(event.event == 'scan' for event in _events(queue, lock)), message='no scan on unmount')
+			heard('two')
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.unit
+def test_a_folder_is_shown_by_the_innermost_mount_that_holds_it():
+	# a disk mounted below a folder that a bind mount shows from deep in its filesystem: below the disk's mount point, it is the disk's root that counts
+	mounts = {'/m/a': (b'2', b'8:17', b'/srv/data'), '/m/a/disk': (b'3', b'8:33', b'/')}
+	assert [rv.shown_from(path, mounts) for path in ('/m/a/x', '/m/a/disk/x', '/m/a/disk')] == [9, 1, 1]
 
 
 def _inotify_fds():
@@ -1816,8 +2011,10 @@ _INNER_POOL_LISTS = 'Pool {} lists {} {} now, watching {} again and comparing it
 class _InnerWatches:
 	'''
 	The inotify a unit test hands follow_inner_mounts(): each watch asked is recorded in asked as (the path, how many events queue held
-	then) and gets the next wd from 2; a path in refused (path -> errno) has its watch fail with that errno.
+	then) and gets a wd from 2, the same one each time its path is asked, as the kernel gives a folder's; a path in refused (path -> errno) has its watch fail with that errno.
 	'''
+	wds = {}
+
 	def __init__(self, queue, refused=None):
 		self.queue, self.refused, self.asked = queue, refused or {}, []
 
@@ -1829,7 +2026,11 @@ class _InnerWatches:
 		self.asked.append((path, len(self.queue)))
 		if path in self.refused:
 			raise OSError(self.refused[path], os.strerror(self.refused[path]), path)
-		return len(self.asked) + 1
+		return self.wd(path)
+
+	@classmethod
+	def wd(cls, path) -> int:
+		return cls.wds.setdefault(path, len(cls.wds) + 2)
 
 
 def _an_inner_pool(tmp_path, fake_pool) -> tuple:
@@ -1854,6 +2055,8 @@ class _AnInnerPoolsWatcher:
 		points = {}
 		self.inner = rv.watched_inner_mounts(table, monitor, pool=self.seen[0], points=points)
 		self.pools = rv.watched_inner_pools(table, self.inner, points, {})
+		# the watches the start's walk set on them
+		self.watches = {_InnerWatches.wd(path): path for path in self.inner}
 		self.queue = rv.ChangeEventQueue(monitor)
 		self.unwatched = set() if unwatched is None else unwatched
 		self.lines = []
@@ -1861,7 +2064,7 @@ class _AnInnerPoolsWatcher:
 
 	def follow(self, inotify=None) -> int:
 		return rv.follow_inner_mounts(_InnerWatches(self.queue) if inotify is None else inotify, self.monitor, rv.read_mount_table(), self.inner,
-			self.seen, {}, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
+			self.seen, self.watches, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
 
 	def queued(self) -> list:
 		return [(event.event, event.path) for event in self.queue]
@@ -1911,15 +2114,15 @@ def test_a_disk_listed_again_in_an_inner_pool_queues_its_scan(tmp_path, fake_poo
 @pytest.mark.unit
 def test_an_inner_pools_disk_taken_out_queues_nothing(tmp_path, fake_pool, monkeypatch):
 	# pin: a and b listed at the watcher's state; b taken out of the inner pool's list (it stays mounted, the mount table unchanged): nothing is
-	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached). On
-	# 33a41db, which keeps no inner pool's list, the same
+	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached). The one watch
+	# asked is whether the pool's folder still has its own
 	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
 	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
 	reads = fake_pool.reads
 	fake_pool.leave(inner, 'b')
 	inotify = _InnerWatches(watcher.queue)
 	assert watcher.follow(inotify) == 0
-	assert watcher.queued() == [] and inotify.asked == [] and watcher.lines == []
+	assert watcher.queued() == [] and inotify.asked == [(inner, 0)] and watcher.lines == []
 	assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a')]
 
 
@@ -2475,8 +2678,9 @@ def test_a_disk_leaving_an_inner_pool_during_a_batch_fails_the_attempt(job, fake
 def _held_until_listed_again(setup):
 	'''
 	One attempt of setup's job: V0 with a and b listed; b out, then on_a.txt (on a) changed and its modify queued: the batch waits for the
-	inner pool, its reason naming b. b listed again: the wait ends, and the next version holds b's file and a's change.
+	inner pool, its reason naming b, and holds no file on the vault's disk ( fails without its waits= ). b listed again: the wait ends, and the next version holds b's file and a's change.
 	'''
+	from tests.test_vault_disk import _held
 	job = setup.job
 	setup.start()
 	try:
@@ -2485,7 +2689,7 @@ def _held_until_listed_again(setup):
 		setup.change('inner/on_a.txt', 'a2')
 		setup.held_or_committed(1)
 		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
-		assert setup.waiting()
+		assert setup.waiting() and _held(os.path.realpath(job.vault)) == [], 'umount answers: target is busy'
 		setup.back()
 		v1 = setup.committed(2)[1]
 	finally:
@@ -2500,6 +2704,34 @@ def test_an_inner_pools_disk_listed_again_ends_the_wait(job, fake_pool, poll_fas
 	# comparison of the pool's folder would record b's files deleted, which §9's scan gives back once b is listed again).
 	# Then, b listed again: the wait ends, and the next version holds b's file and a's change ( _held_until_listed_again() )
 	_held_until_listed_again(_AnInnerPoolsJob(job, fake_pool, monkeypatch))
+
+
+@pytest.mark.unit
+def test_a_folder_renamed_while_an_inner_pool_is_waited_for_is_not_copied_again(job, fake_pool, poll_fast, monkeypatch):
+	# fails with the queue left as it is (a third version, its big2/data a second copy, counted toward the size limit): the batch waits for an inner pool's disk, and big/ is renamed big2/ meanwhile, the move queued. The
+	# comparison of the whole tree after the wait makes big2/ from V0's copy by a hard link, so the queued move goes with it: replayed after it, it would remove big2/ and copy it all again
+	from tests.test_jobs import IdleFlag
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.flag = IdleFlag()
+	seed_monitor(job, {'big/data': 'x' * 1000})
+	setup.start()
+	try:
+		first = os.lstat(os.path.join(setup.committed(1)[0], 'big', 'data')).st_ino
+		setup.out()
+		setup.change('inner/on_a.txt', 'a2')
+		setup.held_or_committed(1)
+		assert setup.waiting()
+		os.rename(os.path.join(job.monitor, 'big'), os.path.join(job.monitor, 'big2'))
+		with setup.lock:
+			setup.queue.append(rv.ChangeEvent(time.monotonic(), True, 'move', os.path.join(job.monitor, 'big2'), os.path.join(job.monitor, 'big')))
+		setup.flag.idle.clear()
+		setup.flag.set()
+		setup.back()
+		assert setup.flag.idle.wait(10), 'the job did not get back to idle'
+		versions = committed_versions(job)
+		assert len(versions) == 2 and os.lstat(os.path.join(versions[1], 'big2', 'data')).st_ino == first, 'copied a second time'
+	finally:
+		setup.stop()
 
 
 @pytest.mark.unit
@@ -2620,11 +2852,11 @@ def _refuses_looks(monkeypatch, point, error=errno.EACCES, calls=('lstat',)):
 def _served_as_a_pool(fake_pool, monkeypatch, point, uid, answers=False, number=900, error=errno.EACCES) -> str:
 	'''
 	A FUSE mount at point that uid serves, typed fuse.mergerfs as any user can have one typed (fusermount3 -o subtype=mergerfs); its real path.
-	Unless answers, root's look at it (_refuses_looks()) and at its list of disks fails with error, EACCES as for a mount made without allow_other.
+	One that answers is made with allow_other. Without, root's look at it (_refuses_looks()) and at its list of disks fails with error, EACCES as the kernel has it.
 	'''
 	point = os.path.realpath(point)
 	os.makedirs(point, exist_ok=True)
-	fake_pool.lines.append((point, f'{number} 22 0:{number} / {fstab_escape(point)} rw,nosuid,nodev - fuse.mergerfs x rw,user_id={uid},group_id={uid}\n',
+	fake_pool.lines.append((point, f'{number} 22 0:{number} / {fstab_escape(point)} rw,nosuid,nodev - fuse.mergerfs x rw,user_id={uid},group_id={uid}{",allow_other" * answers}\n',
 		number, number * 10))
 	if not answers:
 		fake_pool.unreadable_pools[point] = error
@@ -2659,14 +2891,17 @@ def test_a_mount_another_user_names_mergerfs_holds_no_batch(job, fake_pool, caps
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('made', ['', ',allow_other'], ids=['without_allow_other', 'with_allow_other'])
 @pytest.mark.parametrize('error', [errno.EIO, errno.ENOTCONN], ids=errno.errorcode.get)
-def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_deleted(job, fake_pool, poll_fast, monkeypatch, error):
+def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_deleted(job, fake_pool, poll_fast, monkeypatch, error, made):
 	# FAILS: the batch waits for the mount, whose list cannot be read, and makes no version. V0 holds what stood at the place before the mount; every look
 	# there fails with error since, and the batch that goes on keeps those files below it, with no delete row
 	seed_monitor(job, {'top.txt': 'top', 'alice/m/on_it.txt': 'on it', 'alice/m/sub/deep.txt': 'deep'})
 	run_backup(job)
 	mine = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(job.monitor, 'alice', 'm'), 1234, error=error)
 	_refuses_looks(monkeypatch, mine, error, calls=('stat', 'scandir', 'listdir', 'open'))
+	fake_pool.lines[-1] = (mine, fake_pool.lines[-1][1].rstrip('\n') + made + '\n', *fake_pool.lines[-1][2:])
+	fake_pool.write()
 	with open(os.path.join(job.monitor, 'top.txt'), 'w') as f:
 		f.write('top changed')
 	control = rv.JobControl(job.job_name)
@@ -2693,34 +2928,28 @@ def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_de
 @pytest.mark.unit
 @pytest.mark.parametrize('error', [errno.EACCES, errno.EIO, errno.ENOTCONN], ids=errno.errorcode.get)
 def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_root(tmp_path, monkeypatch, error):
-	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. [EIO, ENOTCONN] the one
-	# that refuses root a look waited for, as only a PermissionError left it out: its server can have root's look answer EIO, or it died. Four mounts of the
-	# type inside <m>, two served by uid 1234 (one root cannot look at, as one made without allow_other; one answers), one by this user and one by root,
-	# and a plain disk: the batch waits for all but the refusing one. pools_among() looks at no mount but uid 1234's. With no mount of the type below <m> (one
-	# elsewhere, as a vault's pool), other users' mounts are not read
+	# FAILS: all five waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. Five mounts of the
+	# type inside <m>, three served by uid 1234 (one made without allow_other, which the table tells; one with; one with whose server died), one by this user and one by
+	# root, and a plain disk: the batch waits for all but the two that root cannot look at, whatever error a look at them gives. pools_among() looks at the others of uid 1234's alone
 	monitor = os.path.realpath(tmp_path / 'm')
-	theirs, answering, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'ours', 'roots', 'usb'))
+	theirs, answering, dead, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'dead', 'ours', 'roots', 'usb'))
 	lines = ['22 1 8:1 / / rw - ext4 /dev/sda1 rw']
-	for number, (point, uid) in enumerate(((theirs, 1234), (answering, 1234), (ours, os.geteuid()), (roots, 0)), 30):
+	for number, (point, uid, more) in enumerate(((theirs, 1234, ''), (answering, 1234, ',allow_other'), (dead, 1234, ',allow_other'), (ours, os.geteuid(), ''), (roots, 0, ',allow_other')), 30):
 		os.makedirs(point)
-		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}')
+		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}{more}')
 	lines.append(f'40 22 8:17 / {fstab_escape(usb)} rw - xfs /dev/sdb1 rw')
 	table_file = tmp_path / 'mountinfo'
 	table_file.write_text('\n'.join(lines) + '\n')
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table_file))
 	_refuses_looks(monkeypatch, theirs, error)
+	_refuses_looks(monkeypatch, dead, error)
 	assert rv.batch_inner_pools(rv.read_mount_table(), monitor) == sorted([answering, ours, roots])
+	points = {}
+	mounts = rv.watched_inner_mounts(rv.read_mount_table(), monitor, pool=None, points=points)
 	looked, real = [], os.lstat
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: looked.append(os.fsdecode(path)) or real(path, *args, **kwargs))
-		mounts = {point: (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE) for point in (theirs, answering, ours, roots)}
-		assert rv.pools_among(mounts, {point: point for point in mounts}) == [answering, ours, roots]
-	assert looked == [theirs, answering]
-	read = []
-	monkeypatch.setattr(rv, 'other_users_mounts', lambda: read.append(True) or {})
-	ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
-	pool = (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE)
-	assert rv.batch_inner_pools([('/', ext4), ('/srv/vault', pool), (usb, xfs)], monitor) == [] and read == []
+		assert rv.pools_among(mounts, points) == sorted([answering, ours, roots]) and sorted(looked) == sorted([answering, dead])
 
 
 @pytest.mark.unit

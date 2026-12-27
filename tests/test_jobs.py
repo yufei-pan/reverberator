@@ -890,7 +890,7 @@ def test_watcher_invalidates_its_signature_on_self_destruct_for_an_ordinary_job(
 	monkeypatch.setattr(rv, 'backuper', lambda *a, **k: a[-2].loaded.set())
 	real_watcher = rv.watcher
 	monkeypatch.setattr(rv, 'watcher', lambda *a, **k: started.append(real_watcher(*a, **k)))
-	starter = rv.job_attempt_starter('j', ('j', path), (flag, path, None, None, None, None, 1, 1), ('j', None, None, path, 'v', 'N/A', None, flag), None, 'UUID-RULE')
+	starter = rv.job_attempt_starter('j', ('j', path), (flag, path, rv.ChangeEventQueue(path), None, None, None, 1, 1), ('j', None, None, path, 'v', 'N/A', None, flag), None, 'UUID-RULE')
 	control = rv.JobControl('j')
 	control.start_attempt()
 	for t in starter(control, 1):

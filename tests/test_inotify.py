@@ -122,6 +122,27 @@ def test_file_rename_move_or_equivalent(job, poll_fast):
 		rv.GREEN_LIGHT.set()
 
 
+def test_a_write_to_a_file_that_is_still_there_under_another_name_is_told(job, poll_fast):
+	# a log opened, linked under a second name and the first one removed: what is written through that handle changes a file that is still there, so the watches ask for the
+	# events of a file whose name is gone ( no IN_EXCL_UNLINK, which goes by the name the file was opened by )
+	path = os.path.join(job.monitor, 'log')
+	open(path, 'w').close()
+	to_process = rv.ChangeEventQueue(job.monitor)
+	thread, lock = _start_watch(job, to_process, threading.Event())
+	fd = os.open(path, os.O_WRONLY)
+	try:
+		_wait_watch_ready(job, to_process, lock)
+		os.link(path, path + '.1')
+		os.unlink(path)
+		os.write(fd, b'more')
+		wait_until(lambda: any(e.event == 'modify' and e.path == path for e in _events(to_process, lock)), timeout=5, message='the write is not told')
+	finally:
+		os.close(fd)
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=2)
+		rv.GREEN_LIGHT.set()
+
+
 def test_mkdir_p_watches_child_create(job, poll_fast):
 	to_process = rv.ChangeEventQueue()
 	flag = threading.Event()
