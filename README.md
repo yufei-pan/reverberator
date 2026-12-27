@@ -43,7 +43,8 @@ What it is not:
 | The vault on | |
 |---|---|
 | ext4, XFS, f2fs | Good: tested with the power cut at every step of a backup. |
-| btrfs, ZFS | Hardly tried (reference line 49). On ZFS give the size limit as a size, not in %. |
+| btrfs | Good: power cuts right after a backup lost nothing. Cuts in the middle of one were not tried (reference line 49). |
+| ZFS | Hardly tried. Give the size limit as a size, not in %. |
 | a mergerfs pool | Good, with some settings (see "Pools, NTFS and shares"). |
 | NTFS | Some names are left out. Mount ntfs-3g with `-o permissions` (reference lines 64, 75, 76). |
 | a Windows or Samba share | Mount it with `nobrl,mfsymlinks`, and `posix` where the server has it. It keeps no owners (reference line 78). |

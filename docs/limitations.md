@@ -765,18 +765,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** it is seen.
 - **Approved:** 2026-11-04, "Known limitation".
 
-### Vaults on btrfs
-
-- **Kind:** known limitation.
-- **What the operator sees:** design R relies on the manifest's fsync also carrying earlier folder changes to the
-  disk. Power-cut tests confirm that on f2fs, ext4 and XFS (0.55.5's sweeps cut at every step of a batch on each). btrfs
-  should not hold (reasoned, not run): on a btrfs vault, a power cut at the wrong moment could make the next start refuse
-  the vault, or finish a commit with a part-applied tree. From 0.56.7 every commit flushes the vault's disks before it says that the version is there, which should end this;
-  this entry goes once the power-loss tests have run on btrfs.
-- **Why:** a stronger flush before each commit, with its own tests on btrfs, for a filesystem no vault here uses.
-- **Revisit when:** a vault goes on btrfs.
-- **Approved:** 2026-11-05, "Known limitation (Recommended)".
-
 ### A copy lost before the upgrade restores as a broken link
 
 - **Kind:** known limitation.
