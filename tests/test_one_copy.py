@@ -512,7 +512,7 @@ def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool,
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
 
 
-@pytest.mark.parametrize('what', ['closed to this process', 'other bytes than the pool shows'])
+@pytest.mark.parametrize('what', ['closed to this process', 'other bytes than the pool shows', 'another size at the same time'])
 def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(job, fake_pool, monkeypatch, what):
 	# a disk whose folder is closed to the user, a write that is in the pool's cache alone, another disk's file of the name
 	if what == 'closed to this process' and os.geteuid() == 0:
@@ -526,8 +526,12 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 		os.chmod(os.path.dirname(place), 0)
 	else:
 		os.unlink(place)
-		with_holes(place, 1 << 24, 'old data')
-		os.utime(place, (1, 1))
+		if what == 'another size at the same time':
+			with_holes(place, 1 << 23)
+			os.utime(place, ns=(os.lstat(path).st_atime_ns, os.lstat(path).st_mtime_ns))
+		else:
+			with_holes(place, 1 << 24, 'old data')
+			os.utime(place, (1, 1))
 	given = sources_of(monkeypatch)
 	try:
 		run_backup(job)
@@ -538,7 +542,7 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 
 def moved_as_cp_starts(monkeypatch, path, place, then):
 	'''
-	The paths, 'disk' or 'pool', that cp is given from here on for the file that the pool shows at path and holds at place. Before the first of them starts, the file becomes what then says.
+	The paths, 'disk' or 'pool', that cp is given from here on for the file that the pool shows at path and holds at place. Before the first of them starts, the file becomes what then says, or once that cp has read it.
 	'''
 	given, copy_command = [], rv.copy_command
 	def failing(line):
@@ -548,6 +552,8 @@ def moved_as_cp_starts(monkeypatch, path, place, then):
 			return copy_command(source, temp)
 		given.append('disk' if source == place else 'pool')
 		if len(given) == 1:
+			if then == 'taken to another disk once cp has read it':
+				return ['sh', '-c', 'at=$1; shift; "$@" && rm "$at"', 'sh', place, *copy_command(source, temp)]
 			if then.startswith('saved anew'):
 				return failing(f"cp: skipping file '{source}', as it was replaced while being copied")
 			if then.startswith('still there'):
@@ -567,6 +573,7 @@ def moved_as_cp_starts(monkeypatch, path, place, then):
 # what has become of a file that cp was given at its place on a disk of a pool, as cp starts: the paths cp is given, what the newest version holds of it, and the lines that say it was not read
 MOVED = {
 	'taken to another disk': (['disk', 'pool'], 'new', 0),
+	'taken to another disk once cp has read it': (['disk'], 'new', 0),
 	"taken to another disk, and not read by the pool's path": (['disk', 'pool'], 'old', 1),
 	'removed': (['disk', 'pool'], 'old', 0),
 	'removed, and a folder made in its place': (['disk', 'pool'], 'old', 0),
@@ -603,6 +610,27 @@ def test_a_read_that_failed_keeps_no_moved_file_of_the_batch_from_being_copied(j
 	failing_reads(monkeypatch, bad, *['Input/output error'] * 9)
 	backup_events(job, [(False, 'modify', 'bad', None), (False, 'modify', 'image', None)], only_sync_attributes=True)
 	assert (held(job, 'bad'), held(job, 'image')[:3]) == ('old', 'new')
+
+
+def test_no_copy_is_made_once_more_through_a_link_in_a_folders_place(job, tmp_path, fake_pool, monkeypatch):
+	# a folder above the copy's place in the version is a link by the time its failed copy is dealt with
+	path = os.path.join(job.monitor, 'd', 'image')
+	with_holes(path, 1 << 24)
+	elsewhere = tmp_path / 'elsewhere'
+	elsewhere.mkdir()
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	given, copy_command = [], rv.copy_command
+	def command(source, temp):
+		if source not in (path, place):
+			return copy_command(source, temp)
+		given.append(source)
+		if len(given) > 1:
+			return copy_command(source, temp)
+		os.unlink(place)
+		return ['sh', '-c', 'mv "$1" "$1.gone"; ln -s "$2" "$1"; echo "$3" >&2; exit 1', 'sh', os.path.dirname(temp), str(elsewhere), f"cp: cannot stat '{source}': No such file or directory"]
+	monkeypatch.setattr(rv, 'copy_command', command)
+	run_backup(job)
+	assert given == [place] and os.listdir(elsewhere) == []
 
 
 @pytest.mark.parametrize('then, given_to_cp, code', [('taken to another disk', ['disk', 'pool'], 0), ("taken to another disk, and not read by the pool's path", ['disk', 'pool'], 1), ('still there and not read', ['disk'], 1)])
@@ -907,6 +935,41 @@ def test_the_folders_that_were_asked_for_a_default_list_are_not_all_kept(tmp_pat
 	finally:
 		tracemalloc.stop()
 	assert kept < 1 << 16
+
+
+def test_a_folder_with_no_default_list_is_asked_once_for_the_copies_that_follow_one_another(tmp_path, monkeypatch):
+	# one getxattr for them all, not one a copy
+	asked, getxattr = [], os.getxattr
+	def asking(path, name, *args, **kwargs):
+		if name == 'system.posix_acl_default':
+			asked.append(path)
+		return getxattr(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'getxattr', asking)
+	writer = rv.TreeWriter(str(tmp_path))
+	for rel in ('d', 'e'):
+		os.mkdir(tmp_path / rel)
+	for rel in ('d/.1', 'd/.2', 'd/.3', 'e/.1'):
+		writer.drop_given_list('/nowhere', f'{tmp_path}/{rel}', None)
+	assert asked == [f'{tmp_path}/d', f'{tmp_path}/e']
+
+
+@pytest.mark.parametrize('error', [errno.ENOTSUP, errno.ENOSYS])
+def test_a_copy_of_a_file_whose_filesystem_keeps_no_access_lists_has_none_of_its_folders(job, monkeypatch, error):
+	# the job's folder in the vault has a default list, the file's filesystem answers that it keeps none
+	seed_monitor(job, {'a': 'a'})
+	os.makedirs(job.job_vault, exist_ok=True)
+	try:
+		os.setxattr(job.job_vault, 'system.posix_acl_default', DEFAULT_LIST)
+	except OSError as e:
+		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
+	path, getxattr = os.path.realpath(os.path.join(job.monitor, 'a')), os.getxattr
+	def unsupported(where, name, *args, **kwargs):
+		if name == 'system.posix_acl_access' and not isinstance(where, int) and os.path.realpath(where) == path:
+			raise OSError(error, os.strerror(error), where)
+		return getxattr(where, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'getxattr', unsupported)
+	run_backup(job)
+	assert 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[0].path, 'a'))
 
 
 def test_a_copy_of_a_first_version_keeps_the_access_list_of_its_file_alone(job):
