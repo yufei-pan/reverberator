@@ -859,3 +859,18 @@ def test_the_folders_that_were_asked_for_a_default_list_are_not_all_kept(tmp_pat
 	finally:
 		tracemalloc.stop()
 	assert kept < 1 << 16
+
+
+def test_a_copy_of_a_first_version_keeps_the_access_list_of_its_file_alone(job):
+	# the job's folder in the vault has a default list, and each folder and copy made in it gets one
+	seed_monitor(job, {'d/a': 'a', 'b': 'b'})
+	os.makedirs(job.job_vault, exist_ok=True)
+	try:
+		os.setxattr(job.job_vault, 'system.posix_acl_default', DEFAULT_LIST)
+	except OSError as e:
+		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
+	run_backup(job)
+	version = versions(job)[0].path
+	assert [rel for rel in ('b', 'd/a') if 'system.posix_acl_access' in os.listxattr(os.path.join(version, rel))] == []
+	run_backup(job)
+	assert len(versions(job)) == 1
