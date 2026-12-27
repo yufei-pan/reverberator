@@ -3021,8 +3021,8 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			word = inRule[key].strip().lower()
 			if word in ('n/a', 'na', 'none'):
 				inRule[key] = 'N/A'
-			if word not in ('', 'auto') and column == 10 and 'vault_path' in written:
-				# the disk of the path that goes into the row, or that none is asked for: it goes with it
+			if word not in ('', 'auto') and column == 10 and 'vault_path' in written and not ''.join(lines[ruleName][-1][1][column:column + 1]):
+				# the disk of the path that goes into the row, or that none is asked for: it goes with it, but not over a word the row has there
 				written[key] = inRule[key]
 			if word not in ('', 'auto') or read_only or (column == 3 and not mon_path_exists):
 				continue

@@ -413,6 +413,16 @@ def test_a_vault_path_the_defaults_row_gives_is_written_into_the_jobs_row(signat
 	assert (again.vault_path, again.vault_fs_signature) == (vault, rule.vault_fs_signature)
 
 
+@pytest.mark.parametrize('typed', ['none', 'n/a'])
+def test_a_rows_own_word_for_no_disk_stays_as_typed_beside_a_vault_path_the_defaults_row_gives(typed, job, monkeypatch):
+	# FAILS without its line: the row's own word was written anew as N/A, though only the path came from the defaults row
+	_asking(monkeypatch)
+	row = [job.job_name, job.monitor, *[''] * 8, typed]
+	_rule_file(job, HEADER_12, ['#_defaults_#', '', job.vault, 'N/A', *[''] * 6, '4b1c'], row)
+	rule, = rv.parse_rules(job.rule_path)
+	assert (rule.vault_fs_signature, _row(job, 2)) == ('N/A', [*row[:2], job.vault, *row[3:]])
+
+
 def test_parse_rules_slugified_name_does_not_spawn_a_second_job(job):
 	row = rule_row(job)
 	row[0] = 'My Job'
