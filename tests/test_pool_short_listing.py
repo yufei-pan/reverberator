@@ -661,7 +661,7 @@ def test_a_file_that_is_a_folder_now(job, disks):
 @pytest.mark.parametrize('rel', ['.X0-lock', 'only_here/app.db-wal'], ids=['in_the_monitored_folder', 'in_a_folder'])
 def test_a_name_that_came_back_while_the_comparison_ran_is_compared_at_once(job, disks, monkeypatch, capsys, rel):
 	# FAILS: the batch records nothing of an app's lock file that was not there as the walk passed and was made anew before the disks were asked, though
-	# the pool shows it then
+	# the pool shows it then. (The version before holds it, so its create is listed as a modify.)
 	disks.put('d1', {rel: 'old'})
 	backup = _Batches(job)
 	try:
@@ -685,7 +685,7 @@ def test_a_name_that_came_back_while_the_comparison_ran_is_compared_at_once(job,
 	finally:
 		backup.stop()
 	newest = committed_versions(job)[-1]
-	assert compared == [] and said(capsys) == [] and rows(newest) == [('create', rel)] and _read(newest, rel) == 'new'
+	assert compared == [] and said(capsys) == [] and rows(newest) == [('modify', rel)] and _read(newest, rel) == 'new'
 
 
 @pytest.mark.parametrize('now', ['a_folder', 'a_file'])
