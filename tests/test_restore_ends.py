@@ -347,6 +347,20 @@ def test_a_folder_whose_marker_could_not_be_written_is_taken_back(step, job, tmp
 	assert (code, err) == (0, '') and tree(target) == wanted, stdout
 
 
+def test_a_marker_that_cannot_be_written_into_the_empty_monitored_path_leaves_it(job, tmp_path, capsys, monkeypatch):
+	# pin: the folder is not this run's to take back: it was there, empty, as a disk that replaces the one lost leaves it
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	write_rule(job)
+	os.unlink(f'{job.monitor}/a.txt')
+
+	def full(*args, **kwargs):
+		raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+	monkeypatch.setattr(rv, 'partial_copy_path', full)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '0')
+	assert code == 1 and 'cannot write its marker and make it durable' in stdout and os.path.isdir(job.monitor), (stdout, err)
+
+
 # ---- the room a whole job in place needs
 
 @pytest.mark.parametrize('newest', ['holds_far_more', 'is_empty'])
@@ -440,12 +454,14 @@ def test_a_name_with_a_line_end_is_judged_as_git_judges_it(tmp_path):
 		assert [skip_list.deciding_pattern(rel.rstrip('/'), rel.endswith('/')) is not None for rel in rels] == skipped, patterns
 		if shutil.which('git'):
 			repo = tmp_path / patterns[-1].strip('!*./')
+			# the machine's own list of excludes has no say
+			(tmp_path / 'no_excludes').write_text('')
 			subprocess.run(['git', 'init', '-q', str(repo)], check=True)
 			(repo / '.gitignore').write_text('\n'.join(patterns) + '\n')
 			for rel in rels:
 				os.makedirs(os.path.dirname(repo / rel), exist_ok=True)
 				(repo / rel).mkdir(exist_ok=True) if rel.endswith('/') else (repo / rel).write_text('')
-			said = subprocess.run(['git', '-C', str(repo), 'check-ignore', '--no-index', '-z', '--stdin'], input='\0'.join(rel.rstrip('/') for rel in rels), capture_output=True, text=True).stdout.split('\0')
+			said = subprocess.run(['git', '-C', str(repo), '-c', f'core.excludesFile={tmp_path / "no_excludes"}', 'check-ignore', '--no-index', '-z', '--stdin'], input='\0'.join(rel.rstrip('/') for rel in rels), capture_output=True, text=True).stdout.split('\0')
 			assert [rel.rstrip('/') in said for rel in rels] == skipped, patterns
 
 

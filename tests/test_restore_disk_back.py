@@ -1015,7 +1015,8 @@ def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(j
 	write_rule(job)
 	out = destination(tmp_path)
 	target, other = os.path.join(out, 'proj'), {'Sub': 'sub', 'sub': 'Sub'}
-	make, meta, waited, older = rv.make_restore_folder, rv.restore_folder_meta, [], []
+	make, meta, waited, older, beside = rv.make_restore_folder, rv.restore_folder_meta, [], [], marker_side_names(monkeypatch)
+	copies = lambda: [rel for rel in partials(target) if os.path.join(target, rel) not in beside]
 
 	def making(dest):
 		first = os.path.join(target, other.get(os.path.basename(dest), 'none'))
@@ -1024,8 +1025,8 @@ def test_a_run_again_leaves_its_own_waiting_copies_in_two_folders_that_are_one(j
 		if not os.path.lexists(dest):
 			os.symlink(os.path.basename(first), dest)
 		if again:
-			wait_until(lambda: partials(target), message='no copy waits')
-			waited.extend(partials(target))
+			wait_until(copies, message='no copy waits')
+			waited.extend(copies())
 			# planted now, for the second look at the one folder to take, beside the copy that waits
 			older.append(rv.partial_copy_path(os.path.join(first, 'x')))
 			put(first, {os.path.basename(older[0]): 'half'})
