@@ -127,6 +127,19 @@ def test_a_signal_that_a_running_backup_has_not_met_goes_once_the_tree_is_busy_a
 	assert watched.signals == [62, 62 + 5 * 40 + 61]
 
 
+def test_a_signal_given_anew_under_a_long_backup_is_said_once_until_it_takes(job, monkeypatch):
+	# a file written now and then beside a backup that is copying: each quiet time after it gives the signal anew, and the log has the line once. After the take it is said again
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	write = [(flags.MODIFY, 'log', 0)]
+	def take_and_write(watched):
+		watched.take()
+		return write
+	watched = Watched(job, monkeypatch, [(1, write), (61, [])] * 3 + [(40, take_and_write), (61, []), (1, write), (61, [])])
+	assert watched.signals == [62, 124, 186, 287, 349]
+	assert sum('signaling backuper' in line for line in lines) == 2
+
+
 def test_the_maximum_delay_counts_from_the_first_change_that_waits(job, monkeypatch):
 	# a tree that is never quiet, a change each 40 s: the first came at 40, and the first after the take at 720
 	write = [(flags.MODIFY, 'log', 0)]

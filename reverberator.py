@@ -3875,6 +3875,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the takes this watcher knows of: one made before it started says nothing of the folders it creates
 	with to_process_lock:
 		seen_takes = to_process.takes
+	# the takes at which the quiet tree's signal was last said
+	said_takes = None
 	move_pair_timeout = max(min_snapshot_delay_seconds, MOVE_PAIR_TIMEOUT_SECONDS)
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
@@ -4006,7 +4008,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					to_process.read_wall_ns = None if unwatched else read_began
 					to_process.pending_move_outs = set(pendingMoveFromPaths)
 				if quiet and to_process and not to_process_flag.is_set():
-					watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
+					# said once until the backuper takes: under a long backup each quiet time gives the signal anew
+					if said_takes != seen_takes:
+						said_takes = seen_takes
+						watcherTeeLogToTl(monitor_path,'Timeout elapsed, signaling backuper to process')
 					to_process_flag.set()
 				continue
 			lastReadTime = time.monotonic()
