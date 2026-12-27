@@ -187,6 +187,23 @@ def test_the_mode_of_the_database_is_set_on_every_glibc(open_job, monkeypatch):
 
 
 @pytest.mark.unit
+def test_the_mode_is_set_with_no_lock_of_this_process_let_go(open_job):
+	# pin: a close of an ordinary handle on SQLite's file would let go of the locks this process holds on it (POSIX), so the mode is set by an O_PATH one
+	seed_monitor(open_job, {'a.txt': 'a'})
+	run_backup(open_job)
+	database, _ = database_files(open_job)
+	first = rv.VaultManifest(open_job.job_vault)
+	first.begin()
+	os.chmod(database, 0o644)
+	second = rv.VaultManifest(open_job.job_vault)
+	asks = 'import sqlite3, sys\nc = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=0)\ntry:\n c.execute("BEGIN IMMEDIATE")\n print("free")\nexcept sqlite3.OperationalError as e:\n print(e)'
+	said = subprocess.run([sys.executable, '-c', asks, database], capture_output=True, text=True).stdout.strip()
+	second.close()
+	first.close()
+	assert said == 'database is locked' and mode_of(database) == 0o600
+
+
+@pytest.mark.unit
 def test_a_link_in_the_databases_place_changes_no_mode_elsewhere(open_job):
 	# pin, 0.56.6 passes: SQLite follows such a link, and the mode of what it leads to is not the daemon's to set
 	elsewhere = os.path.join(open_job.root, 'elsewhere')
