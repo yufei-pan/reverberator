@@ -106,8 +106,9 @@ def test_unreadable_source_keeps_the_previous_entry(job, capsys, monkeypatch):
 	temp = os.path.join(version, '.a.txt.reverberator-partial')
 	open(temp, 'w').write('partial')
 	manifest = _tracked(job, version, 'a.txt')
-	rv.finish_copies([rv.PendingCopy(FakeTask(1, ['Input/output error']), src, temp, dest)],
-		manifest, version, job.job_name)
+	task = FakeTask(1, ['Input/output error'])
+	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda *args, **kwargs: task)
+	rv.finish_copies([rv.PendingCopy(task, src, temp, dest)], manifest, version, job.job_name)
 	assert os.readlink(dest) == '../V0--x/a.txt' and not os.path.exists(temp)
 	assert 'UNREADABLE: ' in ''.join(capsys.readouterr())
 	manifest.rollback(); manifest.close()
@@ -268,9 +269,12 @@ def _finish_one(job, src, stderr, temp_content=None, returncode=1, rel='a.txt', 
 	if temp_content is not None:
 		open(temp, 'w').write(temp_content)
 	manifest = _tracked(job, version, rel)
+	task = FakeTask(returncode, [line.format(src=src, temp=temp) for line in stderr])
 	try:
-		rv.finish_copies([rv.PendingCopy(FakeTask(returncode, [line.format(src=src, temp=temp) for line in stderr]), src, temp, dest)],
-			manifest, version, job.job_name, unsynced=unsynced)
+		with pytest.MonkeyPatch.context() as patch:
+			# a read that failed is made once more, at once: it fails alike
+			patch.setattr(rv.multiCMD, 'run_command', lambda *args, **kwargs: task)
+			rv.finish_copies([rv.PendingCopy(task, src, temp, dest)], manifest, version, job.job_name, unsynced=unsynced)
 	finally:
 		manifest.rollback(); manifest.close()
 	return dest

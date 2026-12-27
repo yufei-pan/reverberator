@@ -1968,7 +1968,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   fails earlier (a bad sector under its first part, say, or a read error of a FUSE or network filesystem there), when
   it is the only difference a full comparison finds or the only entry of a batch, makes one version that changes nothing
   each time, with its UNREADABLE line (the file keeping its last backed-up copy, or, when it is new, left out): at every
-  full comparison (every start, each Full Comparison Interval, when events were lost) and at every batch of its events, and from 0.56.7, which reads such a file once more, at the batch after each of these.
+  full comparison (every start, each Full Comparison Interval, when events were lost) and at every batch of its events. From 0.56.7 such a file is read once more at once, so a read that fails once makes none.
   With Keep N Versions each such version pushes the oldest one out: in a probe on 0.55.5 with Keep 3 (a stand-in for cp
   that fails as GNU cp does on a read error; not run on a failing device), three full comparisons left the three kept
   versions holding one content of the file where they had held three. This is not the race the entry above accepts: the
