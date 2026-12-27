@@ -3280,7 +3280,8 @@ def test_t_a_names_no_other_folder_and_the_count_rule_then_keeps_the_one_with_no
 	expected[4] = snapshot_tree(r_job.monitor)
 	run_backup(r_job, OrderedDict([event_entry(r_job, 'c.txt', 'modify')]))
 	assert check_vault(vault, {number: expected[number] for number in (*wanted, 4)}, set()) == []
-	# an empty list says 0 bytes of its version
+	# off a pool the empty list made for V0 says 0 bytes of it, and nothing else differs
+	assert [line.partition(': its list should be ')[0] for line in view_truth.WRONG] == ([] if pooled else [v0]), view_truth.WRONG
 	view_truth.WRONG.clear()
 
 
@@ -3327,6 +3328,8 @@ def test_t_b_names_no_other_folder_and_the_count_rule_then_keeps_the_one_with_no
 	run_backup(r_job)
 	assert sorted(version_number(entry) for entry in os.listdir(vault) if rv.is_version_folder_name(entry)) == [*wanted, 3]
 	assert kept_versions_wrong(r_job, {3: want}) == []
+	# off a pool the empty list made for V0 says 0 bytes of it, and nothing else differs
+	assert [line.partition(': its list should be ')[0] for line in view_truth.WRONG] == ([] if pooled else [v0]), view_truth.WRONG
 	view_truth.WRONG.clear()
 
 
