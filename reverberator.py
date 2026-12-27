@@ -25391,8 +25391,9 @@ def place_replaced(held:str, branch:str, then) -> 'str | None':
 
 def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) -> None:
 	'''
-	A restore's look once a batch of its copies (RESTORE_COPY_BATCH), or the one copy of a file's restore, is made, before they are put in place, so that what would
-	fail its sync, or could take the place of what a disk holds, stops it there with none of them in place; at the end of a folder's walk, for the folders made since;
+	A restore's look once a batch of its copies (RESTORE_COPY_BATCH of them, or fewer where a folder that finds no room ends it), or the one copy of a file's restore, is made, before they are put in place, so that what would
+	fail its sync, or could take the place of what a disk holds, stops it there with none of them in place; again for each copy that found no room beside others, which goes through a batch of its own, made once more or, after one found none again, only named (restore_entry());
+	at the end of a folder's walk, for the folders made since;
 	and, where no hand-over follows a folder restore's sync that went through, once more after the marker's rewrite (not after a stop, nor in a recopy held for the vault), for a disk that came as the last batch went in place. RestoreStopped once the failure is said;
 	whoever catches it hands nothing over. A state that came and went before the look is not seen (docs/limitations.md). folder is the restore's (the folder holding a file target).
 	- folder must still be on the filesystem the run opened it on (restore_moved(), else say_moved()): a pool unmounted, or its mergerfs dead (ENOTCONN), fails here.
@@ -25628,8 +25629,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
 	came as the last batch went in place is named, and nothing else changes. What found no room at the target is tried once more, once its batch is in place and what the refused copies wrote is gone:
-	each copy alone, the one that takes least first, until one finds none again, and a folder where the walk meets it. So a file too large for the disk refuses nothing that fits beside it, and nothing is asked
-	of the disk but the copies themselves. As the walk ends the vault's pool is
+	each copy alone, as a batch of its own, the one that takes least first, until one finds none again, and a folder where the walk meets it. So a file too large for the disk refuses nothing that fits beside it
+	where the room is the same for every folder and a copy takes what the vault shows of it (vault_room()): under a quota on one folder, on a pool that keeps a folder on its full disk, or from a vault that compresses,
+	ending at the first that finds none again can leave out one that fits. Nothing is asked of the disk but the copies themselves. As the walk ends the vault's pool is
 	asked once more (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
