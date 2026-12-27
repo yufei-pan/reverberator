@@ -892,10 +892,10 @@ def test_the_watcher_compares_it_when_it_is_mounted_again(tmp_path, fake_pool):
 			pass
 		def add_watch(self, path, mask):
 			return 1
-	inner = {}
+	inner, watches = {}, {}
 	seen = [None]
 	def follow():
-		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, {}, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, rv.inotify_resource_manager(), 0, queue, threading.Lock())
 	assert follow() == 1
 	fake_pool.drop(disk)
 	assert follow() == 1 and inner == {}
@@ -922,11 +922,11 @@ def test_the_watcher_reads_the_branch_list_alone_and_keeps_the_last_one_when_a_r
 	for name in ('fstab_mount_points', 'statx_mount'):
 		real = getattr(rv, name)
 		monkeypatch.setattr(rv, name, lambda *args, _real=real, _name=name, **kwargs: reads.append(_name) or _real(*args, **kwargs))
-	inner = {}
+	inner, watches = {}, {}
 	seen = [rv.watched_pool(monitor, rv.read_mount_table(), None)]
 	assert [branch for branch, _ in seen[0].ids] == [os.path.realpath(os.path.join(tmp_path, 'disks', 'disk1'))]
 	def follow():
-		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, {}, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, rv.inotify_resource_manager(), 0, queue, threading.Lock())
 	assert follow() == 1 and list(inner) == [os.path.join(monitor, 'sub')]
 	assert reads == []
 	fake_pool.unreadable(pool, errno.ENOTCONN)

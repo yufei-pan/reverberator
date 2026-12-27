@@ -956,7 +956,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### f2fs can keep a symlink with no text
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool of f2fs disks, a power cut while a start of a release before 0.56.7 mended a cut backup could leave one link of the version before with no text:
   lstat says link, readlink answers ENOENT, and fsck.f2fs does not see it (docs/deps.md). Each start of this release then fails, with `cannot make the tree <folder> ready for its roll-forward: [Errno 2] No such
   file or directory: '<link>'; ...`. Removing that link by hand, and nothing else, is enough: the next start gives it back. No start of this release leaves one, as each link a start gives back is made in staging
@@ -965,6 +965,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fault is the kernel's, and the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21. A start could write such a link again only with code that replaces what stands at a
   link's place, for a state that no start of this release leaves.
 - **Revisit when:** a kernel carries the fix: then what only takes a link with no text for what it is can go (docs/deps.md).
+- **Approved:** chief's decision, 2026-12-26; undo words: "the start mends such a link itself, as 0.56.6 did".
 
 ### A symlink the vault can't hold is left out
 
@@ -2667,7 +2668,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   ERROR line `Failed to move <source> to <target>` with a traceback), and the pool answers every program with `Transport
   endpoint is not connected` until it is mounted again. The way out is to mount it again: while reverberator runs, a
   plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
-  open vault database being why: reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
+  open vault database being why: reasoned) until the job waits for the vault, from round 0.56.7 holding nothing on it then (at its next attempt, after the retry delay: read from the code, not run on mergerfs), so wait for that, or take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
   reverberator first (run with the test's own backup thread stopped before the mount and a new one started after it, a
   stand-in for the daemon, not with the service stopped). A value set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
   itself, every version right, once the pool's mount options keep no path or set `ignorepponrename=true` (where they keep
@@ -3556,3 +3557,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** `cp` copies a link's text as it is.
 - **Revisit when:** someone needs such a copy read without a restore.
 - **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
+
+### A disk on a pool's disk inside the monitored folder, mounted again with its old mount id, can have folders with no watch
+
+- **Kind:** deferred.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and a disk is mounted under one of the pool's disks below it. It is unmounted and mounted again before the watcher takes the table, and the
+  kernel gives the new mount the id the old one had: folders below the disk's top can have no watch until the next start, so a change in them is in no version until then, or until the next comparison of the whole tree (a
+  Full Comparison Interval makes one). A backup that ran meanwhile compares the disk once. Way out: restart reverberator. (Read from the code, not run.)
+- **Why:** off a pool the disk's watches go with it, which tells that it went. Here the watch on the path the pool shows is the pool's own, which stays.
+- **Revisit when:** the release after 0.56.7.
+
+### An idle job does not wait for a failed disk that holds its own folder in the vault alone
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk of its own is mounted at a job's folder in the vault (<Vault Path>/<Job Name>), and it fails while no backup of the job runs: the job holds its database on it, so a plain `umount` answers
+  `target is busy` until the job's next backup, which waits for the disk and holds nothing on it then. Way out: change a file in the monitored folder, or stop reverberator.
+- **Why:** an idle job looks at the disk of its Vault Path, not at one below it; a look at the job's folder would read the mount table at every poll of every job.
+- **Revisit when:** the release after 0.56.7.
+
