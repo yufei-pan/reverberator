@@ -1,6 +1,7 @@
 '''
 One copy of a file, a backup's and a restore's: what the change list calls it, what it reads, what its failure means, and when it is on the disk.
 '''
+import errno
 import os
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 import reverberator as rv
 from tests.crash_batches import attempt_events, backup_events
 from tests.harness import run_backup, seed_monitor, write_tree
+from tests.test_io_errors import _Batches
 
 pytestmark = pytest.mark.unit
 
@@ -188,3 +190,76 @@ def test_what_a_copy_replaces_is_looked_at_only_where_two_names_can_be_one(job, 
 	_, copies = queued(os.path.join(job.monitor, 'x'), os.path.join(version, 'x'), look=rv.kind_in_version, names=names)
 	assert made == ['lstat'] * folds
 	assert copies[0].new is not folds
+
+
+def failing_reads(monkeypatch, path, *said):
+	'''cp of path fails as many times as said has words for, each with its own, and works after them; the list returned grows by one a try.'''
+	tries, copy_command = [], rv.copy_command
+	def command(source, temp):
+		if source != path:
+			return copy_command(source, temp)
+		tries.append(source)
+		if len(tries) > len(said):
+			return copy_command(source, temp)
+		return ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', f"cp: error reading '{source}': {said[len(tries) - 1]}"]
+	monkeypatch.setattr(rv, 'copy_command', command)
+	return tries
+
+
+READS = {
+	'a read error that passed': (['Input/output error'], [1, 2, 2, 2], 'f2'),
+	'one that stays, tried once more and then left': (['Input/output error'] * 9, [1, 2, 2, 3], 'f'),
+	'closed to the daemon: a chmod is its own event': (['Permission denied'] * 2, [1, 1, 1, 2], 'f'),
+}
+
+
+@pytest.mark.parametrize('case', READS)
+def test_a_file_whose_read_failed_is_read_again_once_at_the_next_batch(job, monkeypatch, capsys, case):
+	said, tried, ends = READS[case]
+	path = os.path.join(job.monitor, 'f')
+	seed_monitor(job, {'a': 'a', 'f': 'f'})
+	run_backup(job)
+	backuper = _Batches(job)
+	try:
+		tries = failing_reads(monkeypatch, path, *said)
+		counts = []
+		write_tree(job.monitor, {'f': 'f2'})
+		capsys.readouterr()
+		for number, rel in enumerate(('f', 'a', 'a', 'f')):
+			if rel == 'a':
+				write_tree(job.monitor, {'a': f'a{number}'})
+			elif number:
+				if case in ('a read error that passed',):
+					break
+				os.utime(path)
+			backuper.batch((False, 'modify', rel))
+			counts.append(len(tries))
+	finally:
+		backuper.stop()
+	assert counts == tried[:len(counts)]
+	assert held(job, 'f') == ends and held(job, 'a') == 'a2'
+	assert ''.join(capsys.readouterr()).count(f'UNREADABLE: {path}: ') == min(len(tries), len(said))
+
+
+def test_a_file_whose_last_bytes_do_not_read_is_looked_at_again_once(job, monkeypatch, capsys):
+	# the check before the batch's first write reads them, and drops the file out with its line
+	path = os.path.join(job.monitor, 'f')
+	seed_monitor(job, {'a': 'a', 'f': 'f'})
+	run_backup(job)
+	backuper = _Batches(job)
+	failing, pread = [True], os.pread
+	def reading(fd, *args):
+		if failing[0] and os.readlink(f'/proc/self/fd/{fd}') == path:
+			raise OSError(errno.EIO, os.strerror(errno.EIO))
+		return pread(fd, *args)
+	monkeypatch.setattr(os, 'pread', reading)
+	try:
+		write_tree(job.monitor, {'f': 'f2'})
+		backuper.batch((False, 'modify', 'f'))
+		assert held(job, 'f') == 'f' and f'UNREADABLE: {path}: ' in ''.join(capsys.readouterr())
+		failing[0] = False
+		write_tree(job.monitor, {'a': 'a2'})
+		backuper.batch((False, 'modify', 'a'))
+	finally:
+		backuper.stop()
+	assert (held(job, 'f'), held(job, 'a')) == ('f2', 'a2')
