@@ -3146,11 +3146,12 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 			rv.read_inner_mounts_file(vault)
 		want = f'cannot place the change list of {named}: {path} cannot be read ({bad.value}): {rv.INNER_MOUNTS_WAY_OUT}{rv.KEEP_CUT_FOLDER}'
 	assert refused.value.reason == want and not refused.value.permanent
-	assert begun == [] and _vault_as_it_is(job) == before
+	# (the scan's own, empty, as it asks for the write lock)
+	assert begun == [()] and _vault_as_it_is(job) == before
 	if file != 'eio':
 		rv.keep_inner_mounts_file(vault, ['d2/', 'd3/'])
 	_placed(job, rv.get_vault_info(vault))
-	assert begun and _named_and_set(job)[1] == ['d2/', 'd3/']
+	assert len(begun) > 2 and _named_and_set(job)[1] == ['d2/', 'd3/']
 
 
 @pytest.mark.unit

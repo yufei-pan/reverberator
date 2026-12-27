@@ -8420,9 +8420,9 @@ def test_a_restart_after_the_warning_loses_nothing(r_job, root_records, monkeypa
 
 
 def test_a_database_that_cannot_be_written_stops_the_comparison_and_no_scan(r_job, root_records, capsys):
-	# FAILS on 0.56.3 (run on its code): the scan is refused (`cannot write the vault database of ...: database is locked`), as it writes the database once it finds files of V2 gone. Another connection holds the write lock of
-	# the vault database while a start runs over a manifest that does not wait for it ('database is locked', the real error). V3, cut, removed: the scan asks nothing of V2's files, so the vault is read, with no line; the
-	# comparison, which writes what it found, fails as any would, nothing said and the database as it was; and the next one finds what there is to find
+	# FAILS on 0.56.3 (run on its code): the scan writes the database once it finds files of V2 gone. V3, cut, removed: the scan asks nothing of V2's files, so the vault is read, with no line. Then another connection
+	# holds the write lock of the vault database, over a manifest that does not wait for it ('database is locked', the real error): the comparison, which writes what it found, fails as any would, nothing said and the
+	# database as it was, and so does a scan (round 0.56.7: whoever holds it can be another daemon in the middle of a backup); and the next one finds what there is to find
 	vault = r_job.job_vault
 	_, gone = cut_off(r_job, 'in_the_replay')
 	shutil.rmtree(gone)
@@ -8431,13 +8431,15 @@ def test_a_database_that_cannot_be_written_stops_the_comparison_and_no_scan(r_jo
 	rv.VAULTS_WITH_VERSIONS.clear()
 	manifest = opened_manifest(r_job)
 	manifest.conn.execute('PRAGMA busy_timeout = 0')
+	capsys.readouterr()
+	info = rv.get_vault_info(vault, manifest)
+	assert list(info.vault_info_dict) == [0, 1, 2] and not manifest.in_transaction and meta_rows(r_job) == before
 	with contextlib.closing(sqlite3.connect(os.path.join(vault, MANIFEST), isolation_level=None)) as other:
 		other.execute('BEGIN IMMEDIATE')
-		capsys.readouterr()
-		info = rv.get_vault_info(vault, manifest)
-		assert list(info.vault_info_dict) == [0, 1, 2] and not manifest.in_transaction
-		with pytest.raises(sqlite3.OperationalError, match='database is locked'):
-			run_backup(r_job, vaultInfo=info, manifest=manifest)
+		for attempt in (lambda: run_backup(r_job, vaultInfo=info, manifest=manifest), lambda: rv.get_vault_info(vault, manifest)):
+			with pytest.raises(sqlite3.OperationalError, match='database is locked'):
+				attempt()
+			assert not manifest.in_transaction
 		assert told(capsys.readouterr().out) == []
 	manifest.close()
 	assert meta_rows(r_job) == before and entry_rows(r_job) == rows

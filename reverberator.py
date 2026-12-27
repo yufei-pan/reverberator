@@ -9289,6 +9289,11 @@ def do_backup(backup_entries:dict,
 						backuperTeeLogToTl(job_name,f'Cannot store what the large files of {os.path.basename(latest_version_info.path)} take ({e}): '
 							'the next backup at the limit looks at them again')
 				manifest.begin()
+				named = manifest.recorded_version() or ''
+				if (vault_version_number(named) or 0) > latest_version_info.version_number:
+					# the locks are the state folder's, which another daemon can have of its own, and what this one holds in memory of the vault is of its last scan: handed over from here, the tree would
+					# be a second version of that number, made of a folder that holds links by now
+					raise JobFailure(f'{job_vault} has a version that this reverberator did not make, {named}: another one backs up into it. Stop one of the two; the next attempt goes on from that version')
 				try:
 					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names,pool_guard.vault_tell)
 				except FileExistsError:
@@ -12003,6 +12008,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	(or when a cut prune's finish fails, as a batch's prune does: VersionLookError among them).
 	'''
 	guard = PoolGuard([job_vault], vault=job_vault)
+	# another daemon's backup holds the write lock until its commit, and the folder it is making has no change list yet: read here, it is a cut one's, to be removed or taken back. empty, this transaction writes nothing
+	manifest.begin()
+	manifest.commit()
 	try:
 		repair_pool_vault(job_vault, guard)
 	except OSError as e:
@@ -16286,7 +16294,8 @@ class VaultManifest:
 
 	def begin(self):
 		if not self.conn.in_transaction:
-			self.conn.execute('BEGIN')
+			# the write lock at once, not at the first write: another daemon that backs up into this vault waits here, or fails, before it touches the newest version, and what is read from here on stands until the commit
+			self.conn.execute('BEGIN IMMEDIATE')
 
 	def commit(self, version_path:str = None):
 		'''
