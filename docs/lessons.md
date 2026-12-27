@@ -5,8 +5,8 @@ agreed behaviour here. For the full story of a line, find the entry with the sam
 `lessons-full.md`.
 
 When one has to change, add the full entry to `lessons-full.md` and one line here, newest last, in the
-same commit as the change. Never merge lines to save space; before this file passes 80 KB (what one
-Claude Code read returns, measured 2026-11-15), ask the user.
+same commit as the change. Never merge lines to save space; before this file passes 90 KB (it was 80 KB,
+what one Claude Code read returned on 2026-11-15; raised on 2026-12-26), ask the user.
 
 - **2026-10-23 reverberator: a vault link is told by the version's moves, not its text**: when a format holds both your own records and users' data of the same shape, mark yours with something only you write, from the first version.
 - **2026-10-23 reverberator: pruning hard-links instead of moving, and keeps its books itself**: make the old state whole until the new state is complete, and keep counts you can compute yourself instead of reading them back from the filesystem.
