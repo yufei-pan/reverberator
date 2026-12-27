@@ -2667,14 +2667,17 @@ def test_a_mount_another_user_names_mergerfs_holds_no_batch(job, fake_pool, caps
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('made', ['', ',allow_other'], ids=['without_allow_other', 'with_allow_other'])
 @pytest.mark.parametrize('error', [errno.EIO, errno.ENOTCONN], ids=errno.errorcode.get)
-def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_deleted(job, fake_pool, poll_fast, monkeypatch, error):
+def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_deleted(job, fake_pool, poll_fast, monkeypatch, error, made):
 	# FAILS: the batch waits for the mount, whose list cannot be read, and makes no version. V0 holds what stood at the place before the mount; every look
 	# there fails with error since, and the batch that goes on keeps those files below it, with no delete row
 	seed_monitor(job, {'top.txt': 'top', 'alice/m/on_it.txt': 'on it', 'alice/m/sub/deep.txt': 'deep'})
 	run_backup(job)
 	mine = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(job.monitor, 'alice', 'm'), 1234, error=error)
 	_refuses_looks(monkeypatch, mine, error, calls=('stat', 'scandir', 'listdir', 'open'))
+	fake_pool.lines[-1] = (mine, fake_pool.lines[-1][1].rstrip('\n') + made + '\n', *fake_pool.lines[-1][2:])
+	fake_pool.write()
 	with open(os.path.join(job.monitor, 'top.txt'), 'w') as f:
 		f.write('top changed')
 	control = rv.JobControl(job.job_name)
@@ -2701,13 +2704,13 @@ def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_de
 @pytest.mark.unit
 @pytest.mark.parametrize('error', [errno.EACCES, errno.EIO, errno.ENOTCONN], ids=errno.errorcode.get)
 def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_root(tmp_path, monkeypatch, error):
-	# FAILS: all four waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. Four mounts of the
-	# type inside <m>, two served by uid 1234 (one made without allow_other, so that root cannot look at it; one with), one by this user and one by root,
-	# and a plain disk: the batch waits for all but the refusing one, whatever error a look at it gives. The table alone tells: pools_among() looks at no mount
+	# FAILS: all five waited for (0.56.2), or the answering one of uid 1234 left out too, so a disk out of it would read as files deleted. Five mounts of the
+	# type inside <m>, three served by uid 1234 (one made without allow_other, which the table tells; one with; one with whose server died), one by this user and one by
+	# root, and a plain disk: the batch waits for all but the two that root cannot look at, whatever error a look at them gives. pools_among() looks at the others of uid 1234's alone
 	monitor = os.path.realpath(tmp_path / 'm')
-	theirs, answering, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'ours', 'roots', 'usb'))
+	theirs, answering, dead, ours, roots, usb = (os.path.join(monitor, name) for name in ('theirs', 'answering', 'dead', 'ours', 'roots', 'usb'))
 	lines = ['22 1 8:1 / / rw - ext4 /dev/sda1 rw']
-	for number, (point, uid, more) in enumerate(((theirs, 1234, ''), (answering, 1234, ',allow_other'), (ours, os.geteuid(), ''), (roots, 0, ',allow_other')), 30):
+	for number, (point, uid, more) in enumerate(((theirs, 1234, ''), (answering, 1234, ',allow_other'), (dead, 1234, ',allow_other'), (ours, os.geteuid(), ''), (roots, 0, ',allow_other')), 30):
 		os.makedirs(point)
 		lines.append(f'{number} 22 0:{number} / {fstab_escape(point)} rw - fuse.mergerfs x rw,user_id={uid},group_id={uid}{more}')
 	lines.append(f'40 22 8:17 / {fstab_escape(usb)} rw - xfs /dev/sdb1 rw')
@@ -2715,12 +2718,14 @@ def test_an_inner_pool_is_a_mount_of_roots_or_this_users_or_one_that_answers_roo
 	table_file.write_text('\n'.join(lines) + '\n')
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table_file))
 	_refuses_looks(monkeypatch, theirs, error)
+	_refuses_looks(monkeypatch, dead, error)
 	assert rv.batch_inner_pools(rv.read_mount_table(), monitor) == sorted([answering, ours, roots])
-	mounts = rv.watched_inner_mounts(rv.read_mount_table(), monitor, pool=None)
+	points = {}
+	mounts = rv.watched_inner_mounts(rv.read_mount_table(), monitor, pool=None, points=points)
 	looked, real = [], os.lstat
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'lstat', lambda path, *args, **kwargs: looked.append(os.fsdecode(path)) or real(path, *args, **kwargs))
-		assert rv.pools_among(mounts) == sorted([answering, ours, roots]) and looked == []
+		assert rv.pools_among(mounts, points) == sorted([answering, ours, roots]) and sorted(looked) == sorted([answering, dead])
 
 
 @pytest.mark.unit

@@ -133,7 +133,7 @@ def test_a_users_mount_on_a_pool_pauses_no_folder_that_others_work_in(job, fake_
 
 
 def test_a_mount_only_its_user_sees_is_told_by_the_mount_table_alone(tmp_path, monkeypatch):
-	# fails on 0.56.6 (waited for as a pool, where one look at it happens to answer, as while it is mounted anew): root and the daemon's user aside, the word of the table decides, and no look at the mount: one made with allow_other is an inner
+	# fails on 0.56.6 (waited for as a pool, where one look at it happens to answer, as while it is mounted anew): the word of the table alone tells one that only its user can look into, with no look at the mount: one made with allow_other is an inner
 	# mount as any other, and so is one of root's, or of the daemon's user, without it
 	monitor = os.path.realpath(tmp_path / 'm')
 	points = {}
