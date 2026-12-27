@@ -24122,8 +24122,6 @@ class RestoreReport:
 		self.held_for_vault = False
 		# a pool's branches, and the folders on them, the user could not open to sync them, each warned of once
 		self.unsynced_folders = set()
-		# set where a copy found no room at the target (finish_restore_copies())
-		self.no_room = False
 		# set once the folders began to be given their owners, which a stop leaves half done
 		self.handing_over = False
 		# set once the target itself began to be given its owner: nothing is written by its path after that
@@ -24424,7 +24422,6 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
 	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
 	cp_af_copy_path()), one more where its text holds a backslash, and one more of the copy to take the ./ off (give_link_text()); nothing for a file or a folder that was looked at.
-	report.no_room is set where one of them found no room at the target (NO_ROOM).
 	'''
 	done = 0
 	try:
@@ -24519,7 +24516,6 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) in (LINK_UNSTORED, FILE_TOO_LONG)
 					or copy_refused(copy.temp_path, lines, (errno.EPERM, errno.EOPNOTSUPP)) and (copy.link or not os.path.isfile(copy.source_path)))
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
-				report.no_room = report.no_room or copy_refused(copy.temp_path, lines, NO_ROOM) or getattr(raised, 'errno', None) in NO_ROOM
 				discard_copies([copy])
 			done += 1
 	finally:
@@ -25631,9 +25627,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	be listed, where a disk is there now that was not there or not listed at the claim, or one of whose disks the claim recorded with an identity is unmounted or replaced since, or cannot be looked
 	at now, stops the walk there, none of that batch put in place and no copy starting after that look, and the sync runs as below. Where the sync succeeds and no hand-over follows (for a
 	failure a run again may fix, or, in a run that is no recopy, a vault that may be incomplete), it looks once more after the marker's rewrite, unless a look stopped the walk: a disk that
-	came as the last batch went in place is named, and nothing else changes. A file that takes more than is left on the target's disk (what statvfs said free at the start and after each batch, less what the copies
-	started since take: nothing without a free inode, anything where statvfs fails) is copied where it is met, but alone, so that its partial copy refuses nothing beside it: where it finds no room,
-	no later file that takes as much and does not fit is copied, and each is named. So a full disk stops no walk. As the walk ends the vault's pool is
+	came as the last batch went in place is named, and nothing else changes. What found no room at the target is tried once more, once its batch is in place and what the refused copies wrote is gone:
+	each copy alone, the one that takes least first, until one finds none again, and a folder where the walk meets it. So a file too large for the disk refuses nothing that fits beside it, and nothing is asked
+	of the disk but the copies themselves. As the walk ends the vault's pool is
 	asked once more (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
@@ -25757,20 +25753,25 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			return False
 		return True
 
-	def room() -> float:
-		# what the target's disk still takes: nothing without a free inode (btrfs counts none), and anything where it does not say
-		with contextlib.suppress(OSError):
-			st = os.statvfs(target)
-			return 0 if st.f_files and not st.f_favail else st.f_bavail * st.f_frsize
-		return math.inf
+	def found_no_room(copy:PendingCopy) -> bool:
+		# lines on metadata alone leave a copy that counts as made (finish_restore_copies())
+		lines = [line.strip() for line in copy.task.stderr if not copy_metadata_failure(line, os.path.basename(copy.temp_path))]
+		return copy.task.returncode != 0 and copy_refused(copy.temp_path, lines, NO_ROOM)
 
-	def finish_batch():
+	def finish_batch() -> bool:
+		# whether a copy of it found no room, at first
 		while mcae.runningThreads:
 			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier once every copy has ended; 1.51 gave
 			# the time to each thread)
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
 			check_stop()
 			report.progress(sys.stderr)
+		# a copy that found no room held what it had written until here, and so refused what fits beside it. that goes now, and once the rest are in place, which gives back what they replace, each is copied
+		# once more, alone, the one that takes least first (a sparse file its blocks), until one finds none again: the others fail with what cp said of them. one that was copied alone had all there is
+		no_room = sorted(filter(found_no_room, pending), key=lambda copy: isinstance(seen := monitored_stat(copy.source_path), os.stat_result) and vault_room(seen))
+		again = no_room if len(pending) > 1 else []
+		pending[:] = [copy for copy in pending if copy not in again]
+		discard_copies(again[:])
 		if disks is not None and (pending or folders) and not report.walk_stopped:
 			try:
 				# before these copies are put in place, and once at the end of a folder's walk, whose folders alone may be new: the folder they go into still on its
@@ -25784,6 +25785,13 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		finish_restore_copies(pending, report, marked, disks is None or disks.pool is not None or isinstance(disks.handles, OSError))
 		# the executor keeps every task it ran, which for a whole job would add up
 		mcae.cleanup(timeout=0)
+		full = False
+		for copy in again:
+			if report.walk_stopped:
+				break
+			pending.append(copy if full else copy._replace(task=mcae.run_command(copy_command(copy.source_path, copy.temp_path)), read=None))
+			full = finish_batch()
+		return bool(no_room)
 
 	def restore_one(resolved:ResolvedEntry, entry_rel:str, dest:str):
 		reason = restore_failure(resolved, version)
@@ -25881,12 +25889,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 					os.posix_fallocate(fd, 0, 4096)
 				finally:
 					os.close(fd)
-			# what is left for the copies still to come, and the least that a file copied alone found no room for
-			left, least = room(), math.inf
 			for entry_rel, walked in walk:
 				if len(pending) >= RESTORE_COPY_BATCH:
 					finish_batch()
-					left = room()
 				if report.walk_stopped:
 					break
 				below = entry_rel[len(rel):].lstrip('/')
@@ -25903,11 +25908,14 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						report.warn(entry_rel, 'not restored: it is the marker of a restore under way when this version was taken')
 						refused.add(entry_rel)
 					elif walked.kind == 'folder':
-						raised = None
-						try:
-							reason = make_restore_folder(dest)
-						except OSError as e:
-							reason, raised = str(e), e
+						while True:
+							try:
+								reason, raised = make_restore_folder(dest), None
+							except OSError as e:
+								reason, raised = str(e), e
+							# once more where a copy found no room too, as what that held is given back
+							if getattr(raised, 'errno', None) not in NO_ROOM or not finish_batch() or report.walk_stopped:
+								break
 						if reason is not None:
 							there = os.lstat(dest) if marked and raised is None else None
 							# its version's owner has it: only a hand-over gives it that, and all in it was restored by then
@@ -25936,21 +25944,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 						elif there is not None and not recopy and restore_failure(entry, version) is None and already_restored(entry.path, dest):
 							report.kept += 1
 						else:
-							takes = vault_room(walked.st) if walked.kind == 'file' else 0
-							if takes <= left:
-								restore_one(entry, entry_rel, dest)
-								left -= takes
-							elif takes >= least:
-								report.fail(entry_rel, f'no room: it takes {show_size(takes)}, and a file no larger found none')
-							else:
-								# alone: beside others its partial copy would hold the disk full, and refuse what fits. tried all the same, as a target that compresses or clones may take it
-								finish_batch()
-								report.no_room = False
-								if not report.walk_stopped:
-									restore_one(entry, entry_rel, dest)
-									finish_batch()
-								least = takes if report.no_room else least
-								left = room()
+							restore_one(entry, entry_rel, dest)
 				except OSError as e:
 					report.fail(entry_rel, str(e), error=e)
 				check_stop()

@@ -36,8 +36,8 @@ def marker_of(target):
 
 # ---- a target that fills up: a real one, the test container's /dev/shm, a tmpfs of 64 MiB
 #
-# the one rule: a file that takes more than is left is copied alone; where it finds no room, no file that takes as much and does not fit is tried after it, and each is named. a statvfs
-# that fails says nothing
+# the one rule: once a batch's copies ended, what the ones that found no room wrote goes, and each of them is copied once more, alone, the one that takes least first, until one finds none again. a folder that
+# finds no room ends the batch so, and is made once more. Nothing is asked of the disk but the copies themselves
 
 SHM = '/dev/shm'
 
@@ -81,13 +81,11 @@ def walked_in_order(monkeypatch):
 	monkeypatch.setattr(rv, 'iter_version_entries', lambda *args, **kwargs: iter(sorted(walk(*args, **kwargs), key=lambda entry: entry[0])))
 
 
-def tried_copies(monkeypatch, before_the_first=None):
+def tried_copies(monkeypatch):
 	'''The names of the sources a restore copies, as it goes to copy each.'''
 	copy_command, tried = rv.copy_command, []
 
 	def copying(source, dest):
-		if not tried and before_the_first:
-			before_the_first()
 		tried.append(os.path.basename(source))
 		return copy_command(source, dest)
 	monkeypatch.setattr(rv, 'copy_command', copying)
@@ -117,8 +115,8 @@ def restored_files(target):
 
 @pytest.mark.parametrize('threads', ['1', '4'])
 @pytest.mark.parametrize('bigs', [1, 2])
-def test_files_larger_than_the_disk_are_named_and_the_small_ones_after_them_restored(bigs, threads, job, tmp_path, capsys, monkeypatch, small):
-	# FAILS [2]: the second is copied too, though the first found no room. each is larger than the whole filesystem, whatever size the container gives it
+def test_files_larger_than_the_disk_are_named_and_the_small_ones_beside_them_restored(bigs, threads, job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: the small ones of the first batch find no room beside what the large one wrote, on each run again too. each is larger than the whole filesystem, whatever size the container gives it
 	walked_in_order(monkeypatch)
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
 	for number in range(bigs):
@@ -128,17 +126,20 @@ def test_files_larger_than_the_disk_are_named_and_the_small_ones_after_them_rest
 	run_backup(job)
 	write_rule(job)
 	names = [f'proj/a/{number}.img' for number in range(bigs)]
-	for copied in (251, 1):
+	for _ in range(2):
 		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', threads)
-		assert (code, tried, failed) == (1, copied, names), (tried, failed[:3], stdout)
+		assert (code, sorted(failed)) == (1, names), (tried, failed[:3], stdout)
 		assert stdout.splitlines()[-1].startswith(f'{bigs} failed: run the same restore again to retry them, or again with --accept'), stdout
+		assert stdout.count("reverberator-partial': No space left on device") == bigs, stdout
 		assert len(restored_files(os.path.join(small, 'proj'))) == 250
+	# one that was copied alone had all the room there is, and is not copied a second time; of two, one is
+	assert tried == (1 if bigs == 1 else 3), tried
 
 
 @pytest.mark.parametrize('threads', ['1', '4'])
 @pytest.mark.parametrize('before', [0, 90, 98])
 def test_two_files_that_fit_one_alone_keep_one_and_every_small_one(before, threads, job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: the two are copied beside each other, refuse each other and leave the small ones of their batch out, and the walk can stop. 98 small ones before them: the second ends the batch
+	# FAILS: the two are copied beside each other, refuse each other and leave the small ones of their batch out. 98 small ones before them: the second ends the batch
 	walked_in_order(monkeypatch)
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
 	for number in range(before):
@@ -151,39 +152,34 @@ def test_two_files_that_fit_one_alone_keep_one_and_every_small_one(before, threa
 	write_rule(job)
 	# 58.6 MiB: one of 40 MiB fits, not both
 	leave(small, 15_000)
-	for copied in (before + 202, 1):
-		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', threads)
-		assert (code, tried, failed) == (1, copied, ['proj/b/1.img']), (tried, failed[:3], stdout)
-		assert len(restored_files(os.path.join(small, 'proj'))) == before + 201
+	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', threads)
+	assert code == 1 and failed in (['proj/b/0.img'], ['proj/b/1.img']), (tried, failed[:3], stdout)
+	assert len(restored_files(os.path.join(small, 'proj'))) == before + 201
 
 
-@pytest.mark.parametrize('batch', [10, 1000])
-@pytest.mark.parametrize('count, size, pages, fit', [(60, 2 << 20, 256, 0), (60, 2 << 20, 21 * 256, 10), (12, 3 << 20, 640, 0)], ids=['1_MiB_free', '21_MiB_free', 'larger_than_what_is_free'])
-def test_files_that_find_no_room_are_copied_once(count, size, pages, fit, batch, job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: each is copied, to fail after writing what is free: every run wrote as much as the files together
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', batch)
+@pytest.mark.parametrize('count, size, pages, fit, tries', [(12, 3 << 20, 640, 0, 13), (60, 2 << 20, 21 * 256, 10, None)], ids=['none_fits', 'ten_fit'])
+def test_the_first_copy_refused_alone_ends_the_second_copies(count, size, pages, fit, tries, job, tmp_path, capsys, monkeypatch, small):
+	# FAILS [ten_fit]: those that ran beside each other as the disk filled refuse each other. [none_fits] (pin): one of them is copied a second time, and not each, which would write what is free each time
 	for number in range(count):
 		put(job, f'{number:02}.img', size)
 	run_backup(job)
 	write_rule(job)
 	leave(small, pages)
-	for copied in (fit + 1, 1):
-		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
-		assert (code, tried, len(failed)) == (1, copied, count - fit), (tried, failed[:3], stdout)
-		assert len(restored_files(os.path.join(small, 'proj'))) == fit
+	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
+	assert (code, len(failed), len(set(failed))) == (1, count - fit, count - fit) and tries in (None, tried), (tried, failed[:3], stdout)
+	assert len(restored_files(os.path.join(small, 'proj'))) == fit
 
 
 @pytest.mark.parametrize('size, fit', [(2000, 148), (20_000, 149)], ids=['to_the_last_block', 'with_blocks_over'])
 def test_a_disk_that_small_files_fill_names_the_rest_and_keeps_its_marker(size, fit, job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: the walk stops and names a part. 500 files, room for 150 of them, the marker and its kept block taking two blocks of it
+	# (pin) without the block kept for it, the marker cannot be rewritten [to_the_last_block]. 500 files, room for 150 of them, the marker and its kept block taking two blocks of it
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
 	wanted = files_in_proj(job, 500, size)
 	target = os.path.join(small, 'proj')
 	filler = leave(small, 150 * ((size + 4095) // 4096))
-	for copied in (None, 1):
+	for _ in range(2):
 		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
 		assert (code, len(failed), len(restored_files(target))) == (1, 500 - fit, fit), (tried, failed[:3], stdout)
-		assert copied is None or tried == copied, tried
 	os.unlink(filler)
 	if size == 2000:
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
@@ -193,76 +189,153 @@ def test_a_disk_that_small_files_fill_names_the_rest_and_keeps_its_marker(size, 
 		assert (code, err) == (0, '') and len(tree(target)) == fit, stdout
 
 
-@pytest.mark.parametrize('threads', ['1', '4'])
-def test_small_files_around_large_ones_that_fill_the_disk(threads, job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: the walk stops, with the small files after the large ones not tried
+def test_a_sparse_file_is_copied_once_more_by_what_it_takes(job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: it finds no room beside what the file before it wrote, on each run again too. by its length it would come after that file, which finds none again
 	walked_in_order(monkeypatch)
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 100)
-	for number in range(110):
-		put(job, f'a/{number:03}.txt', 200)
+	put(job, '0.img', 4 << 20)
+	put(job, '1.sparse', 1 << 20)
+	os.truncate(os.path.join(job.monitor, 'proj', '1.sparse'), 8 << 20)
+	run_backup(job)
+	write_rule(job)
+	leave(small, 512)
+	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', '1')
+	assert (code, failed, restored_files(os.path.join(small, 'proj'))) == (1, ['proj/0.img'], ['1.sparse']), stdout
+
+
+def test_a_folder_that_finds_no_room_beside_a_large_copy_is_made_once_more(job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: nothing in the folder is restored, on each run again too. a folder takes a block on ext4 and none on a tmpfs, so its refusal on a disk without a free one is stood in; it is met once the large copy filled the disk
+	walked_in_order(monkeypatch)
+	put(job, 'a/0.img', shutil.disk_usage(SHM).total + (6 << 20))
+	for number in range(20):
+		put(job, f'n/{number:03}.txt', 2000)
+	run_backup(job)
+	write_rule(job)
+	make_restore_folder, asked = rv.make_restore_folder, []
+
+	def making(dest):
+		if dest.endswith('/n'):
+			deadline = time.monotonic() + 60
+			while not asked and os.statvfs(small).f_bavail and time.monotonic() < deadline:
+				time.sleep(0.01)
+			asked.append(dest)
+			if not os.statvfs(small).f_bavail:
+				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
+		return make_restore_folder(dest)
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small)
+	assert (code, len(asked), failed) == (1, 2, ['proj/a/0.img']), (tried, stdout)
+	assert len(restored_files(os.path.join(small, 'proj'))) == 20
+
+
+def test_folders_that_find_no_room_are_each_named(job, tmp_path, capsys, monkeypatch, small):
+	# (pin) the refusal of the mkdir, which a tmpfs does not give, is stood in
+	seed_monitor(job, {f'proj/{number:02}/a.txt': '' for number in range(30)})
+	run_backup(job)
+	write_rule(job)
+	make_restore_folder, made = rv.make_restore_folder, set()
+
+	def making(dest):
+		made.add(dest)
+		if len(made) > 5:
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
+		return make_restore_folder(dest)
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
+	assert (code, len(made), len(failed_names(err))) == (1, 30, 25), (len(made), stdout)
+
+
+def test_a_run_that_copies_everything_again_goes_on_where_a_file_finds_no_room_beside_the_new_copies(job, tmp_path, capsys, monkeypatch, small):
+	# FAILS: the new copies of the batch lie beside the old ones until it ends, and the large file finds no room on this run and on each run again, which copies everything again
+	walked_in_order(monkeypatch)
 	for number in range(60):
-		put(job, f'b/{number:02}.mp4', 3 << 20)
-	for number in range(250):
-		put(job, f'c/{number:03}.txt', 2000)
+		put(job, f'a/{number:02}.txt', 2000)
+	put(job, 'b/0.img', 1014 * 4096)
 	run_backup(job)
 	write_rule(job)
-	# a page each for the 110, 768 for each of 19 large ones, 70 more, and the marker and its kept block
-	leave(small, 110 + 19 * 768 + 70 + 2)
-	for copied in (None, 2):
-		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', threads)
-		assert (code, len(failed), len(restored_files(os.path.join(small, 'proj')))) == (1, 420 - 199, 199), (tried, failed[:3], stdout)
-		# a run again tries the first large one that is missing, then the first small one
-		assert copied is None or tried == copied, tried
+	target = os.path.join(small, 'proj')
+	assert restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')[0] == 0
+	os.chmod(target, 0o700)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], unsynced=True, made=True)
+	leave(small, 1024)
+	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', '1')
+	assert (code, failed, tried, sorted(os.listdir(target))) == (0, [], 62, ['a', 'b']), stdout
 
 
-@pytest.mark.parametrize('how', ['statvfs_fails', 'a_quota'])
-def test_a_disk_that_does_not_say_its_room_has_every_file_tried(how, job, tmp_path, capsys, monkeypatch):
-	# FAILS [statvfs_fails]: each file of 1 MiB or more is a FAILED line and never copied. [a_quota] (pin): the free space does not show a quota, so each file is tried
+def test_what_is_copied_once_more_is_what_found_no_room_alone(job, tmp_path, capsys, monkeypatch):
+	# a full disk and a quota used up are no room; a copy that lost some metadata alone counts as made, whatever the cause, and stays; another error is none that room mends
+	said = {'0': "error writing '{}': No space left on device", '1': "cannot create regular file '{}': Disk quota exceeded", '2': "preserving permissions for '{}': No space left on device", '3': "error writing '{}': Input/output error"}
+	seed_monitor(job, {f'proj/{name}': name * 10 for name in said})
+	run_backup(job)
+	write_rule(job)
+	out, copy_command, tried = destination(tmp_path), rv.copy_command, []
+
+	def copying(source, dest):
+		name = os.path.basename(source)
+		tried.append(name)
+		if tried.count(name) > 1:
+			return copy_command(source, dest)
+		return ['sh', '-c', 'cp "$1" "$2"; echo "cp: $3" >&2; exit 1', 'sh', source, dest, said[name].format(dest)]
+	monkeypatch.setattr(rv, 'copy_command', copying)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, sorted(tried), failed_names(err)) == (1, ['0', '0', '1', '1', '2', '3'], ['proj/3']), err
+	assert restored_files(os.path.join(out, 'proj')) == ['0', '1', '2'] and 'WARNING proj/2: copied without all of its metadata' in err, err
+
+
+@pytest.mark.parametrize('at, folder_refused, copied, there', [(1, False, '012', []), (2, False, '0120', ['n/2']), (1, True, '01', [])], ids=['the_batch', 'one_copied_once_more', 'a_folder'])
+def test_nothing_is_tried_once_more_after_a_look_stopped_the_walk(at, folder_refused, copied, there, job, tmp_path, capsys, monkeypatch):
+	# a disk that joined the pool, or went: no look comes after the one that stops the walk, so what is made then would go in place unseen. 0 and 1 find no room at first
 	walked_in_order(monkeypatch)
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 10)
-	for number in range(30):
-		put(job, f'{number:02}.dat', 2 << 20 if number % 3 == 0 else 2000)
+	seed_monitor(job, {'proj/0': '0', 'proj/1': '1', 'proj/n/2': '2'})
 	run_backup(job)
 	write_rule(job)
-	out = destination(tmp_path)
-	target, statvfs, copy_command, tried = os.path.join(out, 'proj'), os.statvfs, rv.copy_command, []
+	out, copy_command, make_restore_folder, restore_look, tried, asked, looks = destination(tmp_path), rv.copy_command, rv.make_restore_folder, rv.restore_look, [], [], []
+
+	def copying(source, dest):
+		tried.append(os.path.basename(source))
+		if tried[-1] == '2' or tried.count(tried[-1]) > 1:
+			return copy_command(source, dest)
+		return ['sh', '-c', 'echo half > "$1"; echo "cp: error writing \'$1\': No space left on device" >&2; exit 1', 'sh', dest]
+
+	def making(dest):
+		asked.append(os.path.basename(dest))
+		if folder_refused:
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
+		return make_restore_folder(dest)
+
+	def looking(disks, folder, report, rel):
+		looks.append(folder)
+		if len(looks) == at:
+			report.fail(rel, 'a disk of the pool went')
+			raise rv.RestoreStopped
+		return restore_look(disks, folder, report, rel)
+	monkeypatch.setattr(rv, 'copy_command', copying)
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	monkeypatch.setattr(rv, 'restore_look', looking)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, ''.join(tried), asked, restored_files(os.path.join(out, 'proj'))) == (1, copied, ['n'], there), err
+
+
+def test_a_stop_while_a_file_is_copied_once_more_leaves_nothing_half_made(job, tmp_path, capsys, monkeypatch):
+	wanted = files_in_proj(job, 5, 2000)
+	out, copy_command, tried = destination(tmp_path), rv.copy_command, []
+	target = os.path.join(out, 'proj')
 
 	def copying(source, dest):
 		tried.append(source)
-		if how == 'a_quota' and len(tried) > 5:
-			return ['sh', '-c', 'echo "cp: error writing \'$1\': Disk quota exceeded" >&2; exit 1', 'sh', dest]
+		if len(tried) > 5:
+			rv.RESTORE_STOP.set()
+			return ['sh', '-c', 'echo half > "$1"; sleep 60', 'sh', dest]
+		if os.path.basename(source) in ('0001.txt', '0003.txt'):
+			return ['sh', '-c', 'echo "cp: error writing \'$1\': No space left on device" >&2; exit 1', 'sh', dest]
 		return copy_command(source, dest)
-
-	def asking(path):
-		if os.fspath(path) == target:
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return statvfs(path)
-	monkeypatch.setattr(rv, 'copy_command', copying)
-	if how == 'statvfs_fails':
-		monkeypatch.setattr(os, 'statvfs', asking)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'copy_command', copying)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	# the rest of the batch was in place by then
+	assert (code, len(tried), restored_files(target)) == (rv.EXIT_COMMAND_FAILED, 6, ['0000.txt', '0002.txt', '0004.txt']), err
+	rv.RESTORE_STOP.clear()
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	there = [name for name in os.listdir(target) if name != rv.RESTORE_MARKER_NAME]
-	assert (code, len(tried), len(there), len(failed_names(err))) == ((0, 30, 30, 0) if how == 'statvfs_fails' else (1, 30, 5, 25)), stdout
-
-
-@pytest.mark.parametrize('after', [6, 0], ids=['small_ones_after', 'large_last'])
-def test_a_large_file_that_finds_no_room_never_ends_a_restore_as_done(after, job, tmp_path, capsys, monkeypatch, small):
-	walked_in_order(monkeypatch)
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 4)
-	for number in range(2):
-		put(job, f'a/{number}.txt', 200)
-	for number in range(2):
-		put(job, f'b/{number}.mp4', 3 << 20)
-	for number in range(after):
-		put(job, f'c/{number}.txt', 200)
-	run_backup(job)
-	write_rule(job)
-	# 3 MiB and 200 KiB: room for one of the two
-	leave(small, 3 * 256 + 50)
-	for copied in (4 + after, 1):
-		code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', '1')
-		assert (code, tried, failed) == (1, copied, ['proj/b/1.mp4']), (tried, failed[:3], stdout)
-		assert len(restored_files(os.path.join(small, 'proj'))) == 3 + after
+	assert (code, err) == (0, '') and tree(target) == wanted, stdout
 
 
 def test_the_kept_block_is_given_back_where_no_rewrite_takes_it(job, tmp_path, capsys, monkeypatch):
@@ -276,76 +349,6 @@ def test_the_kept_block_is_given_back_where_no_rewrite_takes_it(job, tmp_path, c
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('0001.txt') else copy_command(source, dest))
 	code, stdout, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == 1 and sorted(os.listdir(target)) == [rv.RESTORE_MARKER_NAME, '0000.txt', '0002.txt'] and marker_of(target)['recopy'] == 'cut', (os.listdir(target), stdout)
-
-
-def test_a_file_under_room_from_that_takes_more_than_is_left_is_copied_alone(job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: a file under ROOM_FROM is copied where it is met, so the files of its batch find no room while its partial copy is there
-	walked_in_order(monkeypatch)
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 5)
-	seed_monitor(job, {'proj/0000.big': 'b' * 1_000_000})
-	files_in_proj(job, 30, 2000)
-	leave(small, 125)
-	code, stdout, failed, tried = run_full(job, tmp_path, capsys, monkeypatch, small, '--threads', '1')
-	assert (code, tried, failed) == (1, 31, ['proj/0000.big']), stdout
-	assert len(restored_files(os.path.join(small, 'proj'))) == 30
-
-
-def test_a_file_that_finds_no_room_as_it_goes_into_place_counts_too(job, tmp_path, capsys, monkeypatch):
-	# the copy's step into place, which a tmpfs cannot refuse, stood in, as is a disk that says it has nothing left: each file is copied alone
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 5)
-	files_in_proj(job, 20, 2000)
-	out = destination(tmp_path)
-	target, statvfs, place_new_entry = os.path.join(out, 'proj'), os.statvfs, rv.place_new_entry
-	full = os.statvfs_result((4096, 4096, 1000, 0, 0, 100, 50, 50, 0, 255))
-	monkeypatch.setattr(os, 'statvfs', lambda path: full if os.fspath(path) == target else statvfs(path))
-	tried = tried_copies(monkeypatch)
-
-	def placing(temp, dest, *args):
-		if len(tried) > 5:
-			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), temp, None, dest)
-		return place_new_entry(temp, dest, *args)
-	monkeypatch.setattr(rv, 'place_new_entry', placing)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, len(tried), len(failed_names(err))) == (1, 6, 15), stdout
-
-
-def test_folders_that_find_no_room_are_each_named(job, tmp_path, capsys, monkeypatch, small):
-	# FAILS: the walk stops at the first of them, and the rest go unnamed. the refusal of the mkdir, which a tmpfs does not give, is stood in
-	seed_monitor(job, {f'proj/{number:02}/a.txt': '' for number in range(30)})
-	run_backup(job)
-	write_rule(job)
-	make_restore_folder, made = rv.make_restore_folder, []
-
-	def making(dest):
-		made.append(dest)
-		if len(made) > 5:
-			if len(made) == 6:
-				leave(small, 0)
-			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
-		return make_restore_folder(dest)
-	monkeypatch.setattr(rv, 'make_restore_folder', making)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', small, '--version', '0')
-	assert (code, len(made), len(failed_names(err))) == (1, 30, 25), (len(made), stdout)
-
-
-@pytest.mark.parametrize('inodes, copied', [((100, 0), 6), ((0, 0), 20), ((100, 50), 20)], ids=['none_is_free', 'none_is_counted', 'some_are_free'])
-def test_a_disk_without_a_free_inode_has_no_room(inodes, copied, job, tmp_path, capsys, monkeypatch):
-	# a filesystem that counts none (btrfs) is not full by that. What statvfs says and what cp says are stood in: no test makes a disk without inodes
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 5)
-	files_in_proj(job, 20, 2000)
-	out = destination(tmp_path)
-	target, statvfs, copy_command, tried = os.path.join(out, 'proj'), os.statvfs, rv.copy_command, []
-	answer = os.statvfs_result((4096, 4096, 1000, 500, 500, inodes[0], inodes[1], inodes[1], 0, 255))
-
-	def copying(source, dest):
-		tried.append(source)
-		if len(tried) > 5:
-			return ['sh', '-c', 'echo "cp: cannot create regular file \'$1\': No space left on device" >&2; exit 1', 'sh', dest]
-		return copy_command(source, dest)
-	monkeypatch.setattr(rv, 'copy_command', copying)
-	monkeypatch.setattr(os, 'statvfs', lambda path: answer if os.fspath(path) == target else statvfs(path))
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, len(tried), len(failed_names(err))) == (1, copied, 15), stdout
 
 
 # ---- a disk of the vault's pool that goes while the restore runs
