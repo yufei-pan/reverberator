@@ -3429,8 +3429,8 @@ def test_after_t_a_and_t_b_the_count_rule_names_the_private_folders_holding_a_li
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(vault)
 	strays = list(folders.values())
-	assert refused.value.reason == (f'{", ".join(strays)} in {vault} {"has" if len(strays) == 1 else "have"} no change list, and only one '
-		f'can be a backup cut off (if it is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
+	assert refused.value.reason == (f'{", ".join(strays)} in {vault} {"has" if len(strays) == 1 else "have"} no change list, and {"its number is not that of" if len(strays) == 1 else "only one can be"} '
+		f'a backup cut off (if it is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
 		f'of {"it" if len(strays) == 1 else "them"}, and {", ".join(strays)} out of the job vault, keeping them, and the next attempt goes on, or names what is next)'), refused.value.reason
 	for entry in [*held, *strays]:
 		shutil.move(os.path.join(vault, entry), os.path.join(kept, entry))
@@ -7330,7 +7330,7 @@ def test_the_count_rules_step_followed_moves_no_cut_backup_and_loses_nothing(r_j
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(vault)
 	v7 = os.path.basename(new_folder(r_job, 7))
-	assert f'and its number is not that of a backup cut off (if it is still refused once every disk of the vault is there, move {v7} out of the job vault, keeping it, and' in refused.value.reason, refused.value.reason
+	assert f'and only one can be a backup cut off (if it is still refused once every disk of the vault is there, move {v7} out of the job vault, keeping it, and' in refused.value.reason, refused.value.reason
 	assert all(name in refused.value.reason for name in named[:2]) and not any(name in refused.value.reason for name in named[2:])
 	move_out(r_job, lambda name: name == v7)
 	assert gone_from(vault, newest, 3, 'b/', os.path.basename(gone)) not in the_next_backup_is_exact(r_job, capsys, 4 if cut == 'its_list_whole' else 3)
