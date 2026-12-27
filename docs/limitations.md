@@ -3573,3 +3573,30 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `--version N`, which takes any kept version, or `--at`.
 - **Why:** an empty list reads as one that names no change, where a list that cannot be read is said to tell nothing, and its version is listed. Idea: an empty list tells nothing either.
 - **Revisit when:** the release after 0.56.7.
+
+### A filesystem whose source is named none, and an auto signature
+
+- **Kind:** deferred.
+- **What the operator sees:** the monitored folder or the vault is on a mount whose source is called `none` (`mount -t tmpfs none /x`, a mergerfs pool with `fsname=none`), and the row has `auto` as its File System Signature: reverberator
+  writes `none` into the cell, and the next start reads that as `N/A`, which checks nothing. Another filesystem mounted at that place is then backed up with no line (run). A bare mount folder that `/etc/fstab` names is told all the same.
+  Before 0.56.7 such a cell was compared as a name. Way out: give the mount a name of its own (`fsname=` for a pool), then write `auto` again.
+- **Why:** from 0.56.7 `none` and `n/a` in that cell mean `N/A`, however they are written, and the name is not looked at before it is written there.
+- **Revisit when:** the release after 0.56.7: such a name is not written, as a device path is not, so the cell stays `auto`.
+
+### A stop while a file with holes is read a second time, through the pool
+
+- **Kind:** deferred.
+- **What the operator sees:** on a mergerfs pool a file with holes is copied from the disk that holds it. Where a mover takes it to another disk just before that, it is copied once more by the path the pool shows it at, and Ctrl-C, SIGTERM or
+  `systemctl stop` then waits for the end of that copy (run: 14.5 s of a copy of 15 s; before 0.56.7 0.1 s). A restore ends with that file whole. A daemon that takes longer than 90 s is killed by systemd, and its next start takes the backup up
+  as any that was cut off.
+- **Why:** that second copy is not made by the part that starts and stops the others.
+- **Revisit when:** the release after 0.56.7.
+
+### Two disks of a pool, each with a disk mounted at the same place below it, and one of the two is unmounted
+
+- **Kind:** deferred.
+- **What the operator sees:** the monitored folder is on a mergerfs pool, and below two of the pool's disks another disk is mounted at the same path (`/mnt/d1/data/sub` and `/mnt/d2/data/sub`), so the pool shows both as one folder. Where one of them
+  is unmounted, that folder still counts as mounted: at the next comparison the files of the missing one are recorded as deleted, with no line, and Keep N Versions or a size limit can later remove their last copies (run on a stand-in pool; so in
+  the releases before). Way out: stop reverberator before such a disk is unmounted and start it once the disk is back, or list the two disks as branches of the pool themselves; `restore` brings the files back from a version made before.
+- **Why:** the pool shows one folder for both, and the folder is asked, not each place below it.
+- **Revisit when:** the release after 0.56.7: each place that `/etc/fstab` names is asked, and one that is out pauses the folder.
