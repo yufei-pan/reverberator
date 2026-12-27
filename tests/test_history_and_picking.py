@@ -369,8 +369,9 @@ def test_an_entry_that_cannot_be_read_is_told_so_not_as_a_change(job, tmp_path, 
 	# V1 leads to the same entry, so it is no other one: only its own row says something of it
 	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V3', 'modified  3 B'], ['V1', f'cannot be read in the vault: {why}'], ['V0', 'oldest kept copy  1 B']]
 	assert (code, err) == (1, f'Warning: what V2 holds of {path} cannot be read: {why}\n')
-	# without the row of V3's list nothing says that V3 holds another one
-	assert rv.same_landing(rv.walk_folder(job.job_vault, kept[3].name, 'a.txt'), rv.walk_folder(job.job_vault, kept[2].name, 'a.txt')) is True
+	# two that lead to one place that cannot be read are one there, and one that holds the file elsewhere is not the same as it
+	landed = lambda number: rv.walk_folder(job.job_vault, kept[number].name, 'a.txt')
+	assert rv.same_landing(landed(2), landed(1)) is True and rv.same_landing(landed(3), landed(2)) is False
 	# and a folder's history says so, too
 	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: lstat(lost) if path == kept[2].path else real(path, *args, **kwargs))
 	assert command(capsys, tmp_path, 'history', job.monitor)[::2][0] == 1
@@ -657,3 +658,54 @@ def test_a_usage_error_prints_what_was_typed_escaped(argv, capsys):
 	err = capsys.readouterr().err
 	assert ended.value.code == 2 and 'b\\x1b[31m\\x0areverberator job x\\xff' in err
 	assert not [c for c in err if c != '\n' and not c.isprintable()] and not [line for line in err.splitlines() if line.startswith('reverberator job x')]
+
+
+@pytest.mark.parametrize('what', ['file', 'folder'])
+def test_a_readable_version_above_one_that_cannot_be_read_is_shown(what, job, tmp_path, capsys, monkeypatch):
+	# b.txt has not changed since V0. V3 cannot be looked into, and V0 to V3 lead to it: V4 held it well and had no row, so the unreadable one was all that history and the picker showed
+	seed_monitor(job, {'d/b.txt': 'my letter', 'k': 'k'})
+	run_backup(job)
+	for number in range(1, 7):
+		write(job, 'k', f'k{number}')
+		entries = [('k', 'modify')]
+		if number == (4 if what == 'file' else 5):
+			write(job, 'd/other', 'x')
+			entries.append(('d/other', 'create'))
+		backup(job, *entries)
+	write_rule(job)
+	three = versions(job)[3]
+	closed = os.path.join(three.path, 'd') if what == 'file' else three.path
+	real = os.lstat
+	def lstat(path, *args, **kwargs):
+		if str(path).startswith(closed + '/'):
+			raise OSError(5, 'Input/output error', path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	path = f'{job.monitor}/d/b.txt' if what == 'file' else f'{job.monitor}/d'
+	out = command(capsys, tmp_path, 'history', path)[1]
+	rows = {line.split('  ')[0]: line.split('  ', 2)[2] for line in out.splitlines()[1:]}
+	assert rows['V4'] == 'held; what the version before it holds cannot be read' + ('  9 B' if what == 'file' else ''), out
+	assert rows['V0'].startswith('cannot be read in the vault: [Errno 5]'), out
+	if what == 'file':
+		# and the picker asks, where it took the unreadable one unasked
+		monkeypatch.setattr(sys, 'stdin', Terminal('4\n'))
+		(tmp_path / 'back').mkdir()
+		assert command(capsys, tmp_path, 'restore', path, str(tmp_path / 'back'))[0] == 0
+		assert read(tmp_path / 'back' / 'b.txt') == 'my letter'
+
+
+@pytest.mark.parametrize('what', ['a_folder', 'unreadable'])
+def test_a_row_over_what_is_not_known_to_hold_the_file_is_a_creation(what, job, tmp_path, capsys, monkeypatch):
+	# a folder replaced by a file of its name read `modified`, and so did a file over a version that cannot be read
+	write_committed_version(job, 0, {'a/x': 'in a folder'} if what == 'a_folder' else {'a': 'old'}, timestamp='2021-01-03_10-00-00_+0000', current=False)
+	write_committed_version(job, 1, {'a': 'a file now'}, timestamp='2021-01-04_10-00-00_+0000', current=False, rows=([('a/', 'delete', None)] if what == 'a_folder' else []) + [('a', 'create', None)])
+	write_rule(job)
+	if what == 'unreadable':
+		lost, real = os.path.join(versions(job)[0].path, 'a'), os.lstat
+		def lstat(path, *args, **kwargs):
+			if path == lost:
+				raise OSError(5, 'Input/output error', path)
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'lstat', lstat)
+	rows = command(capsys, tmp_path, 'history', f'{job.monitor}/a')[1].splitlines()[1:]
+	assert rows[0].split('  ', 2)[2] == 'created  10 B', rows

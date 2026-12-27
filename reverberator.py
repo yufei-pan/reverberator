@@ -22971,16 +22971,16 @@ def same_landing(first:Walked, second:Walked) -> bool:
 	'''
 	Whether two versions hold one entry at a path, as their walks say (plan S8): the walks land on one inode. A forward link lands
 	there by construction, and a migrated version or a record by hard link by sharing the inode. Where what the second, the older, holds
-	cannot be read, only the change list can say that the first is another: they are one unless the first is unreadable at another place.
+	cannot be read, they are one only where the first is that same place, so a version that holds it well above one that cannot be read has its own row.
 	'''
 	if second.kind == 'unreadable':
-		return first.kind != 'unreadable' or first.path == second.path
+		return first.path == second.path
 	return first.st is not None and second.st is not None and same_inode(first.st, second.st)
 
-def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
+def held_event(changes:PathChanges, walked:Walked, before:str) -> tuple:
 	'''
-	(event, source) for a version that holds a path and changed it: 'unreadable', with the error for a source, where what it holds cannot be read; else its change list row's event when that fits a path
-	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, or
+	(event, source) for a version that holds a path and changed it (before: the kind the walk of the version below ended with): 'unreadable', with the error for a source, where what it holds cannot be read; else its change list row's event when that fits a path
+	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, 'held' where what that one holds cannot be read, or
 	'changed'. A create row of a file that the version below held is a modify: a file is replaced so by git, tar and many editors. An attrib row of an entry
 	that a move brought there in the same version (mv e d, then a chmod of d/f or of a folder in d) reads as that move,
 	from where it came: the row says what the batch applied to the entry, not how it arrived. A folder's history reads
@@ -22991,13 +22991,13 @@ def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 		return 'unreadable', walked.detail
 	if row is not None and row.event == 'attrib' and changes.moved_from is not None:
 		return 'move', changes.moved_from
-	if row is not None and row.event == 'create' and held_before and changes.counts is None:
+	if row is not None and row.event == 'create' and before in ('file', 'symlink') and changes.counts is None:
 		return 'modify', None
 	if row is not None and row.event in ('create', 'modify', 'attrib', 'move'):
 		return row.event, changes.moved_from if row.event == 'move' else None
 	if changes.moved_from is not None:
 		return 'move', changes.moved_from
-	return ('changed' if held_before else 'create'), None
+	return {'missing': 'create', 'unreadable': 'held'}.get(before, 'changed'), None
 
 def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder:bool, list_files:bool = True, reading:VaultReading = None, say:bool = False, unread:list = None):
 	'''
@@ -23062,10 +23062,10 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 			# place: neither its own row nor its counts tell that. The names that the two versions list tell a folder that came from one that was only written another way, on a vault that takes the two for one: under
 			# the same name any move brought another, and under another name all but the move from that very name did, no move at all among them
 			came = changes.moved_from != (None if name == older else os.path.join(then, older))
-			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came))
+			changed = (not held_before or changes.row is not None or (folder and (any(changes.counts.values()) or changes.made_above or came or 'unreadable' in (walked.kind, below.kind) and walked.path != below.path))
 				or (not folder and not same_landing(walked, below)))
 			if changed:
-				event, source = held_event(changes, walked, held_before)
+				event, source = held_event(changes, walked, below.kind)
 				yield HistoryRow(version, event, size, source, changes.counts, changes.files, made_as)
 		else:
 			# where the vault takes the two for one, moved to the path written another way, with nothing there by that name, is gone: a rename of a folder above took it there before its delete. The version is
@@ -23118,7 +23118,7 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=True, list_files=list_files, reading=reading))
 
 HISTORY_LABELS = {'create': 'created', 'modify': 'modified', 'attrib': 'attributes changed', 'delete': 'deleted',
-	'changed': 'changed', 'oldest': 'oldest kept copy'}
+	'changed': 'changed', 'oldest': 'oldest kept copy', 'held': 'held; what the version before it holds cannot be read'}
 
 def history_label(row:HistoryRow) -> str:
 	'''
