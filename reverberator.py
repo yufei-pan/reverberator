@@ -1689,7 +1689,8 @@ RESTORE_MARKER_BYTES = (1 << 20) + (1 << 16)
 # (copy_command(), copy.c), which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). cp's
 # 'failed to preserve times for' and 'failed to preserve permissions for' are not here: they are printed only under --parents (cp.c's
 # re_protect()), which no command of ours passes (an earlier cut of this list had them, on a premise the VM run disproved: ruled out, 2026-12-13). The attribute
-# phrases are libattr's: cp names an extended attribute that it could not keep and ends with 0 where that was all
+# phrases are libattr's, kept should -a's rule change: cp -a prints no line for an extended attribute it could not keep
+# (its manual)
 COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve authorship', 'preserving permissions for', 'preserving times for', 'setting permissions for',
 	'setting attribute', 'getting attribute', 'listing attributes', 'extended attributes', 'security context')
 # the disk written to is full, or a quota used up: of a backup (out_of_room()), and of a restore's copy or folder, which is made once more (restore_entry())
@@ -15323,14 +15324,12 @@ def copy_command(source_path:str, dest_path:str) -> list:
 
 	With -T and --remove-destination cp removes what stands at dest_path (never a folder, where it fails) and makes the file itself: it writes through no link
 	and into no file or folder it did not make, at no system call more (coreutils 9.7: one lstat in place of the open that asked whether the name is a folder).
-	-dR --preserve=all is what -a stands for, but for one thing: it names an extended attribute that it could not keep, which -a leaves out in silence (one that the filesystem has no
-	place for at all, ENOTSUP, neither names).
 
 	Examples:
 		>>> copy_command('/m/a', '/v/.t.reverberator-partial')
-		['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
+		['cp', '-a', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', '/m/a', '/v/.t.reverberator-partial']
 	'''
-	return ['cp', '-dR', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
+	return ['cp', '-a', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
 def read_where(path:str, st:os.stat_result, tell) -> str:
 	'''
@@ -15458,7 +15457,7 @@ def cp_error(line:str) -> str:
 def copy_metadata_failure(line:str, temp_name:str) -> bool:
 	'''
 	Whether a line cp wrote only says some metadata of the copy written to the partial file named temp_name (a base
-	name) could not be kept: it names that file, and cp's message says so. With temp_name '' the file it names is not asked: a copy that ended with 0 is warned of where any line says so, one that names the source too.
+	name) could not be kept: it names that file, and cp's message says so.
 
 	Examples:
 		>>> name = '.0f.reverberator-partial'
@@ -15466,9 +15465,6 @@ def copy_metadata_failure(line:str, temp_name:str) -> bool:
 		True
 		>>> copy_metadata_failure(f"cp: error writing '/v/failed to preserve ownership/{name}': No space left on device", name)
 		False
-		>>> # with exit 0: cp's line on an attribute of the source counts, another program's line (the loader's) does not
-		>>> [copy_metadata_failure(line, '') for line in ("cp: getting attribute 'user.a' of '/m/a': Input/output error", "ERROR: ld.so: object '/gone.so' cannot be preloaded: ignored.")]
-		[True, False]
 		>>> # cp's --parents lines, which the daemon's command never prints, are no metadata failure of ours
 		>>> copy_metadata_failure(f"cp: failed to preserve times for '/v/{name}': Operation not permitted", name)
 		False
@@ -15643,13 +15639,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	made (TreeWriter.link_kept()): it has no lines and succeeded, and is put in place, or left, as a finished copy is.
 
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
-	file it could not keep (a warning says so, with cp's exit 0 too: an extended attribute the vault refuses): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
+	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that came out as a folder, a folder having taken the file's place while it was about to
 	be copied, is not put in place (one lstat a copy): it goes, the destination stays as it was, with its row where it holds something, and the next backup takes the folder as one. One that
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
 	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
 	before each batch, as feed_unread() says (never for ENAMETOOLONG). A destination holding nothing then stops being tracked in
-	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata, cp's exit not 0, is appended to unsynced,
+	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
 	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry, a file's, folder's or 'o' row ( do_backup(), VaultManifest.mark_meta_retry(),
 	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
@@ -15689,10 +15685,9 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				error = '; '.join(lines)
 				succeeded = copy.task.returncode == 0
 			temp_name = os.path.basename(copy.temp_path)
-			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None):
+			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None:
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
-				# an extended attribute that the vault refuses alone (exit 0) is refused again: said, not tried again
-				if unsynced is not None and not succeeded:
+				if unsynced is not None:
 					unsynced.append(copy.source_path)
 				succeeded = True
 			# where the vault takes two names for one ( VaultNames.second_name() ), the place of a copy that nothing stood at as it was queued is looked at again: the other of two new names can be there since.
@@ -24558,7 +24553,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 			# the OSError that put the finished copy in place and failed, when one did; and whether a run again would meet the same failure
 			raised, refused_again = None, False
 			temp_name = os.path.basename(copy.temp_path)
-			if lines and (any(copy_metadata_failure(line, '') for line in lines) if succeeded else all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path)):
+			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
 				report.warn(rel, f'copied without all of its metadata: {error}')
 				narrow_a_copy(copy.source_path, copy.temp_path)
 				succeeded = True
