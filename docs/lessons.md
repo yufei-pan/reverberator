@@ -123,3 +123,7 @@ Claude Code read returns, measured 2026-11-15), ask the user.
 - **2026-12-24 reverberator 0.56.4: a new log folder is made for the daemon's user alone**: what names the contents of a closed store, its log among them, starts as closed as the store.
 - **2026-12-24 reverberator 0.56.5: an older version keeps an entry under the name its folder lists**: what a look by path finds can be another name's entry: before it is removed, recorded or linked to, ask what the folder lists.
 - **2026-12-24 reverberator 0.56.5: each change list names the path its job went by**: a record that names things by a path that can change also says which path that was, and where that led then.
+- **2026-12-26 reverberator 0.56.7: a whole job in place is asked for the room of the version it restores**: a refusal is asked of the thing that will be done, never of the number at hand; a cheap bound may let pass, and where it does not, look.
+- **2026-12-26 reverberator 0.56.7: what a restore moves aside is left out by its old name too**: a rule a person wrote about a thing goes on holding for it under a name that the program gives it.
+- **2026-12-26 reverberator 0.56.7: a restore's marker no longer lists the entries kept without all of their metadata**: before a record is kept so that something can be said again, look whether the next run meets it again anyway.
+- **2026-12-26 reverberator 0.56.7: a whole job whose version tells nothing of its top folder is restored closed**: what nothing tells of is given the closed form and said, never a value at hand that looks like an answer.

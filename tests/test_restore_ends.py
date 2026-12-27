@@ -475,8 +475,10 @@ def test_a_restore_in_place_from_a_version_about_to_go_says_so(version, says, fo
 
 # ---- lines that say what is so, and a way out that can be taken
 
-def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_restored(job, tmp_path, capsys, monkeypatch):
-	# FAILS: "nothing in it was restored" of a folder that is whole, as the run that restored it was killed among the folders' owners: --accept ends it, which the line did not say
+@pytest.mark.parametrize('recopy', [False, True], ids=['its_copies_synced', 'its_copies_not_known_to_be_on_disk'])
+def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_restored(recopy, job, tmp_path, capsys, monkeypatch):
+	# FAILS: "nothing in it was restored" of a folder that is whole, as the run that restored it was killed among the folders' owners: --accept ends it, which the line did not say. Where the marker
+	# holds a recopy, --accept is refused, and the line said it all the same
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
 	run_backup(job)
 	write_rule(job)
@@ -484,18 +486,18 @@ def test_a_folder_that_a_run_cut_in_its_hand_over_gave_away_is_not_called_not_re
 	target = os.path.join(out, 'proj')
 	assert restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')[0] == 0
 	os.chmod(target, 0o700)
-	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True)
+	rv.write_restore_marker(target, job.job_name, 'proj', versions(job)[0], made=True, unsynced=recopy)
 	another_users(monkeypatch, f'{target}/sub')
 	another_users(monkeypatch, f'{version_path(job, 0)}/proj/sub')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == 1 and 'FAILED proj/sub: the folder in its place belongs to uid 1234: an earlier run was stopped as it gave the folders their owners, which --accept finishes\n' in err, err
+	way = f': move {target} aside and restore it fresh' if recopy else ', which --accept finishes'
+	assert code == 1 and f'FAILED proj/sub: the folder in its place belongs to uid 1234: an earlier run was stopped as it gave the folders their owners{way}\n' in err, err
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
-	assert (code, err) == (0, ''), stdout
+	assert (code, err) == (0, '') if not recopy else code == rv.EXIT_USAGE, (stdout, err)
 
 
-@pytest.mark.parametrize('mounted', [True, False], ids=['a_mount_point', 'a_folder'])
-def test_the_way_out_of_another_restores_marker_can_be_taken(mounted, job, tmp_path, capsys, monkeypatch):
-	# FAILS [a_mount_point]: "or move it out of the way", which a mount point, as a job's folder often is, cannot be
+def test_the_way_out_of_another_restores_marker_can_be_taken(job, tmp_path, capsys):
+	# FAILS: "or move it out of the way", which a mount point, as a job's folder often is, cannot be, and a bind mount of the same filesystem is told by nothing
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	seed_monitor(job, {'a.txt': 'b'})
@@ -504,10 +506,8 @@ def test_the_way_out_of_another_restores_marker_can_be_taken(mounted, job, tmp_p
 	shutil.rmtree(job.monitor)
 	v0 = versions(job)[0]
 	mark(job.monitor, job, '', v0.name)
-	ismount = os.path.ismount
-	monkeypatch.setattr(os.path, 'ismount', lambda path: path == job.monitor if mounted else ismount(path))
 	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '1')
-	way = 'move all it holds, hidden names too, out of it (it is a mount point)' if mounted else 'move it out of the way'
+	way = 'move it out of the way (of a mount point, all it holds, hidden names too)'
 	assert (code, stdout) == (rv.EXIT_USAGE, '') and err.endswith(f'version {v0.name}: run that restore again to finish it, or {way}\n'), err
 	os.unlink(f'{job.monitor}/{rv.RESTORE_MARKER_NAME}')
 	assert restore(tmp_path, capsys, job.monitor, '--in-place', '--yes', '--version', '1')[0] == 0

@@ -23752,8 +23752,8 @@ class RestoreReport:
 		elif self.accepted:
 			head = f'Kept {self.target} as it is, restored from V{self.version.number}: gave {self.handed_over} folders their own metadata, copied nothing'
 			if self.failed:
-				# the sync after the hand-over failed, or a folder was not where the restore made it (hand_over_folders()): each line says
-				# which
+				# the sync after the hand-over failed, a folder was not where the restore made it (hand_over_folders()), or a folder of the version
+				# could not be listed (accept_restore()): each line says which
 				head += ', but with the failures below'
 		else:
 			head = f'Restored {self.restored} entries ({show_size(self.bytes)})'
@@ -25410,7 +25410,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 							there = os.lstat(dest) if marked and raised is None else None
 							# its version's owner has it: only a hand-over gives it that, and all in it was restored by then
 							handed = there is not None and stat.S_ISDIR(there.st_mode) and (there.st_uid, there.st_gid) == (walked.st.st_uid, walked.st.st_gid)
-							report.fail(entry_rel, f'{reason}: ' + ('an earlier run was stopped as it gave the folders their owners, which --accept finishes' if handed else 'nothing in it was restored'), error=raised)
+							# a recopy refuses --accept (refuse_accept_unsynced()): there the target goes aside
+							way = ', which --accept finishes' if not recopy else f': move {target} aside and restore it fresh' if report.made else ': restore into a new folder instead'
+							report.fail(entry_rel, f'{reason}: ' + (f'an earlier run was stopped as it gave the folders their owners{way}' if handed else 'nothing in it was restored'), error=raised)
 							refused.add(entry_rel)
 							if getattr(raised, 'errno', None) in NO_ROOM:
 								# no batch fills of what is not walked, so the disk is asked at once
@@ -26033,8 +26035,8 @@ def refuse_accept_unsynced(target:str, marker:dict) -> None:
 def check_marker_matches(target:str, marker:dict, job_name:str, rel:str, version:KeptVersion = None) -> None:
 	'''A CommandError unless marker, which read_restore_marker() read at target, is the one of a restore of rel of job_name (from version, once it is picked).'''
 	if (marker['job'], marker['path']) != (job_name, rel) or (version is not None and marker['version'] != version.name):
-		way = 'move all it holds, hidden names too, out of it (it is a mount point)' if os.path.ismount(target) else 'move it out of the way'
-		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or {way}')
+		# a mount point cannot be moved, and a bind mount of the same filesystem is not told as one: one line that holds for both
+		raise CommandError(f'{target} holds the unfinished restore of job {marker["job"]}, path {marker["path"] or "."}, version {marker["version"]}: run that restore again to finish it, or move it out of the way (of a mount point, all it holds, hidden names too)')
 
 def held_marker(target:str, job_name:str, rel:str, version:KeptVersion, accept:bool = False) -> dict:
 	'''
