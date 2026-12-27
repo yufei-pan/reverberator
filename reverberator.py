@@ -1525,7 +1525,9 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} {ended} after {int((clock() - started) // 60)} min')))
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
-				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else getattr(flag, 'look_error', None) or what
+				# what tells of the row's cell only while the flag is down: a cell that names no disk ( 'N/A', blank, auto ) has its flag set, as one has whose disk is there, and then the path is just not there yet
+				said = what if flag is not None and not flag.is_set() else what.partition(':')[0]
+				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else getattr(flag, 'look_error', None) or said
 			if waits is not None:
 				waits()
 				waits = None

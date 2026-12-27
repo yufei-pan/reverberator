@@ -651,6 +651,24 @@ def test_a_wait_for_another_disk_than_the_row_names_says_which_cell_to_change(jo
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('cell', ['N/A', '', 'auto'])
+def test_a_wait_for_a_path_that_is_not_there_says_no_cell_that_names_no_disk(job, poll_fast, cell):
+	# fails where the wait always says the cell: a row that names no disk has nothing in it to set to auto, and its path is just not there
+	from tests.test_pool_pause import _control, _stop
+	control, missing = _control(job), os.path.join(job.root, 'gone')
+	flag = rv.FS_SIGNATURE_MONITOR.register(missing, cell)
+	thread = threading.Thread(target=rv.wait_for_path, args=(control, flag, missing, rv.MONITORED_NOT_READY), daemon=True)
+	thread.start()
+	def reasons() -> list:
+		with control._lock:
+			return [why for _, _, why, _ in control._waits]
+	try:
+		wait_until(lambda: flag.is_set() and reasons() == ['monitored filesystem not ready'], message='the wait says the cell')
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
 def test_a_disk_whose_look_fails_otherwise_leaves_its_row_as_it_is(tmp_path, monkeypatch):
 	# fails on 0.56.6 (the error goes through parse_rules(), so no job of the rule file starts): the look at the disk of one row's path meets an error that nobody expected
 	def failing(*args, **kwargs):
