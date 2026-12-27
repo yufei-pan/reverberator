@@ -43,7 +43,7 @@ USERS = {
 	'remove_orphan': {'remove_entry'},
 	# never the vault: a restore writes its destination
 	'finish_restore_copies': {'place_new_entry', 'give_link_text'},
-	'restore_entry': {'cp_af_copy_path'},
+	'restore_entry': {'cp_af_copy_path', 'mcae.run_command'},
 }
 
 
