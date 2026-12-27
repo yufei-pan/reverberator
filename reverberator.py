@@ -25939,8 +25939,9 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			raise CommandError(f'Not restoring in place: {reason}; {ways[0]}')
 		raise CommandError(f'Not restoring into {named}: {reason}; {ways[1]}')
 	for rule in rules:
-		# the job's own folder in the vault too, as it can be a link elsewhere. target as it is: its folder is resolved, and a link at its own name is moved aside as a link, wherever it leads
-		for vault in (real_path(rule.vault_path), real_path(job_vault_path(rule))):
+		# the job's own folder in the vault too, as it can be a link elsewhere; each by where it leads and as written, as a link on its way can be what is moved aside. target as it is: its
+		# folder is resolved, and a link at its own name is moved aside as a link, wherever it leads
+		for vault in [way(path) for path in (rule.vault_path, job_vault_path(rule)) for way in (real_path, os.path.normpath)]:
 			if target == vault or lies_below(target, vault):
 				raise CommandError(f'{target} is inside the vault {vault}: restore somewhere else')
 			if dest is None and lies_below(vault, target):

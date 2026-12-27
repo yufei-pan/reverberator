@@ -813,6 +813,18 @@ def test_in_place_never_moves_the_jobs_folder_in_the_vault_aside(job, tmp_path, 
 	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'is inside the vault {os.path.realpath(kept)}: restore somewhere else' in err, err
 
 
+def test_in_place_never_moves_aside_the_link_the_vault_is_reached_by(job, tmp_path, capsys):
+	# FAILS: the folder goes aside with the link in it that the Vault Path goes through: "Restored 0 entries", its place is empty, and the Vault Path leads nowhere
+	seed_monitor(job, {'media/a.txt': 'a'})
+	run_backup(job)
+	os.symlink(job.vault, f'{job.monitor}/media/backups')
+	job = job._replace(vault=f'{job.monitor}/media/backups')
+	write_rule(job)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/media', '--in-place', '--version', '0')
+	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'Not restoring in place: {job.monitor}/media holds the vault {job.vault}; restore into a folder instead\n' == err, (stdout, err)
+	assert tree(f'{job.monitor}/media') == {'a.txt': 'a', 'backups': ('->', os.path.realpath(job.vault))}
+
+
 # ---- output that cannot be written
 
 def run_for_real(argv, out, err, **env):
