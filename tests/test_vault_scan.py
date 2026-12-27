@@ -2062,7 +2062,7 @@ def test_a_version_whose_change_list_is_lost_is_kept_by_an_empty_one(tmp_path, r
 		it, them = ('that version', 'it') if len(empty) == 1 else ('those versions, one each', 'them')
 		steps.append(f'make an empty file {", ".join(empty)}, which keeps {it} (history then shows of {them} only what the version folders tell)')
 	if 0 in lost:
-		steps.append(f'move what is{" else" if empty else ""} wrong out of the job vault, keeping {"it" if len(named) == 1 else "them"}')
+		steps.append(f'move what{" else" if empty else ""} is wrong out of the job vault, keeping {"them" if beside else "it"}')
 	refused_at_both_doors(job, f'{", ".join(named)} in {vault} {"has" if len(named) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still '
 		f'refused once every disk of the vault is there, {", and ".join(steps)}{GOES_ON})')
 	for path in empty:
@@ -2087,7 +2087,7 @@ def test_a_lost_change_list_and_a_folder_that_is_no_versions_get_a_step_each(tmp
 	os.remove(os.path.join(vault, list_of(job, 1)))
 	v1, v5 = os.path.basename(folder_of(job, 1)), os.path.basename(write_incomplete_version(job, 5, {'x': 'y'}))
 	refused_at_both_doors(job, f'{v1}, {v5} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is '
-		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move what is else wrong out of the job vault, keeping them{GOES_ON})')
+		f'there, make an empty file {os.path.join(vault, zero_list(v1))}, which keeps that version (history then shows of it only what the version folders tell), and move what else is wrong out of the job vault, keeping it{GOES_ON})')
 
 
 def test_a_gap_below_a_version_whose_list_is_lost_is_still_one(tmp_path, root_records):

@@ -3331,8 +3331,8 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 	# read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the next scan, as one
 	# raising at every call would fail that scan too): the scan fails, not permanent, with 'cannot place the change list of V3: <the file>
 	# cannot be read', then [eio] ': Input/output error', the others the error in parentheses, and after either remembered_inner_mounts()'s
-	# way out (INNER_MOUNTS_WAY_OUT); nothing changed (current_version, every list's name, the database's bytes), and no transaction begun
-	# (a VaultManifest.begin() stand-in records none in the failed scan, and is reached in the next one, the companion's); then the file put
+	# way out (INNER_MOUNTS_WAY_OUT); nothing changed (current_version, every list's name, the database's bytes), and no transaction begun for the placement
+	# (a VaultManifest.begin() stand-in records the scan's own alone in the failed scan, empty, and more in the next one, the companion's); then the file put
 	# right, [eio] the stand-in gone: the next scan places V3, the database's set the file's
 	vault = job.job_vault
 	_cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])

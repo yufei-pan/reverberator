@@ -2954,7 +2954,7 @@ def not_at_its_name(vault, named, name, pooled, earlier=(), strays=(), stray_pri
 	T-A: the refusal of a version the database names whose folder shows and whose list is at its name nowhere; earlier, the private folders
 	holding a list of it under another name, moved out before the empty file (Task 4's leftovers, Q2: once it is made T-A no longer stands,
 	and the next scan removes the private folders by their name, on a pool too: the version is listed then, so what they hold is another
-	attempt's list beside it, not a list whose folder does not show, which a pool's scan keeps and refuses); strays, the names of the other folders with no change list that the next
+	attempt's list beside it); strays, the names of the other folders with no change list that the next
 	scan's count rule would refuse once the empty file is made; stray_privates, the private folders holding a change list of a stray, each
 	with the strays whose list it holds (moved_privates()).
 	"""
@@ -5442,8 +5442,7 @@ def test_the_scan_removes_no_whole_list_of_a_folder_that_has_no_list(r_job, root
 	# but the others of several, one being placed). Each state built (sweep_state() for the sweep's), then a scan (get_vault_info(), a refusal
 	# let through): a shutil.rmtree stand-in records each private folder it removes, with its listing and the job vault's version folders
 	# with no list at that moment (version_folders_without_list()); no recorded name '<F>--<record>' (CHANGE_LIST_RECORD reads <record>)
-	# whose <F> is one of them. A list whose folder does not show counts for none here (these states are off a pool, where the removal takes it
-	# by design; on a pool the scan refuses it before the removal: round 0.56.2's Task 1b, Q117 (ii) (c)). The
+	# whose <F> is one of them. A list whose folder does not show counts for none here (the removal takes it by design, on a pool as off one). The
 	# three states of this round's own are placed on the branch, so the scan is asserted not to refuse there (a refusal removes nothing and
 	# would pass for nothing); the stand-in is asserted reached where the scan must remove a private folder whatever it places, the two-list
 	# states
@@ -6744,7 +6743,7 @@ def test_on_a_pool_the_sixth_texts_look_at_a_private_folder_that_fails_is_no_abs
 	# (naming no folder) where this one's look fails. The state of the test above (the stand-in pool, V3 cut once its list had its name, every
 	# version folder on the disk out, the database naming V2, staging and the private folder showing), the private folder made unreadable
 	# (mode 000, as uid 65534 gets EACCES at its listing): at both doors, twice, the scan raises 'cannot read a private folder of <job vault>,
-	# nothing in the vault is removed: <the error>', not permanent, as the later refusal's look does (a look that fails is no absence of the
+	# nothing in the vault is removed: <the error>', not permanent (a look that fails is no absence of the
 	# list), and it is neither the sixth text without the folder nor T-B; the folder and its list kept, and every name under the job vault
 	# as it was (a listing made before the mode change and after it is undone: untouched() would compare the mode and the change time the
 	# test itself changes; Task 4's leftovers, Q4: this pins "nothing in the vault is removed"); the mode restored, the sixth text again
@@ -8193,7 +8192,7 @@ def test_a_restart_after_the_warning_loses_nothing(r_job, root_records, monkeypa
 	assert the_next_backup_is_exact(r_job, capsys, 3) == (loss if ends == 'a_stop_as_it_looks' else [])
 
 
-def test_a_database_that_cannot_be_written_stops_the_comparison_and_no_scan(r_job, root_records, capsys):
+def test_a_database_that_another_holds_stops_the_comparison_and_the_scan(r_job, root_records, capsys):
 	# FAILS on 0.56.3 (run on its code): the scan writes the database once it finds files of V2 gone. V3, cut, removed: the scan asks nothing of V2's files, so the vault is read, with no line. Then another connection
 	# holds the write lock of the vault database, over a manifest that does not wait for it ('database is locked', the real error): the comparison, which writes what it found, fails as any would, nothing said and the
 	# database as it was, and so does a scan (round 0.56.7: whoever holds it can be another daemon in the middle of a backup); and the next one finds what there is to find

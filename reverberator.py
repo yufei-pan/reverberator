@@ -10699,7 +10699,7 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	renamed with its list, would be); when two version folders have one number (every such number in one line), or one has two change
 	lists; when an entry with a change list's name for no folder there is no regular file, or
 	names a version folder that cannot be told gone, or is not below the oldest committed version; and when the committed
-	versions' numbers have a gap. Each refusal of what is there, not of a look that failed, gives a step to do by hand (round 0.56.4 gave the
+	versions' numbers have a gap (a number between them with neither a change list nor a folder). Each refusal of what is there, not of a look that failed, gives a step to do by hand (round 0.56.4 gave the
 	last six theirs); of the folders of one number the one stays that the version before leads into, the first made where it leads into
 	more than one (version_entries()), and the step says that older versions can read short where they led into what goes out.
 	'''
@@ -11059,8 +11059,8 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 		# the step ends with the named version forgotten: the folders with no list that the next scan's count rule then refuses (the one after
 		# the newest listed version can be a cut backup's) are named in it too, or that scan meets the operator with a second refusal; with
 		# no version showing every one is named as listless. The private folders holding a whole list of a folder the step moves out are named
-		# with it (round 0.56.2, spec section 2; for the listless ones, fix round 1: the next scan removes the private folders by their name
-		# off a pool, and refuses such a list on a pool, where this step ends "and the next attempt goes on, or names what is next")
+		# with it (round 0.56.2, spec section 2; for the listless ones, fix round 1: the next scan removes the private folders by their name,
+		# on a pool as off one)
 		if listing.versions:
 			strays = refused_orphans(listing.orphans, newest + 1)
 			raise VaultScanError(named_folder_not_shown(job_vault, named, private_change_lists(listing.unfinished, named), None, pool, strays,
@@ -11901,7 +11901,8 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	file holds the set of the attempt whose tree was complete, while a database naming the version before holds that version's set, which
 	leaves out an inner disk the placed version first remembered: unmounted at the next comparison, its folder would read as emptied, its
 	files out of the next version, with no line (round 0.56.2's spec section 1, the companion). Where the file reads, its set is written into
-	the database and committed (set_inner_mounts(), written only where it differs, _set_meta(): nearly every placement writes nothing); a file
+	the database and committed (set_inner_mounts(), written only where it differs, _set_meta()), with the void of the matched time (record_matched(), 0: only the commit would have carried the time that a folder no batch
+	could read held back); a file
 	not there leaves the database's set, with no line; one that cannot be read (OSError) or is no record (ValueError) fails the placement
 	before anything is begun, naming the file and the error, then remembered_inner_mounts()'s way out
 	(INNER_MOUNTS_WAY_OUT), and the next attempt tries again. Then current_version
@@ -12187,14 +12188,12 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	folder holds a list of the version the manifest names, that list's only copy, it is refused with T-B instead (named_folder_not_shown()),
 	its step keeping the list. On a mergerfs pool a manifest that names a version is refused instead, nothing written by the refusal (the
 	sixth text, after the manifest's open and the staging repair that precede it), as a disk out of the pool's list can hide every version
-	folder and list at the daemon's first look; its step names, first, the private folders of the write's mark that hold a whole change list
-	of any version (round 0.56.2, fix round 1), then those of either
+	folder and list at the daemon's first look; its step names, first, the private folders of either
 	prefix that hold a change list of the version the database names (as T-B names them: the version's only copy this scan can see, which
-	the next attempt's removal of the private folders would take once the database names none; one of 0.56's prefix holds one the
-	whole-list look does not take), where one shows, and a look
+	the next attempt's removal of the private folders would take once the database names none), where one shows, and a look
 	that fails raises VaultScanError ('cannot read a private folder of <job vault>, nothing in the vault is removed: ...'). Where it names
 	none (that step's way out, or T-B's pool form, leaves an empty database), current_version goes as off a pool (round 0.56.2, spec
-	section 3), after every refusal of the scan has passed (the hidden-list check above all, so a refusal removes nothing) and right
+	section 3), after every refusal of the scan has passed (so a refusal removes nothing) and right
 	before the private folders' removal: read on each listed disk (current_version_on_disks()), the pool checked right after that read,
 	and removed on each listed disk directly, with one WARNING that says only what shows ('Removing <job vault>/current_version: it
 	names <version>, and no version of <job vault> shows, which a disk out of the pool's list can hide'), the pool told right after
@@ -12351,7 +12350,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 					f'(history then shows of {"it" if len(lost) == 1 else "them"} only what the version folders tell)')
 			# "has" for one folder named, "have" for more; "of it" for one folder; "keeping it" for one folder with nothing moving with it, "keeping them" otherwise
 			if not lost or refused_orphans([path for path in refused if path not in lost], newest + 1):
-				step += f'{", and " if step else ""}move {held}what is{" else" if step else ""} wrong out of the job vault, keeping {"it" if len(listing.orphans) == 1 and not held else "them"}'
+				step += f'{", and " if step else ""}move {held}what{" else" if step else ""} is wrong out of the job vault, keeping {"it" if len(refused) - len(lost) == 1 and not held else "them"}'
 			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off '
 				f'({back}if it is still refused once every disk of the vault is there, {step}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of

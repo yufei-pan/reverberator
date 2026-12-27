@@ -2466,7 +2466,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     them, a cut between the two renames that record a folder, the versions before lack that folder whichever stays); where it held more
     (other versions, the vault database), the states under "What
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
-    not run. `history` of a folder that the empty file keeps shows of that version only what its folders tell.
+    not run. `history` of a folder that the empty file keeps shows of that version only what its folders tell, and a version that an empty list keeps counts 0 bytes and 0 inodes in the Backup Size Limit and in status until it is pruned, so the limit is passed by what it holds.
   - What stays from round 0.56.2, Q131 (b)'s clause, a cut before the list is whole: on a pool, a backup cut before its change list had its name
     (inside the list's write, a list at its temporary name, or earlier) whose version folder a disk out of the pool's list at the daemon's first look
     hides keeps 0.56.1's outcome: the scan removes what is left of the list with its private folder (`Removing unfinished change list: <private
