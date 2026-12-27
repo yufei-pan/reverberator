@@ -11439,13 +11439,14 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 		return
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	mixed = []
-	pending = ['']
+	# (the folder, whether the version before holds a real folder there: where it holds a link, a file or nothing, it forwards nothing below, and no look goes through a link of the tree's own)
+	pending = [('', True)]
 	while pending:
-		folder = pending.pop()
+		folder, held = pending.pop()
 		for name, found in entries_on_disks(disks, folder).items():
 			rel = os.path.join(folder, name)
 			try:
-				if forwards_to_version(os.path.join(previous, rel), rel, number + 1):
+				if held and forwards_to_version(os.path.join(previous, rel), rel, number + 1):
 					continue
 			except FileNotFoundError:
 				kind_in_version(os.path.join(previous, rel))
@@ -11453,7 +11454,7 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 				pass
 			folders = sum(entry.is_dir(follow_symlinks=False) for entry in found)
 			if folders == len(found):
-				pending.append(rel)
+				pending.append((rel, held and kind_in_version(os.path.join(previous, rel)) == 'd'))
 			elif folders:
 				mixed.append(rel)
 	if not mixed:

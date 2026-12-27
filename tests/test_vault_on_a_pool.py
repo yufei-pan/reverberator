@@ -950,6 +950,32 @@ def test_what_a_cut_backup_made_is_copied_again_where_a_listing_lacks_it(job, ro
 	vault.is_right()
 
 
+def test_a_cut_backup_where_a_folder_took_a_links_place_is_finished_without_a_look_through_the_link(job, root_records, fake_pool, monkeypatch):
+	# FAILS: a start looked for d/x in the version before through its link d, which leads to itself, and no start got past it
+	pool = Mirrored(fake_pool, job, monkeypatch)
+	write_rule(job)
+	link = os.path.join(job.monitor, 'd')
+	os.symlink('d', link)
+	seed_monitor(job, {'k': 'k'})
+	run_backup(job)
+	os.unlink(link)
+	seed_monitor(job, {'d/x': 'x'})
+	def cut(*args, **kwargs):
+		raise Cut()
+	with monkeypatch.context() as patched:
+		# every record made, no change list yet
+		patched.setattr(rv, 'prepare_change_list', cut)
+		with pytest.raises(Cut):
+			run_backup(job)
+	run_backup(job)
+	view_truth.WRONG.clear()
+	pool.is_well()
+	before, newest = committed_versions(job)[-2:]
+	assert os.readlink(os.path.join(before, 'd')) == 'd'
+	with open(os.path.join(newest, 'd', 'x'), encoding='utf-8') as f:
+		assert f.read() == 'x'
+
+
 # ---- what a start says of a folder of the vault that a disk cannot read
 
 @pytest.mark.parametrize('disk', ['answers_again', 'has_left'])
