@@ -1684,8 +1684,8 @@ def test_a_restore_cut_at_its_first_copy_is_whole_after_a_run_again_where_two_fo
 			os.mkdir(out)
 			argv = f'{job.monitor}/proj', out, '--version', '0'
 			assert cut_at_its_first_copy(getattr(signal, cut), tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED if cut == 'SIGINT' else -signal.SIGKILL)
-			# a killed run leaves its copy, for the run again to take
-			assert cut == 'SIGINT' or partials(out)
+			# a killed run leaves its copy, in one of the two folders, for the run again to take; the block kept beside the marker, at the top, has a partial's name too
+			assert cut == 'SIGINT' or [rel for rel in partials(out) if os.path.dirname(rel) != 'proj']
 			met.clear()
 			with monkeypatch.context() as patched:
 				patched.setattr(rv, 'make_restore_folder', making)
