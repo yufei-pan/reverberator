@@ -8265,7 +8265,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			return
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
 		damaged = damaged_database(os.path.join(vault_path, job_name), manifest, e)
-		reason = scan_refusal if scan_refusal is not None else damaged or job_failure_reason(e, os.path.join(vault_path, job_name))
+		# a database started over is said, whatever the scan made of the damaged page that it met
+		reason = damaged or (scan_refusal if scan_refusal is not None else job_failure_reason(e, os.path.join(vault_path, job_name)))
 		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
 		if job is None:
 			GREEN_LIGHT.clear()

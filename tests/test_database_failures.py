@@ -64,7 +64,7 @@ def test_a_damaged_page_of_the_database_ends_one_attempt(job, state, capsys, mon
 	os.remove(os.path.join(job.monitor, NAMES[3]))
 	control = rv.JobControl(job.job_name)
 	why = attempt(job, control)
-	assert why.startswith({'between_two_backups': f'the vault database {job.job_vault}/{rv.MANIFEST_FILE_NAME} was damaged (database disk image is malformed) and is started over: ', 'after_a_cut_backup': 'cannot make the tree '}[state]), why
+	assert why.startswith(f'the vault database {job.job_vault}/{rv.MANIFEST_FILE_NAME} was damaged (database disk image is malformed) and is started over: '), why
 	assert 'Traceback' not in capsys.readouterr().out
 	assert attempt(job, control) is None
 	old, new = (read_view(job.job_vault, os.path.basename(version)) for version in committed_versions(job))
