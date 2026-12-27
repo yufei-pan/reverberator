@@ -12,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_LIBC_SYNCFS, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
-from tests.harness import create_job, mark_unchecked_by_hand, on_folder_open, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
+from tests.harness import copy_alone, create_job, mark_unchecked_by_hand, on_folder_open, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
 from tests.test_names import columns, contents, database
 from tests import version_view_ground_truth as view_truth
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
@@ -247,7 +247,7 @@ def test_manifest_for_another_version_is_listed_again_from_the_vault(job):
 	seed_monitor(job, {'a.txt': 'hello', 'new.txt': 'n'})
 	v0 = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
 	os.makedirs(v0)
-	rv.cp_af_copy_path(os.path.join(job.monitor, 'a.txt'), os.path.join(v0, 'a.txt'))
+	copy_alone(os.path.join(job.monitor, 'a.txt'), os.path.join(v0, 'a.txt'))
 	tracked_manifest(job.job_vault, os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800'), ['gone.txt']).close()
 	entries = OrderedDict()
 	manifest = rv.delta_generate_backup_entries(entries, rv.VaultEntry(0, v0, 0, 1, 1), job.monitor, paused=frozenset())

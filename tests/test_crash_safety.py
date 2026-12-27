@@ -6,7 +6,7 @@ import threading
 
 import reverberator as rv
 import pytest
-from tests.harness import committed_versions, create_job, run_backup, seed_monitor, tracked_manifest
+from tests.harness import committed_versions, copy_alone, create_job, run_backup, seed_monitor, tracked_manifest
 
 pytestmark = pytest.mark.unit
 
@@ -245,7 +245,7 @@ def test_symlink_dest_resolving_like_source_is_replaced(tmp_path):
 	os.symlink('python3', dst)
 	assert os.path.realpath(src) == os.path.realpath(dst)
 	old = os.stat(dst, follow_symlinks=False).st_ino
-	ok = rv.cp_af_copy_path(src, dst)
+	ok = copy_alone(src, dst)
 	# return_code_only: 0 means success, and a refusal returns False, which equals 0
 	assert ok is not False and ok == 0
 	assert os.path.islink(dst)

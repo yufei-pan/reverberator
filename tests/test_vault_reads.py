@@ -43,7 +43,7 @@ NOT_ASKED = {
 	# what is there is no folder, or a restore's temp
 	'put_back_recorded': {'remove_entry'}, 'TreeWriter.discard_temp': {'remove_entry'},
 	# a writer with no version before it: a restore's, or one made by default for a caller that has none
-	'cp_af_copy_path': {'TreeWriter'}, 'discard_copies': {'TreeWriter'}, 'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
+	'discard_copies': {'TreeWriter'}, 'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
 	# commands
 	'resolve_version_entry': {'walk_folder'}, 'say_made_under': {'walk_folder'}, 'cut_backup_problems': {'walk_version', 'handed_over_to'},
 }
@@ -55,7 +55,7 @@ LOOKERS = {
 	'raises where nothing is there': 'lstat_in_version ShownEntry.__init__ listed_name give_link_text TreeWriter.ensure_real TreeWriter.unfold',
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
-	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over cp_af_copy_path staged_name remove_entry',
+	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.respell finish_copies make_real_folder hand_over staged_name remove_entry',
 	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
 		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder'),
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '

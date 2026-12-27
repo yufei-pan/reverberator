@@ -182,12 +182,26 @@ def listed_folder(name) -> str:
 	return os.readlink(f'/proc/self/fd/{name}') if isinstance(name, int) else os.path.realpath(name)
 
 
+def copy_alone(source: str, dest: str):
+	"""A copy of source to dest, queued, waited for and put in place: cp's exit code, or False when nothing is copied."""
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	if rv.cp_af_copy_path(source, dest, mcae, pending) is False:
+		return False
+	while mcae.runningThreads:
+		mcae.wait(timeout=0.1)
+	copy, writer = pending[0], rv.TreeWriter(os.path.dirname(dest))
+	if copy.task.returncode == 0:
+		writer.place(copy.temp_path, os.path.basename(dest))
+	writer.discard_temp(copy.temp_path)
+	return copy.task.returncode
+
+
 def copy_now(writer, source: str, rel: str):
 	"""A copy of source to rel of the writer's tree, made and put in place now, as the replay queues and ends it: cp's exit code, or False when nothing is copied."""
 	writer.record(rel, True)
 	writer.flush_if_needed()
 	writer._folders_for_copy(source, rel)
-	return rv.cp_af_copy_path(source_path=source, dest_path=writer.path(rel))
+	return copy_alone(source, writer.path(rel))
 
 
 def seed_monitor(job: JobPaths, tree: dict) -> None:

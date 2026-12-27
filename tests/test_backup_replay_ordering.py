@@ -8,20 +8,6 @@ from tests.harness import create_job, run_backup, seed_monitor
 pytestmark = pytest.mark.unit
 
 
-# --- cp_af_copy_path() makes the parent folders ---
-
-def test_cp_creates_missing_parent_directories(tmp_path):
-	src = os.path.join(tmp_path, 'src.txt')
-	with open(src, 'w') as f:
-		f.write('hello')
-	dst = os.path.join(tmp_path, 'missing', 'nested', 'dst.txt')
-	assert not os.path.isdir(os.path.dirname(dst))
-	ok = rv.cp_af_copy_path(src, dst)
-	assert ok == 0
-	assert os.path.isfile(dst)
-	with open(dst) as f:
-		assert f.read() == 'hello'
-
 
 # --- prune_entries_covered_by_dir_creates() ---
 

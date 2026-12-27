@@ -177,20 +177,6 @@ def _partial_files(root):
 	return [os.path.join(folder, name) for folder, dirs, files in os.walk(root) for name in dirs + files if name.endswith('.reverberator-partial')]
 
 
-def test_failed_synchronous_copy_keeps_the_destination(job, monkeypatch):
-	src = os.path.join(job.monitor, 'a.txt')
-	open(src, 'w').write('new')
-	version = os.path.join(job.job_vault, 'V1--x')
-	os.makedirs(version)
-	dest = os.path.join(version, 'a.txt')
-	os.symlink('../V0--x/a.txt', dest)
-	def cp_fails_midway(command, **kwargs):
-		open(command[-1], 'w').write('part')
-		return 1
-	monkeypatch.setattr(rv.multiCMD, 'run_command', cp_fails_midway)
-	assert rv.cp_af_copy_path(src, dest) == 1
-	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
-
 
 def _sleep_running():
 	'''Whether this process has a running `sleep 30` child.'''
@@ -340,7 +326,7 @@ def test_metadata_only_failure_accepts_the_copy(job, capsys, temp_content):
 	assert not _partial_files(job.vault)
 
 
-def test_every_copy_runs_cp_by_the_same_rules(job, monkeypatch):
+def test_every_copy_runs_cp_by_the_same_rules(job):
 	src = os.path.join(job.monitor, 'a.txt')
 	open(src, 'w').write('a')
 	version = os.path.join(job.job_vault, 'V1--x')
@@ -351,14 +337,7 @@ def test_every_copy_runs_cp_by_the_same_rules(job, monkeypatch):
 	while mcae.runningThreads:
 		mcae.wait(timeout=0.1)
 	rv.discard_copies(pending)
-	commands = []
-	def run_command(command, **kwargs):
-		commands.append(command)
-		return 1
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
-	rv.cp_af_copy_path(src, os.path.join(version, 'b.txt'))
-	for command in (task.command, commands[0]):
-		assert command[:7] == ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
+	assert list(task.command)[:-2] == ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
 
 
 @pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])

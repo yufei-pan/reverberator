@@ -325,8 +325,7 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
-  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`) or where a copy runs alone
-  (`cp_af_copy_path()` with no executor), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
+  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
   limits.
 - `AsyncExecutor`, for a backup's or a restore's copies (`cp -dRf --preserve=all -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs) and
   removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's

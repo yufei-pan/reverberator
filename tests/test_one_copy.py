@@ -3,6 +3,8 @@ One copy of a file, a backup's and a restore's: what the change list calls it, w
 '''
 import errno
 import os
+import shutil
+import sqlite3
 import stat
 import time
 
@@ -190,7 +192,7 @@ def test_what_a_copy_replaces_is_looked_at_only_where_two_names_can_be_one(job, 
 	names = rv.VaultNames(job.job_vault, False)
 	names.folds = folds
 	made = looks_at(monkeypatch, os.path.join(version, 'x'))
-	_, copies = queued(os.path.join(job.monitor, 'x'), os.path.join(version, 'x'), look=rv.kind_in_version, names=names)
+	_, copies = queued(os.path.join(job.monitor, 'x'), os.path.join(version, 'x'), names=names)
 	assert made == ['lstat'] * folds
 	assert copies[0].new is not folds
 
@@ -375,3 +377,70 @@ def test_every_commit_of_a_version_flushes_the_vault_first(job, monkeypatch, cas
 		assert 'flush' not in steps and 'list' not in steps
 	else:
 		assert steps == ['flush', 'list', 'commit']
+
+
+def test_a_copy_looks_at_nothing_in_the_version_but_its_own_finished_copy(job, monkeypatch):
+	# the folder it goes into was looked at just before, and its hidden name is new: each look more is one for every file backed up, a round trip on a share or a pool
+	seed_monitor(job, {'d/x': 'x'})
+	run_backup(job)
+	writer = rv.TreeWriter(versions(job)[0].path, previous=versions(job)[0].path)
+	source, inside, looked = os.path.join(job.monitor, 'd', 'x'), [False], []
+	real_copy = rv.cp_af_copy_path
+	def copying(*args, **kwargs):
+		inside[0] = True
+		try:
+			return real_copy(*args, **kwargs)
+		finally:
+			inside[0] = False
+	monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+	for name in ('lstat', 'stat'):
+		def looking(path, *args, _real=getattr(os, name), **kwargs):
+			# not the ones of the program that cp is, which its executor looks for
+			if inside[0] and str(path).startswith(job.root):
+				looked.append(path)
+			return _real(path, *args, **kwargs)
+		monkeypatch.setattr(os, name, looking)
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	copying(source, os.path.join(writer.tree, 'd', 'x'), mcae, pending)
+	while mcae.runningThreads:
+		mcae.wait(timeout=0.1)
+	rv.discard_copies(pending)
+	assert looked == [source]
+
+
+@pytest.mark.parametrize('what', ['a file', 'a folder'])
+def test_a_move_whose_rows_cannot_be_written_copies_nothing_in_its_place(job, monkeypatch, what):
+	# the vault's disk is full: the rename is made, and the database takes no more. the next attempt finishes it
+	seed_monitor(job, {'d/a': 'a', 'd/b': 'b', 'f': 'f'})
+	run_backup(job)
+	source, target, is_dir = ('d', 'e', True) if what == 'a folder' else ('f', 'g', False)
+	move(job, source, target)
+	def full(self, *args):
+		raise sqlite3.OperationalError('database or disk is full')
+	given, copy_command = [], rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: given.append(source) or copy_command(source, dest))
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'move_tree' if is_dir else 'move_file', full)
+		with pytest.raises(sqlite3.OperationalError):
+			attempt_events(job, [(is_dir, 'move', target, source)], only_sync_attributes=True)
+	assert given == []
+	run_backup(job)
+	assert held(job, 'e/a' if is_dir else 'g') == ('a' if is_dir else 'f') and held(job, 'd/a' if is_dir else 'f') is None
+
+
+def test_what_cp_said_is_told_where_a_version_cannot_keep_an_old_file(job, monkeypatch):
+	# a vault that refuses the hard link keeps the old file by a copy: where that fails too, its words say why
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write_tree(job.monitor, {'a': 'a2'})
+	def refused(source, dest, **kwargs):
+		raise OSError(errno.EMLINK, os.strerror(errno.EMLINK), source, None, dest)
+	monkeypatch.setattr(os, 'link', refused)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: copy_command(source, dest) if source.startswith(job.monitor)
+		else ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', f"cp: error writing '{dest}': No space left on device"])
+	with pytest.raises(rv.JobFailure, match='by a copy, as it cannot be hard linked .*No space left on device'):
+		attempt_events(job, [(False, 'modify', 'a', None)], only_sync_attributes=True)
+
+
+

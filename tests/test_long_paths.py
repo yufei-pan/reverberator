@@ -5367,7 +5367,7 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 			raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src, None, dst)
 		def run_command(command, *args, **kwargs):
 			copied.append(command)
-			return 1
+			return SimpleNamespace(returncode=1, stderr=[])
 		with monkeypatch.context() as stand_in:
 			stand_in.setattr(os, 'link', link)
 			stand_in.setattr(rv.multiCMD, 'run_command', run_command)

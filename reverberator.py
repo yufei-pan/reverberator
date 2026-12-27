@@ -14671,8 +14671,7 @@ class VaultNames:
 	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
 	the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool (PoolGuard.covers()), guard the step's PoolGuard
 	(a pool's disks are the state it took of the pool as the step began).
-	threshold is the byte count a name passes to be refused, or asked about (None: no rule), and asks whether such a name is asked of the
-	vault itself (probe()) rather than refused by the limit. On a pool the limit refuses alone for a name of valid UTF-8, with no probe, as
+	threshold is the byte count a name passes to be refused, or, off a pool, asked about (None: no rule). On a pool the limit refuses alone for a name of valid UTF-8, with no probe, as
 	there the probe's create lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8.
 	Off a pool the vault is asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
@@ -14745,15 +14744,12 @@ class VaultNames:
 		except OSError as e:
 			raise JobFailure(f'the name limit of the vault {job_vault} cannot be read: {e.strerror or e}') from e
 		self.limit = limit if limit > 0 else None
-		self.threshold, self.asks = self.limit, False
-		if not pooled:
-			if self.limit is not None and self.limit <= NAME_BYTES_WITHIN_UNITS:
-				# [Q48] a vault counting UTF-16 units reports 255 (ntfs3) and takes CJK names of up to 765 bytes: a name past the limit is asked
-				self.asks = True
-			else:
-				# [Q55] a vault reporting more than 255 (exFAT and vfat 1,530, 6 bytes a unit) or nothing (a FUSE vault) can take less than it
-				# reports: a name past 255 bytes is asked
-				self.threshold, self.asks = NAME_BYTES_WITHIN_UNITS, True
+		# [Q48] a vault counting UTF-16 units reports 255 (ntfs3) and takes CJK names of up to 765 bytes: off a pool a name past the limit is asked
+		self.threshold = self.limit
+		if not pooled and (self.limit is None or self.limit > NAME_BYTES_WITHIN_UNITS):
+			# [Q55] a vault reporting more than 255 (exFAT and vfat 1,530, 6 bytes a unit) or nothing (a FUSE vault) can take less than it
+			# reports: a name past 255 bytes is asked
+			self.threshold = NAME_BYTES_WITHIN_UNITS
 		self.answers = {}
 
 	def refused(self, rel:str, held = None, itself:bool = False) -> 'str | None':
@@ -14901,7 +14897,7 @@ class VaultNames:
 			return second
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
 		# judged by its disks' filesystem types
-		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
+		undecoded = not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
 		# [Q102] whether rel holds a backslash where the vault reads one back as a slash in its links: one substring test a rel
 		slashed = self.slashes is not None and '\\' in rel
 		if not undecoded and not vault_name_too_long(rel, self.threshold) and not (self.reserved and WINDOWS_RESERVED_ANY.search(rel)) and not slashed:
@@ -14933,7 +14929,7 @@ class VaultNames:
 								self.short_path = self.short_path or rel
 			else:
 				answer = errno.ENAMETOOLONG
-				if self.asks:
+				if not self.pooled:
 					# [Q48] [Q55] [Q60] off a pool, the vault's own answer: None, taken
 					answer = self.probe(name)
 				elif unstorable:
@@ -15078,16 +15074,14 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor,pending:list,names:'VaultNames | None' = None):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
-	the copy succeeded, so a failed copy never loses what the version held there, and no look is made at it, as the copy takes its place by a rename, but where names says that the vault takes two names for
-	one (finish_copies() asks then whether something stands there since). look is how the destination's side is looked at:
-	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
-	(TreeWriter.copy()): a look that fails is never taken for nothing there.
+	the copy succeeded, so a failed copy never loses what the version held there. Its folder is there: a version's walk or TreeWriter.copy() has just made it or looked at it, and so has a
+	restore. Nothing on the destination's side is looked at, as the copy is a new name (a uuid4) and takes its place by a rename, but dest_path where names says that the vault takes two names for
+	one (finish_copies() asks then whether something stands there since).
 
-	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is
-	returned, with nothing read back (no production caller copies so: the tests' harness alone). On mcae it is queued, appended to pending as a
+	The copy is queued on mcae, appended to pending as a
 	PendingCopy and its task returned; finish_copies() puts it in place. The PendingCopy's link says whether the source was a symlink, from the
 	one lstat this makes of it (monitored_stat()), so finish_copies() reads back the copy of a symlink whose text holds a backslash (spec
 	section 3): every copy of the monitored tree into a version is queued here (V0's walk, TreeWriter.copy()). A restore's copies carry it too,
@@ -15100,12 +15094,8 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	cannot keep for what it is (vault_cannot_keep(), from the same lstat: a file longer than its filesystem takes, a device node [Q126]), logged once a
 	batch with its NOT BACKED UP line
 	(report_vault_cannot_keep(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
-	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
-	through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
+	made, and what the version holds there stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)).
 	'''
-	global DEBUG
-	if mcae is not ... and pending is None:
-		raise ValueError(f'copying {source_path} on an executor needs a pending list to finish the copy from')
 	# a source that cannot be looked at ( EACCES, EIO ) is tried: its failure is the copy's to say
 	seen = monitored_stat(source_path)
 	if seen is False:
@@ -15127,28 +15117,11 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
-	new = names is None or not names.folds or look(dest_path) is None
-	dest_parent = os.path.dirname(dest_path)
-	if dest_parent and look(dest_parent, follow=True) != 'd':
-		os.makedirs(dest_parent, exist_ok=True)
+	new = names is None or not names.folds or kind_in_version(dest_path) is None
 	temp_path = partial_copy_path(dest_path)
-	while look(temp_path) is not None:
-		# only this copy ever removes or renames its partial file, so it never takes over a path already there
-		temp_path = partial_copy_path(dest_path)
-	command = copy_command(source_path,temp_path)
-	if mcae is not ...:
-		task = mcae.run_command(command)
-		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new))
-		return task
-	writer = TreeWriter(os.path.dirname(dest_path))
-	try:
-		returncode = multiCMD.run_command(command,quiet=True,return_code_only=True,wait_for_return=True)
-		if returncode == 0:
-			writer.place(temp_path, os.path.relpath(dest_path, writer.tree))
-	finally:
-		# gone once it took dest_path's place; a failed or interrupted copy leaves no partial file
-		writer.discard_temp(temp_path)
-	return returncode
+	task = mcae.run_command(copy_command(source_path,temp_path))
+	pending.append(PendingCopy(task, source_path, temp_path, dest_path, link, new))
+	return task
 
 def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = None):
 	'''
@@ -15721,7 +15694,7 @@ def copy_new_folder_meta(source_folder:str, backup_folder_path:str, st, failed:l
 	from the start, which writes its own lines and appends to failed as ever. So on a monitored ntfs3 tree, whose folders each list
 	$LXUID, $LXGID and $LXMOD, no new folder takes the fast path: each goes to copy_file_meta(), as on 0.56.1.
 	'''
-	if st and os.name == 'posix':
+	if st:
 		try:
 			if not xattr_names(source_folder, whole=True) and not xattr_names(backup_folder_path):
 				os.chown(backup_folder_path, st.st_uid, st.st_gid, follow_symlinks=False)
@@ -15758,15 +15731,14 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 			# a user's symlink backed up as one can lead anywhere, out of the vault say
 			st = os.lstat(source)
 			owned = True
-			if os.name == 'posix':
-				# a vault that refuses the owner (a non-root daemon's link of another owner, EPERM; ntfs-3g keeps none and raises nothing here) still
-				# gets the link's times: a link is compared by its text and owner alone, so a time left stale would be repaired by nothing. The
-				# refusal is the file branch's line
-				try:
-					os.lchown(entry, st.st_uid, st.st_gid)
-				except OSError as e:
-					owned = False
-					backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
+			# a vault that refuses the owner (a non-root daemon's link of another owner, EPERM; ntfs-3g keeps none and raises nothing here) still
+			# gets the link's times: a link is compared by its text and owner alone, so a time left stale would be repaired by nothing. The
+			# refusal is the file branch's line
+			try:
+				os.lchown(entry, st.st_uid, st.st_gid)
+			except OSError as e:
+				owned = False
+				backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
 			os.utime(entry, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 			return owned
 		if os.path.islink(source):
@@ -15779,12 +15751,11 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 		# 0.44, and the whole is reported failed
 		st = os.stat(source_file)
 		owned = True
-		if os.name == 'posix':
-			try:
-				os.chown(backup_file_path, st.st_uid, st.st_gid)
-			except OSError as e:
-				owned = False
-				backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
+		try:
+			os.chown(backup_file_path, st.st_uid, st.st_gid)
+		except OSError as e:
+			owned = False
+			backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
 		# before copystat's mode, which can make the entry read-only. an attribute refused is kept, not raised at once (spec
 		# section 17, step 4): copystat() sets the times, then the extended attributes, then the mode, so its error would skip
 		# the chmod and leave the copy at the mode it was made with (mkdir's, for a new folder), unlike its row at every
@@ -19223,8 +19194,9 @@ def link_or_copy(source:str, dest:str) -> bool:
 	except OSError as e:
 		if e.errno not in NO_HARD_LINK_ERRNOS:
 			raise
-		if multiCMD.run_command(copy_command(source, dest),quiet=True,return_code_only=True,wait_for_return=True) != 0:
-			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed')
+		task = multiCMD.run_command(copy_command(source, dest),quiet=True,return_object=True)
+		if task.returncode != 0:
+			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed: ' + ('; '.join(line.strip() for line in task.stderr if line.strip()) or f'cp exited with {task.returncode}'))
 		return False
 
 def rename_exchange(a:str, b:str, flag:int = RENAME_EXCHANGE) -> None:
@@ -20229,7 +20201,7 @@ class TreeWriter:
 		self.record(rel, True)
 		self.flush_if_needed()
 		self._folders_for_copy(source, rel)
-		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version,names=self.vault_names)
+		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,names=self.vault_names)
 
 	def link_kept(self, kept_rel:str, source:str, rel:str, pending:list, kept:tuple) -> bool:
 		'''
@@ -20246,7 +20218,7 @@ class TreeWriter:
 		keeps from happening but for a setting changed during a batch, after that wait: docs/limitations.md, "A vault's pool set to keep
 		paths during a backup can fail the attempt or break the pool"): False,
 		with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP,
-		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError),
+		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush),
 		and when the copy name cannot be removed, as that name of the kept inode would be committed beside the copy that follows;
 		NotARealFolder as copy() does. Needs a previous version: a first one has no names to link from.
 		'''
@@ -20260,9 +20232,6 @@ class TreeWriter:
 		self._folders_for_copy(source, rel)
 		dest = self.path(rel)
 		temp = partial_copy_path(dest)
-		while kind_in_version(temp) is not None:
-			# as cp_af_copy_path() takes one: never a path already there
-			temp = partial_copy_path(dest)
 		made = False
 		try:
 			os.link(self.kept_path(kept_rel), temp, follow_symlinks=False)
@@ -20943,9 +20912,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# never with a trailing /, which makes rm follow a link in the entry's place
 		vault_real_path = vault_real_path.rstrip('/')
 		relative_path = relative_path.rstrip('/')
-		if relative_path in ('', '.'):
-			backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove the version itself, skipping')
-			return
 		if left_out(relative_path,isDir,kept=True,line=not under_gone(relative_path)):
 			# its removal by path would fail: the tree keeps the entry, and its row. under a folder the batch deletes it has no line, as that
 			# folder's removal takes it, or, past the limit itself, keeps it with its own line, which covers all under it
@@ -20968,10 +20934,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		held = kind_in_version(vault_real_path)
 		if isDir:
 			# we just remove the folder
-			if os.path.abspath(vault_real_path) == '/':
-				# we cannot remove root
-				backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove root, skipping')
-			elif held == 'd':
+			if held == 'd':
 				# an entry of another kind in its place is another row's ( a link that replaced the folder ), and stays
 				writer.remove_queued(relative_path,True,mcae,removals)
 			elif held not in (None, 'l'):
@@ -21227,10 +21190,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			elif event_values.event == 'move':
 				link_source_relative_path = os.path.relpath(event_values.source_path,monitor_path)
 				link_target_relative_path = event_relative_path
-				if isDir and os.path.abspath(file_vault_target_path) == '/':
-					# we cannot remove root
-					backuperTeeLogToTl(path=file_vault_target_path,error=True,message='Attempting to move root, skipping')
-					continue
 				# we need to wait for copy threads to finish to allow rename, and the copies they made are recorded under
 				# the names they were made for before those rows move
 				wait_for_async_commands(mcae)
@@ -21327,9 +21286,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
 					if not delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae):
 						refused.add(event_source_real_path)
-				except JobFailure:
-					# a record that failed, a disk that dropped, or a look at the version that failed: no copy instead, as the next attempt
-					# finishes it
+				except (JobFailure, sqlite3.Error):
+					# a record that failed, a disk that dropped, a look at the version that failed, or rows that could not be written (a full disk): no copy instead, which would copy a whole
+					# folder for a rename that is made, as the next attempt finishes it
 					raise
 				except NotRenamed:
 					# its source or the folder it goes into is not in the version, as the batch's collapse cannot tell ( a copy
