@@ -379,13 +379,8 @@ def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypa
 	subprocess.run(['cp', '-a', job.vault, kept], check=True)
 	def cut(point):
 		def leave():
-			staging = vault.folding.spelled(rv.staging_path(job.job_vault))
-			try:
-				linked = any(stat.S_ISLNK(vault.folding.real['lstat'](os.path.join(staging, name)).st_mode) for name in vault.folding.real['listdir'](staging))
-			except FileNotFoundError:
-				linked = False
 			with open(tmp_path / 'client', 'wb') as file:
-				pickle.dump((vault.folding.memory(), linked), file)
+				pickle.dump(vault.folding.memory(), file)
 		return in_child(job, point, lambda: vault.attempt(*events), before_kill=leave, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 	uncut = cut(None)
 	assert uncut.committed is True, uncut.error
@@ -396,12 +391,7 @@ def test_a_cut_at_any_step_leaves_each_version_as_it_was(job, tmp_path, monkeypa
 		vault.folding.turned(True)
 		assert cut(point).killed
 		# the client goes on with what it knew, as the mount stays where the daemon alone is killed; a change of the setting comes with a new one
-		memory, linked = pickle.loads((tmp_path / 'client').read_bytes())
-		vars(vault.folding).update(memory)
-		# but a kill that leaves a folder's link in staging, between the two renames of its record: a start within the same second is still answered for that link by its short name, gives none back, and the version
-		# before lacks the folder. That one start comes a second later
-		if linked:
-			vault.folding.later()
+		vars(vault.folding).update(pickle.loads((tmp_path / 'client').read_bytes()))
 		if turned:
 			vault.folding.turned(False)
 		if database == 'lost':
@@ -524,16 +514,18 @@ def test_two_device_folders_of_one_letter_are_each_gone_into_by_their_own_names(
 	assert not [line for line in vault.lines if line.startswith(('Removed ', 'Copying '))]
 
 
-def test_a_comparison_right_after_a_change_keeps_such_a_file(job, monkeypatch, share):
-	# FAILS where the comparison of a start gives the short name a row of its own, as the client answers for that spelling by what stood there a second ago: it then deleted the file through it
-	vault = ShareVault(job, monkeypatch, share, {'src/aux.c': 'one', 'k': 'k'}, client=KeepingClient)
+@pytest.mark.parametrize('rel', ['src/aux.c', 'CON/e'], ids=['a_file', 'a_file_below_a_folder'])
+def test_a_comparison_right_after_a_change_keeps_such_a_file(job, monkeypatch, share, rel):
+	# FAILS where the comparison of a start gives the short name a row of its own, as the client answers for that spelling by what stood there a second ago: it then deleted the file through it, and every
+	# version made from then on lacked it
+	vault = ShareVault(job, monkeypatch, share, {rel: 'one', 'k': 'k'}, client=KeepingClient)
 	vault.folding.later()
 	# the client looks at the file by its short name a moment before the change
-	os.lstat(os.path.join(job.job_vault, vault.versions()[-1], vault.shown('src/aux.c')))
-	vault.write({'src/aux.c': 'two'})
-	vault.backup(('modify', 'src/aux.c'))
+	os.lstat(os.path.join(job.job_vault, vault.versions()[-1], vault.shown(rel)))
+	vault.write({rel: 'two'})
+	vault.backup(('modify', rel))
 	vault.backup()
-	assert vault.by_name(len(vault.versions()) - 1, 'src/aux.c') == 'two'
+	assert vault.by_name(len(vault.versions()) - 1, rel) == 'two'
 
 
 def test_a_short_name_stands_only_for_a_row_of_its_own_folder_and_kind_that_has_none_by_it(job, monkeypatch, share):

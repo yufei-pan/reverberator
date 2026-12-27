@@ -11363,6 +11363,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			# real_folders_to( strict=True )): it raises, and the scan fails with the link kept
 			if rel is None or not real_folders_to(previous, rel, strict=True):
 				continue
+			# past what an SMB client keeps: a device's entry has two names, and for a second it can answer by one for the link that the cut batch moved by the other, and no link was given back then
+			there_now(os.path.join(previous, rel))
 			if kind_in_version(os.path.join(previous, rel)) is None and kind_in_version(os.path.join(tree, rel)) is not None:
 				# once: a link kept in staging and a later cut at its rel leave two
 				due.add(rel)
@@ -16453,8 +16455,8 @@ class VaultManifest:
 		the database: a number of it, which 0.56.3 kept there, could match over a loss, and the look costs a few hundredths of the comparison it comes before.
 		What the listing lacks is asked for by its name, as a filesystem can list a name otherwise than it was written and find it all the same (one that does not
 		tell upper case from lower lists one of Makefile and makefile; one that composes accents lists another spelling): a row is gone where nothing answers,
-		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), or is a row's entry under
-		a Samba server's short name (rows_listed_as()), gets no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
+		or a folder for a file or a file for a folder, and with a folder's all below it; what is found so under another spelling, told by its ids (its size and time where folds is set, at()) or its letters(), a Samba server's short
+		name one such spelling, gets no second row, which would have the next backup delete it; and where the look tells nothing (a path past PATH_LIMIT, a folder that cannot be read) the row stays.
 		Where the vault takes two names that differ in case alone for one (folds), an older release gave both names of such a pair one entry, and each a row, and a batch cut between two renames can
 		leave a tree that lists an entry under another name than its row's: the row of the name that is not listed goes, with all below it, and is no loss (the name listed is the one held from then
 		on: VaultNames.second_name()). The other row loses its record, as the entry can hold what came from the name that went: the comparison reads it, and the next backup puts it right.
@@ -16471,10 +16473,11 @@ class VaultManifest:
 		def at(path:str):
 			# what a stored path's name finds: (whether a folder, its ids, or on a vault that takes two names for one its size and time, as a client of a share that does not
 			# take the server's numbers gives an entry another one by each name), False for nothing, True where the look tells nothing. Asked past what the kernel
-			# keeps of a FUSE pool's names, which can show one for a while after its disk went (there_now()). The lstat comes first: a path too long to be
-			# looked at tells nothing by it, where there_now() answers that nothing is there. A name the filesystem cannot hold, as one in a vault copied
-			# to NTFS that is not UTF-8, is not there
+			# keeps of a FUSE pool's names, which can show one for a while after its disk went, and an SMB client of an entry by one of its two names after it changed by the other (there_now()). That look
+			# comes first, so the lstat has what it learned; its answer counts only where the lstat finds the name, as for a path too long to be looked at it says that nothing is there, where the lstat
+			# tells nothing. A name the filesystem cannot hold, as one in a vault copied to NTFS that is not UTF-8, is not there
 			where = os.path.join(folder, stored_name(path).rstrip('/'))
+			present = there_now(where)
 			try:
 				st = os.lstat(where)
 			except OSError as e:
@@ -16485,7 +16488,7 @@ class VaultManifest:
 					# a disk of a pool hides it: the row stays, and a folder that no change reaches stops no job
 					return True
 				return e.errno not in (errno.ENOENT, errno.ENOTDIR, *NAME_UNSTORED_ERRORS)
-			return there_now(where) and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
+			return present and (stat.S_ISDIR(st.st_mode), *((st.st_size, st.st_mtime_ns) if self.folds else (st.st_dev, st.st_ino)))
 		# the rows whose entry is not listed, or is a forward link; the stored paths of the entries with no other row; the folders the forward links lead into; and
 		# (the rel of a folder that cannot be read, error)
 		missed, new, into, errors = [], {}, set(), []
@@ -16538,7 +16541,7 @@ class VaultManifest:
 			if path.endswith('/') and not below:
 				lost = path
 		self.conn.executemany('DELETE FROM entries WHERE path = ?', ((path,) for path, _ in gone))
-		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there and letters(path.rstrip('/')) not in there and not self.rows_listed_as(folder, stored_name(path))))
+		self.conn.executemany('INSERT OR IGNORE INTO entries(path) VALUES (?)', ((path,) for path in new if not there or at(path) not in there and letters(path.rstrip('/')) not in there))
 		if twins:
 			self.set_records([(stored_name(path), None) for path in twins.values() if path is not None])
 		self.held = None if errors or True in there or disk != self.disk else disk
