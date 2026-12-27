@@ -8942,10 +8942,10 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 		raise JobFailure(f'cannot read {monitor_path}: {root_error}')
 	log_unreadable(job_name, monitor_path, errors, reported)
 
-# what an attempt fails with where SQLite says that the vault database is another file by now, or that another process writes it
+# what an attempt fails with where SQLite says that the vault database is another file by now, or that another process holds its lock (a reader in a read is enough)
 DATABASE_FAILURES = {
 	sqlite3.SQLITE_READONLY_DBMOVED: 'the vault database is no longer the one that is open: the disk there, or the file, was replaced; the next attempt opens the one that is there now',
-	sqlite3.SQLITE_BUSY: 'another process writes the vault database, as another reverberator that backs up into this vault does: the next attempt tries again',
+	sqlite3.SQLITE_BUSY: 'another process holds the vault database, as another reverberator that backs up into this vault does: the next attempt tries again',
 }
 
 # the end of each failure's line that names the folder of a backup stopped before its change list was in place: with none that folder looks like a leftover,

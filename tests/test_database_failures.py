@@ -82,7 +82,7 @@ def test_a_database_that_another_process_writes_is_said_in_one_line(job, capsys,
 	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
 		f.write('changed')
 	control = rv.JobControl(job.job_name)
-	assert attempt(job, control) == 'another process writes the vault database, as another reverberator that backs up into this vault does: the next attempt tries again'
+	assert attempt(job, control) == 'another process holds the vault database, as another reverberator that backs up into this vault does: the next attempt tries again'
 	assert 'Traceback' not in capsys.readouterr().out
 	holder.execute('ROLLBACK')
 	holder.close()
