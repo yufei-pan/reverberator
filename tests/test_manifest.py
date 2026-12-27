@@ -243,16 +243,16 @@ def test_folder_moved_to_another_depth_needs_no_copy(job):
 
 @pytest.mark.unit
 def test_manifest_for_another_version_is_listed_again_from_the_vault(job):
-	# a version whose content file was never written is removed at startup, but the manifest committed before it
+	# a database that names an earlier version than the newest (one that names a later one is another daemon's, and refused) is listed again from the newest version's folder
 	seed_monitor(job, {'a.txt': 'hello', 'new.txt': 'n'})
-	v0 = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
-	os.makedirs(v0)
-	rv.cp_af_copy_path(os.path.join(job.monitor, 'a.txt'), os.path.join(v0, 'a.txt'))
-	tracked_manifest(job.job_vault, os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800'), ['gone.txt']).close()
+	v1 = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
+	os.makedirs(v1)
+	rv.cp_af_copy_path(os.path.join(job.monitor, 'a.txt'), os.path.join(v1, 'a.txt'))
+	tracked_manifest(job.job_vault, os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800'), ['gone.txt']).close()
 	entries = OrderedDict()
-	manifest = rv.delta_generate_backup_entries(entries, rv.VaultEntry(0, v0, 0, 1, 1), job.monitor, paused=frozenset())
+	manifest = rv.delta_generate_backup_entries(entries, rv.VaultEntry(1, v1, 0, 1, 1), job.monitor, paused=frozenset())
 	assert {path: values.event for path, values in entries.items()} == {os.path.join(job.monitor, 'new.txt'): 'create'}
-	assert manifest.describes(v0) and manifest.lookup('a.txt').kind == 'f'
+	assert manifest.describes(v1) and manifest.lookup('a.txt').kind == 'f'
 	manifest.close()
 
 

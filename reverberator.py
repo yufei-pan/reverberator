@@ -9160,13 +9160,14 @@ def do_backup(backup_entries:dict,
 				# the tree is walked for its size only after an attempt that found no room for it
 				whole = get_backup_size_inode({os.path.join(monitor_path,''):BackupEntryValues('','create',None)},only_sync_attributes,job_vault,monitor_path,skip_list,version_bytes=length_rule_bytes(backup_folder,pool_guard,job_vault,after=1),vault_names=vault_names)
 			room = room_to_copy(job,job_vault,whole)
+			manifest.begin(-1)
 			# on the disk before V0's folder (the second witness: off a pool a vault whose database is lost reads as design R by it, with a
 			# change list showing, layout_refusal(); on a pool a lost database is refused first, and the vault database is the key)
 			os.makedirs(staging_path(job_vault),exist_ok=True)
 			fsync_vault_folder(job_vault)
 			if not make_version_folder(job_name,backup_folder):
+				manifest.rollback()
 				return VaultInfo(vault_info_dict, vault_size, vault_inodes, cut_prune=carried_prune(vaultInfo.cut_prune, vault_info_dict)), manifest, False
-			manifest.begin()
 			# the first version is always a complete copy: the tree must hold what a link only points at
 			backuperTeeLogToTl(job_name,f'Creating a complete backup of {monitor_path} to {backup_folder}',ok=True)
 			if log_journal:
@@ -9528,12 +9529,8 @@ def do_backup(backup_entries:dict,
 						manifest.rollback()
 						backuperTeeLogToTl(job_name,f'Cannot store what the large files of {os.path.basename(latest_version_info.path)} take ({e}): '
 							'the next backup at the limit looks at them again')
-				manifest.begin()
-				named = manifest.recorded_version() or ''
-				if (vault_version_number(named) or 0) > latest_version_info.version_number:
-					# the locks are the state folder's, which another daemon can have of its own, and what this one holds in memory of the vault is of its last scan: handed over from here, the tree would
-					# be a second version of that number, made of a folder that holds links by now
-					raise JobFailure(f'{job_vault} has a version that this reverberator did not make, {named}: another one backs up into it. Stop one of the two; the next attempt goes on from that version')
+				# the locks are the state folder's, which another daemon can have of its own
+				manifest.begin(latest_version_info.version_number)
 				try:
 					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names,pool_guard.vault_tell)
 				except FileExistsError:
@@ -11691,10 +11688,11 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	stop leaves the comparison partial, for the caller to throw away. JobFailure rolls back and goes on up. skip, paused, job_name,
 	reported and changed_since_wall are compare_scopes()'s; pool_guard's pools must have stayed whole.
 	'''
-	previous = info.vault_info_dict[next(reversed(info.vault_info_dict))].path
+	newest = info.vault_info_dict[next(reversed(info.vault_info_dict))]
+	previous = newest.path
 	# what the cut batch wrote over, and, over a rebuilt manifest, what it made
 	wrote, made = [rel.rstrip('/') for rel in info.recorded], []
-	manifest.begin()
+	manifest.begin(newest.version_number)
 	try:
 		said = []
 		if manifest.describes(previous):
@@ -16467,10 +16465,16 @@ class VaultManifest:
 			self.conn.close()
 			self.conn = None
 
-	def begin(self):
+	def begin(self, newest:int = None):
+		'''
+		A transaction, with the write lock at once, not at the first write: another daemon that backs up into this vault waits here, or fails, before it touches the newest version, and what is read from here
+		on stands until the commit. newest, the number of the newest version that the caller knows, -1 for none: JobFailure where the database names a later one, which another daemon made since: a
+		comparison would take the rows for its own, and a backup make a second version of that number, of a folder that holds links by now.
+		'''
 		if not self.conn.in_transaction:
-			# the write lock at once, not at the first write: another daemon that backs up into this vault waits here, or fails, before it touches the newest version, and what is read from here on stands until the commit
 			self.conn.execute('BEGIN IMMEDIATE')
+		if newest is not None and (number := vault_version_number(named := self.recorded_version() or '')) is not None and number > newest:
+			raise JobFailure(f'{os.path.dirname(self.path)} has a version that this reverberator did not make, {named}: another one backs up into it. Stop one of the two; the next attempt goes on from that version')
 
 	def commit(self, version_path:str = None):
 		'''
@@ -18123,7 +18127,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 			raise JobFailure(f'cannot read {monitor_path}: {e}')
 	version_path = latest_version_info.path
 	manifest.prefetch()
-	manifest.begin()
+	manifest.begin(latest_version_info.version_number)
 	said = []
 	many_names = itertools.count()
 	try:

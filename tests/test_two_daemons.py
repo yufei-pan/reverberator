@@ -62,6 +62,68 @@ def test_a_version_another_daemon_made_stops_the_next_backup_of_this_one(job):
 	assert numbers(job) == ['V0', 'V1', 'V2'] and texts == ['first', 'second', 'third'] and all('b.txt' in read_view(job.job_vault, os.path.basename(version)) for version in committed_versions(job))
 
 
+@pytest.mark.parametrize('kind', ['whole', 'folder', 'cut'])
+def test_a_second_daemons_comparison_takes_no_version_it_did_not_make(job, monkeypatch, kind):
+	# FAILS on 0.56.6: its comparison of the whole tree, or of a folder, found that the database does not describe the version it knew, listed that one and named it in the database again, so the look before the
+	# hand-over saw nothing new: the tree was handed over out of V0's folder, and the vault was refused for two folders of one number. A cut backup that both finished had a committed version changed
+	seed_monitor(job, {'a.txt': 'first', 'b.txt': 'kept', 'd/x.txt': 'x'})
+	run_backup(job)
+	if kind == 'cut':
+		def cut(*args, **kwargs):
+			raise rv.JobFailure('cut')
+		with monkeypatch.context() as patched, pytest.raises(rv.JobFailure, match='cut'):
+			patched.setattr(rv, 'do_reverb_backup', cut)
+			run_backup(job, change(job, 'cut'))
+	one, other = Daemon(job), Daemon(job)
+	# it finishes the cut backup where there is one, which the other has read as cut too
+	one.back_up(OrderedDict() if kind == 'cut' else change(job, 'second'))
+	def views():
+		return {name: read_view(job.job_vault, name) for name in map(os.path.basename, committed_versions(job))}
+	made = views()
+	change(job, 'third')
+	with open(os.path.join(job.monitor, 'd/x.txt'), 'w') as f:
+		f.write('changed')
+	with pytest.raises(rv.JobFailure, match='V1--.*another one backs up into it. Stop one of the two'):
+		if kind == 'folder':
+			entries = OrderedDict()
+			other.info, other.manifest, _ = rv.compare_scanned_folders(entries, [os.path.join(job.monitor, 'd')], job.job_name, job.monitor, job.vault, vaultInfo=other.info, manifest=other.manifest)
+			other.back_up(entries)
+		else:
+			other.back_up(OrderedDict())
+	one.manifest.close()
+	other.manifest.close()
+	assert numbers(job) == ['V0', 'V1'] and views() == made and len(rv.get_vault_info(job.job_vault).vault_info_dict) == 2
+
+
+@pytest.mark.parametrize('meanwhile', ['in_the_middle', 'done'])
+def test_a_first_backup_beside_another_daemons_makes_no_second_folder(job, monkeypatch, meanwhile):
+	# FAILS on 0.56.6: two daemons that start on a new job at one moment each find no version. One made its V0 folder before it asked for the write lock, and asked nothing of the database: a second V0, whole or
+	# empty, and from the next start on the vault was refused
+	seed_monitor(job, {'a.txt': 'first', 'b.txt': 'kept'})
+	connect = sqlite3.connect
+	monkeypatch.setattr(rv.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **{**kwargs, 'timeout': 0.1}))
+	real, other = rv.backuperTeeLogToTl, []
+	def after_the_scan(path, message, *args, **kwargs):
+		if 'treating the vault as new' in message:
+			monkeypatch.setattr(rv, 'backuperTeeLogToTl', real)
+			if meanwhile == 'done':
+				with monkeypatch.context() as patched:
+					patched.setattr(rv, 'job_lock_path', lambda *lock: str(job.root) + '/other-' + lock[1])
+					run_backup(job)
+				# a second later, as a folder of the same second is told by its name
+				time.sleep(1.1)
+			else:
+				other.append(connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None))
+				other[0].execute('BEGIN IMMEDIATE')
+		return real(path, message, *args, **kwargs)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', after_the_scan)
+	with pytest.raises(rv.JobFailure if meanwhile == 'done' else sqlite3.OperationalError, match='V0--.*another one backs up into it' if meanwhile == 'done' else 'database is locked'):
+		run_backup(job)
+	for conn in other:
+		conn.close()
+	assert numbers(job) == (['V0'] if meanwhile == 'done' else [])
+
+
 @pytest.mark.parametrize('which', ['first', 'later'])
 def test_a_start_beside_another_daemons_backup_leaves_its_folder_alone(job, monkeypatch, which):
 	# FAILS on 0.56.6: the start took the folder for a cut backup's: a first backup's was removed under its copies, a later one's changes taken back while it went on
