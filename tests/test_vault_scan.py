@@ -1781,8 +1781,8 @@ def test_the_count_rules_refusal_with_no_private_folder_to_move_has_no_held_clau
 	before = vault_names(job)
 	with pytest.raises(rv.VaultScanError) as raised:
 		rv.get_vault_info(job.job_vault)
-	assert raised.value.reason == (f'{", ".join(folders)} in {job.job_vault} {"has" if len(folders) == 1 else "have"} no change list, and only one '
-		'can be a backup cut off (if it is still refused once every disk of the vault is there, move '
+	assert raised.value.reason == (f'{", ".join(folders)} in {job.job_vault} {"has" if len(folders) == 1 else "have"} no change list, and {"its number is not that of" if len(folders) == 1 else "only one can be"} '
+		'a backup cut off (if it is still refused once every disk of the vault is there, move '
 		f'{", ".join(folders)} out of the job vault, keeping {"it" if len(folders) == 1 else "them"}, and the next attempt goes on, or names what is next)')
 	assert vault_names(job) == before
 
