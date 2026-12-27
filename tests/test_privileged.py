@@ -2027,12 +2027,10 @@ def logged(capsys) -> str:
 	return out.out + out.err
 
 
-def test_a_created_file_with_a_big_xattr_is_left_quietly(tmp_path, poll_fast, monkeypatch, capsys):
-	# pin: passes on 0.55.9 and on the branch. Margin 0. On a vault on ext4 without ea_inode, a file created with a 6,000-byte user.big and
-	# backed up by its create's batch: the daemon's cp -af copies it whole, prints nothing and exits 0, as coreutils' manual says of -a (it
-	# keeps extended attributes "but ignore any failure to do that and print no corresponding diagnostic"): the copy in the version without
-	# user.big, no WARNING, no ERROR line, no mark, the batch's own time recorded; the full comparison after it makes no version. The
-	# attribute is left out without a line (Q76)
+def test_a_created_file_with_a_big_xattr_is_said_once(tmp_path, poll_fast, monkeypatch, capsys):
+	# FAILS on 0.56.6: no line. Margin 0. On a vault on ext4 without ea_inode, a file created with a 6,000-byte user.big and
+	# backed up by its create's batch: the daemon's cp (-dR --preserve=all, not -a, which is silent) copies it whole, names the attribute and exits 0: the copy in the version without
+	# user.big, one WARNING with cp's line, no ERROR line, no mark, the batch's own time recorded; the full comparison after it makes no version
 	from tests.test_io_errors import _marked_rows, _matched
 	skip_lacking('mkfs.ext4')
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -2046,7 +2044,7 @@ def test_a_created_file_with_a_big_xattr_is_left_quietly(tmp_path, poll_fast, mo
 		since = time.time_ns()
 		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since)[-1]
 		text = logged(capsys)
-		assert 'without all of its metadata' not in text and 'Failed to copy metadata ' not in text, text
+		assert text.count("without all of its metadata: cp: setting attribute 'user.big' for ") == 1 and 'Failed to copy metadata ' not in text, text
 		assert read(os.path.join(v1, 'n.txt')) == 'n' and 'user.big' not in os.listxattr(os.path.join(v1, 'n.txt'))
 		assert _marked_rows(job) == [] and _matched(job) == (os.path.basename(v1), since)
 		assert run_backup(job, matched_since=time.time_ns())[-1] == v1, 'the full comparison after the batch made a version'
@@ -2059,7 +2057,7 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
 	# mark's and the time's, fails first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
 	# small-1 ran it in the test VM with the pin beside it (-k big_xattr matched three tests: these two cases and the pin
-	# test_a_created_file_with_a_big_xattr_is_left_quietly): 3 passed on 70e0d66 under umask 022 and 027, and with 0a4281d's reverberator.py
+	# test_a_created_file_with_a_big_xattr_is_said_once, by its name then): 3 passed on 70e0d66 under umask 022 and 027, and with 0a4281d's reverberator.py
 	# (0.55.9's) the [folder] and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18). For the file the mark's comes
 	# before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on

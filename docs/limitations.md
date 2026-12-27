@@ -2940,15 +2940,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   finishes, in place of a committed version that reads wrong): chief's decision, 2026-12-15 (spec Call 13); undo words: "show
   me the three corrected limitation entries before they merge".
 
-### An extended attribute the vault does not take is left out without a line
+### An extended attribute that an attribute sync cannot give the vault's copy is left out without a line
 
 - **Kind:** known limitation.
-- **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the two routes
-  below, with no line and no retry, and a restore gives the entry back without it; every release so far does this. Other
-  refusals are loud (the sentence below that begins "Loud, today and after"). Two routes drop it so. A file copied
-  whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
-  `cp -af` (its `-a` rule), which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
-  (coreutils 9.7's manual, read, not run). A folder, or a file whose attributes alone are synced, loses it when the monitored
+- **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the route
+  below, with no line and no retry, and a restore gives the entry back without it. Other
+  refusals are loud (the sentence below that begins "Loud, today and after"). A file copied whole is no longer such a route: from 0.56.7 one WARNING names the attribute that the vault refused
+  (`Copied <file> to <copy> without all of its metadata: <cp's line>`; ENOTSUP, of a vault that takes no attribute at all, and ENODATA alone stay silent), and a restore says it of its target.
+  A folder, or a file whose attributes alone are synced, loses it when the monitored
   entry answers its get, or the vault its set or a removal, with EPERM, ENOTSUP, ENODATA, EINVAL or EACCES (CPython's
   `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Loud, today
   and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
@@ -2959,13 +2958,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
 - **Why:** where attributes alone are synced, telling it would need both sides' attributes read after every sync, against "as light and as fast as possible"
-  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all. For a file copied whole that is not so, though the text approved below says it: `cp` knows, and its `-a` alone keeps it quiet (`-dR --preserve=all` names the attribute, exit 0, but for ENOTSUP and ENODATA:
-  run in the container on coreutils 9.7, with a stand-in for the refusal).
+  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all.
 - **Revisit when:** a restore is found missing attributes.
 - **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
   their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
-  an attribute out without the warning. The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
+  an attribute out without the warning. For a file copied whole, which `cp` can tell, back to that pick: chief's decision, 2026-12-25 (Q185 (a)); undo words: "leave a refused attribute silent". The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
   too": chief's decision, 2026-12-15 (Q101 (a)); undo words: "report a mode or an owner that ntfs-3g without permissions does
   not keep".
 

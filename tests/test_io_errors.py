@@ -358,7 +358,7 @@ def test_every_copy_runs_cp_by_the_same_rules(job, monkeypatch):
 	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
 	rv.cp_af_copy_path(src, os.path.join(version, 'b.txt'))
 	for command in (task.command, commands[0]):
-		assert command[:6] == ['cp', '-af', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
+		assert command[:7] == ['cp', '-dRf', '--preserve=all', '-T', '--remove-destination', '--reflink=auto', '--sparse=always']
 
 
 @pytest.mark.parametrize('stands', ['a_link_to_a_file', 'a_link_to_a_folder', 'a_file_kept_open', 'a_folder'])

@@ -848,3 +848,9 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: the word was taken from the order of the events, which tells how a program writes a file. What a reader of `history` asks is what the kept versions hold.
 - Not covered: a file moved aside, made again and the old one removed in one batch (vim's way) still has two rows, a `delete` and a `create`: the collapse of the events gives the replay the delete alone, and the comparison after it finds the new file.
 - Lesson: what a record calls a change is said by what the last kept state held, never by how the change came about.
+
+## 2026-12-26 reverberator 0.56.7: a file whose extended attribute the vault refuses says so
+- Changed: a backup's and a restore's `cp` is given `-dR --preserve=all` in place of `-a`, which stands for the same but for one thing: `-a` keeps quiet about an extended attribute that it could not keep. The copy ends with 0 all the same, and its line makes one WARNING, `Copied <file> to <copy> without all of its metadata: cp: setting attribute 'user.x' for ...`. The entry's row is not marked for a retry, as the vault refuses the attribute again; an owner, a mode or a time that could not be kept, where cp's exit is not 0, is tried once more as before. A vault that takes no attributes at all (ENOTSUP) stays silent.
+- Why we had to change: a file with more attributes than ext4 and f2fs have room for (some 4 KiB; a Mac's or Samba's can be larger) lost them in every version and every restore, with no word.
+- Original design was wrong because: it was accepted on 2026-12-14 on the ground that telling it needs both sides' attributes read after every copy. For a copy `cp` knows it, and only the short form of its options kept it quiet.
+- Lesson: a shorthand option of a tool can bring a silence along with what it stands for: spell out what is wanted. And before a check is called too dear, ask whether the tool that does the work knows the answer already.

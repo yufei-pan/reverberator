@@ -4,13 +4,15 @@ One copy of a file, a backup's and a restore's: what the change list calls it, w
 import errno
 import os
 import stat
+import time
 
 import pytest
 
 import reverberator as rv
 from tests.crash_batches import attempt_events, backup_events
-from tests.harness import run_backup, seed_monitor, write_tree
+from tests.harness import run_backup, seed_monitor, write_rule, write_tree
 from tests.test_io_errors import _Batches
+from tests.test_restore import destination, restore, tree
 
 pytestmark = pytest.mark.unit
 
@@ -300,3 +302,44 @@ def test_a_fifo_or_a_socket_that_the_vault_refuses_is_left_out_and_the_rest_goes
 	backup_events(job, [(False, 'modify', 'a', None), (False, 'create', 'two', None)])
 	assert held(job, 'a') == 'a2'
 	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if 'probe' in name]
+
+
+# what cp says, and ends with 0 all the same, where the filesystem written into has no room for an attribute (4 KiB on ext4, say)
+REFUSED_ATTRIBUTE = "cp: setting attribute 'user.finder' for '{temp}': No space left on device"
+
+
+def refusing_an_attribute(monkeypatch, path):
+	'''cp of path copies all but an extended attribute, which it names; the list returned grows by one a copy.'''
+	copies, copy_command = [], rv.copy_command
+	def command(source, temp):
+		command = copy_command(source, temp)
+		if not source.endswith(path):
+			return command
+		copies.append(source)
+		return ['sh', '-c', 'line=$1; shift; "$@" && echo "$line" >&2', 'sh', REFUSED_ATTRIBUTE.format(temp=temp), *command]
+	monkeypatch.setattr(rv, 'copy_command', command)
+	return copies
+
+
+def test_an_attribute_that_the_vault_refuses_is_said_once_and_not_tried_again(job, monkeypatch, capsys):
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a': 'a', 'b': 'b'})
+	copies = refusing_an_attribute(monkeypatch, '/a')
+	capsys.readouterr()
+	run_backup(job, matched_since=time.time_ns())
+	said = ''.join(capsys.readouterr())
+	assert said.count(f'Copied {job.monitor}/a to ') == 1 and "without all of its metadata: cp: setting attribute 'user.finder'" in said and f'Copied {job.monitor}/b ' not in said
+	assert (held(job, 'a'), held(job, 'b')) == ('a', 'b')
+	run_backup(job, matched_since=time.time_ns())
+	assert len(versions(job)) == 1 and len(copies) == 1
+
+
+def test_a_restore_names_an_attribute_that_its_target_refuses(job, tmp_path, monkeypatch, capsys):
+	seed_monitor(job, {'d/a': 'a', 'd/b': 'b'})
+	run_backup(job)
+	write_rule(job)
+	refusing_an_attribute(monkeypatch, '/a')
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out, '--version', '0')
+	assert code == 0 and tree(out) == {'d/': None, 'd/a': 'a', 'd/b': 'b'}
+	assert err.count('WARNING d/a: copied without all of its metadata: cp: setting attribute') == 1 and 'WARNING d/b' not in err
