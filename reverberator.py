@@ -279,7 +279,7 @@ class ChangeEventQueue:
 
 	Events are kept zlib compressed in blocks of QUEUE_BLOCK_EVENTS. As the queue grows, it drops the modify and attrib
 	events the backup conversion would skip anyway, and once longer than QUEUE_KEEP_EVENTS it becomes one full scan
-	when memory runs short, or would with the batch made of it, which holds every event unpacked. An event counts as more than one there where its path is long
+	when memory runs short, or would with the batch made of it, which holds each path once ( compact() ). An event counts as more than one there where its path is long
 	( _weight() ). A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
 	A 'scan' event (compare that one folder with the vault) is kept like any other event.
 	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
@@ -306,6 +306,7 @@ class ChangeEventQueue:
 		>>> queue.append(ChangeEvent(3.0, False, 'create', '/m/new', None))
 		>>> queue.append(ChangeEvent(3.5, True, 'scan', '/m/disk', None))
 		>>> queue.compact()
+		3
 		>>> [(event.monotonic_time, event.event) for event in queue]
 		[(2.0, 'modify'), (3.0, 'create'), (3.5, 'scan')]
 		>>> taken = queue.take()
@@ -435,10 +436,11 @@ class ChangeEventQueue:
 		self.takes += 1
 		return taken
 
-	def compact(self):
+	def compact(self) -> int:
 		'''
 		Drop each modify or attrib event whose path's next event is the same kind, unless a later move takes the path
 		as its source: the backup conversion keeps only the last of such a run, so the batch converts the same.
+		Returns what the batch counts for: each path of the events once, by its length, or the events where those count less.
 		'''
 		drop = bytearray(self._count)
 		next_touch = {}
@@ -471,19 +473,22 @@ class ChangeEventQueue:
 			self._blocks, self._recent = blocks, batch
 			self._count -= dropped
 		self._compact_at = max(QUEUE_COMPACT_EVENTS, 2 * self._load)
+		# the batch holds a path once, however many events it had: a file written and then given its times ( cp -p, rsync ) is one, and a database's journal made and removed around each write
+		return min(self._load, sum(1 + sys.getsizeof(path) // EVENT_PATH_BYTES for path in next_touch))
 
 	def _memory_short(self) -> str:
-		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and asked again.'''
+		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and the batch asked by its paths.'''
 		available, total, stall = read_memory_state()
 		if stall is not None and stall >= MEMORY_STALL_PERCENT:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
 				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
-			if self._load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
-				# what compacting drops is no part of the batch: without it, the same files written over and over are given up though their batch fits
-				self.compact()
-			needs = self._load * BATCH_EVENT_BYTES
+			load = self._load
+			if load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
+				# what compacting drops, and a path's further events, are no part of the batch: without that, the same files written over and over are given up though their batch fits
+				load = self.compact()
+			needs = load * BATCH_EVENT_BYTES
 			if needs > available * QUEUE_MEMORY_SHARE:
 				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
 		return ''
@@ -1385,7 +1390,7 @@ POOL_CHECK_SECONDS = 1.0
 COOKIE_DICT_MAX_SIZE = 16384
 # queued change events are kept zlib compressed in blocks of this many, about 15 bytes an event instead of about 210
 QUEUE_BLOCK_EVENTS = 4096
-# what the batch made of the queue takes for each event: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
+# what the batch made of the queue takes for each path of its events: its entry and what its comparison holds of it ( touched_scopes() ), 600 to 700 bytes at a path of 60 bytes, with
 # room for a longer one; and as each of those holds the path, one event more for each so many bytes of it as Python holds it (sys.getsizeof(): 1, 2 or 4 bytes a character;
 # 12,000 to 14,000 bytes an event at a path of 3,800 of 1 byte each; run on 15,000 events)
 BATCH_EVENT_BYTES = 900

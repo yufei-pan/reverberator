@@ -111,6 +111,41 @@ def test_the_same_files_written_over_and_over_stay_a_queue(monkeypatch):
 	assert not queue.full_scan_requested and len(queue) <= 30
 
 
+def _written_then_given_times(files):
+	# cp -p and rsync: a file is made, written, and then given its times
+	for n in range(files):
+		yield from (_ev(n, event, f'/m/f{n}') for event in ('create', 'modify', 'attrib'))
+
+
+def _a_journal_around_each_write(writes):
+	for n in range(writes):
+		yield from (_ev(n, 'create', '/m/db-journal'), _ev(n, 'modify', '/m/db'), _ev(n, 'delete', '/m/db-journal'))
+
+
+def _renames_beside_a_log(renames):
+	# a rename has two paths and counts as one event
+	for n in range(renames):
+		yield from (_ev(n, 'move', f'/m/new{n}', moved_from=f'/m/old{n}'), _ev(n, 'modify', '/m/log'))
+
+
+@pytest.mark.parametrize('events', [list(_written_then_given_times(29)), list(_a_journal_around_each_write(100)), list(_renames_beside_a_log(20))],
+	ids=['written, then given times', 'a journal around each write', 'renames beside a log'])
+def test_the_memory_asked_for_is_by_the_paths_a_batch_holds(monkeypatch, events):
+	# the batch holds each path once, however many events it had; never more than the events themselves count for
+	monkeypatch.setattr(rv, 'QUEUE_KEEP_EVENTS', 20)
+	monkeypatch.setattr(rv, 'MEMORY_CHECK_SECONDS', 0)
+	# room for the batch of 30 paths
+	_memory(monkeypatch, 30 * 900 * 4, 30 * 900 * 4, 0.0)
+	queue = rv.ChangeEventQueue('/m')
+	for event in events:
+		queue.append(event)
+	assert not queue.full_scan_requested
+	# more paths than there is room for are a full scan
+	for n in range(31):
+		queue.append(_ev(10 ** 6 + n, 'create', f'/m/more{n}'))
+	assert queue.full_scan_requested
+
+
 def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	proc = tmp_path / 'proc'
 	(proc / 'pressure').mkdir(parents=True)
@@ -181,7 +216,7 @@ def test_a_long_path_counts_as_more_events(monkeypatch):
 				return count
 	long = '/m/' + 'x' * 2997
 	assert full_scan_after(*[_ev(t, 'create', long[:-1] + str(t)) for t in range(9)]) == 5
-	assert full_scan_after(*[_ev(t, 'move', long[:1500] + str(t), moved_from=long[:1500]) for t in range(9)]) == 5
+	assert full_scan_after(*[_ev(t, 'move', long[:1500] + str(t), moved_from=long[:1500] + 'from' + str(t)) for t in range(9)]) == 5
 	assert full_scan_after(*[_ev(t, 'create', f'/m/{t}') for t in range(99)]) == 55
 
 
