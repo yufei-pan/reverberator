@@ -3504,20 +3504,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such a version has to be kept for good.
 - **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
 
-### A vault that lies in the monitored folder has its links copied once more by the first backup of 0.56.7
+### A vault that lies in the monitored folder has its forward links copied once more by the first backup of 0.56.7
 
 - **Kind:** known limitation.
-- **What the operator sees:** a vault, or a copy of one, that lies inside the monitored folder: the first backup after the update copies each of its links once more, a `cp` each, and that version's change list has a
-  `modify` for each. Its files are not copied again.
-- **Why:** each of them is kept with `./` before it from then on, so that none can be taken for this vault's own.
+- **What the operator sees:** a vault, or a copy of one, that lies inside the monitored folder: the first backup after the update copies each of its links that has the form of the vault's own links (its forward links) once more, a
+  `cp` each, and that version's change list has a `modify` for each. Its files, and its other links, are not copied again.
+- **Why:** each of those is kept with `./` before it from then on, so that none can be taken for this vault's own.
 - **Revisit when:** such a vault has so many links that this first backup takes too long.
 - **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
 
-### A vault that lies in the monitored folder, copied out of a version by hand, has ./ before its links
+### A vault that lies in the monitored folder, copied out of a version by hand, has ./ before its forward links
 
 - **Kind:** known limitation.
-- **What the operator sees:** a version holds the links of a vault inside the monitored folder with `./` before each. Copied out by hand (`cp -a`), that vault browses as before, but reverberator reading the copy as a
-  vault takes those links for the user's: its older versions read short. `reverberator restore` gives the vault back as it was.
+- **What the operator sees:** a version holds those links of a vault inside the monitored folder that have the form of the vault's own links (its forward links) with `./` before each. Copied out by hand (`cp -a`), that vault browses as before, but
+  reverberator reading the copy as a vault takes those links for the user's: its older versions read short. `reverberator restore` gives the vault back as it was.
 - **Why:** `cp` copies a link's text as it is.
 - **Revisit when:** someone needs such a copy read without a restore.
 - **Approved:** chief's decision, 2026-12-25 (Q210 (a)); undo words: "leave it as it is, the failing restore as a known limitation".
