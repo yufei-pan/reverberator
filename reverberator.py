@@ -3150,7 +3150,9 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes.values())}
 	if rulesToUpdate and not read_only:
 		try:
-			if rewrite_rule_rows(rule_file,rulesToUpdate):
+			# an edit saved since the read is kept by the write-back, which reads the file anew: the read's stamp stays then, and status says that the file was changed
+			unchanged = rule_file_stamp(rule_file) == stamp
+			if rewrite_rule_rows(rule_file,rulesToUpdate) and unchanged:
 				stamp = rule_file_stamp(rule_file)
 		except (OSError, ValueError) as e:
 			# ValueError: a compressed or non UTF-8 rule file; the rules in memory are still right

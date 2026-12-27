@@ -190,6 +190,28 @@ def test_an_edit_made_while_the_daemon_reads_its_rules_shows_as_one_made_since(j
 
 
 @pytest.mark.unit
+def test_an_edit_saved_before_what_a_start_writes_back_shows_as_one_made_since(job, tmp_path, capsys, monkeypatch):
+	# FAILS: the edit is kept by the write-back, and the file's stamp was taken anew after it, so that status never said the change
+	two_versions(job, keep='3')
+	write_rule(job, keep_n_versions='3', mon_fs_signature='auto')
+	monkeypatch.setattr(rv, 'STATUS_BOARD', rv.StatusBoard(state_dir(tmp_path), job.rule_path))
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	real = rv.TSVZ.readTabularFile
+	def reading(*args, **kwargs):
+		rules = real(*args, **kwargs)
+		open(job.rule_path, 'a').write('# edited\n')
+		return rules
+	monkeypatch.setattr(rv.TSVZ, 'readTabularFile', reading)
+	rv.parse_rules(job.rule_path)
+	monkeypatch.undo()
+	with open(job.rule_path, encoding='utf-8') as f:
+		written = f.read()
+	assert 'fake-uuid' in written and '# edited' in written
+	capsys.readouterr()
+	assert status_json(tmp_path, capsys)[1]['daemon']['rule_changed'] is True
+
+
+@pytest.mark.unit
 def test_status_says_since_when_a_first_backup_runs(job, tmp_path, capsys):
 	# FAILS on 0.56.5: "running", "no versions yet" for hours, as of a job that hangs. By the time in the name of the folder it is made in: the job's record moves with each wait
 	write_rule(job)
