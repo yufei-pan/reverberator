@@ -595,6 +595,92 @@ def test_a_pool_inside_the_monitored_folder_is_asked_too(job, fake_pool, monkeyp
 	assert _read(committed_versions(job)[-1], 'inner/x/f') == 'the only copy'
 
 
+def test_the_disks_of_a_pool_that_is_a_disk_of_the_pool_are_asked_too(job, fake_pool, monkeypatch, capsys):
+	# FAILS on 0.56.7: a1 to a3, on a disk of the inner pool that cannot list their folder, are deleted in V1, with no line. What is deleted while every disk answers is deleted
+	outer = Disks(fake_pool, job.monitor, monkeypatch, 'd1', 'inner')
+	inner = Disks(fake_pool, outer.at('inner'), monkeypatch, 'i1', 'i2')
+	inner.put('i1', {f'{FOLDER}/{name}': f'the only copy of {name}' for name in A})
+	inner.put('i2', {f'{FOLDER}/{name}': name for name in B})
+	outer.put('d1', {'other/keep': 'kept'})
+	outer.show('inner')
+	run_backup(job)
+	inner.fail('i1', FOLDER)
+	for name in A:
+		os.unlink(os.path.join(job.monitor, FOLDER, name))
+	outer.put('d1', {'other/new': 'new'})
+	capsys.readouterr()
+	run_backup(job)
+	newest = committed_versions(job)[-1]
+	assert rows(newest, 'delete') == [] and said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), inner.at('i1', FOLDER))]
+	assert [_read(newest, f'{FOLDER}/{name}') for name in A] == [f'the only copy of {name}' for name in A]
+	inner.back('i1', FOLDER)
+	outer.show('inner')
+	inner.take('i1', f'{FOLDER}/a1')
+	os.unlink(os.path.join(job.monitor, FOLDER, 'a1'))
+	outer.still()
+	run_backup(job)
+	assert rows(committed_versions(job)[-1], 'delete') == [('delete', f'{FOLDER}/a1')] and said(capsys) == []
+
+
+@pytest.mark.parametrize('beside', ['a disk each', 'each other'])
+def test_a_guard_asks_the_disks_below_each_of_its_pools(job, fake_pool, tmp_path, beside):
+	# FAILS on 0.56.7: neither names what the inner pool's disk holds. The monitored folder and the vault are on two pools over the same inner pool, and each asks its disks; pools that lie on each other end
+	inner = os.path.realpath(tmp_path / 'inner')
+	disk, _ = fake_pool.add(inner, ['i1', 'i2'])
+	monitor, vault = (os.path.realpath(path) for path in (job.monitor, job.job_vault))
+	for folder, other in ((monitor, vault), (vault, monitor)):
+		fake_pool.add(folder, [inner, os.path.join(other, 'below') if beside == 'each other' else fake_pool.add_mount(str(tmp_path / 'mnt' / os.path.basename(folder)))], fstype=None)
+	write_tree(disk, {'x/f': 'f'})
+	guard = rv.PoolGuard([vault, monitor], vault=vault)
+	assert [[name for name, _ in tell(os.path.join(folder, 'x'))] for tell, folder in ((guard.tell, monitor), (guard.vault_tell, vault))] == [['f'], ['f']]
+
+
+@pytest.mark.parametrize('below', ['a folder of a pool', 'a pool over a pool'])
+def test_the_disks_below_a_branch_are_asked_however_it_lies(job, fake_pool, tmp_path, below):
+	# pin: a branch that is a folder of the inner pool, as most are, and a pool two levels down
+	inner = os.path.realpath(tmp_path / 'inner')
+	disk, _ = fake_pool.add(inner, ['i1', 'i2'])
+	if below == 'a folder of a pool':
+		branch, place = os.path.join(inner, 'media'), 'media'
+	else:
+		branch, place = os.path.realpath(tmp_path / 'middle'), ''
+		fake_pool.add(branch, [inner, fake_pool.add_mount(str(tmp_path / 'mnt' / 'm1'))], fstype=None)
+	monitor = os.path.realpath(job.monitor)
+	fake_pool.add(monitor, [branch, fake_pool.add_mount(str(tmp_path / 'mnt' / 'o1'))], fstype=None)
+	write_tree(disk, {os.path.join(place, 'x', 'f'): 'f'})
+	assert [name for name, _ in rv.PoolGuard([monitor]).tell(os.path.join(monitor, 'x'))] == ['f']
+
+
+def _lists_read(monkeypatch):
+	'''The pools whose disk list is read from here on. No more than 4: a walk down the branches that does not end fails the test.'''
+	asked, read = [], rv.read_pool_branches
+	def noted(pool):
+		asked.append(pool)
+		assert len(asked) <= 4, asked
+		return read(pool)
+	monkeypatch.setattr(rv, 'read_pool_branches', noted)
+	return asked
+
+
+def test_a_pool_below_that_lists_a_folder_of_its_own_is_read_once(job, fake_pool, tmp_path, monkeypatch):
+	# pin: it ends
+	inner, monitor = os.path.realpath(tmp_path / 'inner'), os.path.realpath(job.monitor)
+	fake_pool.add(inner, [os.path.join(inner, 'below'), fake_pool.add_mount(str(tmp_path / 'mnt' / 'i1'))], fstype=None)
+	fake_pool.add(monitor, [inner, fake_pool.add_mount(str(tmp_path / 'mnt' / 'o1'))], fstype=None)
+	asked = _lists_read(monkeypatch)
+	assert rv.PoolGuard([monitor]).tell is not None and asked == [monitor, inner]
+
+
+def test_no_disk_list_of_a_pool_below_that_another_user_serves_is_read(job, fake_pool, tmp_path, monkeypatch):
+	# FAILS where that user's list is read: only a pool of root's or the daemon's own user is asked for its disks, below another pool too
+	inner, monitor = os.path.realpath(tmp_path / 'inner'), os.path.realpath(job.monitor)
+	fake_pool.add(inner, ['i1', 'i2'])
+	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=1234,group_id=1234,allow_other') if point == inner else line, *ids) for point, line, *ids in fake_pool.lines]
+	fake_pool.add(monitor, [inner, fake_pool.add_mount(str(tmp_path / 'mnt' / 'o1'))], fstype=None)
+	asked = _lists_read(monkeypatch)
+	assert rv.PoolGuard([monitor]).tell is not None and asked == [monitor]
+
+
 def test_a_question_to_the_disks_reads_no_disk_list_of_a_pool_mounted_below_one_of_them(job, fake_pool, monkeypatch):
 	# FAILS where what is mounted below a disk is asked as a vault's disk is: such a pool can be another user's, and the disk lists of root's and of the daemon's own user alone are read
 	monitor = os.path.realpath(job.monitor)
@@ -604,6 +690,28 @@ def test_a_question_to_the_disks_reads_no_disk_list_of_a_pool_mounted_below_one_
 	guard = rv.PoolGuard([monitor])
 	asked = _lists_read(monkeypatch)
 	assert [name for name, _ in guard.tell(os.path.join(monitor, 'sub'))] == ['f'] and asked == []
+
+
+@pytest.mark.parametrize('inner_over', ['folders of mounted disks', 'folders of the root disk', 'a disk that is not mounted'])
+def test_a_pool_that_is_a_disk_of_the_pool_holds_nothing(job, fake_pool, tmp_path, inner_over):
+	# FAILS where its state is held as the outer pool's own is: PoolNotReady at every attempt, for good, of a job that was backed up until then. A pool over folders with no marker, and one with a disk out, are asked for what
+	# they do not show, and nothing waits for them
+	inner = str(tmp_path / 'inner')
+	if inner_over == 'a disk that is not mounted':
+		fake_pool.drop(fake_pool.add(inner, ['i1', 'i2'])[0])
+	else:
+		tops = [str(tmp_path / 'mnt' / name) for name in ('e1', 'e2')]
+		if inner_over == 'folders of mounted disks':
+			for top in tops:
+				fake_pool.add_mount(top)
+		fake_pool.add(inner, [f'{top}/media' for top in tops], fstype=None)
+	fake_pool.add(job.monitor, [fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1')), inner], fstype=None)
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'a': 'changed'})
+	run_backup(job)
+	assert _read(committed_versions(job)[-1], 'a') == 'changed'
+	assert rv.PoolGuard([job.job_vault, job.monitor], vault=job.job_vault).problem() is None
 
 
 def test_another_filesystem_over_the_pool_answers_for_itself(job, disks, fake_pool):
@@ -900,6 +1008,18 @@ def test_a_restore_of_a_folder_that_a_disk_cannot_list_fails_it(job, vault, tmp_
 	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
 	assert (code, back) == (0, [f'2019/{name}' for name in A + B]), lines
 	assert _read(tmp_path / 'out', '2019/a1') == 'the only copy of a1'
+
+
+def test_a_restore_asks_the_disks_of_a_pool_that_is_a_disk_of_the_vaults_pool(job, vault, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS on 0.56.7: exit 0 with b1 to b3 alone and no word. v1 is a pool of its own, whose disk i1 holds a1 to a3 and cannot list their folder
+	inner = Disks(fake_pool, vault.at('v1'), monkeypatch, 'i1', 'i2')
+	inner.spread('i1', vault.rel, A)
+	inner.fail('i1', vault.rel)
+	for name in A:
+		os.unlink(os.path.join(vault.top, vault.rel, name))
+	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+	assert code == 1 and back == ['2019/' + rv.RESTORE_MARKER_NAME] + [f'2019/{name}' for name in B]
+	assert {line for line in lines if line.startswith('FAILED')} == {f"FAILED {FOLDER}: unreadable in the vault: [Errno 5] Input/output error: {inner.at('i1', vault.rel)!r}"}
 
 
 def test_a_restore_from_a_whole_pool_asks_each_disk_once_a_folder(job, vault, tmp_path, capsys):

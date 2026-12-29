@@ -6788,7 +6788,8 @@ class PoolGuard:
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool that pools_to_ask() gives. It tells nothing where the disks were not known
-	then, as require() fails such a step. vault_tell is the same of a folder in vault.
+	then, as require() fails such a step. vault_tell is the same of a folder in vault. Both ask the disks of a pool that is a branch of one of these pools too, and of one below that, where root or this process's
+	user serves it; no check holds such a pool, so a step goes on where its disks are folders with no marker, or where one is out: what that one holds counts as gone.
 	'''
 	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
 		self.fstab = fstab
@@ -6803,7 +6804,16 @@ class PoolGuard:
 		self.states = [(path, state) for path, state in ((path, unread or pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
 		def tell_of(vault):
-			pools = pools_to_ask([state for path, state in self.states if (path == self.vault) == vault], mount_table)
+			states = [state for path, state in self.states if (path == self.vault) == vault]
+			# a branch can lie on a pool of its own, which lists short what a disk of it cannot: the disks of that one are asked too, and those below it in turn, as the list grows while it is gone through.
+			# only a pool of root's or this process's user is read, as pools_to_ask() asks them alone: the list of another user's is their word, and no branch is looked up where the table has no pool but these
+			others = {point for point, mount in mount_table or () if mount[4:5] == (MERGERFS_FSTYPE,)} - {state.pool for state in states} - other_users_mounts(mount_table or ()).keys()
+			for state in states if others else ():
+				for branch, _ in state.ids:
+					if (pool := mergerfs_mount(mount_table, branch)) in others:
+						others.remove(pool)
+						states.append(watched_pool(branch, mount_table, None))
+			pools = pools_to_ask(states, mount_table)
 			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
 		VAULT_TELLS.pop(self.vault, None)
