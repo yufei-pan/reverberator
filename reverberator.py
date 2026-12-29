@@ -1643,7 +1643,7 @@ WATCH_RESULT_SELF_DESTRUCT = 'self_destruct'
 # the monitored path leads to another folder than the one its root watch was set on (a disk mounted at it or again, a link
 # pointed elsewhere): watcher() takes it as a lost root, but for the line saying the root disappeared, as a folder is there
 WATCH_RESULT_ROOT_REPLACED = 'root_replaced'
-# an event queue overflow: nothing tells what the lost events did to the watches, so watcher() watches the tree afresh
+# an event queue overflow, or the monitored folder's own watch gone with a mount in it that showed it too: nothing tells what happened to the watches, so watcher() watches the tree afresh
 WATCH_RESULT_OVERFLOW = 'overflow'
 
 WATCHER_LOG_PREFIX = '👀'
@@ -1708,7 +1708,7 @@ RESTORE_SUMMARY_LINES = 20
 # passed over: more than this is no marker
 RESTORE_MARKER_BYTES = (1 << 20) + (1 << 16)
 # what cp says when a copy's contents arrived but some of its metadata could not be kept: the lines of the daemon's own command
-# (copy_command(), copy.c), which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). cp's
+# (copies_command(), and a restore's copy_command(): copy.c), which name the copy, a number in staging or a restore's partial file, and would otherwise fail it as the vault's ( CopyGroup.ended() ). cp's
 # 'failed to preserve times for' and 'failed to preserve permissions for' are not here: they are printed only under --parents (cp.c's
 # re_protect()), which no command of ours passes (an earlier cut of this list had them, on a premise the VM run disproved: ruled out, 2026-12-13). The attribute
 # phrases are libattr's, kept should -a's rule change: cp -a prints no line for an extended attribute it could not keep
@@ -2159,7 +2159,7 @@ def get_args(args = None):
 	parser.add_argument('-nl','--no_log', action='store_true', help='Disable writing log files to disk.')
 	parser.add_argument('-v','--verbose','--debug', action='store_true', help='Enable verbose debug logging.')
 	parser.add_argument('-V', '--version', action='version', version=f"%(prog)s {__version__} with {lib_vers}; reverb (REcursive VERsioning Backup) generator by pan@zopyr.us")
-	parser.add_argument('-t','--threads', type=int, help='Copies that each job makes at once, counted for each job, not for all together (see thread mode details below).', default=-2)
+	parser.add_argument('-t','--threads', type=int, help='How many cp commands each job runs at once (each copies up to 64 files), counted for each job, not for all together (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
 	parser.add_argument('-j','--journal', action='store_true', help="Write backup actions to journal.tsv in each job's folder in the vault; no command reads it.")
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
@@ -3530,7 +3530,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	global GREEN_LIGHT
 	# main monitoring function to deal with one reverb. with a job, a failure stops only that job, and so does the job failing.
 	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
-	# table) or an overflow starts a new watch of the folder at the path once it is there, which compares the whole tree
+	# table) or an overflow (the root's own watch gone with a mount in it too) starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	root_lost, result = False, None
 	# the device and inode the last watch's root watch was set on: a new watch that finds another notes a lost root ( watchFolder() )
@@ -3568,7 +3568,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 				job.fail(f'watching {monitor_path} failed')
 			return False
 		# the self_destruct event queued for it changes nothing in the vault: the next watch of the root compares it, the
-		# folder now at the path for a root replaced. so after an overflow: the next watch is a new instance, which takes the
+		# folder now at the path for a root replaced. so after an overflow (or that watch gone): the next watch is a new instance, which takes the
 		# raised queue limit, and walks the tree
 		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
 		if result == WATCH_RESULT_SELF_DESTRUCT:
@@ -7248,9 +7248,9 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 
 def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	'''
-	The NOT BACKED UP line of each folder paused_inner_mounts() paused while it shows entries (its alerts): one per folder and pausing
-	place, the folders in order. Those entries were written into the bare folder of a disk that is out, or landed on another disk
-	of the pool, and the pause keeps them out of every new version while it lasts. A place ends with how to retire the
+	The NOT BACKED UP line of each folder in the alerts of paused_inner_mounts(), one per folder and pausing place, the folders in order: a folder paused while it shows entries, and one whose disk is mounted
+	with its device gone, whatever it lists ("may hold entries", once for each such disk). Entries were written into the bare folder of a disk that is out, or landed on another disk of the pool, and the pause keeps
+	them out of every new version while it lasts. A place ends with how to retire the
 	inner disk instead: one that FSTAB_PATH names, its line taken out with files of its own in the folder, or the folder removed; an empty one, given files of its own or removed (the copy
 	of the folder another disk keeps empty is one), and a restart, as the folder of a disk that FSTAB_PATH does not name is compared only with the whole tree. A place that cannot be looked at names its error, with no such ending.
 
@@ -8448,7 +8448,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 							backuperTeeLogToTl(job_name,'Backup did not commit while daemon is running',error=True)
 							job.fail('backup did not commit')
 					break
-				for rel in () if job is None else sorted(job.inner_mounts_left()):
+				# not while a link stands above it (link_on_the_way())
+				for rel in () if job is None else sorted(rel for rel in job.inner_mounts_left() if not link_on_the_way(os.path.join(monitor_path,rel.rstrip('/')),monitor_path)):
 					# out and back while the batch ran, and left out of it ( drop_unmounted_entries() ), or a paused folder that is one as others now ( told_paused() ): compared in a batch of its own, as the watcher queues no scan of
 					# one whose watches held, nor of a folder retired by its fstab line
 					with to_process_lock:
@@ -13238,7 +13239,7 @@ def vault_path_too_long(version_bytes:int, rel:str, copied:bool) -> bool:
 		[False, True]
 		>>> vault_path_too_long(95, 'd' * 3999 + '/', False), [vault_path_too_long(size, 'f', True) for size in (4040, 4041)]
 		(False, [False, True])
-		>>> # a file in a folder of 4,040 and 4,041 bytes: its copy's temporary path is 4,095 and 4,096 bytes
+		>>> # a file in a folder of 4,040 and 4,041 bytes: its folder's path with 55 bytes more is 4,095 and 4,096 bytes
 		>>> [vault_path_too_long(95, 'd' * size + '/f', True) for size in (3944, 3945)], vault_path_too_long(95, 'd' * 3945 + '/f', False)
 		([False, True], False)
 	'''
@@ -13603,8 +13604,8 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 
 def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
-	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), link_refused_by_copy(): LINK_TOO_LONG,
-	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), once per batch through
+	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), copy_link(): LINK_TOO_LONG,
+	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), copy_link(): LINK_READ_BACK), once per batch through
 	reported (None: always), by the key ('refused link', path), never the plain path: a link is
 	no file the comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. A
 	link is skipped by the extended-attribute read the held time bounds, so holding it would only cost every later full comparison.
@@ -13828,7 +13829,7 @@ def monitored_stat(path:str) -> 'os.stat_result | bool':
 	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
 	is no folder, as os.path.lexists() answers): its result; False only when nothing is there (ENOENT, ENOTDIR); True when the look failed
 	otherwise (EACCES, EIO), so the copy is tried, and its own failure says what it was (monitored_there()). cp_af_copy_path() takes the kind of
-	its source from the result, and asks it what the vault cannot keep for what it is (vault_cannot_keep()), so a copy costs the one lstat it always made.
+	its source from the result, so a restore's copy costs one lstat.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -14344,23 +14345,6 @@ def replace_entry(temp_path:str, dest_path:str, vacant:bool = False, tell = None
 		shutil.rmtree(dest_path) if tell is None else remove_entry(dest_path, tell)
 	os.replace(temp_path, dest_path)
 
-def source_readable(path:str) -> bool:
-	'''
-	Whether path can be read: it can be looked up and, for a regular file, opened.
-
-	Examples:
-		>>> with tempfile.TemporaryDirectory() as folder:
-		...     open(os.path.join(folder, 'a.txt'), 'w').close()
-		...     print(source_readable(os.path.join(folder, 'a.txt')), source_readable(os.path.join(folder, 'gone.txt')))
-		True False
-	'''
-	try:
-		if stat.S_ISREG(os.lstat(path).st_mode):
-			os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
-	except OSError:
-		return False
-	return True
-
 def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool, skip = None, *, vault_names:'VaultNames') -> bool:
 	'''
 	Whether every entry of backup_entries, a batch with no tree to roll forward, would drop out of its version: the replay
@@ -14375,9 +14359,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   about costs its probe, once a batch, VaultNames.probe()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
-	   or an attrib whose path, or its copy's temporary path when it is no folder, passes the limit (a file's attrib under
+	   or an attrib whose path, or its folder's path with 55 bytes more when it is no folder, passes the limit (a file's attrib under
 	   only_sync_attributes by its own path alone, as the replay may sync it in place: one it copies instead and leaves out for
-	   its temporary path makes a version that changes nothing, with its line); a delete whose own path does, which the
+	   that longer path makes a version that changes nothing, with its line); a delete whose own path does, which the
 	   version keeps; and a move whose source's own path does and whose target's copy would, or whose target is gone (an lstat
 	   that fails otherwise is its UNREADABLE line, but for a target under a folder newest_path lacks: a change, as below),
 	   replayed as the delete of its source and the copy to its target. A delete or a move the rule leaves in changes the version (an untracked
@@ -16006,8 +15990,8 @@ def cp_error(line:str) -> str:
 
 def copy_metadata_failure(line:str, temp_name:str) -> bool:
 	'''
-	Whether a line cp wrote only says some metadata of the copy written to the partial file named temp_name (a base
-	name) could not be kept: it names that file, and cp's message says so.
+	Whether a line cp wrote only says some metadata of a copy could not be kept: it names temp_name (a base name: a restore's partial file, or the folder of staging that a backup's cp writes into), and cp's message
+	says so.
 
 	Examples:
 		>>> name = '.0f.reverberator-partial'
@@ -16020,72 +16004,6 @@ def copy_metadata_failure(line:str, temp_name:str) -> bool:
 		False
 	'''
 	return temp_name in line and any(phrase in cp_message(line) for phrase in COPY_METADATA_FAILURES)
-
-def cp_shown_prefix(path:str) -> str:
-	'''
-	The start of path that cp prints as it is under the C locale, which escapes bytes that are not printable ASCII and
-	quotes some characters.
-
-	Examples:
-		>>> cp_shown_prefix('/m/a b.txt'), cp_shown_prefix('/m/café'), cp_shown_prefix("/m/a'b")
-		('/m/a b.txt', '/m/caf', '/m/a')
-	'''
-	for index, char in enumerate(path):
-		if not ' ' <= char <= '~' or char in '\'"\\$`':
-			return path[:index]
-	return path
-
-def copy_failure_side(source_path:str, temp_path:str, lines:list, read:str = None) -> str:
-	'''
-	Where a failed copy of source_path into temp_path failed, from the lines cp wrote: 'vanished' when the source is
-	gone (or was replaced under the copy) or is a folder by now, whatever cp met in it, 'source' when it could not be read, and 'vault' when writing the copy failed.
-	cp names the path it failed on, and only what no file name can forge counts: a line naming this copy's own partial
-	file is the vault's, whether or not the source is still there; any other naming the source (or what is under it, as
-	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
-	the source is tried, and what cannot be told apart is the vault's. A source that cannot be looked at (EACCES, EIO:
-	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
-	read: the path that cp was given and names, where it is another (PendingCopy.read).
-
-	Examples:
-		>>> temp, there = '/v/.0f.reverberator-partial', os.path.abspath(__file__)
-		>>> copy_failure_side(there, temp, [f"cp: cannot create regular file '{temp}': No such file or directory"])
-		'vault'
-		>>> copy_failure_side(there, temp, [f"cp: error reading '{there}': Input/output error"])
-		'source'
-		>>> copy_failure_side(there, temp, [f"cp: cannot stat '{there}': No such file or directory"]), copy_failure_side('/nowhere/gone', temp, [])
-		('vanished', 'vanished')
-		>>> copy_failure_side('/nowhere/gone', temp, [f"cp: error writing '{temp}': No space left on device"])
-		'vault'
-		>>> copy_failure_side('/', temp, [f"cp: cannot create directory '{temp}/a': File name too long"])
-		'vanished'
-	'''
-	seen = monitored_stat(source_path)
-	if not isinstance(seen, bool) and stat.S_ISDIR(seen.st_mode):
-		return 'vanished'
-	vault = source = vanished = False
-	temp_name = os.path.basename(temp_path)
-	shown_source = cp_shown_prefix(read or source_path)
-	for line in lines:
-		if copy_metadata_failure(line, temp_name):
-			continue
-		if temp_name in line:
-			vault = True
-		elif shown_source and shown_source in line:
-			error = cp_error(line)
-			if os.strerror(errno.ENOENT) in error or COPY_SOURCE_REPLACED in error:
-				vanished = True
-			else:
-				source = True
-	if vault:
-		return 'vault'
-	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
-	if seen is False:
-		return 'vanished'
-	if source:
-		return 'source'
-	if vanished:
-		return 'vanished'
-	return 'vault' if source_readable(source_path) else 'source'
 
 def copy_refused(temp_path:str, lines:list, codes:tuple) -> bool:
 	'''
@@ -16146,8 +16064,7 @@ def file_too_long(temp_path:str, lines:list) -> bool:
 def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | None':
 	'''
 	Why a failed copy of source_path into temp_path is one the filesystem written into refuses for what it is. A file: FILE_TOO_LONG when cp's lines say so of the copy, by EFBIG,
-	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A backup, where vault_cannot_keep() looks before every copy into a version, meets either only for a file that grew after
-	that look, or that a pool puts on a disk that takes less than the one asked. A symlink: LINK_TOO_LONG when link_too_long() says
+	or by EINVAL for a seek past the end the filesystem allows, over a hole ( cannot lseek ). A symlink: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
 	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED and FILE_TOO_LONG, to count a failure no run again fixes
@@ -21703,11 +21620,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
 
-	An entry whose path Linux would refuse, or its copy's temporary path (vault_path_too_long()), in the version after backup_folder's,
+	An entry whose path Linux would refuse, or its folder's path with 55 bytes more (vault_path_too_long()), in the version after backup_folder's,
 	where the next hand-over moves the tree, is left out before anything is recorded or written for it, with its NOT BACKED UP line
 	once per batch through reported, and the rest goes on: a create, a modify or an attrib leaves the version as the tree holds it
 	there, with its row; a folder takes all under it; a file's attrib under Only Sync Attributes, which may be synced in place, is
-	measured by its copy's temporary path only once the replay copies it;
+	measured by its folder's path with 55 bytes more only once the replay copies it;
 	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
 	would fail; and a move with a path past the limit, its source's in backup_folder, its target's in the version after it, is the
 	delete of its source and the copy to its target, each under the rule (spec section 1).
@@ -21801,8 +21718,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# whether the name rule ( vault_names ) or the length rule leaves the entry at rel out, before anything is looked at in the version or
 		# written for it, with its line once per batch, the name rule's first. by the length rule, one the version keeps ( a delete: its removal
 		# by path would fail ) is measured by its own path in this version, as nothing is copied to it, and so is one written in place ( in_place:
-		# a folder, made where it stands, or a file whose attributes may be synced onto the version's own entry ); any other by its copy's
-		# temporary path too. a delete says the version keeps what it holds only when it holds something there: a move's source the version
+		# a folder, made where it stands, or a file whose attributes may be synced onto the version's own entry ); any other by its folder's path
+		# with 55 bytes more too. a delete says the version keeps what it holds only when it holds something there: a move's source the version
 		# never held has nothing to keep, and has no line by either rule. line False leaves it with none
 		answer = None if vault_names is None else vault_names.refused(rel,manifest.tracks if kept else None)
 		if answer is None and not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
@@ -22210,7 +22127,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					refused.add(event_source_real_path)
 			elif event_values.event == 'attrib':
 				# under Only Sync Attributes a file's attributes may be synced onto the version's own entry, which writes no temporary
-				# name: it is measured by its own path here, and by its copy's temporary path only where a copy is written ( below )
+				# name: it is measured by its own path here, and by its folder's path with 55 bytes more only where a copy is written ( below )
 				if left_out(event_relative_path,isDir or only_sync_attributes):
 					# nothing synced or copied: the version keeps what the tree holds there, and its row
 					refused.add(event_source_real_path)
@@ -22275,7 +22192,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					else:
 						# with other contents in the tree ( a swap the collapse could not replay left them there ), the metadata
 						# would be another file's: the file is copied as it is, as without only_sync_attributes, unless its copy's
-						# temporary path passes the limit: then nothing is written, and the version keeps what the tree holds there
+						# folder's path with 55 bytes more passes the limit: then nothing is written, and the version keeps what the tree holds there
 						if left_out(event_relative_path,False):
 							refused.add(event_source_real_path)
 							continue

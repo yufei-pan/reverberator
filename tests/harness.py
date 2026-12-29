@@ -283,6 +283,12 @@ def ended_copies(job, copies, returncode: int = 0, stderr=()) -> list:
 	return pending
 
 
+def is_a_copy(path) -> bool:
+	'''Whether path is where a backup makes a copy: under a number, in a folder of staging for one cp.'''
+	folder, name = os.path.split(os.fspath(path))
+	return name.isdigit() and os.path.basename(os.path.dirname(folder)) == rv.STAGING_NAME
+
+
 def children_running(command: str, parent: int = None) -> list:
 	'''The process ids of the running children of parent, this process by default, that are command.'''
 	found = []

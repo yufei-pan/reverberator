@@ -516,7 +516,7 @@ def test_real_a_full_comparison_meeting_only_a_link_the_vault_refuses_makes_no_v
 
 
 def test_a_full_comparison_meeting_a_link_in_a_4041_byte_folder_makes_no_version(job, capsys, monkeypatch):
-	# fails before the fix of TreeWriter.discard_temp() (on main too): the removal of the link's partial copy raises ENAMETOOLONG,
+	# fails before the mend of the removal of a copy that was not made (on main too): the removal of the link's partial copy raised ENAMETOOLONG,
 	# which fails every batch; and before round 0.55.6's length rule (spec section 5) each comparison committed a version that
 	# changed nothing, the link left out by its copy, as the probe sits in staging, at a short path, and passes. Now the check takes
 	# the rule first, with no syscall: the copy's temporary name (54 bytes after its slash) passes Linux's 4,095 bytes in a folder

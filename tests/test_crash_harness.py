@@ -32,7 +32,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_own_group, kill_run, retry, run_do_backup
-from tests.harness import create_job
+from tests.harness import create_job, is_a_copy
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = [pytest.mark.unit, pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')]
@@ -1329,7 +1329,7 @@ def killed_in_the_large_copy(written):
 
 @pytest.mark.parametrize('backup', ['first', 'later'])
 def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path, backup):
-	# a kill while cp writes leaves some of the bytes under the copy's partial name: the next start removes it, a first backup's with its whole version,
+	# a kill while cp writes leaves some of the bytes in staging: the next start removes them, and a first backup's version whole,
 	# and copies the file again
 	job = create_job(str(tmp_path))
 	os.makedirs(job.job_vault)
@@ -1355,7 +1355,7 @@ def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path,
 		cut = in_child(job, None, work, killed_in_the_large_copy(written), kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 		assert cut.killed, (written, cut)
 		[partial] = [os.path.join(folder, name) for folder, _, names in os.walk(job.job_vault) for name in names
-			if name.endswith(rv.PARTIAL_COPY_SUFFIX) and os.path.getsize(os.path.join(folder, name)) > len('after')]
+			if is_a_copy(os.path.join(folder, name)) and os.path.getsize(os.path.join(folder, name)) > len('after')]
 		assert written <= os.path.getsize(partial) < LARGE
 		again = retry(job)
 		assert again.error is None and again.committed is True, (written, again)

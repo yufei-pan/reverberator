@@ -21,7 +21,7 @@ import reverberator as rv
 from tests import crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, attempt_events, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, retry
-from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup, wait_until
+from tests.harness import a_mode_other_than, create_job, event_entry, is_a_copy, long_rel, put_long, run_backup, wait_until
 from tests.test_r_scan import hand_made_054, not_on_r, root_records  # noqa: F401
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, rows_match_vault, snapshot_tree, unlisted_changes, version_number
 
@@ -1041,10 +1041,10 @@ def no_hard_links(monkeypatch):
 
 @pytest.fixture
 def new_copies_fail(monkeypatch):
-	'''A copy written under a partial name fails as cp fails on a file it may not read, so a replaced file's old content is all the batch kept.'''
+	'''A copy of a monitored file fails as cp fails on a file it may not read, so a replaced file's old content is all the batch kept.'''
 	real = rv.copy_command
 	def command(source_path, dest_path):
-		if dest_path.endswith(rv.PARTIAL_COPY_SUFFIX):
+		if is_a_copy(dest_path):
 			return ['sh', '-c', 'printf "%s\\n" "$1" >&2; exit 1', 'sh', f"cp: cannot open '{source_path}' for reading: Permission denied"]
 		return real(source_path, dest_path)
 	return lambda: monkeypatch.setattr(rv, 'copy_command', command)

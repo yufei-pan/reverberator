@@ -30,6 +30,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   bit of the folder it is made in;
 - so is a restore's marker written again after its claim, from round 0.56.4 (`marker_places()`): on the disk that holds it, under the live pool, so that it stays
   on a disk the restore began on (not run on a real mergerfs);
+- read from round 0.56.8, where a disk of a pool that another user serves refuses us a folder by permission: `user.mergerfs.version` (`lists_as_its_server()`; its source, 2.41.1 and 2.42.0, gives `MERGERFS_VERSION` as it was built, `2.42.0` say).
 - read, on a file and not on the control file, from round 0.56.7: `user.mergerfs.fullpath`, the file's own path on the disk that holds it, for a file larger than 256 KiB that has holes (`read_where()`).
   mergerfs answers no question for holes: of a file of 20 GiB of nothing `SEEK_DATA` gives 0 and `SEEK_HOLE` its end, so `cp` read all of it through the pool, 28 s, and nothing on its disk, 0.01 s
   (2.42.0, the test VM, 2026-12-25). A pool with `xattr=nosys` or `noattr` does not answer, and the file is read through it;
@@ -178,7 +179,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   vault on a pool that a backup, or the scan that takes up a cut one, goes by to link, move or remove, or to tell which list or folder it keeps (`whole_listing()`): the job's own folder, its private folders and staging among them. A look at what such a disk holds answers as at nothing too (`disks_tell()`), so a look by name into the vault that finds nothing, where what is done next rests on it, asks each disk for that one name before it is believed (`gone_from_version()`). An rmdir through the pool answers ENOTEMPTY where one disk still holds something in the folder, whatever the
   others answered (2.42.0's source, `fuse_rmdir.cpp`), so an `rm -rf` fails on a folder with a name that its listing left out (`remove_entry()`).
   2.42.0 lists a folder as the user that serves the pool, whoever asks (run there too, 2026-12-25: a folder closed to a user on one disk is shown to them whole), releases up to 2.41.1 as the one that asks (their source).
-  So a disk that refuses a command's user by permission is passed over where another user serves the pool.
+  So from round 0.56.8 a disk that refuses a command's user, or a daemon that is not run as root, by permission is passed over where another user serves the pool and its control file gives a version
+  (`user.mergerfs.version`, read at such a refusal alone: `lists_as_its_server()`) of 2.42 or later; of an older pool, or one whose version cannot be read, it counts as a disk that cannot tell. Before, it was passed over whatever the version.
 - On a rename that succeeded mergerfs takes the new name off every other disk (the first of the two removals above; 2.42.0's source, `fuse_rename.cpp`; not run), one that
   was out as a restore began and is mounted back while it copies too. A link (`fuse_link.cpp`) makes its name on the disks that hold the old one and removes nothing, so a
   restore onto a pool puts its copies in place by links from round 0.56.4 (`place_new_entry()`), by a rename only over what an earlier run of it left, or where the link fails.
@@ -263,6 +265,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   with no forget command").
 - During an `rm -rf` through it, an lstat of that folder, or of what is in it, can answer EBADF up to 2.42.0 (https://github.com/trapexit/mergerfs/issues/1693; mended in its source on 2026-11-09, commit 9d12bcf):
   `TreeWriter.removing` keeps the writer's walks out of a folder whose removal is queued. It stays once a release carries that, as it saves the walk of a folder on its way out on any vault.
+- An open handle of an entry that went answers so too, and for good: after an `rm`, an `rm -rf` or a swap of folders, `fstat()` of it and `stat()` of its link in /proc give EBADF, `getxattr()` and `open()` of that link ESTALE for the first second and then EBADF, while `fcntl()` F_GETFD still answers (2.42.0, the test
+  VM, 2026-12-29). So a failure through a held entry is taken for its going only where its path says so (`gone_by()`): nothing there, or another number or change time. The number alone would not tell: a file removed and made again at its name while
+  the old one was held open got the same number through the pool 160 times of 160 on one ext4 disk, 1 to 21 times of 160 on two and 0 to 3 of 160 on XFS, and the same number with the same change time in none of 2,560 (2.42.0, the test VM, 2026-12-29).
 
 ## f2fs
 
@@ -301,6 +306,28 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
 - **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 
+## cp (GNU coreutils)
+
+Copies every file of a backup and of a restore. Run on 9.7; the command of a backup on 8.30 and 8.32 too, with the same outcome.
+
+**What we use.** A backup: `cp -a -L --no-preserve=links,context --reflink=auto --sparse=always -t <folder> /proc/self/fd/<n>...`, up to 64 files that the daemon has opened (`O_PATH`), copied into one new folder of the vault's staging for each `cp`, each under the number of its
+descriptor (`copies_command()`, `CopyGroup`). What the daemon looked at is so what is copied, whatever stands at its path by then, and what `cp` says of a file names a number, so no file's name is read as `cp`'s word. A restore: one file a `cp`, by its path
+(`copy_command()`). Symlinks are made by the daemon in a backup (`copy_link()`): of a link that was opened `cp` copies the text of the link in /proc, a path.
+
+**Quirks and pitfalls.**
+- `-a` after `-L` undoes it: `-L` comes after it.
+- It opens a source after its look at it, and where the file it opened has another number says `skipping file '...', as it was replaced while being copied` and leaves it: these words stand in coreutils 5.0, 6.0, 7.5, 9.7 and its master branch (read there, 2026-12-29). A mergerfs pool makes a file's
+  number from its disk's folder and its number there (`inodecalc`, `hybrid-hash` by default; its docs), so a mover can bring this (2.42.0, the test VM, 2026-12-29: twice, in runs with a mover, in none without). The daemon reads the words (`CopyGroup.ended()`) and looks at the path again before the next batch.
+- Asked to keep the SELinux context, `cp -L` of a link in /proc takes the label of that link, the daemon's own, and makes the copy with it (run with a stand-in for libselinux alone, never on a host with SELinux on). `--no-preserve=context` leaves the
+  label to go over as `security.selinux`, with the other extended attributes.
+- Of a FIFO, a socket or a node it asks that link for the extended attributes, and finds none: the daemon gives them (`give_left_out()`), access lists with them, and those of a link, which the daemon makes. A regular file's `cp` reads from the file.
+- `cp -a` leaves on a copy the access list that its folder gave it, where the source has none. The daemon takes the default list off the group's folder; a mergerfs pool that puts a copy on another of its disks makes the folder anew there, with the list again, so where staging or the job's folder gives one each copy of the group is asked to lose it. Its mode stays the source's: with a list the group's bits are the list's mask, and `cp` set the source's mode.
+- `-a` says nothing of an extended attribute that it could not keep, and ends with 0; an access list it names (`preserving permissions for`), and ends with 1. The daemon compares the names of a file's or folder's copy with the source's afterwards and gives what is missing once; a link's, a FIFO's, a socket's or a node's copy is given each of the source's. Once the vault has refused one name on a regular file, no other of its kind is asked of that file: the kind is the name's namespace, but each name of `security` or `system` that the kernel knows (`KERNEL_ATTRIBUTES`) is a kind of its own (`attribute_kind()`). A file that changed since it was opened is given nothing, and nothing is taken from its copy. Names that /etc/xattr.conf tells `cp` to skip are among those that it then gives. For a user other than root the kernel refuses a `user.*` set on a copy without its owner's write bit before it asks the filesystem, so the daemon gives the bit for the while, as `cp` does.
+- A daemon's `copystat()` of a folder passes over what the vault does not take (EPERM, ENOTSUP, ENODATA, EINVAL, EACCES) without a word, and the daemon looks again the same way.
+- It exits with 1 when one file of many failed and copies the others: a file that no line names is whole. A `cp` that was killed leaves the file it was at with its full size and no word, so nothing of it is taken.
+- It opens one file after the other, and an open waits for another program's lease (Samba's, an NFS server's) until it is let go, 45 s at the longest (`fs.lease-break-time`). So once a `cp` has run for 10 s, each of its files is asked for by a command of its own, all side by side: `dd iflag=nonblock count=0`, an open that does not wait, which a file under no lease answers at once and which starts the time of a leased one. Only a file that it says would wait is opened again, waiting, and held by a `sleep` until the `cp`'s copies are in place, a minute at most: while a file is open for reading no new lease is given on it, so `cp` waits once (the kernel's `locks.c`; run in the test container).
+- `ls -l /proc/<pid>/fd` shows which files a `cp` was given: its command line has their numbers alone.
+
 ## inotify-simple
 
 A ctypes wrapper of the kernel's inotify calls, about 200 lines (`inotify_simple.py`). `>=1.3.5`; run on 2.0.1.
@@ -321,7 +348,8 @@ called by the watcher's own thread only; `fileno()`, for the daemon's own FIONRE
 
 ## multicmd
 
-Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.80`; run on 1.80, and on 1.83 for 0.56.7. Why that floor: 1.80
+Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.88`; run on 1.80 (the copies of 0.56.8 too, with their `pass_fds`), on 1.83 for 0.56.7 and 0.56.8, and on 1.87 with 1.88's one change (a stand-in) for 0.56.8's copies. Why that floor: 1.88 asks the kernel (`fcntl()` F_GETFD)
+whether a descriptor of `pass_fds` is open, where the releases before it ask `os.fstat()`, which asks the file's own filesystem. A mergerfs up to 2.42.0 (EBADF) or an NFS server (ESTALE) answers that with an error for a file that went or was replaced since it was opened, and the whole attempt failed. And 1.80
 is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 (run here) and 1.79 (as multiCMD reports it, not run here) wake about
 590 times a second for its whole life; the pin
 `test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second` (tests/test_footprint.py) fails on
@@ -335,11 +363,11 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
   pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
-  limits.
-- `AsyncExecutor`, for a backup's or a restore's copies (`cp -a -T --remove-destination --reflink=auto --sparse=always`, in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs) and
+  limits; and, not waited for, the `sh` that opens a waiting `cp`'s files ("cp" above).
+- `AsyncExecutor`, for the copies of a backup (one `cp` for up to 64 files, or 16 MiB of them, given as opened files by `pass_fds`: "cp" above) and of a restore (`cp -a -T --remove-destination --reflink=auto --sparse=always`, one a file), in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs, and
   removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
   executors take their permits from the job's own semaphore (`JobControl.copy_permits`: twice the CPU count, or
-  `--threads`), so it bounds the copies one job runs at once, and one job's copies never wait for another's.
+  `--threads`), so it bounds the `cp` one job runs at once, and one job's copies never wait for another's. A descriptor of `pass_fds` must stay open until its command has started: the daemon holds each file until its copy is in place.
 - `pretty_format_table()`, for debug lines only.
 
 **Quirks and pitfalls.**
@@ -354,9 +382,9 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   against 2.9 ms (medians, each run between about 2 and 6 ms); a `true` returns in 0.20 against 0.18 ms run alone and in
   0.33 against 0.30 ms under an `AsyncExecutor` (medians of 300). The first seconds' wakeups are a known limitation
   (docs/limitations.md). Two more threads read its stdout and stderr, up to 64 KiB at a time, into lists of lines (UTF-8,
-  backslashreplace), kept in memory with its task until the executor's `cleanup()`: some 1 KB a copy, whatever it copied, so a
-  backup calls it at each wait of a batch, which comes at the latest once `MANIFEST_BATCH_SIZE` (10,000) copies and removals are
-  queued (but for the removals of what a rule or a size leaves out, which wait for one another), and a restore at each of its own parts. It stops what still runs, so it comes after the wait. The counts of wakeups above are the watching thread's alone:
+  backslashreplace), kept in memory with its task (one for each `cp`, not for each file) until the executor's `cleanup()`; a
+  backup calls it at each wait of a batch, which comes at the latest once a part is full: `MANIFEST_BATCH_SIZE` (10,000) copies and
+  removals queued, or a sixteenth of what the process may have open, or once the files of those copies take 16 GiB (but for the removals of what a rule or a size leaves out, which wait for one another), and a restore at each of its own parts. It stops what still runs, so it comes after the wait. The counts of wakeups above are the watching thread's alone:
   1.80's `AsyncExecutor.wait()` wakes the thread that waits 10 times a second while copies run (1.51 woke it at a copy's end or each
   3 s), so a copy past a minute costs about 20 wakeups a second, not 10 (read from its source, not run); multiCMD measured that wait at under 0.04% of a core and keeps it. A short `cp` or `rm` ends after some 11 to 15 looks in all
   (multiCMD's measurement), so the 600 looks of a first second come once for each command of a second or more, not for each copy.
@@ -373,7 +401,7 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
 ## tee-logger
 
 The daemon's log: each line to a log file and, for its `tee` methods, to stdout too, the journal under systemd
-(`Tee_Logger.py`). `>=6.44`; run on 6.44.
+(`Tee_Logger.py`). `>=6.44`; run on 6.44 and 6.61.
 
 **What we use.** `teeLogger()` with `systemLogFileDir` (`--log_dir`), `programName` (`--program_name`),
 `in_place_compression='xz'`, `compressLogAfterMonths=0`, `deleteLogAfterYears` (`--log_delete_years`, 2 by default),
@@ -389,6 +417,9 @@ until `main()` makes the daemon's, writes no file.
 - Lines are held in memory and written as one xz stream at a line of WARNING or above, every 30 s (a flusher thread of
   its own), at 1 MiB and at close, so a SIGKILL loses up to the last 30 s of lines below WARNING (a power cut, also what
   the kernel had not written yet).
+- 6.61 writes at once for one line of WARNING or above in 30 s at most, so a SIGKILL can lose error lines of those 30 s
+  from the file too (run: 1 of 5 lines there, 5 of 5 on 6.44). What the `tee` methods print, and so the journal, has every
+  line.
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
 - It prints a line with its line break in one write (6.44's `printWithColor()`), and its log file's handler appends each
@@ -405,7 +436,8 @@ until `main()` makes the daemon's, writes no file.
 
 ## tsvz
 
-Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (`TSVZ.py`). `>=3.39`; run on 3.39.
+Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (`TSVZ.py`). `>=3.39`; run on 3.39 and 5.34: the change list and the journal are the same bytes from both, and 12,000
+random rule files and the sample files of 0.27 to 0.56.5 read alike.
 
 **What we use.**
 - `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
@@ -420,7 +452,8 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 
 **Quirks and pitfalls.**
 - The separator comes from the file's name: NUL for `.nsv`, comma for `.csv`, a pipe for `.psv`, else a tab. In a cell,
-  the separator is written `<sep>`, a line feed `<LF>`, and the text `<sep>` or `<LF>` itself `</sep/>` or `</LF/>`.
+  the separator is written `<sep>`, a line feed `<LF>`, and the text `<sep>` or `<LF>` itself `</sep/>` or `</LF/>` (so a
+  cell holding `</sep/>` or `</LF/>` itself reads back as `<sep>` or `<LF>`, on 3.39 and 5.34).
 - An append that holds a row checks each header cell it is given, as given, to be a part of that cell of the file's first line, as written (a substring's test), and with `strict=True` raises
   where one is not: a header cell must hold nothing that is written otherwise. A `<sep>` or `<LF>` in it is written `</sep/>` or `</LF/>`, so every append of a change list with a row would fail,
   the first part's too (an append of no row checks nothing). So a list's first cell holds each name of the job's path as JSON with `<` as `\u003c`.
@@ -442,6 +475,15 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 - It holds four copies of the rows it is given to append, so a change list is given to it 10,000 rows at a time (`prepare_change_list()`, round 0.56.4).
 - Its look for the file it appends to is `os.path.isfile()`, so a look that fails (EIO, ESTALE) reads as "not there", and with `createIfNotExist=True` the file is made
   anew, empty (`_verifyFileExistence()`, 3.39 and 4.9; from 5.0 on it is made only where none is there: run on 5.0, 5.20 and 5.21): only the first part of a change list passes it, and the two appends of `--journal` where a look of ours, which tells a failed one apart (`monitored_there()`), finds nothing there: where tsvz's look then fails, the rows before stay and those being added are lost, with its own line.
+- 5.34 reads what is intact of a damaged compressed rule file, with a warning of its own that names the damaged part,
+  where 3.39 failed on the file (`EOFError`, `BadGzipFile`): the jobs in the intact part start and the others do not. With
+  nothing intact the file has no rules.
+- On 5.34 the error for a file it cannot make carries no errno (`_verifyFileExistence()` raises it outside its `except`
+  block), so a disk that is full at a change list's header is logged as a Python traceback, not as a full disk with its
+  way out, and the copies are not given back at once. No version is committed, as on 3.39 (run).
+- 5.34 takes locks and reads the file three times for each part it appends, where 3.39 read it once (a first version of
+  20,000 files cost the same), and keeps a lock object for each path it wrote until the process ends: each version's list
+  has a new path, so some 400 bytes stay a version (run: 3,000 lists, 3,000 entries).
 - tsvz 3.39 declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
   none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
   `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.
