@@ -16170,11 +16170,15 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 			return LINK_UNSTORED
 	return None
 
-def by_the_pool(copy:PendingCopy) -> PendingCopy:
-	'''copy, which has ended; one that failed as its file is gone from the disk of the pool that it was read on (PendingCopy.read), where a mover took it to another since, made once more by the path the pool shows it at.'''
-	if copy.read is None or copy.task.returncode == 0 or os.path.lexists(copy.read):
-		return copy
-	return copy._replace(task=multiCMD.run_command(copy_command(copy.source_path, copy.temp_path), quiet=True, return_object=True), read=None)
+def again_by_the_pool(pending:list, mcae:multiCMD.AsyncExecutor) -> bool:
+	'''
+	Of a restore's copies, pending, all ended: each that failed as its file is gone from the disk of the pool that it was read on (PendingCopy.read), where a mover took it to another since, is queued on mcae once more, by the path the
+	pool shows it at, where a stop ends it as any other. Whether one was, which is then waited for; a copy is made once more once.
+	'''
+	gone = [index for index, copy in enumerate(pending) if copy.read is not None and copy.task.returncode != 0 and not os.path.lexists(copy.read)]
+	for index in gone:
+		pending[index] = pending[index]._replace(task=mcae.run_command(copy_command(pending[index].source_path, pending[index].temp_path)), read=None)
+	return bool(gone)
 
 def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_name:str, reported:set = None, unsynced:list = None, writer:'TreeWriter' = None) -> list:
 	'''
@@ -24531,7 +24535,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, its device is gone, or its f2fs checkpoint reports an error), is read-only and holds part of the job vault, cannot list the job vault, or holds a version that the pool did not show; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (but for one that this user may not read; a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told. [Q129] Also 1 (round 0.56.2, spec section 12; 0.56.1 exited 0 there) where the job's status record keeps the daemon's last refusal of the vault (vault_refusal, until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job), whether or not a batch writes: its text, the time of that refusal and how to have the daemon look again, warned after any cut's problems (daemon_refusal_problem()); the command judges no refusal state itself, so before the daemon, by a scan or by a batch's own check of the vault, has refused it says nothing of one. Also 1 where what a version holds of the path cannot be read, as where a disk of the vault's pool cannot tell it (walk_folder()'s tell), or a version's change list cannot (from round 0.56.7, on any vault), warned after the output: such a path is not said to be never backed up; and where a disk of the vault's pool holds a version that the pool did not show (unshown_warning()).'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing (also one that goes while it lists: asked again after the output), out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, its device is gone, or its f2fs checkpoint reports an error), is read-only and holds part of the job vault, cannot list the job vault, or holds a version that the pool did not show; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (but for one that this user may not read; a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told. [Q129] Also 1 (round 0.56.2, spec section 12; 0.56.1 exited 0 there) where the job's status record keeps the daemon's last refusal of the vault (vault_refusal, until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job), whether or not a batch writes: its text, the time of that refusal and how to have the daemon look again, warned after any cut's problems (daemon_refusal_problem()); the command judges no refusal state itself, so before the daemon, by a scan or by a batch's own check of the vault, has refused it says nothing of one. Also 1 where what a version holds of the path cannot be read, as where a disk of the vault's pool cannot tell it (walk_folder()'s tell), or a version's change list cannot (from round 0.56.7, on any vault), warned after the output: such a path is not said to be never backed up; and where a disk of the vault's pool holds a version that the pool did not show (unshown_warning()).'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -24541,6 +24545,8 @@ def history_command(args) -> int:
 	unread = []
 	on_disks = {}
 	with command_lock(rule.job_name, 'history', args.state_dir):
+		# the vault's pool as it is before the first look at a version, asked once more after the output: a disk that goes meanwhile takes what it holds along with no error
+		vault_pool = PoolGuard([job_vault])
 		incomplete = vault_pool_warning(job_vault, args.state_dir, on_disks)
 		try:
 			require_job_vault(job_vault)
@@ -24576,6 +24582,8 @@ def history_command(args) -> int:
 		except (OSError, ValueError, AttributeError):
 			pass
 		return EXIT_COMMAND_FAILED
+	if incomplete is None and (incomplete := vault_pool.problem()) is not None:
+		print(shown(f'Warning: {incomplete}: {job_vault} may be incomplete'), file=sys.stderr)
 	if kind is None:
 		# the header alone, then why there is nothing to show
 		print(*history_lines(rule, job_vault, [], 'file', False), never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading), sep='\n')
@@ -24697,7 +24705,7 @@ def say_made_under(rule:ReverbRule, job_vault:str, version:KeptVersion, rel:str,
 			line += f', into a folder (in place that would go to {os.path.normpath(os.path.join(rule.mon_path, place))})' if in_place else ''
 		print(shown(line), file=sys.stderr)
 
-def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
+def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None, refused = lambda: None) -> KeptVersion:
 	'''
 	The kept version (of versions, oldest first) to restore from, holds(KeptVersion) saying whether a version holds the
 	path: number version; else the one whose folder has the time at in its name, else the newest from at or before that time; else the only one of candidates (as
@@ -24705,7 +24713,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	on stdin, which must be a terminal. The list and the question go to stderr, which stays on the terminal when the
 	restore's own output is redirected. With at, stderr also says where a newer version from that time or before does not hold the path, as an older one is then taken. A version not
 	kept or not holding the path, no version at or before at and no terminal to ask on are CommandErrors; a pick cancelled with q (or the end of stdin) is one with EXIT_COMMAND_FAILED.
-	stdin and stderr are sys.stdin and sys.stderr unless given.
+	stdin and stderr are sys.stdin and sys.stderr unless given. refused() is called before a number picked on the list is refused.
 	'''
 	stdin = sys.stdin if stdin is None else stdin
 	stderr = sys.stderr if stderr is None else stderr
@@ -24756,6 +24764,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 		try:
 			return numbered(version_number(answer))
 		except (CommandError, argparse.ArgumentTypeError) as e:
+			refused()
 			print(shown(e), file=stderr)
 
 def unfinished_note(target:str) -> str:
@@ -26336,7 +26345,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 				synced = False
 	return synced
 
-def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, threads:int, report:RestoreReport, resume:bool = False, aside:str = None, marked:bool = False, listed:dict = None) -> None:
+def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, threads:int, report:RestoreReport, vault_pool:'PoolGuard', resume:bool = False, aside:str = None, marked:bool = False, listed:dict = None) -> None:
 	'''
 	Copy what version holds at rel ('' for the monitored path) to target, filling report in. Nothing in the vault is
 	written: it is only read from.
@@ -26357,7 +26366,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	each copy alone, as a batch of its own, the one that takes least first, until one finds none again, and a folder where the walk meets it. So a file too large for the disk refuses nothing that fits beside it
 	where the room is the same for every folder and a copy takes what the vault shows of it (vault_room()): under a quota on one folder, on a pool that keeps a folder on its full disk, or from a vault that compresses,
 	ending at the first that finds none again can leave out one that fits. Nothing is asked of the disk but the copies themselves. As the walk ends the vault's pool is
-	asked once more (report.vault_incomplete). Once
+	asked once more, by vault_pool, the command's guard of it since before it listed the versions (report.vault_incomplete). Once
 	all are, and nothing failed, the target's disks are synced (sync_restore()), the marker goes and each folder gets the
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is looked at (restore_look()) before the file goes in place, and synced once it is. That hand-over looks
@@ -26485,7 +26494,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 
 	def finish_batch() -> bool:
 		# whether a copy of it found no room, at first
-		while mcae.runningThreads:
+		while mcae.runningThreads or again_by_the_pool(pending, mcae):
 			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier once every copy has ended; 1.51 gave
 			# the time to each thread)
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
@@ -26576,8 +26585,6 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				report.fail(rel, str(e), error=e)
 				return
 			disks = open_restore_disks(target, lock, report, rel)
-			# the pool of the vault as the walk begins, for one question once it ended
-			vault_pool = PoolGuard([job_vault])
 			try:
 				parts = claim_parts(target, lock, disks, marked, report, resume and not marked)
 			except CommandError as e:
@@ -26623,12 +26630,11 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 				below = entry_rel[len(rel):].lstrip('/')
 				dest = os.path.join(target, below)
 				try:
-					# a marker is a file: a folder or a link of its name is somebody's own
-					own = walked.kind in ('folder', 'symlink')
-					if below == RESTORE_MARKER_NAME and own:
+					# a marker is a file: a folder or a link of its name is somebody's own, and what cannot be looked at fails as any other entry
+					if below == RESTORE_MARKER_NAME and walked.kind in ('folder', 'symlink'):
 						report.fail(entry_rel, "this restore's own marker has that place: restore that entry alone into another folder", rerun=False)
 						refused.add(entry_rel)
-					elif os.path.basename(below) == RESTORE_MARKER_NAME and not own:
+					elif os.path.basename(below) == RESTORE_MARKER_NAME and walked.kind == 'file':
 						# backed up while a restore into the monitored path was under way: this restore's own stays in its
 						# place, and one deeper down marks an unfinished restore that is none of this one's
 						report.warn(entry_rel, 'not restored: it is the marker of a restore under way when this version was taken')
@@ -26686,6 +26692,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 					report.warn(rel, f'could not open {folder} to sync it: {folder_fd}; {target} is not known to be on disk')
 				else:
 					sync_restore(disks, folder, report, rel)
+			# the pool's last look, as at the end of a folder's walk below: a disk that goes while the file is copied takes what it holds along with no error
+			if report.vault_incomplete is None and (problem := vault_pool.problem()) is not None:
+				report.vault_incomplete = problem
+				report.say(f'Warning: {problem}: {job_vault} may be incomplete')
 			return
 		# a disk of the vault's pool that went since the command asked (vault_pool_warning()) took what it holds along, with no error: an unmounted disk has no folder there
 		report.vault_incomplete = report.vault_incomplete or vault_pool.problem()
@@ -26824,7 +26834,7 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 		else:
 			report.warn(entry_rel, f'restored without all of its metadata: {error}')
 
-def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, report:RestoreReport, listed:dict = None) -> None:
+def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str, target:str, report:RestoreReport, vault_pool:'PoolGuard', listed:dict = None) -> None:
 	'''
 	Keep the unfinished output of a folder restore of rel from version at target as it is (--accept), filling report
 	in (listed: walk_folder()'s): copy nothing, but give its folders the metadata the version's folders have and end the restore, its marker
@@ -26863,8 +26873,6 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 		parts = claim_parts(target, lock, disks, True, report)
 		refused = set()
 		errors = []
-		# the pool of the vault as the walk begins, for one question once it ended, as restore_entry() asks
-		vault_pool = PoolGuard([job_vault])
 		# on design R alone, as the command read it (vault_reading())
 		walk = iter_version_entries(job_vault, version.number, rel, refused, errors, listed)
 		_, top = next(walk)
@@ -27858,7 +27866,14 @@ def restore_command(args) -> int:
 	# picker and the prompt hold only this, so a restore left at its prompt never holds a backup off
 	on_disks = {}
 	with command_lock(rule.job_name, 'history', args.state_dir):
+		# the vault's pool as it is before the first look at a version: a disk that goes from here on takes what it holds along with no error
+		vault_pool = PoolGuard([job_vault])
 		incomplete = vault_pool_warning(job_vault, args.state_dir, on_disks)
+		def ask_the_pool():
+			# a disk of the vault's pool that went since the last look takes what it holds along with no error: asked before the copies, and before a word that a version or a path is not there, which it may be
+			nonlocal incomplete
+			if incomplete is None and (incomplete := vault_pool.problem()) is not None:
+				print(shown(f'Warning: {incomplete}: {job_vault} may be incomplete'), file=sys.stderr)
 		try:
 			require_job_vault(job_vault)
 			# the layout, read once for the picking, before any version is listed, as history does. no restore lock is held yet, so the
@@ -27883,6 +27898,7 @@ def restore_command(args) -> int:
 					if kind is None:
 						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 				if kind is None:
+					ask_the_pool()
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/'), versions, reading))
 			# refused before a version is picked, and again under the restore lock below, as picking can take a while
 			target = restore_target(rules, dest, rel, monitor_path, args.dest)
@@ -27897,9 +27913,10 @@ def restore_command(args) -> int:
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
 			holds = lambda version: read_walked(job_vault, version.name, rel, reading).kind != 'missing'
 			try:
-				version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
+				version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr, ask_the_pool)
 			except CommandError:
 				if number is None and args.at is None:
+					ask_the_pool()
 					raise
 				# a version asked for that cannot be had: a cut that the daemon's next scan or backup finishes can be why (a list not in place or waiting in a private
 				# folder, a prune cut after its rename), --version of a kept version and --at too. So it is picked once more under the restore lock, a running batch
@@ -27911,6 +27928,7 @@ def restore_command(args) -> int:
 						version = choose_version(candidates, versions, holds, number, args.at, sys.stdin, sys.stderr)
 					except CommandError as e:
 						cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
+						ask_the_pool()
 						# a version that is only away comes back: that no run can finish is said only where nothing says that the vault may be incomplete
 						if marker and incomplete is None and cut is None:
 							raise CommandError(f'{target} holds the unfinished restore of V{number}, and no run can finish it: {e.message}. '
@@ -27940,6 +27958,7 @@ def restore_command(args) -> int:
 				cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 			except OSError as e:
 				raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
+			ask_the_pool()
 			if cut is not None:
 				incomplete = cut if incomplete is None else f'{incomplete}; {cut}'
 			picked = version
@@ -27976,9 +27995,9 @@ def restore_command(args) -> int:
 			try:
 				with noting_stops():
 					if args.accept:
-						accept_restore(job_vault, version, rule.mon_path, rel, target, report, reading.listed)
+						accept_restore(job_vault, version, rule.mon_path, rel, target, report, vault_pool, reading.listed)
 					else:
-						restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume', listed=reading.listed)
+						restore_entry(job_vault, version, rule.mon_path, rel, target, args.threads, report, vault_pool, resume=found in ('resume', 'into root'), aside=aside, marked=found == 'resume', listed=reading.listed)
 			except KeyboardInterrupt:
 				if report.marker is None:
 					raise

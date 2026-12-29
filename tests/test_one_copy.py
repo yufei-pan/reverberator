@@ -594,6 +594,32 @@ def test_a_restore_whose_file_is_gone_from_its_disk_copies_it_once_more_by_the_p
 	assert (ended, given, os.listdir(out), 'FAILED' in err) == (code, given_to_cp, ['image'] if not code else [], bool(code)), err
 
 
+@pytest.mark.parametrize('sig', ['SIGTERM', 'SIGINT'])
+@pytest.mark.parametrize('rel', ['image', 'd/image'])
+def test_a_stop_ends_a_restores_second_copy_by_the_pool_too(job, tmp_path, fake_pool, monkeypatch, capsys, rel, sig):
+	# FAILS on 0.56.7: the restore waited for the whole of that copy and ended with the file restored, exit 0. The file is taken to another disk before cp reads it on the first, and the copy through the pool, which takes 20 s here, is stopped as it runs
+	with_holes(os.path.join(job.monitor, rel), 1 << 24)
+	run_backup(job)
+	write_rule(job)
+	held_at = os.path.relpath(os.path.join(versions(job)[0].path, rel), job.vault)
+	path = os.path.join(job.vault, held_at)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.vault, held_at)
+	given, copy_command = [], rv.copy_command
+	def command(source, temp):
+		if source not in (path, place):
+			return copy_command(source, temp)
+		given.append('disk' if source == place else 'pool')
+		if source == place:
+			os.unlink(place)
+			return copy_command(source, temp)
+		return ['sh', '-c', '"$@"; kill -s "$0" "$PPID"; exec sleep 20', sig[3:], *copy_command(source, temp)]
+	monkeypatch.setattr(rv, 'copy_command', command)
+	out, begun = destination(tmp_path), time.monotonic()
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/{rel.partition("/")[0]}', out, '--version', '0')
+	assert (code, given, 'Interrupted' in err) == (rv.EXIT_COMMAND_FAILED, ['disk', 'pool'], True) and time.monotonic() - begun < 15, (stdout, err)
+	assert [name for _, _, names in os.walk(out) for name in names if name != rv.RESTORE_MARKER_NAME] == []
+
+
 @pytest.mark.parametrize('moved, given_to_cp', [(False, ['disk', 'disk']), (True, ['disk', 'disk', 'pool'])], ids=['there', 'taken_to_another_disk'])
 def test_a_restore_copies_a_file_that_found_no_room_once_more_from_where_it_read_it(job, tmp_path, fake_pool, monkeypatch, capsys, moved, given_to_cp):
 	# through the pool the second copy read all of the file's holes. the file beside it: one that was copied alone had all the room, and is not copied again

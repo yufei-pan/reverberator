@@ -17,7 +17,7 @@ import pytest
 import reverberator as rv
 from tests.harness import access_list, run_backup, seed_monitor, shm_held, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
-from tests.test_restore import another_users, backup, destination, restore, tree, version_path, versions, write
+from tests.test_restore import Terminal, another_users, backup, destination, restore, tree, version_path, versions, write
 from tests.test_restore_in_place import asides, mark, twenty_files
 from tests.test_status_command import daemon_record, job_record, write_state
 
@@ -461,6 +461,145 @@ def test_a_disk_of_the_vaults_pool_that_went_while_an_accept_walked_is_said(job,
 	assert f'The vault may be incomplete: disk {v1} of pool {job.vault} is not mounted. So entries no run of this restore met may be missing from {target}, and a folder of the version that this run did not see keeps the restore\'s own owner and mode: ' in stdout, stdout
 
 
+@pytest.mark.parametrize('how', ['unmounted', 'taken_out_of_the_list'])
+@pytest.mark.parametrize('what', ['a_folder', 'a_file', 'an_accept'])
+def test_a_disk_of_the_vaults_pool_that_went_while_the_question_was_open_is_said(what, how, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS on 0.56.7: exit 0, no line, with the marker gone and a1 to a3 missing (of a folder and an --accept, only where the disk was taken out of the pool's list while it stays mounted, as each looks at the pool as it
+	# begins; of a file, either way). The pool is held to what it was before the versions were listed
+	out, rel = destination(tmp_path), 'photos/2019/b1' if what == 'a_file' else 'photos'
+	target = os.path.join(out, os.path.basename(rel))
+	if what == 'an_accept':
+		assert restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')[0] == 0
+		os.chmod(target, 0o700)
+		rv.write_restore_marker(target, job.job_name, 'photos', versions(job)[1], made=True)
+	v1, choose_version = vault.at('v1'), rv.choose_version
+	def choosing(*args, **kwargs):
+		picked = choose_version(*args, **kwargs)
+		vault.hide('v1', vault.rel)
+		if how == 'unmounted':
+			os.rename(v1, str(tmp_path / 'unmounted'))
+			os.mkdir(v1)
+			fake_pool.drop(v1)
+		else:
+			fake_pool.leave(job.vault, v1)
+		return picked
+	monkeypatch.setattr(rv, 'choose_version', choosing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/{rel}', out, '--version', '1', *(['--accept'] if what == 'an_accept' else []))
+	why = f'disk {v1} of pool {job.vault} is not mounted' if how == 'unmounted' else f'disk {v1} left pool {job.vault} during this step'
+	assert code == 1 and err == f'Warning: {why}: {job.job_vault} may be incomplete\n' and (f'The vault may be incomplete: {why}' in stdout) is (what != 'a_file'), (stdout, err)
+	if what == 'a_file':
+		assert open(target).read() == 'b1'
+	elif what == 'a_folder':
+		assert marker_of(target) is not None
+
+
+@pytest.mark.parametrize('what', ['a_version_asked_for', 'an_unfinished_restore', 'a_path_never_backed_up'])
+def test_a_disk_of_the_vaults_pool_that_went_before_a_refusal_is_said_with_it(what, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: no word that the vault may be incomplete, with "V1 is not kept" (of an unfinished restore "no run can finish it ... Move <target> aside and restore it fresh") or "was never backed up", of what the disk that went holds
+	out = destination(tmp_path)
+	target = os.path.join(out, 'photos')
+	rel = 'photos/2019/b1' if what == 'a_path_never_backed_up' else 'photos'
+	argv = [f'{job.monitor}/{rel}', out]
+	if what == 'an_unfinished_restore':
+		assert restore(tmp_path, capsys, f'{job.monitor}/photos', out, '--version', '1')[0] == 0
+		os.chmod(target, 0o700)
+		rv.write_restore_marker(target, job.job_name, 'photos', versions(job)[1], made=True)
+	else:
+		argv += ['--version', '1']
+	disk, real, gone = vault.at('v2' if what == 'a_path_never_backed_up' else 'v1'), rv.vault_pool_warning, []
+	def warning(*args, **kwargs):
+		found = real(*args, **kwargs)
+		if not gone:
+			gone.append(True)
+			fake_pool.leave(job.vault, disk)
+			# what that disk alone holds is not shown: a file of V1, or V1 whole
+			if what == 'a_path_never_backed_up':
+				os.unlink(os.path.join(job.vault, vault.rel, 'b1'))
+			else:
+				for name in os.listdir(job.job_vault):
+					if name.startswith('V1--'):
+						os.rename(os.path.join(job.job_vault, name), str(tmp_path / name))
+		return found
+	monkeypatch.setattr(rv, 'vault_pool_warning', warning)
+	code, stdout, err = restore(tmp_path, capsys, *argv)
+	assert gone and f'Warning: disk {disk} left pool {job.vault} during this step: {job.job_vault} may be incomplete\n' in err, (code, stdout, err)
+	assert code == rv.EXIT_USAGE and ('was never backed up' if what == 'a_path_never_backed_up' else 'V1 is not kept') in err and 'aside' not in err and 'no run can finish' not in err, err
+
+
+@pytest.mark.parametrize('how', ['unmounted', 'taken_out_of_the_list'])
+def test_a_disk_of_the_vaults_pool_that_went_while_a_file_alone_was_copied_is_said(how, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: exit 0 and no line: a file alone was not looked at again once its copy ended, as a folder is at the end of its walk
+	out, v1, real, gone = destination(tmp_path), vault.at('v1'), rv.finish_restore_copies, []
+	def finishing(*args, **kwargs):
+		real(*args, **kwargs)
+		if not gone:
+			gone.append(True)
+			vault.hide('v1', vault.rel)
+			if how == 'unmounted':
+				os.rename(v1, str(tmp_path / 'unmounted'))
+				os.mkdir(v1)
+				fake_pool.drop(v1)
+			else:
+				fake_pool.leave(job.vault, v1)
+	monkeypatch.setattr(rv, 'finish_restore_copies', finishing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos/2019/b1', out, '--version', '1')
+	why = f'disk {v1} of pool {job.vault} is not mounted' if how == 'unmounted' else f'disk {v1} left pool {job.vault} during this step'
+	assert gone and (code, err) == (rv.EXIT_COMMAND_FAILED, f'Warning: {why}: {job.job_vault} may be incomplete\n'), (code, stdout, err)
+	assert open(os.path.join(out, 'b1')).read() == 'b1'
+
+
+def test_the_warning_after_a_file_alone_stands_on_a_line_of_its_own_beside_the_progress_line(job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: "restored 0 entries, 0 BWarning: disk ... may be incomplete" on one line, and it is the one line that says why the exit is 1
+	out, v1, real, gone = destination(tmp_path), vault.at('v1'), rv.finish_restore_copies, []
+	def finishing(*args, **kwargs):
+		real(*args, **kwargs)
+		if not gone:
+			gone.append(True)
+			vault.hide('v1', vault.rel)
+			fake_pool.leave(job.vault, v1)
+	monkeypatch.setattr(rv, 'finish_restore_copies', finishing)
+	monkeypatch.setattr(rv, 'RESTORE_PROGRESS_TERMINAL_SECONDS', 0)
+	monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos/2019/b1', out, '--version', '1')
+	assert gone and code == rv.EXIT_COMMAND_FAILED and 'restored ' in err, (code, stdout, err)
+	assert f'Warning: disk {v1} left pool {job.vault} during this step: {job.job_vault} may be incomplete' in err.replace('\r', '\n').split('\n'), err
+
+
+def test_a_disk_of_the_vaults_pool_that_went_while_the_list_was_on_screen_is_said_before_a_refusal_at_the_prompt(job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: "V1 does not hold that path" with no word that a disk of the vault's pool is gone, which is why it may not
+	out, v1, gone = destination(tmp_path), vault.at('v1'), []
+	class Answering(Terminal):
+		def readline(self):
+			if gone:
+				return 'q\n'
+			gone.append(True)
+			fake_pool.leave(job.vault, v1)
+			# V1 goes with it, from the pool's view and from both disks, so that none is left to tell of it
+			for top in (job.vault, vault.at('v1'), vault.at('v2')):
+				shutil.rmtree(os.path.join(top, vault.versions[1]))
+			return '1\n'
+	monkeypatch.setattr(sys, 'stdin', Answering())
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos/2019', out)
+	warning = f'Warning: disk {v1} left pool {job.vault} during this step: {job.job_vault} may be incomplete\n'
+	assert gone and code == rv.EXIT_COMMAND_FAILED and err.count(warning) == 1 and 'Cancelled' in err, (code, stdout, err)
+	assert err.index(warning) < err.index('V1 does not hold that path'), err
+
+
+def test_a_disk_of_the_vaults_pool_that_went_before_the_list_was_made_is_said_where_there_is_no_version_to_list(job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
+	# FAILS: "No kept version holds that path", exit 2, alone: the disk that holds the file's one copy went after the look that found it
+	out, v2, real = destination(tmp_path), vault.at('v2'), rv.restore_candidates
+	def listing(*args, **kwargs):
+		fake_pool.leave(job.vault, v2)
+		for top in (job.vault, v2):
+			os.unlink(os.path.join(top, vault.rel, 'b1'))
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'restore_candidates', listing)
+	monkeypatch.setattr(sys, 'stdin', Terminal())
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos/2019/b1', out)
+	assert code == rv.EXIT_USAGE and 'No kept version holds that path' in err, (code, stdout, err)
+	assert f'Warning: disk {v2} left pool {job.vault} during this step: {job.job_vault} may be incomplete\n' in err, err
+
+
 @pytest.mark.parametrize('when', ['before_the_walk', 'in_the_walk'])
 def test_a_disk_of_the_vaults_pool_that_went_while_a_restore_ran_is_said(when, job, vault, fake_pool, tmp_path, capsys, monkeypatch):  # noqa: F811
 	# FAILS: exit 0 with b1 to b3 alone, the marker gone, no line: a disk unmounted has no folder there, so it tells nothing, as one that never held any
@@ -793,12 +932,6 @@ def test_an_entry_left_without_its_owner_is_copied_again_by_a_run_again(job, tmp
 
 # ---- an access list that the target does not take
 
-def access_list(owner, user, group, mask, other):
-	'''The value of system.posix_acl_access for these rights, user's those of uid 1234.'''
-	entries = ((1, owner, 2 ** 32 - 1), (2, user, 1234), (4, group, 2 ** 32 - 1), (16, mask, 2 ** 32 - 1), (32, other, 2 ** 32 - 1))
-	return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
-
-
 @pytest.mark.parametrize('user, group, other, narrowed, listing', [(7, 0, 0, 0o700, 'lists'), (7, 5, 0, 0o750, 'lists'), (0, 5, 5, 0o700, 'lists'), (4, 5, 0, 0o740, 'lists'), (7, 0, 0, 0o700, 'lists_none')],
 	ids=['closed_to_the_group', 'readable_by_the_group', 'a_named_user_with_nothing', 'a_named_user_with_less_than_the_group', 'a_target_that_lists_no_attributes'])
 def test_an_access_list_the_target_does_not_take_leaves_the_group_what_the_list_gave_it(user, group, other, narrowed, listing, job, tmp_path, capsys, monkeypatch):
@@ -965,6 +1098,35 @@ def test_a_folder_or_a_link_of_the_markers_name_is_restored(kind, job, tmp_path,
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 	left = f'WARNING proj/{name}: something other than a folder is in its place: left as it is\n' if kind == 'folder' else ''
 	assert (code, err) == (0, left) and f'gave {3 if kind == "folder" else 2} folders their own metadata' in stdout, (stdout, err)
+
+
+@pytest.mark.parametrize('kind', ['folder', 'file'])
+def test_an_entry_of_the_markers_name_that_cannot_be_looked_at_is_a_failure(kind, job, tmp_path, capsys, monkeypatch):
+	# FAILS on 0.56.7: a WARNING that it is the marker of a restore under way when this version was taken, exit 0, with all in it left out. Nobody can tell what it is while it does not read, at the restore's own top either
+	name = rv.RESTORE_MARKER_NAME
+	seed_monitor(job, {f'proj/{folder}{name}' + '/kept.txt' * (kind == 'folder'): 'k' for folder in ('', 'sub/')})
+	run_backup(job)
+	write_rule(job)
+	held, real = f'{versions(job)[0].path}/proj', os.lstat
+	def lstat(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fsdecode(path) in (f'{held}/{name}', f'{held}/sub/{name}'):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	out = destination(tmp_path)
+	for _ in ('a first run', 'the same again'):
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+		failed = [line for line in err.splitlines() if line.startswith('FAILED ')]
+		assert code == 1 and 'WARNING' not in err and len(failed) == 2, (stdout, err)
+		for rel, line in zip((f'proj/{name}', f'proj/sub/{name}'), sorted(failed)):
+			assert line.startswith(f'FAILED {rel}: unreadable in the vault: ') and 'Input/output error' in line
+	monkeypatch.setattr(os, 'lstat', real)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	if kind == 'folder':
+		assert code == 1 and err.splitlines() == [f"FAILED proj/{name}: this restore's own marker has that place: restore that entry alone into another folder"], (stdout, err)
+		assert open(f'{out}/proj/sub/{name}/kept.txt').read() == 'k'
+	else:
+		assert code == 0 and err.count('not restored: it is the marker of a restore under way') == 2, (stdout, err)
 
 
 # ---- a whole job from a version that kept no record of its top folder

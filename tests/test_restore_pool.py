@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import stat
+import sys
 import time
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -97,6 +98,84 @@ def test_restore_runs_warns_and_exits_1_when_a_vault_disk_is_missing(tmp_path, f
 	warning = f'Warning: disk {a} of pool {job.vault} is not mounted: {job.job_vault} may be incomplete'
 	assert err.count(warning) == 1
 	assert code == 1
+
+
+@pytest.mark.parametrize('what', ['a_disk_joins', 'a_disk_is_dropped_and_mounted_again'])
+def test_a_vaults_pool_that_changed_before_the_copies_is_said_and_the_same_restore_run_again_ends_it(tmp_path, fake_pool, capsys, monkeypatch, what):
+	# The pool is held to what it was before the versions were listed. FAILS where a disk that is back by the copies counts as if it had never been away: while the versions were read it can have hidden the newest one, and an older
+	# one would come back, exit 0, with no word. Nothing is left to do by hand: the same restore run again ends with exit 0
+	job, a = pooled_job(tmp_path, fake_pool)
+	choose = rv.choose_version
+	def picking(*args, **kwargs):
+		if what == 'a_disk_joins':
+			fake_pool.come_back(job.vault, fake_pool.add_mount(str(tmp_path / 'disks' / 'c')))
+		else:
+			fake_pool.drop(a)
+			fake_pool.add_mount(a)
+		return choose(*args, **kwargs)
+	monkeypatch.setattr(rv, 'choose_version', picking)
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	code, out, err = command(tmp_path, capsys, 'restore', '--version', '1', os.path.join(job.monitor, 'd'), str(dest))
+	disk = a if what != 'a_disk_joins' else os.path.realpath(tmp_path / 'disks' / 'c')
+	assert (code, err) == (1, f'Warning: disk {disk} of pool {job.vault} was mounted again during this step: {job.job_vault} may be incomplete\n'), out
+	assert restored_names(str(dest)) == ['d', f'd/{rv.RESTORE_MARKER_NAME}', 'd/a']
+	monkeypatch.setattr(rv, 'choose_version', choose)
+	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'd'), str(dest))
+	assert (code, 'incomplete' in err + out) == (0, False), (out, err)
+	assert restored_names(str(dest)) == ['d', 'd/a']
+
+
+@pytest.mark.parametrize('gone', ['dropped_and_mounted_again', 'taken_off_the_list'])
+@pytest.mark.parametrize('way', ['picker', 'at'])
+def test_a_disk_that_goes_while_the_versions_are_read_is_said_whichever_version_that_leaves_to_pick(tmp_path, fake_pool, capsys, monkeypatch, way, gone):
+	# FAILS [dropped_and_mounted_again] where the pool is held to what it is at the copies: the disk is back by then, and the older version, all that was read while it was away, comes back with exit 0 and no word
+	# ( [taken_off_the_list] is what the guard was built for ). The stand-in pool hides no file: what the disk holds of the newest version is taken out while the versions are read
+	job, a = pooled_job(tmp_path, fake_pool)
+	held = os.path.join(rv.list_versions(job.job_vault)[-1].path, 'keep')
+	name = 'restore_candidates' if way == 'picker' else 'choose_version'
+	read = getattr(rv, name)
+	def while_away(*args, **kwargs):
+		if gone == 'taken_off_the_list':
+			fake_pool.leave(job.vault, a)
+		else:
+			fake_pool.drop(a)
+		os.rename(held, tmp_path / 'held')
+		try:
+			return read(*args, **kwargs)
+		finally:
+			os.rename(tmp_path / 'held', held)
+			if gone == 'dropped_and_mounted_again':
+				fake_pool.mount(a)
+	argv = ['restore', os.path.join(job.monitor, 'keep'), *(['--at', '2035-01-01'] if way == 'at' else [])]
+	def restore(into):
+		if way == 'picker':
+			monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+		os.mkdir(tmp_path / into)
+		return (*command(tmp_path, capsys, *argv, str(tmp_path / into)), (tmp_path / into / 'keep').read_text())
+	monkeypatch.setattr(rv, name, while_away)
+	code, out, err, got = restore('out')
+	assert (code, got) == (1, 'k0') and f'Warning: disk {a} ' in err and 'may be incomplete' in err, (code, got, err)
+	monkeypatch.setattr(rv, name, read)
+	if gone == 'taken_off_the_list':
+		fake_pool.come_back(job.vault, a)
+	code, out, err, got = restore('again')
+	assert (code, got) == (0, 'k1') and 'incomplete' not in err, (code, got, err)
+
+
+def test_history_asks_the_vaults_pool_again_once_it_has_listed(tmp_path, fake_pool, capsys, monkeypatch):
+	# FAILS where history asks the pool only before it lists: a disk that goes meanwhile takes what it holds along with no error, and the path is said never backed up, exit 0, with no word
+	job, a = pooled_job(tmp_path, fake_pool)
+	read = rv.versions_of_a_batch
+	def reading(*args, **kwargs):
+		versions = read(*args, **kwargs)
+		fake_pool.drop(a)
+		return versions
+	monkeypatch.setattr(rv, 'versions_of_a_batch', reading)
+	code, out, err = command(tmp_path, capsys, 'history', os.path.join(job.monitor, 'gone'))
+	assert err == f'Warning: disk {a} of pool {job.vault} is not mounted: {job.job_vault} may be incomplete\n' and code == 1, (code, out, err)
+	code, out, err = command(tmp_path, capsys, 'history', os.path.join(job.monitor, 'keep'))
+	assert code == 1 and err.count('may be incomplete') == 1, (code, out, err)
 
 
 def test_commands_off_any_pool_print_no_warning(tmp_path, capsys):

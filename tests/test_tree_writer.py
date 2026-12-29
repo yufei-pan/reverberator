@@ -198,7 +198,8 @@ def apply_random_change(rng, writer, shadow, tmp, log):
 		os.utime(source, ns=(rng.randrange(10**18), rng.randrange(10**18)))
 		st = os.lstat(source)
 		if verb == 'folder_meta':
-			assert writer.folder_meta(source, rel, st, []) is True
+			# 'bare' where neither folder has an extended attribute to copy (copy_new_folder_meta())
+			assert writer.folder_meta(rv.Opened(source, tmp), rel, []) in (True, 'bare')
 			assert stat.S_IMODE(os.lstat(path).st_mode) == stat.S_IMODE(st.st_mode)
 		else:
 			writer.folder_times(rel, st)
