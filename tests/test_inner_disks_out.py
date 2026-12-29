@@ -6,7 +6,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor, wait_until, write_fstab
-from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _recorded, fake_mount_table,
+from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _real_table, _recorded, fake_mount_table,
 	ONCE_VENUES)
 from tests.test_io_errors import _Batches
 from tests.test_pool_pause import _at_the_start, _pool_of_folders, _told, _write, UNMOUNTED
@@ -389,3 +389,149 @@ def test_a_disk_out_and_back_is_seen_by_the_look_that_follows(request, job, poll
 				threads.close()
 		finally:
 			disk.close()
+
+
+# ---- a disk pulled while it stays mounted --------------------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize('shows', ['nothing', 'some of its folders'])
+@pytest.mark.parametrize('where', ['in the monitored folder', "below a disk of the monitored folder's pool"])
+def test_a_disk_pulled_while_it_stays_mounted_is_out_whatever_it_lists(request, job, monkeypatch, tmp_path, poll_fast, where, shows):
+	# FAILS on 0.56.7: V1 records what the disk no longer lists as deleted, with no line, and with two versions kept V2 has the last copies pruned. A USB stick (FAT) is mounted at usb/ and pulled: it stays
+	# mounted, its device gone, and lists a folder that it cannot read as an empty one. It is out until its disk is mounted again, once it is unmounted too
+	seed_monitor(job, {'a.txt': 'a', 'usb/d/f': 'the only copy', 'usb/g': 'the only copy too'})
+	usb = point = os.path.join(os.path.realpath(job.monitor), 'usb')
+	if where == 'in the monitored folder':
+		table, blocks = request.getfixturevalue('fake_mount_table'), tmp_path / 'blocks'
+		monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(blocks))
+		for device in ('8:1', '8:17'):
+			(blocks / device).mkdir(parents=True)
+		mount, umount, pull = lambda: table.write(f'40 22 8:17 / {usb} rw - vfat /dev/sdb1 rw\n'), table.write, (blocks / '8:17').rmdir
+		back = (blocks / '8:17').mkdir
+	else:
+		pool = request.getfixturevalue('fake_pool')
+		point = os.path.join(pool.add(job.monitor, ['d1', 'd2'])[0], 'usb')
+		mount, umount, pull = lambda: pool.add_mount(point, 'vfat', device='8:17'), lambda: pool.drop(point), lambda: pool.unplug(point)
+		back = lambda: pool.add_block_device('8:17', 'sdb1')
+	mount()
+	run_backup(job, keep_n_versions=2)
+	pull()
+	aside = os.path.join(job.root, 'the-stick')
+	shutil.copytree(usb, aside)
+	shutil.rmtree(os.path.join(usb, 'd') if shows != 'nothing' else usb)
+	os.makedirs(usb, exist_ok=True)
+	said = _told(monkeypatch)
+	line = (f"reverberator job {job.job_name} NOT BACKED UP: {usb}: an inner disk's folder, paused while {point} cannot be looked at (its device 8:17 is gone), may hold entries that are not backed up "
+		'while it stays paused: mount its disk again')
+	for text in ('changed', 'changed again'):
+		_write(job.monitor, 'a.txt', text)
+		newest = run_backup(job, keep_n_versions=2)[-1]
+		assert _rows_under(newest, usb) == [] and said == [line]
+		assert [_read(os.path.join(newest, *rel)) for rel in (('usb', 'd', 'f'), ('usb', 'g'))] == ['the only copy', 'the only copy too']
+		said.clear()
+	umount()
+	shutil.rmtree(usb)
+	os.mkdir(usb)
+	_write(job.monitor, 'a.txt', 'changed with the stick unmounted')
+	assert _rows_under(run_backup(job, keep_n_versions=2)[-1], usb) == [] and said == []
+	os.rmdir(usb)
+	os.rename(aside, usb)
+	_write(usb, 'new.txt', 'new')
+	back()
+	mount()
+	newest = run_backup(job, keep_n_versions=2)[-1]
+	assert ('create', os.path.join(usb, 'new.txt')) in _rows_under(newest, usb) and said == []
+	assert _read(os.path.join(newest, 'usb', 'd', 'f')) == 'the only copy'
+
+
+@pytest.mark.unit
+def test_a_disk_whose_device_is_there_is_never_out_while_it_is_mounted(tmp_path, monkeypatch, fake_pool):
+	# FAILS on 0.56.7, which never pauses a mounted disk. Not out: a disk that is well, one with no device of its own (a share, btrfs), an f2fs that says it has stopped, which goes on listing what it holds, one
+	# whose f2fs status cannot be found, and one mounted at the pool's own path, over a pulled one below the pool's disk. Where there is no /sys/dev/block, nothing says of any disk that its device is gone
+	monitor = os.path.realpath(tmp_path / 'pool')
+	d1, d2 = fake_pool.add(monitor, ['d1', 'd2'])
+	fake_pool.add_mount(os.path.join(d1, 'well'), device='8:33')
+	fake_pool.add_mount(os.path.join(d1, 'share'), 'nfs4')
+	stopped = fake_pool.add_mount(os.path.join(d2, 'stopped'), 'f2fs')
+	fake_pool.fail_disk(stopped)
+	pulled = fake_pool.add_mount(os.path.join(d2, 'pulled'), 'vfat', device='8:17')
+	blind = fake_pool.add_mount(os.path.join(d2, 'blind'), 'f2fs')
+	shutil.rmtree(os.path.dirname(os.path.dirname(fake_pool.f2fs_status(blind))))
+	assert rv.disk_failed(rv.read_mount_table(), stopped) is True
+	with pytest.raises(OSError):
+		rv.disk_failed(rv.read_mount_table(), blind)
+	fake_pool.unplug(pulled)
+	remembered = ['blind/', 'pulled/', 'share/', 'stopped/', 'well/']
+	def paused():
+		table = rv.read_mount_table()
+		return rv.paused_inner_mounts(monitor, remembered, table, pool=rv.pool_state(monitor, table))
+	assert paused() == {'pulled/'}
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))
+	assert paused() == set()
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', fake_pool.sys_dev_block)
+	fake_pool.add_mount(os.path.join(monitor, 'pulled'), device='8:49')
+	assert paused() == set()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('pulled', [('d1',), ('d2',), ('d1', 'd2')], ids=['d1', 'd2', 'both'])
+@pytest.mark.parametrize('below', ['', 'data'], ids=['the_pool', 'a_folder_of_the_pool'])
+def test_each_disk_that_is_mounted_at_one_path_is_asked(tmp_path, monkeypatch, fake_pool, below, pulled):
+	# FAILS on 0.56.7. Two disks of the pool with a stick each at the same place: the pool shows both folders as one, so a pulled one below the second disk pauses it as one below the first does, and of two that
+	# are pulled each has its line. So too where the monitored folder is a folder of the pool and not its mount point: the sticks are below its place on each disk
+	top = os.path.realpath(tmp_path / 'pool')
+	tops = dict(zip(('d1', 'd2'), fake_pool.add(top, ['d1', 'd2'])))
+	monitor = os.path.normpath(os.path.join(top, below))
+	os.makedirs(monitor, exist_ok=True)
+	devices = {'d1': '8:17', 'd2': '8:33'}
+	sticks = {disk: fake_pool.add_mount(os.path.join(tops[disk], below, 'usb'), 'vfat', device=device) for disk, device in devices.items()}
+	for disk in pulled:
+		fake_pool.unplug(sticks[disk])
+	table, alerts, said = rv.read_mount_table(), {}, _told(monkeypatch)
+	assert rv.paused_inner_mounts(monitor, ['usb/'], table, pool=rv.pool_state(monitor, table), alerts=alerts) == {'usb/'}
+	rv.report_paused_places('job', monitor, alerts)
+	assert said == [f"reverberator job job NOT BACKED UP: {monitor}/usb: an inner disk's folder, paused while {sticks[disk]} cannot be looked at (its device {devices[disk]} is gone), may hold entries that are not "
+		'backed up while it stays paused: mount its disk again' for disk in pulled]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('shown', ['nothing', 'an entry'])
+@pytest.mark.parametrize('later', ['box', 'usb'])
+def test_a_pulled_disk_is_out_under_a_later_mount_too(tmp_path, monkeypatch, later, shown):
+	# FAILS where a mount that a later one covers is passed over: a stick at box/usb was pulled and stays mounted, and another disk with a usb/ of its own is mounted at box/ since. Where that usb/ is empty, all that the stick held
+	# would be recorded as deleted, with no line. It is out until its dead mount is gone, whatever the later disk has there
+	monitor = os.path.realpath(tmp_path / 'm')
+	os.makedirs(os.path.join(monitor, 'box', 'usb', *(['kept'] if shown == 'an entry' else [])))
+	blocks = tmp_path / 'blocks'
+	(blocks / '8:33').mkdir(parents=True)
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(blocks))
+	stick = (os.path.join(monitor, 'box', 'usb'), (b'40', b'8:17', b'/', b'/dev/sdb1', b'vfat'))
+	disk = (os.path.join(monitor, 'box'), (b'41', b'8:33', b'/', b'/dev/sdc1', b'xfs'))
+	table = _real_table() + ([stick, disk] if later == 'box' else [disk, stick])
+	assert rv.paused_inner_mounts(monitor, ['box/', 'box/usb/'], table, pool=None) == {'box/usb/'}
+
+
+@pytest.mark.unit
+def test_a_pulled_disk_under_a_later_disk_whose_folder_there_is_empty_keeps_its_files(job, monkeypatch, tmp_path, poll_fast, fake_mount_table):
+	# FAILS where a mount that a later one covers is passed over: V1 records all that the stick held as deleted, with no line. A stick at box/usb is pulled and stays mounted, and another disk, with an empty usb/ of its own,
+	# is mounted at box/ since
+	seed_monitor(job, {'a.txt': 'a', 'box/usb/d/f': 'the only copy', 'box/usb/g': 'the only copy too'})
+	box = os.path.join(os.path.realpath(job.monitor), 'box')
+	usb = os.path.join(box, 'usb')
+	blocks = tmp_path / 'blocks'
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(blocks))
+	for device in ('8:1', '8:17', '8:33'):
+		(blocks / device).mkdir(parents=True)
+	stick = f'40 22 8:17 / {usb} rw - vfat /dev/sdb1 rw\n'
+	fake_mount_table.write(stick)
+	run_backup(job)
+	(blocks / '8:17').rmdir()
+	shutil.rmtree(box)
+	os.makedirs(usb)
+	_write(box, 'other', 'on the later disk')
+	fake_mount_table.write(stick, f'41 22 8:33 / {box} rw - xfs /dev/sdc1 rw\n')
+	said = _told(monkeypatch)
+	newest = run_backup(job)[-1]
+	assert _rows_under(newest, usb) == [] and said == [f"reverberator job {job.job_name} NOT BACKED UP: {usb}: an inner disk's folder, paused while {usb} cannot be looked at (its device 8:17 is gone), "
+		'may hold entries that are not backed up while it stays paused: mount its disk again']
+	assert [_read(os.path.join(newest, *rel)) for rel in (('box', 'usb', 'd', 'f'), ('box', 'usb', 'g'), ('box', 'other'))] == ['the only copy', 'the only copy too', 'on the later disk']

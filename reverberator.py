@@ -6999,7 +6999,7 @@ def inner_folder_look(folder:str):
 
 def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None, alone:set = frozenset()) -> set:
 	'''
-	The remembered inner mount points (folder rels of monitor_path) that are paused: not mounted in mount_table, with
+	The remembered inner mount points (folder rels of monitor_path) that are paused: mounted in mount_table from a device that is gone, or not mounted there, with
 	their folder there and empty, as an unmounted disk leaves it, or a folder that cannot be looked at (inner_folder_look()).
 	Walks leave a paused folder out and keep what the vault holds for it. A folder that is gone, is not a folder, or holds
 	entries of its own is not paused: it is backed up as what it now is, which is how a user retires an inner disk. But a disk that
@@ -7024,11 +7024,29 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	lists a folder that it cannot read as an empty one; alerts has its mount point with that error, shown entries or not. Of the disks of a pool with a mount at one path each is asked. An f2fs that says it
 	has stopped (disk_failed() is True) is not paused here: it goes on listing what it holds; nor one whose status cannot be found.
 	'''
-	mounted = inner_mount_rels(mount_table, monitor_path, pool=pool)
-	places = None
+	root = real_path(monitor_path)
+	mounted = inner_mount_rels(mount_table, root, pool=pool, resolved=True)
+	mounts = places = None
 	paused = set()
 	for rel in remembered:
-		if rel in mounted or skips_folder_or_parent(skip, rel):
+		if skips_folder_or_parent(skip, rel):
+			continue
+		if rel in mounted:
+			if mounts is None:
+				mounts, below = {point for point, _ in mount_table}, () if pool is None else pool_places(root, pool)
+			# what is mounted at the path itself hides the pool's disks there; else the pool shows the folders of all as one, and each disk's mount is asked
+			shown = os.path.join(root, rel.rstrip('/'))
+			for point in [shown] if shown in mounts else [os.path.join(place, rel.rstrip('/')) for place in below]:
+				if point not in mounts:
+					continue
+				try:
+					disk_failed(mount_table, point)
+				except OSError as e:
+					# gone only where a sysfs that is there has no entry for the device: an f2fs status that cannot be found says nothing of that
+					if e.errno == errno.ENODEV and os.path.isdir(SYS_DEV_BLOCK_PATH):
+						paused.add(rel)
+						if alerts is not None:
+							alerts.setdefault(rel, []).append((point, e))
 			continue
 		through = inner_folder_look(os.path.join(monitor_path, rel.rstrip('/')))
 		if through is None:
@@ -7043,7 +7061,6 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 		# out at the first need, once, and of the monitored path resolved, as inner_mount_rels() does: one given through a link would
 		# map to the wrong places
 		if places is None:
-			root = real_path(monitor_path)
 			places = [root, *(() if pool is None else pool_places(root, pool))]
 			try:
 				fstab = fstab_mount_points(mount_table)
@@ -7087,7 +7104,8 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 				why, retire = f'{place} is not mounted ({error})', f'take its line out of {FSTAB_PATH} and give {place} files of its own if it has none, or remove {place}'
 			elif error is not None:
 				why, retire = f'{place} cannot be looked at ({error.strerror or error})', None
-			shows = 'holds entries' if place == real_path(folder) else 'shows entries through the pool'
+			# of a disk whose device is gone nobody can tell
+			shows = 'may hold entries' if isinstance(error, OSError) and error.errno == errno.ENODEV else 'holds entries' if place == real_path(folder) else 'shows entries through the pool'
 			line = f"NOT BACKED UP: {folder}: an inner disk's folder, paused while {why}, {shows} that are not backed up while it stays paused: mount its disk again"
 			job_log(job_name, line if retire is None else f'{line} (to retire the inner disk instead, whose files then leave the new versions, {retire})')
 

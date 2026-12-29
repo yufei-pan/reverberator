@@ -948,9 +948,10 @@ def test_a_pool_the_watcher_never_read_has_no_disks_until_a_table_reads_them(tmp
 
 
 @pytest.mark.unit
-def test_off_a_pool_inner_mounts_are_as_today(tmp_path):
+def test_off_a_pool_inner_mounts_are_as_today(tmp_path, monkeypatch):
 	# pin: off a pool, an inner mount is a mount point under the monitored path, and a disk mounted at a folder of the same name
 	# elsewhere is none: pool_state() is None there, so no caller passes a pool
+	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', str(tmp_path / 'no_sysfs'))	# the disks the table names are none of this machine's
 	root = os.path.realpath(tmp_path)
 	monitor = os.path.join(root, 'm')
 	for folder in ('m/disk', 'disk1/m/sub'):
@@ -1244,7 +1245,8 @@ def _place_lookups(monkeypatch, monitor, pool):
 def test_the_places_are_not_worked_out_where_no_folder_needs_them(tmp_path, monkeypatch, case):
 	# fails on 74aac91 (it asks pool_places(), with os.path.realpath() of the monitored path, at each call for a job on a pool, whether or
 	# not an inner mount is remembered): the places are looked up at the first folder that is unmounted and whose look through
-	# the pool finds entries (spec 2's cost line: none without a remembered unmounted inner mount), and only for those
+	# the pool finds entries (spec 2's cost line: none without a remembered unmounted inner mount), and only for those. One that is mounted
+	# asks for them once, all together: they say where it is, below a disk of the pool, as its device can be gone
 	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
 	table = UNMOUNTED
 	if case == 'mounted':
@@ -1257,7 +1259,7 @@ def test_the_places_are_not_worked_out_where_no_folder_needs_them(tmp_path, monk
 	if case == 'cannot be looked at through the pool':
 		_scandir_failing(monkeypatch, os.path.join(monitor, 'sub'))
 	asked = _place_lookups(monkeypatch, monitor, pool)
-	assert asked(['sub/'], table) == 0
+	assert asked(['sub/'], table) == asked(['sub/', 'sub/'], table) == (case == 'mounted')
 
 
 @pytest.mark.unit
