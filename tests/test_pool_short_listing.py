@@ -595,6 +595,17 @@ def test_a_pool_inside_the_monitored_folder_is_asked_too(job, fake_pool, monkeyp
 	assert _read(committed_versions(job)[-1], 'inner/x/f') == 'the only copy'
 
 
+def test_a_question_to_the_disks_reads_no_disk_list_of_a_pool_mounted_below_one_of_them(job, fake_pool, monkeypatch):
+	# FAILS where what is mounted below a disk is asked as a vault's disk is: such a pool can be another user's, and the disk lists of root's and of the daemon's own user alone are read
+	monitor = os.path.realpath(job.monitor)
+	disk, _ = fake_pool.add(monitor, ['d1', 'd2'])
+	fake_pool.add(os.path.join(disk, 'sub'), ['i1', 'i2'])
+	write_tree(disk, {'sub/f': 'f'})
+	guard = rv.PoolGuard([monitor])
+	asked = _lists_read(monkeypatch)
+	assert [name for name, _ in guard.tell(os.path.join(monitor, 'sub'))] == ['f'] and asked == []
+
+
 def test_another_filesystem_over_the_pool_answers_for_itself(job, disks, fake_pool):
 	# pin: a disk mounted at a folder of the pool shows what it holds; what the pool's own disks have under it is none of the tree's
 	disks.put('d1', {'usb/f': 'hidden by the mount'})

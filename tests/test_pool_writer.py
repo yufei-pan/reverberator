@@ -412,7 +412,7 @@ def test_each_verb_flushes_a_record_before_its_change(tmp_path, fake_pool, monke
 	st = os.lstat(writer.path('c'))
 	writer.folder_times('c', st)
 	assert len(flushes) == 3
-	assert writer.folder_meta(writer.path('d'), 'd', st, [])
+	assert writer.folder_meta(rv.Opened(writer.path('d'), writer.tree), 'd', [])
 	assert len(flushes) == 4
 	assert writer.rename('e/f', 'moved')
 	assert len(flushes) == 5
@@ -912,9 +912,8 @@ def split_layout(job, branches):
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('answer', ['linked', 'exdev'])
-def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answers(answer, monkeypatch):
-	# pin: its two runs pass on Task 4's code, in the VM (both passed there at f1a39d5, the minfreespace readback and the probe of the create
-	# policy among them, 2026-12-06). The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
+def test_a_link_into_a_new_folder_on_a_pool_is_made_or_fails_the_attempt_as_mergerfs_answers(answer, monkeypatch):
+	# pin: the no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
 	# new folder, its old copy on one disk (old) and the new folder made on the other (new), and each outcome mergerfs 2.42.0 gives that link
 	# without aborting forced by its own settings, each named here:
 	# - 'linked': MERGERFS_OPTIONS as they are, category.create=pfrd, which preserves no path: mergerfs makes the folder on the old copy's disk
@@ -922,12 +921,12 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 	#   control file, user.mergerfs.minfreespace, between the two disks' free space), so pfrd puts every new entry on the other disk, the new
 	#   folder among them; a link or a rename, and the folders mergerfs makes for it, still go to the disk of their source
 	# - 'exdev': category.create=epmfs and link-exdev=passthrough in pfrd's place, as P19 ran them on mergerfs 2.42.0 (2026-11-23): epmfs preserves
-	#   paths, so a link into a folder that only the other disk holds answers EXDEV, and the file is copied there. The version's folder is on both
-	#   disks (as a pool that ran pfrd before, or mergerfs.balance, leaves it) and the old copy's disk is the fuller, so epmfs makes the new
-	#   folder on the other; staging is on the old copy's disk alone, so the hand-over and the record stay there. From round 0.56 the job
-	#   vault's wait holds the job on such a pool while ignorepponrename is not true (spec §8), so the daemon meets this EXDEV only where the
-	#   setting is changed during a backup, after that wait; the batch here is run directly, with no wait, as such a backup's is past it, and
-	#   link_or_copy()'s copy stays for it
+	#   paths. The link is made in staging, on the old copy's disk, and the rename of it into a folder that only the other disk holds answers EXDEV:
+	#   the attempt fails, and nothing of it is committed. The version's folder is on both disks (as a pool that ran pfrd before, or
+	#   mergerfs.balance, leaves it) and the old copy's disk is the fuller, so epmfs makes the new folder on the other; staging is on the old
+	#   copy's disk alone. From round 0.56 the job vault's wait holds the job on such a pool while ignorepponrename is not true (spec §8), so the
+	#   daemon meets this EXDEV only where the setting is changed during a backup, after that wait; the batch here is run directly, with no wait,
+	#   as such a backup's is past it. Once the setting is back, the next attempt goes on
 	# This test sets no link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19). The symlink mode
 	# tests below set one only where mergerfs does not apply it (ignorepponrename true, or pfrd). The symlink is forced by the unit stand-ins
 	# at the copy name, and link_kept()'s inode check stays the guard for a mergerfs that fixes the abort
@@ -963,7 +962,8 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 		answers = []
 		real_link = os.link
 		def link(source, dest, *args, **kwargs):
-			into_new = os.path.basename(os.path.dirname(os.fspath(dest))) == 'new'
+			# the link of the old copy, made in a folder of staging and renamed into the folder new
+			into_new = os.path.basename(os.fspath(source)) == 'kept.bin' and os.path.basename(os.path.dirname(os.path.dirname(os.fspath(dest)))) == rv.STAGING_NAME
 			try:
 				real_link(source, dest, *args, **kwargs)
 			except OSError as e:
@@ -977,7 +977,17 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 		os.rename(os.path.join(job.monitor, 'kept.bin'), os.path.join(job.monitor, 'new', 'kept.bin'))
 		expected[1] = snapshot_tree(job.monitor)
 		# as the watcher records a move into a folder new to the batch: the source's delete, and the new folder's create
-		backup_events(job, [(False, 'delete', 'kept.bin', None), (True, 'create', 'new', None)])
+		events = [(False, 'delete', 'kept.bin', None), (True, 'create', 'new', None)]
+		if answer == 'exdev':
+			with pytest.raises(OSError) as failed:
+				backup_events(job, events)
+			assert failed.value.errno == errno.EXDEV and len(committed_versions(job)) == 1
+			# the setting back: the next attempt empties staging, and goes on
+			os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.ignorepponrename', b'true')
+			backup_events(job, events)
+			assert os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
+		else:
+			backup_events(job, events)
 		monkeypatch.setattr(os, 'link', real_link)
 		v1 = os.path.basename(committed_versions(job)[1])
 		newest, before = {}, {}
@@ -985,21 +995,17 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 		read_view(job.job_vault, v0, before)
 		# the old copy on its disk, and the new folder made on the other
 		assert os.path.isfile(on(old, v0, 'kept.bin')) and os.path.isdir(on(new, v1, 'new'))
+		# the link, made on the old copy's disk
+		assert answers and set(answers) == {0}
 		if answer == 'linked':
-			# the link, made on the old copy's disk, in a folder mergerfs made there for it
-			assert answers == [0]
 			assert newest['new/kept.bin'] == before['kept.bin']
 			assert os.path.samefile(on(old, v1, 'new', 'kept.bin'), on(old, v0, 'kept.bin'))
-		else:
-			# EXDEV, then a copy on the new folder's disk, and nothing made for the link on the old copy's
-			assert answers == [errno.EXDEV]
-			assert newest['new/kept.bin'] != before['kept.bin']
-			assert os.path.isfile(on(new, v1, 'new', 'kept.bin')) and not there(on(old, v1, 'new'))
 		assert check_vault(job.job_vault, expected, set()) == []
 		assert view_truth.wrong_lists(job.job_vault) == []
 		# the new folder on each disk that holds it, the one mergerfs made for the link among them, with the times the batch gave it
 		made = [branch for branch in branches if there(on(branch, v1, 'new'))]
-		assert made == (branches if answer == 'linked' else [new])
+		# (for 'exdev' the retry, with the setting back, makes the folder on the old copy's disk for the link that it renames into it)
+		assert made == branches, made
 		for branch in made:
 			assert os.lstat(on(branch, v1, 'new')).st_mtime_ns == expected[1]['new'].mtime_ns, branch
 
@@ -2499,14 +2505,16 @@ def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, sh
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
+@pytest.mark.parametrize('moved', [('kept.bin', 's'), ('s',)], ids=['a file and a folder', 'a folder alone'])
+def test_a_move_between_a_pools_disks_fails_the_attempt_while_the_pool_keeps_paths(monkeypatch, moved):
 	# FAILS: 0.55.8 logs ERROR Failed to move <source> to <target>, a traceback ending in OSError: [Errno 18] Invalid cross-device link, and
 	# Doing delete & copy instead, for each move (P19's run on 2.42.0, 2026-11-23). Spec 2 on a real pool: epmfs with both exdev options at
-	# passthrough, the split layout; kept.bin and a folder s, both in V0 on the old copy's disk, moved into d, a folder V1 made on the other disk
-	# alone, so mergerfs answers each move's rename with EXDEV: one WARNING each, the copy's tail, no ERROR and no traceback, the moves copied onto
-	# the other disk, check_vault() right. From round 0.56 the job vault's wait holds the job on such a pool while ignorepponrename is not true
-	# (spec §8), so the daemon meets this EXDEV only where the setting or the create policy is changed during a backup, after that wait; the batches here are run
-	# directly, with no wait, as such a backup's are past it
+	# passthrough, the split layout; kept.bin and a folder s, or s alone, both in V0 on the old copy's disk, moved into d, a folder V1 made on the
+	# other disk alone, so mergerfs answers a move's rename with EXDEV. A copy is made in staging, on the old copy's disk, and the rename of it into d
+	# answers EXDEV too: the attempt fails at the first, so of the file and folder only the file's move is tried, nothing of it is committed, and once
+	# ignorepponrename is true the next one goes on. From round 0.56 the job vault's wait holds the job on such a pool while ignorepponrename is not true (spec §8), so the daemon
+	# meets this EXDEV only where the setting or the create policy is changed during a backup, after that wait; the batches here are run directly,
+	# with no wait, as such a backup's are past it
 	with exdev_pool(EPMFS_OPTIONS) as pool:
 		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
 		assert [os.getxattr(control, f'user.mergerfs.{option}') for option in ('link-exdev', 'rename-exdev')] == [b'passthrough'] * 2
@@ -2519,7 +2527,7 @@ def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
 		backup_events(job, [(True, 'create', 'd', None)], keep_n_versions=0)
 		v1 = os.path.basename(committed_versions(job)[1])
 		assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, v1, 'd'))] == [layout.new]
-		for name in ('kept.bin', 's'):
+		for name in moved:
 			os.rename(os.path.join(job.monitor, name), os.path.join(job.monitor, 'd', name))
 		layout.expected[2] = snapshot_tree(job.monitor)
 		lines = []
@@ -2544,15 +2552,15 @@ def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
 			if own:
 				answers[os.path.basename(os.fspath(dst))] = 0
 		monkeypatch.setattr(os, 'rename', rename)
-		backup_events(job, [(False, 'move', 'd/kept.bin', 'kept.bin'), (True, 'move', 'd/s', 's')], keep_n_versions=0)
+		events = [event for event in [(False, 'move', 'd/kept.bin', 'kept.bin'), (True, 'move', 'd/s', 's')] if os.path.basename(event[2]) in moved]
+		with pytest.raises(OSError) as failed:
+			backup_events(job, events, keep_n_versions=0)
+		assert failed.value.errno == errno.EXDEV and len(committed_versions(job)) == 2 and answers[moved[0]] == errno.EXDEV
+		assert [message for error, warning, message in lines if 'Traceback' in message or 'Doing delete & copy instead' in message] == []
+		os.setxattr(control, 'user.mergerfs.ignorepponrename', b'true')
+		backup_events(job, events, keep_n_versions=0)
+		assert os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
 		v2 = committed_versions(job)[2]
-		assert [message for error, warning, message in lines if error or 'Traceback' in message or 'Doing delete & copy instead' in message] == []
-		assert answers == {'kept.bin': errno.EXDEV, 's': errno.EXDEV}
-		assert sorted((warning, message) for error, warning, message in lines if message.startswith('Not renaming ')) == [
-			(True, f'Not renaming {os.path.join(v2, name)} to {os.path.join(v2, "d", name)}: the vault refuses that rename (Invalid cross-device link); '
-				'copying it instead') for name in ('kept.bin', 's')]
-		for rels in (('d', 'kept.bin'), ('d', 's', 'in.bin')):
-			assert os.path.isfile(on_branch(job, layout.new, os.path.basename(v2), *rels)), rels
 		assert check_vault(job.job_vault, layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 
 
@@ -2651,11 +2659,11 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 			assert 'Inner mounts not mounted, keeping their last backed-up contents: sub/' in lines
 			subprocess.check_call(['mount', '--bind', store, place])
 			copied = []
-			real = rv.cp_af_copy_path
+			real = rv.copy_entry
 			def recorder(source_path, *args, **kwargs):
 				copied.append(source_path)
 				return real(source_path, *args, **kwargs)
-			monkeypatch.setattr(rv, 'cp_af_copy_path', recorder)
+			monkeypatch.setattr(rv, 'copy_entry', recorder)
 			run_backup(job, matched_since=time.time_ns())
 			assert [path for path in copied if path.startswith(os.path.join(job.monitor, 'sub') + '/')] == []
 			assert _read(os.path.join(committed_versions(job)[-1], 'sub', 'g', 'h.txt')) == 'h'

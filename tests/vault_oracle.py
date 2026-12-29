@@ -720,7 +720,8 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 				problems.append(f'current_version names {current}, the newest is {folders[kept[-1]]}')
 	for folder, names, files in os.walk(job_vault):
 		for name in names + files:
-			if name.endswith(PARTIAL_SUFFIX) or (name.startswith('.reverberator-change-list-') and folder != job_vault):
+			# a partial file, or a copy of a backup left in staging, under its number
+			if name.endswith(PARTIAL_SUFFIX) or name.isdigit() and os.path.basename(os.path.dirname(folder)) == STAGING or (name.startswith('.reverberator-change-list-') and folder != job_vault):
 				problems.append(f'left over: {os.path.join(folder, name)!r}')
 	holder = ntfs_holder(job_vault)
 	vault_st, umask = os.lstat(job_vault), process_umask()

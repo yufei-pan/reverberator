@@ -1168,16 +1168,17 @@ def failing_rename_of_x_after_it_moved_to_y(job, monkeypatch):
 
 def test_a_move_whose_copy_fallback_copy_failed_reads_as_the_delete_of_its_source(job, monkeypatch):
 	# fails on 3df0f66: a file move the version cannot rename (the rename raises: delete and copy instead), whose copy is queued and then
-	# fails (y gone before cp runs): x's row was removed by the fallback, the move is not applied (its own copy never landed), and
+	# fails (y gone before cp opens it, as a filesystem that keeps no removed file for who holds it answers): x's row was removed by the fallback, the move is not applied (its own copy never landed), and
 	# the delete of x was listed nowhere ( 2172c36 listed it ). Whether the fallback's delete removed a row at the source is asked at the move:
 	# it did, so the delete of the source is listed, however the move's own copy ended
 	target = failing_rename_of_x_after_it_moved_to_y(job, monkeypatch)
 	source = os.path.join(job.monitor, 'x')
 	real_command = rv.copy_command
 	def gone_before_the_cp(source_path, temp_path, *args, **kwargs):
-		if source_path == target and os.path.lexists(target):
-			os.remove(target)
-		return real_command(source_path, temp_path, *args, **kwargs)
+		if source_path != target:
+			return real_command(source_path, temp_path, *args, **kwargs)
+		os.remove(target)
+		return ['sh', '-c', 'echo "$1" >&2; exit 1', 'sh', f"cp: cannot open '{source_path}' for reading: No such file or directory"]
 	monkeypatch.setattr(rv, 'copy_command', gone_before_the_cp)
 	assert len(backup(job, ('y', 'move', 'x'))) == 2
 	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'x')) and not os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
@@ -1195,7 +1196,7 @@ def row_there(job, rel):
 
 def test_a_copy_that_was_never_queued_leaves_no_row(job, monkeypatch):
 	# fails on 88228ae: copy_path() added y's row and ignored writer.copy()'s answer, which was False (y gone after copy_path()'s own look, at
-	# cp_af_copy_path()'s): nothing was queued, finish_copies() never saw it, and the row stayed for an entry the version lacks (the version's
+	# copy_entry()'s): nothing was queued, finish_copies() never saw it, and the row stayed for an entry the version lacks (the version's
 	# name counted one inode too many: the version view oracle's error). The row goes with the copy that never came
 	target = failing_rename_of_x_after_it_moved_to_y(job, monkeypatch)
 	source = os.path.join(job.monitor, 'x')
@@ -1467,17 +1468,17 @@ def test_a_file_the_verification_copies_with_its_folder_whose_copy_is_never_queu
 
 
 def test_a_file_gone_when_the_first_version_copies_it_leaves_no_row(job, monkeypatch):
-	# fails on d24d79c: the first version's walk added z's row before cp_af_copy_path() and ignored its answer, which was False ( z gone between the
+	# fails on d24d79c: the first version's walk added z's row before copy_entry() and ignored its answer, which was False ( z gone between the
 	# walk's look and cp's: a short lived file ): the row stayed, dirty, for a file the version lacks, and the commit kept it as UNVERIFIED. The
 	# row of a file is made only once its copy is queued, as the replay's three sites do; a folder keeps its add
 	seed_monitor(job, {'a': 'a', 'z': 'z', 'd/': None})
 	path = os.path.join(job.monitor, 'z')
-	real = rv.cp_af_copy_path
+	real = rv.copy_entry
 	def gone_at_the_copy(source_path, *args, **kwargs):
 		if source_path == path and os.path.lexists(path):
 			os.remove(path)
 		return real(source_path, *args, **kwargs)
-	monkeypatch.setattr(rv, 'cp_af_copy_path', gone_at_the_copy)
+	monkeypatch.setattr(rv, 'copy_entry', gone_at_the_copy)
 	assert len(run_backup(job)) == 1
 	assert row_there(job, 'a') and row_there(job, 'd/')
 	assert not row_there(job, 'z') and not os.path.lexists(os.path.join(versions(job)[-1].path, 'z'))

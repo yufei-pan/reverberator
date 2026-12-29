@@ -26,7 +26,7 @@ def full_disk(job, monkeypatch) -> None:
 		f.write('''#!/bin/sh
 size=$1; vault=$2; shift 2
 for word; do before=$last; last=$word; done
-if [ $(( $(du -sb "$vault" | cut -f1) + $(stat -c %s "$before") )) -gt "$size" ]; then echo "cp: error writing '$last': No space left on device" >&2; exit 1; fi
+if [ $(( $(du -sb "$vault" | cut -f1) + $(stat -L -c %s "$before") )) -gt "$size" ]; then echo "cp: error writing '$last': No space left on device" >&2; exit 1; fi
 exec "$@"
 ''')
 	command = rv.copy_command

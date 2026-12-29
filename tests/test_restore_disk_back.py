@@ -918,14 +918,16 @@ def test_a_restored_link_is_never_followed(job, tmp_path, capsys, monkeypatch, f
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('verb', ['remove_now', 'discard_temp'])
+@pytest.mark.parametrize('verb', ['remove_now', 'discard_copies'])
 def test_a_batch_removes_a_link_without_following_it(verb, tmp_path, monkeypatch):
 	# FAILS: a draft of round 0.56.4 asks os.path.isdir() before os.path.islink(): a stat of wherever the link leads, the daemon's too
 	link = tmp_path / 'link'
 	os.symlink(str(tmp_path), link)
 	followed = followed_links(monkeypatch, str(tmp_path))
-	writer = rv.TreeWriter(str(tmp_path))
-	writer.remove_now('link') if verb == 'remove_now' else writer.discard_temp(str(link))
+	if verb == 'remove_now':
+		rv.TreeWriter(str(tmp_path)).remove_now('link')
+	else:
+		rv.discard_copies([rv.PendingCopy(None, 'source', str(link), str(tmp_path / 'place'), new=True)])
 	assert not os.path.lexists(link) and followed == []
 
 

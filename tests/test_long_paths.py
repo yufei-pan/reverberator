@@ -28,7 +28,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, retry, run_do_backup
-from tests.harness import (a_mode_other_than, change_list_of, committed_versions, event_entry, header_counter, on_folder_open, reads_the_file_before,
+from tests.harness import (a_mode_other_than, change_list_of, committed_versions, event_entry, header_counter, is_a_copy, on_folder_open, opened_path, reads_the_file_before,
 	run_backup, seed_monitor, tracked_manifest, wait_until, write_rule)
 from tests.test_r_scan import root_records
 from tests.vault_oracle import read_view
@@ -2978,8 +2978,8 @@ def name_limited_vault(job, monkeypatch):
 	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So for a create, a cp command's destination on an executor
 	and a link off a pool the stand-in is at least as strict as a disk, and a later test that reaches one of them cannot pass falsely (round
 	0.56.1 spec section 14); a rename or a replace onto a refused name is not among them, as below. A cp run by multiCMD's own module-level
-	run_command() (link_or_copy()'s copy after a refused hard link, cp_af_copy_path() with no executor) is not seen at all, and no cp of the
-	daemon's here gets a refused name: cp_af_copy_path() writes under partial_copy_path(), a name of 54 bytes of its own, which the limit of 100
+	run_command() (link_or_copy()'s copy after a refused hard link) is not seen at all, a backup's cp of many files is seen, its last source taken for what it makes (a path in /proc, which no rule refuses), and no cp of the
+	daemon's here gets a refused name: a backup's copies are made under numbers, and a restore's under partial_copy_path(), a name of 54 bytes of its own, which the limit of 100
 	does not refuse, and the mkdir of a folder with a refused name is refused first (a container run of round 0.56.1's Task 16 fix: an
 	executor's run_command() of a cp into a refused name was refused, multiCMD.run_command()'s was not, a queued copy to a refused name was
 	not refused at the cp, one into a folder of one failed at its mkdir); the file's own name is placed by a rename, which passes as above.
@@ -5905,7 +5905,8 @@ def ntfs3_names(monkeypatch, root, extra=()) -> dict:
 	answered = set(NTFS3_OWN) | set(extra)
 	real_list, real_get, real_set, real_remove = os.listxattr, os.getxattr, os.setxattr, os.removexattr
 	def named(path):
-		return os.readlink(f'/proc/self/fd/{path}') if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+		# an entry of the monitored tree comes as it was opened, a descriptor as a number
+		return os.readlink(f'/proc/self/fd/{path}') if isinstance(path, int) else opened_path(path)
 	def under(where):
 		return where == root or where.startswith(root + '/')
 	def names_of(path, follow_symlinks):
@@ -5913,7 +5914,7 @@ def ntfs3_names(monkeypatch, root, extra=()) -> dict:
 		where = named(path)
 		if not under(where):
 			return where, {}
-		st = os.fstat(path) if isinstance(path, int) else os.stat(where, follow_symlinks=follow_symlinks)
+		st = os.fstat(path) if isinstance(path, int) else os.fstat(path.fd) if isinstance(path, rv.Opened) else os.stat(where, follow_symlinks=follow_symlinks)
 		if stat.S_ISLNK(st.st_mode):
 			return where, {}
 		values = {'$LXUID': st.st_uid.to_bytes(4, 'little'), '$LXGID': st.st_gid.to_bytes(4, 'little'), '$LXMOD': st.st_mode.to_bytes(4, 'little')}
@@ -6058,8 +6059,10 @@ def test_a_new_folders_fast_path_judges_its_source_by_the_whole_listing_and_its_
 		calls = ntfs3_names(monkeypatch, str(vault if lists == 'vault_folder_a_driver_name' else monitored))
 	taken, real = [], rv.copy_file_meta
 	monkeypatch.setattr(rv, 'copy_file_meta', lambda *args: taken.append(args[:2]) or real(*args))
-	assert rv.copy_new_folder_meta(source, folder, os.lstat(source)) is True
+	given = rv.copy_new_folder_meta(source, folder, os.lstat(source))
 	assert taken == ([(source, folder)] if lists == 'source_a_driver_name' or labelled else [])
+	# the fast path says that it was taken, so that nothing is asked for what was left out
+	assert given == (True if taken else 'bare')
 	assert sorted(name for name, _ in calls['set']) == (['$LXGID', '$LXMOD', '$LXUID'] if lists == 'source_a_driver_name' else [])
 	st = os.lstat(folder)
 	assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (0o750, L1_MTIME_NS)
@@ -6244,13 +6247,12 @@ def device_nodes(monkeypatch, nodes) -> list:
 	'''
 	A stand-in for os.lstat (wrapping the one current at this setup) that answers for a FIFO whose name is a key of nodes, wherever it is (in the
 	monitored tree and as a version's copy alike, which cp -a makes a FIFO too, so the two read as one node, as the daemon reads both through
-	os.lstat), as for the device node nodes[name] gives: (stat.S_IFCHR or stat.S_IFBLK, its number), its permissions, owner, size and times the
+	os.lstat), and one for what an entry is as a copy opens it (rv.Opened), as for the device node nodes[name] gives: (stat.S_IFCHR or stat.S_IFBLK, its number), its permissions, owner, size and times the
 	FIFO's. The paths it answered for, so a test asserts it was reached. A node made (refused_by_vault() makes one to ask whether the vault takes its kind) is a FIFO too.
 	'''
 	real, answered, mknod = os.lstat, [], os.mknod
 	monkeypatch.setattr(os, 'mknod', lambda path, mode, device=0: mknod(path, stat.S_IFIFO | stat.S_IMODE(mode)))
-	def lstat(path, *args, **kwargs):
-		st = real(path, *args, **kwargs)
+	def shown(path, st):
 		name = os.path.basename(os.fsdecode(path))
 		if name in nodes and stat.S_ISFIFO(st.st_mode):
 			kind, rdev = nodes[name]
@@ -6259,7 +6261,12 @@ def device_nodes(monkeypatch, nodes) -> list:
 				'st_ctime': st.st_ctime, 'st_atime_ns': st.st_atime_ns, 'st_mtime_ns': st.st_mtime_ns, 'st_ctime_ns': st.st_ctime_ns, 'st_rdev': rdev,
 				'st_blksize': st.st_blksize, 'st_blocks': st.st_blocks})
 		return st
-	monkeypatch.setattr(os, 'lstat', lstat)
+	monkeypatch.setattr(os, 'lstat', lambda path, *args, **kwargs: shown(path, real(path, *args, **kwargs)))
+	opening = rv.Opened.__init__
+	def opened(self, path, root):
+		opening(self, path, root)
+		self.st = shown(path, self.st)
+	monkeypatch.setattr(rv.Opened, '__init__', opened)
 	return answered
 
 
@@ -6270,7 +6277,7 @@ def test_a_device_node_on_an_ntfs3_vault_is_left_out(job, fake_pool, root_record
 	# no line. pin: [char_at_0_0_on_an_ntfs3_vault] [block_at_0_0_on_an_ntfs3_vault] [char_at_0_0_on_xfs] [char_on_xfs] [fifo] [regular_file] V0
 	# holds n, with no line, on both ([block_at_0_0_on_an_ntfs3_vault] added with Task 14b's device part's leftovers).
 	# Spec section 7's test 9 as Q126 (a) was decided (chief's decision of 2026-12-20, the vault side; a node at 0:0 kept), through the daemon's door
-	# (run_backup(): V0's walk, whose copies cp_af_copy_path() makes, asking vault_cannot_keep() of each source's lstat): a monitored n beside a.txt, on
+	# (run_backup(): V0's walk, whose copies copy_entry() makes, asking vault_cannot_keep() of each source as it was opened): a monitored n beside a.txt, on
 	# a vault the mount table types ntfs3 (fake_pool.add_mount()) or xfs, or on a stand-in pool of an xfs disk and an ntfs3 one at its place
 	# (fake_pool.add()); n a character device node at 1:3, a block one at 7:0, or a character or block one at 0:0 (each a FIFO device_nodes()
 	# answers as the node, asserted reached), a FIFO or a regular file. A node at a number other than 0:0 on ntfs3 is left out of V0 with its NOT
@@ -6306,7 +6313,7 @@ def test_device_nodes_on_an_ntfs3_vault_are_left_out_at_each_door_and_a_whiteout
 	# as device nodes (asserted reached): dev/n at 1:3 and dev/w at 0:0 (a whiteout's number) beside a.txt. V0 (V0's walk): a.txt, dev and dev/w,
 	# not dev/n, with n's line. A full comparison: no version (n has no row, so its create comes again and drops out, entries_all_drop_out(),
 	# with its line). A batch of the create of m, at 1:5, alone: no version, with m's line. A batch of a.txt changed with the creates of m and of
-	# v, a node at 0:0 (the replay: TreeWriter.copy() into cp_af_copy_path()): a version holding a.txt's change and v, not m, with m's line once.
+	# v, a node at 0:0 (the replay: TreeWriter.copy() into copy_entry()): a version holding a.txt's change and v, not m, with m's line once.
 	# Then a full comparison: no version, with n's and m's lines
 	fake_pool.add_mount(job.vault, 'ntfs3')
 	seed_monitor(job, {'a.txt': 'a'})
@@ -6366,7 +6373,7 @@ def test_a_device_nodes_line_is_true_where_the_version_keeps_what_was_at_its_pat
 @pytest.mark.parametrize('fstype', ['ntfs3', 'xfs'])
 def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out(job, fake_pool, monkeypatch, fstype):
 	# [Q126] FAILS: [ntfs3] on dcf997a get_unskipped_size_inodes() charges each node an inode (and its blocks, which the stand-in's FIFO has none
-	# of: here only the inode count tells a charged node from one left out) though cp_af_copy_path() leaves it out, so against an inode
+	# of: here only the inode count tells a charged node from one left out) though copy_entry() leaves it out, so against an inode
 	# limit a batch's estimate can prune an older version the copy did not need ('assert (<bytes>, 4) == (<bytes>, 2)').
 	# pin: [xfs] the nodes are copied, and charged, on both. The batch's name rule as do_backup() makes it (a VaultNames of the job vault over the
 	# mount table, here the stand-in's, typing the vault ntfs3 or xfs; its devices set on ntfs3 alone, asserted), and the estimate of the creates
@@ -6882,7 +6889,8 @@ def test_the_wrappers_rmdir_that_fails_lets_the_attempt_go_on(job, fake_pool, mo
 	write(os.path.join(job.monitor, 'd', 'a.txt'), 'a1')
 	real_rmdir, refused = os.rmdir, []
 	def rmdir(path, *args, **kwargs):
-		if not isinstance(path, int) and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(path))) == staging:
+		# the first one of the batch: the folder that its copies are made in goes after it
+		if not refused and not isinstance(path, int) and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(path))) == staging:
 			refused.append(os.path.abspath(os.fsdecode(path)))
 			raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), path)
 		return real_rmdir(path, *args, **kwargs)
@@ -7232,7 +7240,7 @@ def test_a_held_name_renamed_inside_a_held_backslash_folder_is_in_the_newest_ver
 
 def vault_link_reads(monkeypatch, vault) -> list:
 	'''
-	The texts os.readlink() answers in the job vault of vault (name_limited_vault()'s) for a partial copy (a name ending with PARTIAL_COPY_SUFFIX)
+	The texts os.readlink() answers in the job vault of vault (name_limited_vault()'s) for a copy that is not in place yet (is_a_copy())
 	and for the drop-out probe's link in staging (.link-probe-...), as ('copy', text) and ('probe', text), in the order read: a stand-in
 	wrapping the os.readlink() current at its setup (name_limited_vault()'s, with readlink_slashes), which changes no answer.
 	'''
@@ -7242,7 +7250,7 @@ def vault_link_reads(monkeypatch, vault) -> list:
 		if isinstance(path, (str, bytes, os.PathLike)):
 			at = os.path.abspath(os.fsdecode(path))
 			name = os.path.basename(at)
-			if at.startswith(vault.job_vault + '/') and name.endswith(rv.PARTIAL_COPY_SUFFIX):
+			if at.startswith(vault.job_vault + '/') and is_a_copy(at):
 				reads.append(('copy', text))
 			elif at.startswith(vault.job_vault + '/') and name.startswith('.link-probe-'):
 				reads.append(('probe', text))
@@ -7252,28 +7260,29 @@ def vault_link_reads(monkeypatch, vault) -> list:
 
 
 def partial_files(version) -> list:
-	'''The paths in the version folder whose name ends with PARTIAL_COPY_SUFFIX: a copy's partial file left behind.'''
-	return [os.path.join(root, name) for root, folders, files in os.walk(version) for name in folders + files if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	'''What a copy left behind: the paths in the version folder that name no monitored entry's place (a number, a PARTIAL_COPY_SUFFIX), and all that is in the job's staging.'''
+	return [os.path.join(root, name) for top in (version, rv.staging_path(os.path.dirname(version))) for root, folders, files in os.walk(top) for name in folders + files
+		if top != version or name.isdigit() or name.endswith(rv.PARTIAL_COPY_SUFFIX)]
 
 
 def links_read(monkeypatch, job, vault) -> list:
 	'''
 	Every os.readlink() at or under the job's monitored folder or the vault's job vault, in the order read, as a name: the path relative to the
-	monitored folder, 'partial' for a partial copy (a name ending with PARTIAL_COPY_SUFFIX), 'probe' for the drop-out probe's link in the vault,
+	monitored folder (of one read as it was opened too), 'partial' for a copy not in place yet (is_a_copy()), 'probe' for the drop-out probe's link in the vault,
 	and any other path in a folder of the vault as 'vault/' and its path relative to it (the job vault's own files, current_version among them, are
 	none of the entries'). A stand-in wrapping the os.readlink() current at its setup, which changes no answer and notes a call before it is
 	made, one that fails (EINVAL for a file) too: what a test counts to pin the cost of the read-back, a read of the source of each link copied
-	and of nothing else in the monitored folder, and one of each copy.
+	and of nothing else in the monitored folder, and one of each copy whose text holds a backslash.
 	'''
 	seen, current, monitor = [], os.readlink, os.path.abspath(job.monitor)
 	def readlink(path, *args, **kwargs):
 		if isinstance(path, (str, bytes, os.PathLike)):
-			at = os.path.abspath(os.fsdecode(path))
+			at = os.path.abspath(os.fsdecode(path)) if kwargs.get('dir_fd') is None else current(f'/proc/self/fd/{kwargs["dir_fd"]}')
 			name = os.path.basename(at)
 			if at.startswith(monitor + '/'):
 				seen.append(at[len(monitor) + 1:])
 			elif at.startswith(vault.job_vault + '/') and '/' in at[len(vault.job_vault) + 1:]:
-				seen.append('partial' if name.endswith(rv.PARTIAL_COPY_SUFFIX) else 'probe' if name.startswith('.link-probe-') else 'vault/' + at[len(vault.job_vault) + 1:])
+				seen.append('partial' if is_a_copy(at) else 'probe' if name.startswith('.link-probe-') else 'vault/' + at[len(vault.job_vault) + 1:])
 		return current(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'readlink', readlink)
 	return seen
@@ -7289,13 +7298,12 @@ def link_probes_left(vault) -> list:
 def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name_limited_vault, monkeypatch, capsys, typed):
 	# FAILS: 0.56 places l, reading x/y, and makes a version at each full comparison (V-R1's state, the stand-in's read-back). Off a pool, typed
 	# by fake_pool.add_mount() (no type gate: the read-back alone decides), readlink_slashes on: V0 of ok, l -> x\y and m -> x/y holds ok and m
-	# (reading x/y) and no l, l's line LINK_READ_BACK_LINE, no partial file left in V0; an os.readlink counter on V0's partial files (reached,
-	# its reads answered slashed: the stand-in's) counts two, l's copy's read-back and m's copy's, asked whether its text has the form of the vault's own; then a full
+	# (reading x/y) and no l, l's line LINK_READ_BACK_LINE, nothing left of a copy; an os.readlink counter on the copies (reached,
+	# its reads answered slashed: the stand-in's) counts one, l's copy's read-back; then a full
 	# comparison makes no version (the drop-out probe reads its probe link back, answered slashed, and unlinks it: no .link-probe- name is left in
 	# staging), l's line again. The cost, Task 11b's review (Haiku): every os.readlink at or under the monitored folder and the job vault in V0's
-	# walk is of the sources of l and m, of their copies (l's read back; m's asked whether its text has the form of the vault's own) and
-	# the daemon's read of the text of m's copy in the version (a row's, read_vault_record()); none is of the source of ok, a regular file (a read
-	# of every copy's source would read EINVAL, which finish_copies() takes as a change of the source, so no other assertion sees it)
+	# walk is of the sources of l and m, one each, of l's copy (read back) and
+	# the daemon's read of the text of m's copy in the version (a row's, read_vault_record()); none is of the source of ok, a regular file
 	fake_pool.add_mount(job.vault, typed)
 	name_limited_vault.readlink_slashes = True
 	seed_monitor(job, {'ok': 'ok'})
@@ -7310,8 +7318,8 @@ def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name
 	assert version_names(job, 0) == ['m', 'ok'] and os.readlink(os.path.join(versions[0], 'm')) == 'x/y'
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
 	assert partial_files(versions[0]) == []
-	assert reads == [('copy', 'x/y')] * 2
-	assert walked == sorted(['l', 'm', *['partial'] * 2, f'vault/{os.path.basename(versions[0])}/m']), walked
+	assert reads == [('copy', 'x/y')]
+	assert walked == sorted(['l', 'm', 'partial', f'vault/{os.path.basename(versions[0])}/m']), walked
 	reads.clear()
 	assert shown_failure(run_backup, job) == versions
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
@@ -7356,7 +7364,7 @@ def test_on_a_pool_a_links_read_back_is_its_copys_disks(job, fake_pool, name_lim
 
 def test_a_link_the_version_holds_drops_out_of_the_next_when_it_reads_back_otherwise(job, name_limited_vault, monkeypatch, capsys):
 	# FAILS: 0.56 places l in V1, reading x/z as the vault gives it back, with no line: nothing reads it back.
-	# Task 11b's review (opus, finding 2): the read-back's branch that removes what the version holds (finish_copies(): discard_temp(), then
+	# Task 11b's review (opus, finding 2): the read-back's branch that removes what the version holds (finish_copies():
 	# remove_now() where kind_in_version() finds the entry), which reference line 76 and "A symlink the vault can't hold is left out" promise: a link
 	# 0.56 backed up drops out of the next version that compares it, the older versions keeping it. Off a pool, readlink_slashes off: V0 of ok and
 	# l -> x\y holds l, reading x\y. Then readlink_slashes on, and l pointed at x\z (the batch is no all-dropped one: V0 holds l, so the drop-out
@@ -7382,86 +7390,61 @@ def test_a_link_the_version_holds_drops_out_of_the_next_when_it_reads_back_other
 	assert os.readlink(os.path.join(versions[0], 'l')) == 'x\\y' and not os.path.lexists(os.path.join(versions[-1], 'l'))
 
 
-@pytest.mark.parametrize('error', [errno.EIO, errno.EACCES, errno.ENOENT, errno.ENOTDIR, errno.EINVAL])
-def test_a_failed_look_at_a_links_source_fails_the_attempt_and_a_change_of_it_places_the_copy(job, name_limited_vault, monkeypatch, capsys, error):
-	# FAILS: [EIO] [EACCES] 66d8af0 (Task 11b's build; Haiku code, finding 1) takes every error of finish_copies()' readlink of the source as "the
-	# source changed" and places l, reading x/y, with no line, where a look that failed is no answer; 0.56 reads nothing, and places l too.
-	# pin: [ENOENT] [ENOTDIR] [EINVAL], the source gone or no longer a link, are such a change: the copy is placed as now, with no line (its
-	# event backs it up at the next batch), as on 0.56.
-	# Off a pool, readlink_slashes on, V0 of ok, then ok changed and l -> x\y made, and finish_copies()' own readlink of l (the stand-in answers
-	# error for that call, by its caller's name, and no other) fails: for EIO and EACCES the attempt fails with a JobFailure that names the source
-	# and the error (no version of it, no partial file), and the next attempt, the stand-in no longer failing, leaves l out with its line; for
-	# the others V1 holds l, reading x/y, and no line
+@pytest.mark.parametrize('error', [errno.EIO, errno.EACCES, errno.ENOENT, errno.ESTALE])
+def test_a_link_whose_text_cannot_be_read_has_its_line_and_the_next_comparison_takes_it(job, name_limited_vault, monkeypatch, capsys, error):
+	# a link's text that cannot be read is that entry's failure, as a file's contents are: an UNREADABLE line, nothing of it in the version, which has the rest of the batch, and the next comparison takes it. Off a
+	# pool, readlink_slashes on, V0 of ok, then ok changed and l -> x\y made; the one readlink of l as it was opened fails, once. The next comparison leaves l out with its own line, as the vault reads it back otherwise
 	seed_monitor(job, {'ok': 'ok'})
 	l, = in_monitor(job, 'l')
-	versions = shown_failure(run_backup, job)
+	shown_failure(run_backup, job)
 	write(os.path.join(job.monitor, 'ok'), 'ok2')
 	os.symlink('x\\y', l)
 	name_limited_vault.readlink_slashes = True
-	broken, current = [True], os.readlink
+	broken, current = [], os.readlink
 	def readlink(path, *args, **kwargs):
-		if broken[0] and isinstance(path, str) and path == l and sys._getframe(1).f_code.co_name == 'finish_copies':
+		if not broken and kwargs.get('dir_fd') is not None and current(f'/proc/self/fd/{kwargs["dir_fd"]}') == l:
+			broken.append(l)
 			raise OSError(error, os.strerror(error), path)
 		return current(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'readlink', readlink)
 	capsys.readouterr()
-	if error in (errno.EIO, errno.EACCES):
-		with pytest.raises(rv.JobFailure) as failure:
-			run_backup(job)
-		reason = rv.shown(failure.value.reason)
-		assert reason.startswith(f'reading the text of {rv.shown(l)} to read its copy back failed: ') and os.strerror(error) in reason, reason
-		assert not isinstance(failure.value, rv.VersionLookError) and committed_versions(job) == versions
-		broken[0] = False
-		capsys.readouterr()
-		now = shown_failure(run_backup, job)
-		assert len(now) == 2 and version_names(job, 1) == ['ok'] and read(os.path.join(now[-1], 'ok')) == 'ok2'
-		assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
-		assert [partial_files(version) for version in now] == [[], []]
-		return
 	now = shown_failure(run_backup, job)
-	assert len(now) == 2 and version_names(job, 1) == ['l', 'ok'] and read(os.path.join(now[-1], 'ok')) == 'ok2'
-	assert name_lines(capsys, name_limited_vault) == {}
+	assert broken and len(now) == 2 and version_names(job, 1) == ['ok'] and read(os.path.join(now[-1], 'ok')) == 'ok2'
+	# said, whatever the filesystem answers, as the link stands at its path (one that did go is quiet: tests/test_opened_copies.py)
+	said = ''.join(capsys.readouterr())
+	assert f'UNREADABLE: {l}: {os.strerror(error)}; left out of this version' in said
 	assert [partial_files(version) for version in now] == [[], []]
+	shown_failure(run_backup, job)
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
 
 
 @pytest.mark.parametrize('kind', ['link', 'file'])
-def test_a_source_whose_first_look_failed_is_read_back_after_its_copy(job, name_limited_vault, monkeypatch, capsys, kind):
-	# FAILS: [link] on 4561a54 cp_af_copy_path() takes a source whose lstat failed (EIO, a FUSE or network error) for no known link, so its copy is
-	# never read back: l is placed in V0 reading x/y, with no line, though the vault gave back otherwise the text it was given (the final review,
-	# Astra 5; 0.56 slashed every such link too, so it is no regression).
-	# pin: [file] passes on 4561a54 too, as nothing is read back there for a source whose look failed; on the branch a regular file whose first
-	# look failed is taken for a link, its source's readlink answering EINVAL, which finish_copies() takes as nothing to check, so the pin
-	# guards that path: the copy is placed, no line, no failure.
-	# Off a pool, readlink_slashes on (ntfs3's read-back), V0 of ok and l (a link x\y, or a file): a stand-in os.lstat fails once for l, only
-	# where monitored_stat() looks for cp_af_copy_path() (asserted reached). [link] V0 holds ok alone, l's line is LINK_READ_BACK_LINE and no
-	# partial file is left, as when the lstat worked; [link] makes two readlinks on the branch (the source's, then the copy's, reading x/y: the
-	# stand-in's) and none on 4561a54, [file] one (the source's, EINVAL), and no assertion counts them.
-	# [file] V0 holds ok and l, reading as written
+def test_an_entry_that_cannot_be_opened_has_its_line_and_the_next_comparison_takes_it(job, name_limited_vault, monkeypatch, capsys, kind):
+	# an entry that cannot be opened (EIO, a FUSE or network error) has its UNREADABLE line, is looked at again before each batch, and the next comparison takes it, whatever it is
 	seed_monitor(job, {'ok': 'ok'})
 	l, = in_monitor(job, 'l')
 	if kind == 'link':
-		os.symlink('x\\y', l)
+		os.symlink('x/y', l)
 	else:
 		write(l, 'l')
-	name_limited_vault.readlink_slashes = True
-	failed, current = [], os.lstat
-	def lstat(path, *args, **kwargs):
-		if (not failed and isinstance(path, str) and path == l and sys._getframe(1).f_code.co_name == 'monitored_stat'
-				and sys._getframe(2).f_code.co_name == 'cp_af_copy_path'):
+	failed, current = [], rv.Opened.__init__
+	def opening(self, path, root):
+		self.fd = None
+		if not failed and path == l:
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return current(path, *args, **kwargs)
-	monkeypatch.setattr(os, 'lstat', lstat)
+		current(self, path, root)
+	monkeypatch.setattr(rv.Opened, '__init__', opening)
 	capsys.readouterr()
+	reported = []
+	real_feed = rv.feed_unread
+	monkeypatch.setattr(rv, 'feed_unread', lambda said, path, error: reported.append(path) or real_feed(said, path, error))
+	shown_failure(run_backup, job)
+	assert failed == [l] == reported and version_names(job, 0) == ['ok']
+	assert f'UNREADABLE: {l}: Input/output error; left out of this version' in ''.join(capsys.readouterr())
 	versions = shown_failure(run_backup, job)
-	assert failed == [l]
-	assert [partial_files(version) for version in versions] == [[]]
-	if kind == 'file':
-		assert version_names(job, 0) == ['l', 'ok'] and read(os.path.join(versions[0], 'l')) == 'l'
-		assert name_lines(capsys, name_limited_vault) == {}
-		return
-	assert version_names(job, 0) == ['ok']
-	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+	assert version_names(job, 1) == ['l', 'ok']
+	assert os.readlink(os.path.join(versions[1], 'l')) == 'x/y' if kind == 'link' else read(os.path.join(versions[1], 'l')) == 'l'
 
 
 # round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a restore reads back a symlink whose text holds a backslash before it

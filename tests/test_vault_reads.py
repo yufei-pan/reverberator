@@ -30,9 +30,8 @@ LISTERS = {
 
 # every call of a function with a `tell`, the question to a pool's disks, that leaves it out: {the caller: the functions it calls so}
 NOT_ASKED = {
-	# the monitored folder's walks, and the first version's writer, with no version before it; a backup's copies read the monitored folder, and have its question in the names they are given
-	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter', 'cp_af_copy_path'}, 'do_reverb_backup': {'iter_tree_entries'},
-	'TreeWriter.copy': {'cp_af_copy_path'},
+	# the monitored folder's walks, and the first version's writer, with no version before it
+	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter'}, 'do_reverb_backup': {'iter_tree_entries'},
 	'iter_scope_entries': {'iter_tree_entries'}, 'compare_scopes': {'iter_tree_entries'}, 'get_unskipped_size_inodes': {'iter_tree_entries'},
 	# the private folders named in a refusal's step, which the refusal makes anyway
 	'layout_refusal': {'private_change_lists'}, 'refused_privates': {'private_change_lists'}, 'read_job_vault': {'private_change_lists'},
@@ -40,10 +39,10 @@ NOT_ASKED = {
 	# a name left out makes a copy, a word or a line, and nothing goes; a pruned version's list left behind is only cleared away
 	'prune_version': {'version_change_list'}, 'old_place': {'listed_in_version'}, 'VaultNames.say_second': {'listed_in_version'}, 'with_names_alike': {'listed_in_version'}, 'sweep_version_folder': {'listed_in_version', 'TreeWriter'},
 	'VaultManifest.hold_to_folder': {'version_entries'},
-	# what is there is no folder, or a restore's temp
-	'put_back_recorded': {'remove_entry'}, 'TreeWriter.discard_temp': {'remove_entry'},
+	# what is there is no folder, or a folder of staging that this batch made, and what stays of it goes with the next scan
+	'put_back_recorded': {'remove_entry'}, 'CopyGroup.discard': {'remove_entry'},
 	# a writer with no version before it: a restore's, or one made by default for a caller that has none
-	'discard_copies': {'TreeWriter'}, 'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
+	'finish_copies': {'TreeWriter'}, 'WrittenFolders.settle': {'TreeWriter'},
 	# commands
 	'resolve_version_entry': {'walk_folder'}, 'say_made_under': {'walk_folder'}, 'cut_backup_problems': {'walk_version', 'handed_over_to'},
 }

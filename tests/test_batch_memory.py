@@ -375,8 +375,8 @@ COPIED_FOLDERS = {f'd/{i}/': None for i in range(COPIED // 9)}
 
 class Queue:
 	'''
-	What backups queue from now on, with a part of COPY_PART: waits, how many copies and removals each wait put an end to; held, the most tasks an
-	executor had at once; commands, all the executors were given; executors, each of them.
+	What backups queue from now on, with a part of COPY_PART and a cp for each file: waits, how many copies and removals each wait put an end to; held, the most
+	tasks an executor had at once; commands, all the executors were given; executors, each of them.
 	'''
 	def __init__(self, monkeypatch):
 		self.waits, self.held, self.commands, self.executors = [], 0, [], []
@@ -399,6 +399,7 @@ class Queue:
 			queue.waits.append(len(pending) + (removed.pop() if removed else 0))
 			return real_finish(pending, *args, **kwargs)
 		monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', COPY_PART)
+		monkeypatch.setattr(rv, 'COPY_FILES', 1)
 		monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', Recording)
 		monkeypatch.setattr(rv, 'failed_removal', failed_removal)
 		monkeypatch.setattr(rv, 'finish_copies', finish_copies)

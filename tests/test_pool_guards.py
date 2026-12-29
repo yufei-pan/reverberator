@@ -40,8 +40,8 @@ def backup(job, entries=None, **options):
 
 
 def counting_copies(monkeypatch, fake_pool, disk, at=3):
-	'''rv.cp_af_copy_path counted, with disk dropped once the at-th copy is queued: the calls, and how many came before the drop.'''
-	real = rv.cp_af_copy_path
+	'''rv.copy_entry counted, with disk dropped once the at-th copy is queued: the calls, and how many came before the drop.'''
+	real = rv.copy_entry
 	calls = []
 	dropped = []
 	def copying(*args, **kwargs):
@@ -51,7 +51,7 @@ def counting_copies(monkeypatch, fake_pool, disk, at=3):
 			fake_pool.drop(disk)
 			dropped.append(len(calls))
 		return result
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+	monkeypatch.setattr(rv, 'copy_entry', copying)
 	return calls, dropped
 
 
@@ -61,8 +61,10 @@ def version_folder(job, number):
 	return os.path.join(job.job_vault, found[0])
 
 
-def partials(folder):
-	return [os.path.join(top, name) for top, _, names in os.walk(folder) for name in names if rv.PARTIAL_COPY_NAME.fullmatch(name)]
+def staged(job):
+	# what a backup's copies are made in, which a failed attempt leaves empty
+	path = os.path.join(job.job_vault, rv.STAGING_NAME)
+	return os.listdir(path) if os.path.isdir(path) else []
 
 
 def files(count):
@@ -167,7 +169,7 @@ def test_copies_stop_while_the_replay_is_still_queuing(job, fake_pool, monkeypat
 		backup(job, OrderedDict(event_entry(job, name, 'create') for name in files(50)))
 	assert dropped and len(calls) - dropped[0] <= 1, f'{len(calls)} copies, the disk dropped at {dropped}'
 	assert committed_versions(job) == [v0]
-	assert partials(version_folder(job, 1)) == []
+	assert staged(job) == []
 
 
 def test_copies_stop_inside_a_folder_create(job, fake_pool, monkeypatch):
@@ -182,7 +184,7 @@ def test_copies_stop_inside_a_folder_create(job, fake_pool, monkeypatch):
 		backup(job, OrderedDict([event_entry(job, 'D/', 'create')]))
 	assert dropped and len(calls) - dropped[0] <= 1, f'{len(calls)} copies, the disk dropped at {dropped}'
 	assert committed_versions(job) == [v0]
-	assert partials(version_folder(job, 1)) == []
+	assert staged(job) == []
 
 
 def test_a_first_backup_stops_its_copies_when_a_vault_disk_drops(job, fake_pool, monkeypatch):
@@ -356,6 +358,8 @@ def test_copies_stop_while_they_are_waited_for(job, fake_pool, monkeypatch, poll
 	monkeypatch.setattr(rv, 'copy_command', lambda source, target: ['sh', '-c', 'echo x >> "$0"; sleep 0.3; exec "$@"', log]
 		+ real_command(source, target))
 	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(1))
+	# a cp for each file, so that 19 of them are queued behind the one permit
+	monkeypatch.setattr(rv, 'COPY_FILES', 1)
 	a, _ = fake_pool.add(job.vault, ['a', 'b'])
 	seed_monitor(job, files(20))
 	real_wait = rv.multiCMD.AsyncExecutor.wait

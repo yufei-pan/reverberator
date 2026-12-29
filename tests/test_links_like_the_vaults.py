@@ -186,6 +186,7 @@ def test_a_link_moved_with_its_folder_to_the_place_its_text_names(tmp_path, one_
 
 
 def test_a_file_that_is_a_link_by_the_time_cp_reads_it(tmp_path, one_time, monkeypatch):
+	# the version has the file, as it was opened, and the next backup takes the link
 	job = fresh_job(tmp_path)
 	path = os.path.join(job.monitor, 'swap')
 	put(path, 'a file')
@@ -201,15 +202,18 @@ def test_a_file_that_is_a_link_by_the_time_cp_reads_it(tmp_path, one_time, monke
 		patched.setattr(rv, 'copy_command', copy_command)
 		run_backup(job)
 	assert swapped
+	with open(os.path.join(latest(job).path, 'swap')) as f:
+		assert latest(job).number == 1 and f.read() == 'a file'
+	run_backup(job)
 	bump(job, 1)
 	versions = rv.list_versions(job.job_vault)
-	entry = rv.resolve_version_entry(job.job_vault, versions[1].path, 'swap', job.monitor)
-	assert len(versions) == 3 and (entry.kind, entry.detail) == ('symlink', forward('swap', 2))
+	entry = rv.resolve_version_entry(job.job_vault, versions[2].path, 'swap', job.monitor)
+	assert len(versions) == 4 and (entry.kind, entry.detail) == ('symlink', forward('swap', 2))
 
 
 @pytest.mark.parametrize('case', ['first', 'new', 'held', 'held, by events', 'held, on a pool'])
 def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fake_pool, monkeypatch, capsys, root_records, case):
-	# the folder is left to the next backup, which takes it as a folder: cp took all in it, by none of the rules for names, lengths and links
+	# the version has the file, as it was opened, and the folder is left to the next backup, which takes it as one: cp would take all in it, by none of the rules for names, lengths and links
 	job = create_job(str(tmp_path)) if case == 'first' else fresh_job(tmp_path)
 	path = os.path.join(job.monitor, 'swap')
 	if case.endswith('pool'):
@@ -235,13 +239,8 @@ def test_a_file_that_is_a_folder_by_the_time_cp_reads_it(tmp_path, one_time, fak
 		patched.setattr(rv, 'copy_command', copy_command)
 		run_backup(job, entries)
 	assert turned and latest(job).number == made and rows_match_vault(job.job_vault) == []
-	# what the version held at the place stays
-	held = os.path.join(latest(job).path, 'swap')
-	if case.startswith('held'):
-		with open(held) as f:
-			assert f.read() == 'a file'
-	else:
-		assert not os.path.lexists(held)
+	with open(os.path.join(latest(job).path, 'swap')) as f:
+		assert f.read() == ('a file changed' if case.startswith('held') else 'a file')
 	assert links_of(latest(job).path) == {}
 	run_backup(job)
 	assert latest(job).number == made + 1 and links_of(latest(job).path) == {'swap/l': './' + text} and rows_match_vault(job.job_vault) == []
@@ -286,23 +285,23 @@ def test_a_batch_of_such_a_link_alone_makes_no_version(tmp_path, one_time, monke
 	assert len(rv.list_versions(job.job_vault)) == 1
 
 
-@pytest.mark.parametrize('call', ['readlink', 'symlink', 'replace'])
-def test_a_copy_whose_text_cannot_be_kept_fails_the_attempt_and_the_next_one_takes_it(tmp_path, one_time, monkeypatch, call):
+def test_a_link_that_cannot_be_made_fails_the_attempt_and_the_next_one_takes_it(tmp_path, one_time, monkeypatch):
 	job = fresh_job(tmp_path)
-	os.symlink(forward('l', 1), os.path.join(job.monitor, 'l'))
-	real, failed = getattr(os, call), []
-	def failing(*args, **kwargs):
-		at = os.fspath(args[0] if call == 'readlink' else args[1])
-		if at.startswith(job.job_vault) and (at.endswith(rv.PARTIAL_COPY_SUFFIX) or call == 'replace' and args[0].endswith(rv.PARTIAL_COPY_SUFFIX)) and not failed:
+	path = os.path.join(job.monitor, 'l')
+	os.symlink(forward('l', 1), path)
+	real, failed = os.symlink, []
+	def failing(text, at, *args, **kwargs):
+		# the copy itself, not the link by which the vault is asked before it
+		if at.startswith(rv.staging_path(job.job_vault)) and os.path.basename(at).isdigit() and not failed:
 			failed.append(at)
-			raise OSError(errno.EIO, os.strerror(errno.EIO), at)
-		return real(*args, **kwargs)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), text, None, at)
+		return real(text, at, *args, **kwargs)
 	with monkeypatch.context() as patched:
-		patched.setattr(os, call, failing)
+		patched.setattr(os, 'symlink', failing)
 		with pytest.raises(rv.JobFailure) as refused:
 			run_backup(job)
-	assert failed and 'Input/output error' in str(refused.value) and refused.value.reason.endswith('the next attempt goes on with it')
-	assert len(rv.list_versions(job.job_vault)) == 1 and partial_names(job.job_vault) == []
+	assert failed and refused.value.reason == f'copying {path} into the vault failed: Input/output error'
+	assert len(rv.list_versions(job.job_vault)) == 1 and os.listdir(rv.staging_path(job.job_vault)) == []
 	run_backup(job)
 	versions = rv.list_versions(job.job_vault)
 	assert len(versions) == 2 and links_of(versions[1].path) == {'l': './' + forward('l', 1)} and rows_match_vault(job.job_vault) == []
@@ -380,8 +379,8 @@ def test_a_link_kept_and_given_back_where_its_owner_or_times_are_refused(tmp_pat
 	job = fresh_job(tmp_path)
 	real, refused = getattr(os, call), []
 	def refusing(path, *args, **kwargs):
-		# the link made anew, under its own name, in the vault and at the target
-		if str(path).startswith(str(tmp_path)) and str(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+		# the link as it is made in the vault's staging, and the one made anew at the target
+		if str(path).startswith(rv.staging_path(job.job_vault)) or str(path).startswith(str(tmp_path)) and str(path).endswith(rv.PARTIAL_COPY_SUFFIX):
 			refused.append(path)
 			raise OSError(errno.EPERM, os.strerror(errno.EPERM), path)
 		return real(path, *args, **kwargs)
@@ -389,13 +388,15 @@ def test_a_link_kept_and_given_back_where_its_owner_or_times_are_refused(tmp_pat
 		patched.setattr(os, call, refusing)
 		capsys.readouterr()
 		add_user_link(job, 'l', forward('l', 5))
-		assert 'Failed to copy the ' in capsys.readouterr().out
+		# a daemon that is not root says nothing of an owner, as cp
+		what = {'lchown': 'its owner', 'utime': 'its times'}[call]
+		assert (f'without all of its metadata: {what}: Operation not permitted' in capsys.readouterr().out) == (call == 'utime' or os.geteuid() == 0)
 		write_rule(job)
 		dest = tmp_path / 'out'
 		dest.mkdir()
 		code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'l'), str(dest), '--version', '1')
 	assert len(refused) == 2 and (code, links_of(dest), partial_names(dest)) == (0, {'l': forward('l', 5)}, []), (out, err)
-	assert links_of(latest(job).path) == {'l': './' + forward('l', 5)} and partial_names(job.job_vault) == []
+	assert links_of(latest(job).path) == {'l': './' + forward('l', 5)} and os.listdir(rv.staging_path(job.job_vault)) == []
 
 
 # --- a vault of the release before ---

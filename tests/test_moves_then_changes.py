@@ -10,7 +10,7 @@ from collections import deque, OrderedDict
 
 import pytest
 import reverberator as rv
-from tests.harness import charge, event_entry, mark_unchecked_by_hand, seed_monitor, run_backup, wait_for_committed_count, latest_version, committed_versions, reads_the_file_before
+from tests.harness import charge, event_entry, mark_unchecked_by_hand, seed_monitor, run_backup, wait_for_committed_count, latest_version, committed_versions, reads_the_file_before, opened_path
 from tests.version_view_ground_truth import WRONG
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import rows_match_vault
@@ -404,11 +404,11 @@ def test_a_file_renamed_then_its_folder_moved_logs_no_error(job, logged):
 def copies_made(monkeypatch):
 	'''The destination of each copy the backuper queues from now on.'''
 	copies = []
-	real = rv.cp_af_copy_path
-	def spy(source_path, dest_path, *args, **kwargs):
-		copies.append(dest_path)
-		return real(source_path, dest_path, *args, **kwargs)
-	monkeypatch.setattr(rv, 'cp_af_copy_path', spy)
+	real = rv.copy_entry
+	def spy(source_path, rel, mcae, pending, writer):
+		copies.append(writer.path(rel))
+		return real(source_path, rel, mcae, pending, writer)
+	monkeypatch.setattr(rv, 'copy_entry', spy)
 	return copies
 
 
@@ -529,8 +529,8 @@ def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record
 	def same_contents(source, path, unit=1):
 		# the replay's look at the moved file (only_attributes_differ()), then the source gone before its copy
 		same = real_same(source, path, unit)
-		if source == f'{m}/g' and os.path.lexists(source):
-			os.remove(source)
+		if getattr(source, 'name', source) == f'{m}/g' and os.path.lexists(f'{m}/g'):
+			os.remove(f'{m}/g')
 		return same
 	monkeypatch.setattr(rv, 'same_contents', same_contents)
 	read, real_read = [], rv.read_vault_record
@@ -1517,7 +1517,7 @@ def test_a_monitored_filesystem_without_xattrs_strips_none_from_the_vault(job, l
 	v0 = run_backup(job)[0]
 	real = os.listxattr
 	def unsupported(path, *args, **kwargs):
-		if os.fsdecode(path).startswith(m):
+		if opened_path(path).startswith(m):
 			raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), path)
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'listxattr', unsupported)
@@ -1614,7 +1614,7 @@ def listing_enodata(monkeypatch, root, name='security.capability'):
 	security_capability=false does for security.capability.'''
 	real_list, real_get = os.listxattr, os.getxattr
 	def under(path):
-		path = os.fsdecode(path)
+		path = opened_path(path)
 		return path == root or path.startswith(root + '/')
 	def listing(path, *args, **kwargs):
 		names = real_list(path, *args, **kwargs)

@@ -6,8 +6,8 @@ from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
-from tests.vault_oracle import compared, read_view
+from tests.harness import create_job, ended_copies, mark_unchecked_by_hand, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
+from tests.vault_oracle import compared, read_view, rows_match_vault
 
 pytestmark = pytest.mark.unit
 
@@ -1213,8 +1213,7 @@ def test_the_sweep_checks_the_folders_above_what_it_removes(job):
 
 
 @pytest.mark.parametrize('parent', ['file', 'link'])
-def test_a_refused_copy_leaves_its_partial_file_alone(job, parent):
-	from tests.test_io_errors import FakeTask
+def test_a_copy_whose_folder_was_replaced_goes_nowhere(job, parent):
 	outside = os.path.join(job.root, 'outside')
 	os.makedirs(outside)
 	src = os.path.join(job.monitor, 'a.txt')
@@ -1222,52 +1221,50 @@ def test_a_refused_copy_leaves_its_partial_file_alone(job, parent):
 		f.write('a')
 	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
 	os.makedirs(version)
-	# the copy's folder D was replaced, after the copy was made in it, by a file or a link
+	# the folder D that the copy goes into was replaced, after the copy was made, by a file or a link
 	if parent == 'file':
 		with open(os.path.join(version, 'D'), 'w') as f:
 			f.write('now a file')
 	else:
 		os.symlink(outside, os.path.join(version, 'D'))
-		with open(os.path.join(outside, '.partial'), 'w') as f:
-			f.write('not the copy')
 	manifest = rv.VaultManifest(job.job_vault)
 	manifest.begin()
 	try:
 		manifest.add('D/a.txt', dirty=True)
-		assert rv.finish_copies([rv.PendingCopy(FakeTask(0), src, os.path.join(version, 'D/.partial'), os.path.join(version, 'D/a.txt'))],
-			manifest, version, job.job_name) == []
+		assert rv.finish_copies(ended_copies(job, [(src, os.path.join(version, 'D/a.txt'), 'a')]), manifest, version, job.job_name) == []
 		assert manifest.lookup('D/a.txt') is None
 	finally:
 		manifest.rollback()
 		manifest.close()
-	if parent == 'link':
-		assert sorted(os.listdir(outside)) == ['.partial']
+	assert os.listdir(outside) == [] and os.listdir(version) == ['D'] and os.listdir(rv.staging_path(job.job_vault)) == []
 
 
 @pytest.mark.parametrize('how', ['failed', 'discarded'])
-def test_partial_files_behind_a_link_are_never_removed(job, how):
-	from tests.test_io_errors import FakeTask
+def test_nothing_behind_a_link_is_removed_for_a_copy(job, how):
 	outside = os.path.join(job.root, 'outside')
 	os.makedirs(outside)
-	with open(os.path.join(outside, '.partial'), 'w') as f:
+	with open(os.path.join(outside, 'a.txt'), 'w') as f:
 		f.write('not the copy')
+	src = os.path.join(job.monitor, 'a.txt')
+	with open(src, 'w') as f:
+		f.write('a')
 	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
 	os.makedirs(version)
-	# the copy's folder D was replaced by a link after the copy was made in it
+	# the folder D that the copy goes into is a link by the time the copy is dealt with
 	os.symlink(outside, os.path.join(version, 'D'))
-	copy = rv.PendingCopy(FakeTask(1, ['No such file or directory']), os.path.join(job.monitor, 'gone.txt'), os.path.join(version, 'D/.partial'),
-		os.path.join(version, 'D/a.txt'))
+	copies = ended_copies(job, [(src, os.path.join(version, 'D/a.txt'), 'half')], 1, ["cp: error reading '{src}': Input/output error"])
 	manifest = rv.VaultManifest(job.job_vault)
 	manifest.begin()
 	try:
 		if how == 'failed':
-			rv.finish_copies([copy], manifest, version, job.job_name)
+			rv.finish_copies(copies, manifest, version, job.job_name)
 		else:
-			rv.stop_copies(rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), [copy], version)
+			rv.stop_copies(rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), copies, version)
 	finally:
 		manifest.rollback()
 		manifest.close()
-	assert sorted(os.listdir(outside)) == ['.partial']
+	assert open(os.path.join(outside, 'a.txt')).read() == 'not the copy' and os.listdir(outside) == ['a.txt']
+	assert os.listdir(rv.staging_path(job.job_vault)) == []
 
 
 def test_a_version_being_written_is_never_trusted_for_its_folders(tmp_path):
@@ -1450,49 +1447,25 @@ def test_an_attribute_sync_of_a_link_naming_a_folder_lands_on_the_link_alone(tmp
 	assert not [message for message, error, _ in lines if error and 'ends at the folder' in message]
 
 
-def test_a_partial_file_that_cannot_be_removed_fails_the_copy(job, monkeypatch):
-	from tests.test_io_errors import FakeTask
-	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
-	os.makedirs(os.path.join(version, 'D'))
-	temp = os.path.join(version, 'D/.partial')
-	with open(temp, 'w') as f:
-		f.write('partial')
+def test_what_a_copy_left_that_cannot_be_removed_fails_no_backup(job, monkeypatch):
+	# it is in staging, where the next scan takes it: the version has nothing of it
+	write_tree(job.monitor, {'a.txt': 'a', 'b.txt': 'b'})
+	real, stuck, lines = os.rmdir, [], spy_on_log(monkeypatch)
 
-	def stuck(path):
-		raise PermissionError(13, 'Permission denied', path)
-	monkeypatch.setattr(rv, 'remove_entry', stuck)
-	manifest = rv.VaultManifest(job.job_vault)
-	manifest.begin()
-	try:
-		# the copy's folder is a real folder of the version: a partial file left there would be committed with it
-		with pytest.raises(PermissionError):
-			rv.finish_copies([rv.PendingCopy(FakeTask(1, ['No such file or directory']), os.path.join(job.monitor, 'gone.txt'), temp,
-				os.path.join(version, 'D/a.txt'))], manifest, version, job.job_name)
-	finally:
-		manifest.rollback()
-		manifest.close()
-
-
-def test_a_partial_file_behind_a_link_is_logged_and_left(job, monkeypatch):
-	from tests.test_io_errors import FakeTask
-	outside = os.path.join(job.root, 'outside')
-	os.makedirs(outside)
-	with open(os.path.join(outside, '.partial'), 'w') as f:
-		f.write('not the copy')
-	version = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
-	os.makedirs(version)
-	os.symlink(outside, os.path.join(version, 'D'))
-	lines = spy_on_log(monkeypatch)
-	manifest = rv.VaultManifest(job.job_vault)
-	manifest.begin()
-	try:
-		rv.finish_copies([rv.PendingCopy(FakeTask(1, ['No such file or directory']), os.path.join(job.monitor, 'gone.txt'),
-			os.path.join(version, 'D/.partial'), os.path.join(version, 'D/a.txt'))], manifest, version, job.job_name)
-	finally:
-		manifest.rollback()
-		manifest.close()
-	assert sorted(os.listdir(outside)) == ['.partial']
-	assert [message for message, _, _ in lines if 'Leaving the partial copy' in message]
+	def rmdir(path, *args, **kwargs):
+		if os.path.dirname(os.fspath(path)) == rv.staging_path(job.job_vault) and kwargs.get('dir_fd') is None:
+			stuck.append(path)
+			raise PermissionError(13, 'Permission denied', path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'rmdir', rmdir)
+		run_backup(job)
+	version, = rv.list_versions(job.job_vault)
+	assert sorted(os.listdir(version.path)) == ['a.txt', 'b.txt'] and rows_match_vault(job.job_vault) == []
+	assert stuck and [message for message, error, _ in lines if error and message == f'Failed to remove the partial copy {stuck[0]}: [Errno 13] Permission denied: {stuck[0]!r}']
+	assert os.listdir(rv.staging_path(job.job_vault)) == [os.path.basename(stuck[0])]
+	run_backup(job)
+	assert os.listdir(rv.staging_path(job.job_vault)) == []
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason='chown and trusted.* extended attributes need root')

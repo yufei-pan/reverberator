@@ -26,6 +26,7 @@ from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
 from tests.folding import MODES, SHARES, by_case, by_case_and_accents, by_lower_case, Folding
 from tests.test_inner_mounts import _fake_disk, _real_table
 from tests.test_job_path_changed import release_0564
+from tests.test_long_links import refuse_copies
 from tests.vaults import version_name
 
 pytestmark = pytest.mark.unit
@@ -1264,8 +1265,7 @@ def test_a_second_name_that_is_a_link_the_vault_refuses_takes_nothing_from_the_o
 	# FAILS: the other left the newest version, and the only line was the link's: what stands at the place of a link that the vault refuses is taken out of the version
 	vault = Vault(job, monkeypatch, mode, {'k': 'k', **({'Name': 'N'} if beside == 'one_held' else {})})
 	vault.write({'name': ('elsewhere',), **({'Name': 'N'} if beside == 'a_new_file' else {})})
-	real, refused = rv.copy_command, 'echo "cp: cannot create symbolic link \'$1\': File name too long" >&2; exit 1'
-	monkeypatch.setattr(rv, 'copy_command', lambda source, temp: ['sh', '-c', refused, 'cp', temp] if os.path.islink(source) else real(source, temp))
+	refuse_copies(monkeypatch, errno.ENAMETOOLONG, lambda text: True)
 	vault.backup(*([('create', 'Name')] if beside == 'a_new_file' else []), ('create', 'name'), out={'name': 'Name'}, told=['name'])
 	vault.backup()
 
@@ -1419,6 +1419,36 @@ def test_a_vault_that_lists_names_otherwise_than_they_were_written_makes_no_vers
 		vault.backup()
 		assert vault.said == []
 	assert vault.versions() == made
+
+
+def test_a_file_that_cannot_be_opened_is_not_taken_for_another_names(job, monkeypatch, mode, capsys):
+	# FAILS where a copy that could not be made counts as one that nothing stood at the place of: a share that lists the file under another spelling than was written (as the test above) shows that one there,
+	# and the file that only could not be opened had its row taken and was told NOT BACKED UP
+	vault = Vault(job, monkeypatch, mode, {'k': 'k'})
+	spelled = vault.folding.spelled
+	def lowered(path):
+		found = spelled(path)
+		if not isinstance(found, str):
+			return found
+		top, version, below = found.partition(next((part for part in found.split('/') if rv.is_version_folder_name(part)), found))
+		return top + version + below.lower()
+	monkeypatch.setattr(vault.folding, 'spelled', lowered)
+	vault.two = True
+	vault.write({'README': 'r'})
+	vault.backup(('create', 'README'))
+	path = os.path.join(job.monitor, 'README')
+	opening, refused = rv.Opened.__init__, []
+	def refusing(self, at, root):
+		if at == path:
+			self.fd = None
+			refused.append(at)
+			raise OSError(errno.EACCES, os.strerror(errno.EACCES), at)
+		opening(self, at, root)
+	monkeypatch.setattr(rv.Opened, '__init__', refusing)
+	vault.write({'README': 'changed'})
+	capsys.readouterr()
+	vault.backup(('modify', 'README'))
+	assert refused and vault.newest() == {'readme': 'r', 'k': 'k'} and [line for line in vault.said if line.startswith('NOT BACKED UP')] == [] and f'UNREADABLE: {path}: ' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('beside', ['nothing', 'a_loss'])
@@ -1802,29 +1832,30 @@ def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, mon
 
 
 def test_a_copy_whose_folder_became_a_link_has_nothing_looked_at_or_removed_behind_it(job, monkeypatch):
-	# FAILS where the place of a new copy is looked at before its folders are: D, above the copy's folder, is a link, and the look through it, where the vault takes two names for one, found another
-	# name than the copy's at its place, so the copy's own partial name was removed behind the link
+	# D, above the place of a new copy, is a link: where the vault takes two names for one the place is asked for the name that stands there, and never through the link, where another name than the copy's is
 	outside = os.path.join(job.root, 'outside')
 	version = os.path.join(job.job_vault, version_name(1))
 	os.makedirs(os.path.join(outside, 'E'))
 	os.makedirs(version)
 	os.symlink(outside, os.path.join(version, 'D'))
-	for name in ('A', '.partial'):
-		with open(os.path.join(outside, 'E', name), 'w') as f:
-			f.write('not the copy')
+	with open(os.path.join(outside, 'E', 'A'), 'w') as f:
+		f.write('not the copy')
+	seed_monitor(job, {'a': 'a'})
+	asked, listed_name = [], rv.listed_name
+	monkeypatch.setattr(rv, 'listed_name', lambda *args: asked.append(args) or listed_name(*args))
 	Folding(monkeypatch, os.path.realpath(job.root), 'casefold')
 	manifest = rv.VaultManifest(job.job_vault)
 	manifest.folds = True
 	manifest.begin()
 	manifest.add('D/E/a', dirty=True)
-	done, writer = SimpleNamespace(returncode=0, stderr=[], stdout=[]), rv.TreeWriter(version)
+	writer = rv.TreeWriter(version)
 	writer.vault_names = SimpleNamespace(second=set())
-	copy = rv.PendingCopy(done, os.path.join(job.monitor, 'a'), os.path.join(version, 'D/E/.partial'), os.path.join(version, 'D/E/a'))
-	assert rv.finish_copies([copy], manifest, version, job.job_name, writer=writer) == []
-	assert not manifest.tracks('D/E/a')
+	copies = ended_copies(job, [(os.path.join(job.monitor, 'a'), os.path.join(version, 'D/E/a'), 'a')])
+	assert rv.finish_copies(copies, manifest, version, job.job_name, writer=writer) == []
+	assert not manifest.tracks('D/E/a') and asked == [] and writer.vault_names.second == set()
 	manifest.rollback()
 	manifest.close()
-	assert sorted(os.listdir(os.path.join(outside, 'E'))) == ['.partial', 'A']
+	assert os.listdir(os.path.join(outside, 'E')) == ['A']
 
 
 def test_two_names_left_out_for_one_cause_have_one_line(job, monkeypatch):
@@ -2231,3 +2262,16 @@ def test_a_share_says_that_nothing_is_where_a_queued_rm_removed_and_refuses_the_
 	with pytest.raises(FileExistsError):
 		os.mkdir(tmp_path / 'Sub')
 	assert os.path.lexists(tmp_path / 'Sub')
+def test_a_file_linked_in_place_of_a_copy_goes_over_its_own_entry_listed_in_other_letters(job, monkeypatch, mode):
+	# FAILS where the link is taken for another name's copy, as nothing was asked of what stood at its place: the version keeps the old contents, the row goes, and README is said to be left out beside readme
+	vault = Vault(job, monkeypatch, mode, {'README': 'R', 'old': 'the new text', 'k': 'k'})
+	newest = os.path.join(job.job_vault, vault.versions()[-1])
+	# the vault lists the entry otherwise than it was written, as a filesystem that renames nothing by a name in other letters can keep it
+	vault.folding.real['rename'](os.path.join(newest, 'README'), os.path.join(newest, 'readme'))
+	vault.first.clear()
+	vault.two = True
+	shutil.copy2(os.path.join(job.monitor, 'old'), os.path.join(job.monitor, 'README'))
+	vault.remove('old')
+	vault.backup(('modify', 'README'), ('delete', 'old'))
+	assert vault.said == []
+	assert {rel.casefold(): text for rel, text in vault.newest().items()} == {'readme': 'the new text', 'k': 'k'}

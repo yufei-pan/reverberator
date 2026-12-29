@@ -8,7 +8,7 @@ import tempfile
 import threading
 import pytest
 import reverberator as rv
-from tests.harness import FakePool, create_job, reverberator_script, shm_held
+from tests.harness import FakePool, create_job, one_by_one, reverberator_script, shm_held
 
 # what each committed version reads around every batch on design R (REVERB_VIEW_GROUND_TRUTH=0 turns it off)
 pytest_plugins = ['tests.version_view_ground_truth']
@@ -114,6 +114,10 @@ def isolated_runtime(tmp_path, monkeypatch):
 	rv.RESTORE_STOP.clear()
 	# and a test's lock that could not be checked must not hold back another's FAILED marker
 	rv.JOB_LOCK_UNCHECKED.clear()
+	# nor an entry that another test's job was told of for an attribute the vault refused, which would leave it untold here
+	rv.REFUSED_ATTRIBUTES_SAID.clear()
+	# nor an answer of the accent question, which a test's stand-in gave for a vault at that path
+	getattr(rv, 'ACCENT_ANSWERS', {}).clear()
 	# the daemon publishes status files: keep them out of /run/reverberator
 	monkeypatch.setenv('REVERB_STATE_DIR', str(tmp_path / 'state'))
 	# and keeps the disks each pool mount has listed: a fresh record per test, as the daemon's own, so a pool a test took a
@@ -131,6 +135,8 @@ def isolated_runtime(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'LIBC_SYNCFS', syncfs_stand_in)
 	# a second load of the program has the real one until whoever loads it sets the stand-in too: no test runs beside one that does not have it
 	assert not with_the_real_syncfs()
+	# a test that stands in for one file's cp stands in for a backup's cp of many too
+	monkeypatch.setattr(rv, 'copies_command', one_by_one(rv))
 	# a restore's first line names the version and the minute its backup ended: the tests hold what else a restore says word for word, and tests/test_history_and_picking.py this
 	if REAL_SAY_PICKED is not None:
 		monkeypatch.setattr(rv, 'say_picked', lambda version: None)

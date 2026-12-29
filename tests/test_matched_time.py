@@ -321,7 +321,7 @@ def test_a_failed_metadata_copy_records_the_batchs_time_and_marks_the_file(job, 
 	real = rv.copystat
 	calls = []
 	def copystat(src, dst, *args, **kwargs):
-		if os.fspath(src) == a:
+		if getattr(src, 'name', src) == a:
 			calls.append(dst)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
 		return real(src, dst, *args, **kwargs)

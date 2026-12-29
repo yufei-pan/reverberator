@@ -3,12 +3,14 @@
 and up: ENAMETOOLONG) is left out of the version with a warning naming it, recorded as absent the way a delete is, so the
 job keeps backing up; a restore of such a link to a filesystem that refuses it names it, finishes, and exits 1.
 
-The refusal is cp's own line, made by a fake copy command, wherever the filesystem under the test takes the link. The
+The refusal is made by a stand-in (of symlink(), by which a backup makes its copy, and of a restore's cp, in whose words
+it says so), wherever the filesystem under the test takes the link. The
 tests marked real put the long link on /dev/shm and the other side on the basetemp, and run where the basetemp refuses
 it (an XFS basetemp).
 '''
 import errno
 import os
+import re
 import shutil
 import stat
 import time
@@ -18,7 +20,8 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, event_entry, probe_link, run_backup, seed_monitor, shm_held, write_rule
+from tests.harness import committed_versions, create_job, event_entry, is_a_copy, probe_link, run_backup, seed_monitor, shm_held, write_rule
+from tests.test_long_paths import slashed_by_the_target, target_reads
 
 pytestmark = pytest.mark.unit
 
@@ -31,15 +34,26 @@ def _fast(poll_fast):
 	return poll_fast
 
 
-def refuse(monkeypatch, name='l'):
-	'''cp refuses to make a symlink named name, as a filesystem that cannot hold its text says it.'''
-	copy_command = rv.copy_command
+def refuse_copies(monkeypatch, code, refused):
+	'''Neither a backup nor a restore's cp makes a copy of a symlink whose text refused() says: code is the filesystem's answer. What a backup asks the vault by a link of its own is not refused.'''
+	copy_command, real = rv.copy_command, os.symlink
 
 	def refusing(source_path, dest_path):
-		if os.path.basename(source_path) == name and os.path.islink(source_path):
-			return ['sh', '-c', 'echo "cp: cannot create symbolic link \'$1\': File name too long" >&2; exit 1', 'sh', dest_path]
+		if os.path.islink(source_path) and refused(os.readlink(source_path)):
+			return ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(code)}" >&2; exit 1', 'sh', dest_path]
 		return copy_command(source_path, dest_path)
+
+	def symlink(text, path, *args, **kwargs):
+		if is_a_copy(path) and refused(os.fsdecode(text)):
+			raise OSError(code, os.strerror(code), text, None, path)
+		return real(text, path, *args, **kwargs)
 	monkeypatch.setattr(rv, 'copy_command', refusing)
+	monkeypatch.setattr(os, 'symlink', symlink)
+
+
+def refuse(monkeypatch):
+	'''No copy of a symlink with a text of 100 bytes and up is made, as a filesystem that cannot hold it says it.'''
+	refuse_copies(monkeypatch, errno.ENAMETOOLONG, lambda text: len(text) >= 100)
 
 
 def backup(job, *entries):
@@ -469,17 +483,11 @@ STORE_ERRORS = [errno.EINVAL, errno.EILSEQ]
 
 def refuse_text(monkeypatch, code):
 	'''
-	cp refuses to make a symlink whose text is not UTF-8, as a filesystem that cannot store it says (code's message), and so does the check's
+	No copy of a symlink whose text is not UTF-8 is made, as a filesystem that cannot store it says (code), and so is the check's
 	probe link in staging ( link_refused_by_vault() ), before anything is made; returns the list of the texts the probe was refused, which
 	grows as it is.
 	'''
-	copy_command = rv.copy_command
-
-	def refusing(source_path, dest_path):
-		if os.path.islink(source_path) and rv.UNDECODED_BYTE.search(os.readlink(source_path)):
-			return ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(code)}" >&2; exit 1', 'sh', dest_path]
-		return copy_command(source_path, dest_path)
-	monkeypatch.setattr(rv, 'copy_command', refusing)
+	refuse_copies(monkeypatch, code, rv.UNDECODED_BYTE.search)
 	real = os.symlink
 	probes = []
 
@@ -548,9 +556,7 @@ def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fail
 	# probe and at cp's copy, is another failure's: the probe is not taken for a refusal, and the copy fails the attempt, as on 0.55.8
 	seed_monitor(job, {'a': 'a'})
 	run_backup(job)
-	copy_command = rv.copy_command
-	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(code)}" >&2; exit 1', 'sh', dest]
-		if os.path.islink(source) else copy_command(source, dest))
+	refuse_copies(monkeypatch, code, lambda text: True)
 	real = os.symlink
 	def symlink(text, path, *args, **kwargs):
 		if os.path.basename(os.fspath(path)).startswith('.link-probe-'):
@@ -560,7 +566,7 @@ def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fail
 	# nor for a text of a class Windows reserves in a name: the line it would get says the text is not UTF-8
 	assert not rv.link_refused_by_vault('t' * 100, job.job_vault) and not rv.link_refused_by_vault('a:b', job.job_vault)
 	os.symlink('t' * 100, os.path.join(job.monitor, 'l'))
-	with pytest.raises(rv.JobFailure, match='into the vault failed: cp: cannot create symbolic link'):
+	with pytest.raises(rv.JobFailure, match=f'into the vault failed: {re.escape(os.strerror(code))}'):
 		backup(job, ('l', 'create'))
 
 

@@ -753,13 +753,13 @@ def test_an_inner_disk_mounted_while_a_full_comparison_copies_is_remembered_by_i
 	assert tracked_inner_mounts(job) == []
 	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
 		f.write('changed')
-	real = rv.cp_af_copy_path
+	real = rv.copy_entry
 	copied = []
 	def copy(source_path, dest_path, *args, **kwargs):
 		copied.append(dest_path)
 		tables['now'] = mounted
 		return real(source_path, dest_path, *args, **kwargs)
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copy)
+	monkeypatch.setattr(rv, 'copy_entry', copy)
 	_backup(job)[1].close()
 	assert len(copied) == 1 and len(committed_versions(job)) == 2
 	assert tracked_inner_mounts(job) == ['disk/']

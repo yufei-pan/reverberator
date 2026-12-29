@@ -3,7 +3,9 @@ import errno
 import fcntl
 import json
 import os
+import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -212,26 +214,120 @@ def listed_folder(name) -> str:
 	return os.readlink(f'/proc/self/fd/{name}') if isinstance(name, int) else os.path.realpath(name)
 
 
-def copy_alone(source: str, dest: str):
-	"""A copy of source to dest, queued, waited for and put in place: cp's exit code, or False when nothing is copied."""
-	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
-	if rv.cp_af_copy_path(source, dest, mcae, pending) is False:
-		return False
-	while mcae.runningThreads:
-		mcae.wait(timeout=0.1)
-	copy, writer = pending[0], rv.TreeWriter(os.path.dirname(dest))
-	if copy.task.returncode == 0:
-		writer.place(copy.temp_path, os.path.basename(dest))
-	writer.discard_temp(copy.temp_path)
-	return copy.task.returncode
+def one_by_one(module):
+	'''
+	What module.copies_command(), the cp of many files, is in a test: the program's own, also where the test stands in for copy_command(), one file's, and that stand-in gives a file the program's own command (it
+	only counts the calls, or lets one file fail). The files whose command is another are copied by that one, each by itself, in the order given. It is given the file's path in the monitored tree and its copy's,
+	and its command reads the opened file, so its lines name that, as cp's do. It fails with 1 where one of them fails.
+	'''
+	one, many = module.copy_command, module.copies_command
+	def command(folder, files):
+		if module.copy_command is one:
+			return many(folder, files)
+		given = [(opened, f'{folder}/{opened.fd}', module.copy_command(opened.name, f'{folder}/{opened.fd}')) for opened in files]
+		own = [opened for opened, copy, words in given if words == one(opened.name, copy)]
+		if len(own) == len(files):
+			return many(folder, files)
+		script, run = ['bad=0'], []
+		def take():
+			# the program's cp of the files that are its own, up to the one that is not
+			if run:
+				script.append(shlex.join(many(folder, run)) + ' || bad=1')
+				run.clear()
+		for opened, copy, words in given:
+			if opened in own:
+				run.append(opened)
+				continue
+			take()
+			words = [word.replace(opened.name, os.fspath(opened)) for word in words]
+			at = words.index('cp') + 1 if 'cp' in words else len(words)
+			if words[at:at + 1] and words[at].startswith('-'):
+				# cp with its options, not a script's name: after an -a, which would undo it
+				words.insert(words.index('-a') + 1 if '-a' in words else at, '-L')
+			script.append(shlex.join(words) + ' || bad=1')
+		take()
+		return ['sh', '-c', '; '.join([*script, 'exit $bad'])]
+	return command
+
+
+class FakeTask:
+	'''A command that has ended.'''
+	def __init__(self, returncode, stderr=()):
+		self.returncode = returncode
+		self.stderr = list(stderr)
+
+
+def ended_copies(job, copies, returncode: int = 0, stderr=()) -> list:
+	'''
+	What the pending copies of one cp of many files are once it has ended with returncode and said stderr. copies: (source, destination, what its copy holds, None for none at all) of each file; the sources are opened, and
+	the copies made in a new folder of the job's staging. In stderr {src} and {temp} stand for the two paths of the first one as cp is given them.
+	'''
+	writer = rv.TreeWriter(os.path.join(job.job_vault, 'V1--x'))
+	group, pending = writer.gathering(), []
+	for source, dest, held in copies:
+		opened = rv.Opened(source, job.monitor)
+		temp = os.path.join(group.folder, str(opened.fd))
+		if held is not None:
+			with open(temp, 'w') as f:
+				f.write(held)
+		group.files.append(opened)
+		pending.append(rv.PendingCopy(None, source, temp, dest, new=True, opened=opened, group=group))
+	group.task = FakeTask(returncode, [line.format(src=os.fspath(pending[0].opened), temp=pending[0].temp_path) for line in stderr])
+	return pending
+
+
+def children_running(command: str, parent: int = None) -> list:
+	'''The process ids of the running children of parent, this process by default, that are command.'''
+	found = []
+	for entry in os.listdir('/proc'):
+		if not entry.isdigit():
+			continue
+		try:
+			with open(f'/proc/{entry}/stat') as stat:
+				ppid = int(stat.read().rsplit(')', 1)[1].split()[1])
+			with open(f'/proc/{entry}/cmdline', 'rb') as cmdline:
+				name = os.fsdecode(cmdline.read().split(b'\0')[0])
+		except (OSError, ValueError, IndexError):
+			continue
+		if ppid == (parent or os.getpid()) and os.path.basename(name) == command:
+			found.append(int(entry))
+	return found
+
+
+@contextlib.contextmanager
+def held_by_a_lease(*paths):
+	'''An open of each of paths waits for the end of the block, or for the kernel's patience (fs.lease-break-time, 45 s): this process holds a write lease on it, as Samba does for a client of its own.'''
+	before, held = signal.signal(signal.SIGIO, signal.SIG_IGN), []
+	try:
+		for path in paths:
+			held.append(os.open(path, os.O_RDWR))
+			fcntl.fcntl(held[-1], fcntl.F_SETLEASE, fcntl.F_WRLCK)
+		yield held
+	finally:
+		for fd in held:
+			os.close(fd)
+		signal.signal(signal.SIGIO, before)
 
 
 def copy_now(writer, source: str, rel: str):
-	"""A copy of source to rel of the writer's tree, made and put in place now, as the replay queues and ends it: cp's exit code, or False when nothing is copied."""
-	writer.record(rel, True)
-	writer.flush_if_needed()
-	writer._folders_for_copy(source, rel)
-	return copy_alone(source, writer.path(rel))
+	"""A copy of source to rel of the writer's tree, made and put in place now, as the replay queues and ends it: its cp's exit code (0 for a link, which needs none), or False when nothing is copied."""
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	if writer.vault_names is None:
+		writer.vault_names = rv.VaultNames(writer.job_vault, False, job_name='job', monitor_path=os.path.dirname(source))
+	if writer.copy(source, rel, mcae, pending) is False:
+		return False
+	writer.wait(mcae, lambda: None)
+	copy, = pending
+	if copy.failed[0] is None and copy.group.ended(copy)[0] is None:
+		writer.place(copy.temp_path, rel)
+	task = copy.group.task
+	rv.discard_copies(pending)
+	return 0 if task is None else task.returncode
+
+
+def copy_alone(source: str, dest: str):
+	"""copy_now() into a folder that stands for a version, dest's."""
+	return copy_now(rv.TreeWriter(os.path.dirname(dest)), source, os.path.basename(dest))
 
 
 def seed_monitor(job: JobPaths, tree: dict) -> None:

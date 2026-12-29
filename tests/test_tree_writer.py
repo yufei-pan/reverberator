@@ -89,11 +89,12 @@ NAMES = ['a', 'b', 'c', 'name with space', 'bad\udcffbyte', 'new\nline']
 
 class RunsAtOnce:
 	'''An executor's place: what the writer queues runs here and now, in this process, so a random run spawns nothing.'''
-	def run_command(self, command):
+	def run_command(self, command, pass_fds=()):
 		if command[0] == 'rm':
 			rv.remove_entry(command[-1])
 		else:
-			shutil.copy2(command[-2], command[-1], follow_symlinks=False)
+			for fd in pass_fds:
+				shutil.copy2(f'/proc/self/fd/{fd}', os.path.join(command[command.index('-t') + 1], str(fd)))
 		return Task(0, [])
 
 
@@ -151,14 +152,15 @@ def apply_random_change(rng, writer, shadow, tmp, log):
 	if verb in ('place', 'failed_copy'):
 		source = source_file(tmp, f'new {rng.random()}')
 		pending = []
+		writer.vault_names = rv.VaultNames(writer.job_vault, False, job_name='job', monitor_path=tmp)
 		writer.copy(source, rel, RunsAtOnce(), pending)
+		writer.start_copies(RunsAtOnce())
 		os.makedirs(os.path.dirname(mirror), exist_ok=True)
 		if verb == 'place':
 			writer.place(pending[0].temp_path, rel)
 			rv.remove_entry(mirror)
 			shutil.copy2(source, mirror)
-		else:
-			writer.discard_temp(pending[0].temp_path)
+		rv.discard_copies(pending)
 	elif verb in ('remove', 'remove_queued'):
 		if verb == 'remove':
 			writer.remove_now(rel)
@@ -419,7 +421,7 @@ def test_link_kept_records_its_place_and_queues_a_finished_copy(tmp_path, pooled
 	assert read_view(job_vault, V1)['n/x'] == before['n/x']                       # V1 reads n/x as before (a forward link to the tree's n/x, unchanged yet, would too)
 	record = os.lstat(writer.kept_path('n/x'))
 	assert stat.S_ISREG(record.st_mode) and record.st_ino == os.lstat(writer.path('n/x')).st_ino     # n/x's old entry recorded first: V1's own n/x a regular file, on the inode the tree holds at n/x until the link is placed
-	assert pending == [rv.PendingCopy(None, source, pending[0].temp_path, writer.path('n/x'))]
+	assert pending == [rv.PendingCopy(None, source, pending[0].temp_path, writer.path('n/x'), new=True, group=writer.group)]
 	assert (os.lstat(pending[0].temp_path).st_dev, os.lstat(pending[0].temp_path).st_ino) == kept
 	assert writer.sizes.alone('old/x', writer.two_renames) is False
 

@@ -107,6 +107,25 @@ def test_backuper_failure_stops_only_its_job_and_saves_nothing(job, poll_fast, m
 
 
 @pytest.mark.unit
+def test_a_rename_that_the_vault_refuses_across_its_disks_is_said_in_one_line(job, poll_fast, monkeypatch, capsys):
+	# a pool set to keep paths during a backup: a copy made in staging cannot be renamed into a folder that its disk lacks
+	seed_monitor(job, {'a.txt': 'a'})
+	replace = os.replace
+	def refused(source, dest, *args, **kwargs):
+		if rv.STAGING_NAME in os.fspath(source):
+			raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), source, None, dest)
+		return replace(source, dest, *args, **kwargs)
+	monkeypatch.setattr(os, 'replace', refused)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread, _ = _run_backuper(job, control)
+	thread.join(timeout=10)
+	assert not thread.is_alive()
+	out = capsys.readouterr()
+	assert f'Job failed: the vault refuses a rename across its disks: [Errno 18] Invalid cross-device link' in out.out + out.err and 'Traceback' not in out.out + out.err
+
+
+@pytest.mark.unit
 def test_watcher_failure_stops_only_its_job(job, poll_fast, monkeypatch):
 	monkeypatch.setattr(rv, 'watchFolder', lambda *a, **k: rv.WATCH_RESULT_INIT_FAILED)
 	control = rv.JobControl(job.job_name)

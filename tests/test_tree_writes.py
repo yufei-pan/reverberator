@@ -17,22 +17,28 @@ WRITE_CALLS = {'os.rename', 'os.replace', 'os.remove', 'os.unlink', 'os.mkdir', 
 	'os.utime', 'os.chmod', 'os.chown', 'os.lchown', 'os.setxattr', 'os.removexattr', 'os.truncate', 'os.mknod', 'os.mkfifo',
 	'shutil.rmtree', 'shutil.move', 'shutil.copystat', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree'}
 # what writes the tree it is given: used only by the functions USERS names
-WRITE_HELPERS = {'remove_entry', 'replace_entry', 'place_new_entry', 'give_link_text', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path',
+WRITE_HELPERS = {'remove_entry', 'replace_entry', 'place_new_entry', 'give_link_text', 'make_real_folder', 'copy_file_meta', 'copy_new_folder_meta', 'cp_af_copy_path', 'copy_entry', 'copy_link',
 	'record_root_meta', 'real_folders_to(make)', 'mcae.run_command'}
 
 # the replay: these write a version's tree through a TreeWriter only, and so does all they call by name
-THROUGH_THE_WRITER = ('do_reverb_backup', 'finish_copies', 'discard_copies', 'sweep_version_folder', 'sweep_entry', 'WrittenFolders.settle')
+THROUGH_THE_WRITER = ('do_reverb_backup', 'finish_copies', 'sweep_version_folder', 'sweep_entry', 'WrittenFolders.settle')
 # what the replay names that writes, and is no write of the tree. the look ends here
 NOT_FOLLOWED = {
 	# a look unless made to make, which names_used() finds as real_folders_to(make)
 	'real_folders_to',
+	# a backup's copies are made, given their attributes and removed in staging, and a restore's at its target: neither is the tree
+	'give_left_out', 'discard_copies',
 }
 
 # every function outside TreeWriter using a helper of WRITE_HELPERS, and which
 USERS = {
 	# V0 of a job: no previous version and nothing older to keep; and the commit's record of the monitored root on the version's
 	# own folder, at every batch, which records nothing of the version before (it got a copy of its own at the hand-over)
-	'do_backup': {'copy_file_meta', 'cp_af_copy_path', 'record_root_meta'},
+	'do_backup': {'copy_entry', 'record_root_meta'},
+	# a copy as it is made and removed in staging
+	'copy_entry': {'copy_link'},
+	'CopyGroup.start': {'mcae.run_command'},
+	'CopyGroup.discard': {'remove_entry'},
 	# the helpers themselves, on what their callers name
 	'cp_af_copy_path': {'mcae.run_command'},
 	'copy_new_folder_meta': {'copy_file_meta'},
@@ -44,6 +50,7 @@ USERS = {
 	# never the vault: a restore writes its destination
 	'finish_restore_copies': {'place_new_entry', 'give_link_text'},
 	'restore_entry': {'cp_af_copy_path', 'mcae.run_command'},
+	'again_by_the_pool': {'mcae.run_command'},
 }
 
 
@@ -123,7 +130,7 @@ def test_helpers_that_write_the_tree_are_used_only_by_named_functions():
 
 def test_the_writer_is_where_the_writes_are():
 	writer = {name: node for name, node in module_functions(source_tree()).items() if name.startswith('TreeWriter.')}
-	verbs = ('make_folders', 'make_folder', 'copy', 'link_kept', 'place', 'keep_link_text', 'discard_temp', 'remove_now', 'remove_queued', 'rename',
+	verbs = ('make_folders', 'make_folder', 'copy', 'link_kept', 'place', 'remove_now', 'remove_queued', 'rename',
 		'folder_times', 'folder_meta', 'file_meta')
 	assert [verb for verb in verbs if f'TreeWriter.{verb}' not in writer] == []
 	# the writes are here, so the lists above hold because they moved, not because a reading missed them

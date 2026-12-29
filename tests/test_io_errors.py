@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import errno
 import os
 import re
@@ -12,7 +13,7 @@ import time
 from collections import OrderedDict, deque
 import pytest
 import reverberator as rv
-from tests.harness import on_folder_open, run_backup, seed_monitor, committed_versions, event_entry
+from tests.harness import FakeTask, children_running, ended_copies, held_by_a_lease, on_folder_open, opened_path, run_backup, seed_monitor, committed_versions, event_entry, wait_until
 from tests.test_long_paths import name_limited_vault, name_lines  # noqa: F401
 from tests.vault_oracle import landing, rows_match_vault, version_number
 
@@ -81,12 +82,6 @@ def test_new_unreadable_folder_is_logged_once(job, poll_fast, monkeypatch, capsy
 	assert (out.out + out.err).count(f'reverberator job {job.job_name} UNREADABLE: {os.path.join(job.monitor, "new")}') == 1
 
 
-class FakeTask:
-	def __init__(self, returncode, stderr=()):
-		self.returncode = returncode
-		self.stderr = list(stderr)
-
-
 def _tracked(job, version, rel):
 	os.makedirs(job.job_vault, exist_ok=True)
 	manifest = rv.VaultManifest(job.job_vault)
@@ -95,31 +90,30 @@ def _tracked(job, version, rel):
 	return manifest
 
 
-def test_unreadable_source_keeps_the_previous_entry(job, capsys, monkeypatch):
+def test_unreadable_source_keeps_the_previous_entry(job, capsys):
+	# one that could not even be opened: no cp got it
 	src = os.path.join(job.monitor, 'locked.txt')
-	open(src, 'w').write('locked')
-	monkeypatch.setattr(rv, 'source_readable', lambda path: False)
 	version = os.path.join(job.job_vault, 'V1--x')
 	os.makedirs(version)
 	dest = os.path.join(version, 'a.txt')
 	os.symlink('../V0--x/a.txt', dest)
-	temp = os.path.join(version, '.a.txt.reverberator-partial')
-	open(temp, 'w').write('partial')
-	manifest = _tracked(job, version, 'a.txt')
-	rv.finish_copies([rv.PendingCopy(FakeTask(1, ['Input/output error']), src, temp, dest)],
-		manifest, version, job.job_name)
-	assert os.readlink(dest) == '../V0--x/a.txt' and not os.path.exists(temp)
-	assert 'UNREADABLE: ' in ''.join(capsys.readouterr())
+	manifest, reported = _tracked(job, version, 'a.txt'), rv.Reported()
+	rv.finish_copies([rv.PendingCopy(None, src, None, dest, new=True, failed=('source', OSError(errno.EIO, os.strerror(errno.EIO))))], manifest, version, job.job_name, reported)
+	assert os.readlink(dest) == '../V0--x/a.txt' and manifest.lookup('a.txt') is not None
+	assert f'UNREADABLE: {src}: Input/output error; ' in ''.join(capsys.readouterr())
+	# the backuper looks at it again before each batch
+	assert ('unread', src) in reported
 	manifest.rollback(); manifest.close()
 
 
 def test_new_entry_with_unreadable_source_is_untracked(job):
+	src = os.path.join(job.monitor, 'new.txt')
+	open(src, 'w').write('new')
 	version = os.path.join(job.job_vault, 'V1--x')
 	os.makedirs(version)
 	manifest = _tracked(job, version, 'new.txt')
-	rv.finish_copies([rv.PendingCopy(FakeTask(1), os.path.join(job.monitor, 'gone.txt'),
-		os.path.join(version, '.new.txt.reverberator-partial'), os.path.join(version, 'new.txt'))], manifest, version, job.job_name)
-	assert manifest.lookup('new.txt') is None
+	rv.finish_copies(ended_copies(job, [(src, os.path.join(version, 'new.txt'), 'n')], 1, ["cp: error reading '{src}': Input/output error"]), manifest, version, job.job_name)
+	assert manifest.lookup('new.txt') is None and os.listdir(version) == []
 	manifest.rollback(); manifest.close()
 
 
@@ -130,8 +124,7 @@ def test_readable_source_with_failed_copy_fails_the_job(job):
 	os.makedirs(version)
 	manifest = _tracked(job, version, 'a.txt')
 	with pytest.raises(rv.JobFailure) as exc:
-		rv.finish_copies([rv.PendingCopy(FakeTask(1, ['No space left on device']), src,
-			os.path.join(version, '.a.txt.reverberator-partial'), os.path.join(version, 'a.txt'))], manifest, version, job.job_name)
+		rv.finish_copies(ended_copies(job, [(src, os.path.join(version, 'a.txt'), None)], 1, ['cp: No space left on device']), manifest, version, job.job_name)
 	assert 'No space left on device' in exc.value.reason and not exc.value.permanent
 	manifest.rollback(); manifest.close()
 
@@ -163,10 +156,10 @@ def test_successful_async_copy_replaces_the_link(job):
 	os.symlink('../V0--x/a.txt', dest)
 	pending = []
 	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
-	rv.cp_af_copy_path(src, dest, mcae, pending)
+	writer = rv.TreeWriter(version, vault_names=rv.VaultNames(job.job_vault, False, job_name=job.job_name, monitor_path=job.monitor))
+	assert rv.copy_entry(src, 'a.txt', mcae, pending, writer) is True
+	assert writer.wait(mcae, lambda: None) and not mcae.runningThreads
 	assert os.path.islink(dest)   # untouched until finished
-	while mcae.runningThreads:
-		mcae.wait(timeout=0.1)
 	manifest = _tracked(job, version, 'a.txt')
 	rv.finish_copies(pending, manifest, version, job.job_name)
 	assert not os.path.islink(dest) and open(dest).read() == 'new'
@@ -174,26 +167,8 @@ def test_successful_async_copy_replaces_the_link(job):
 
 
 def _partial_files(root):
-	return [os.path.join(folder, name) for folder, dirs, files in os.walk(root) for name in dirs + files if name.endswith('.reverberator-partial')]
-
-
-
-def _sleep_running():
-	'''Whether this process has a running `sleep 30` child.'''
-	me = os.getpid()
-	for entry in os.listdir('/proc'):
-		if not entry.isdigit():
-			continue
-		try:
-			with open(f'/proc/{entry}/stat') as stat:
-				ppid = int(stat.read().rsplit(')', 1)[1].split()[1])
-			with open(f'/proc/{entry}/cmdline', 'rb') as cmdline:
-				argv = cmdline.read().split(b'\0')[:2]
-		except (OSError, ValueError, IndexError):
-			continue
-		if ppid == me and argv == [b'sleep', b'30']:
-			return True
-	return False
+	'''What copies left under root: a restore's partial files, and all that stands in a staging folder.'''
+	return [os.path.join(folder, name) for folder, dirs, files in os.walk(root) for name in dirs + files if name.endswith('.reverberator-partial') or f'/{rv.STAGING_NAME}' in folder]
 
 
 @pytest.mark.parametrize('first_backup', [True, False])
@@ -211,32 +186,27 @@ def test_failed_backup_leaves_no_copy_running(job, poll_fast, monkeypatch, first
 			super().__init__(*args, **kwargs)
 			executors.append(self)
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', RecordingExecutor)
-	tasks = []
-	started = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
-		# the first copy is still running when the second one fails to reach the vault
-		if tasks:
-			deadline = time.monotonic() + 10
-			# multiCMD 1.51 and 1.54 differ in what a Task shows of a started command (1.54 sets thread before the
-			# process exists and clears it afterwards), so wait for the sleep process itself
-			while not _sleep_running() and time.monotonic() < deadline:
-				time.sleep(0.01)
-			started.append(_sleep_running())
-			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest_path)
-		temp = rv.partial_copy_path(dest_path)
-		open(temp, 'w').write('partial')
-		tasks.append(mcae.run_command(['sleep', '30']))
-		if pending is not None:
-			pending.append(rv.PendingCopy(tasks[-1], source_path, temp, dest_path))
-		return tasks[-1]
-	monkeypatch.setattr(rv, 'cp_af_copy_path', slow_copy)
-	with pytest.raises(OSError):
-		_backup(job, entries)
-	assert executors and not executors[-1].runningThreads
-	assert started == [True] and tasks[0].returncode is not None and not tasks[0].is_alive()   # killed and reaped
+	monkeypatch.setattr(rv, 'COPY_FILES', 1)
+	real, held, started = rv.copy_entry, [], []
+	def copying(source_path, *args):
+		# the first file's cp waits for a lease when the second copy fails to reach the vault
+		if held:
+			wait_until(lambda: children_running('cp'), timeout=10, message='no cp ever ran')
+			started.append(True)
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), source_path)
+		held.append(leases.enter_context(held_by_a_lease(source_path)))
+		return real(source_path, *args)
+	monkeypatch.setattr(rv, 'copy_entry', copying)
+	with contextlib.ExitStack() as leases:
+		with pytest.raises(OSError):
+			_backup(job, entries)
+		assert executors and not executors[-1].runningThreads
+		task, = executors[-1].tasks
+		assert started == [True] and task.command[0] == 'cp' and task.returncode not in (None, 0) and not task.is_alive()   # killed and reaped
+		assert not children_running('cp')
 	assert semaphore._value == 4   # every permit is back
 	if first_backup:
-		# the uncommitted V0 keeps them until it is removed whole, as the next attempt does
+		# the uncommitted V0 and what its copies left are kept until the next attempt's scan removes them
 		rv.get_vault_info(job.job_vault)
 	assert not _partial_files(job.vault)
 
@@ -247,30 +217,24 @@ def test_two_copies_to_one_destination_both_finish(job):
 	version = os.path.join(job.job_vault, 'V1--x')
 	os.makedirs(version)
 	dest = os.path.join(version, 'a.txt')
-	copies = []
-	for content in ('first', 'second'):
-		temp = rv.partial_copy_path(dest)
-		open(temp, 'w').write(content)
-		copies.append(rv.PendingCopy(FakeTask(0), src, temp, dest))
+	copies = ended_copies(job, [(src, dest, 'first'), (src, dest, 'second')])
 	manifest = _tracked(job, version, 'a.txt')
 	rv.finish_copies(copies, manifest, version, job.job_name)
 	assert open(dest).read() == 'second' and not _partial_files(job.vault)
 	manifest.rollback(); manifest.close()
 
 
-def _finish_one(job, src, stderr, temp_content=None, returncode=1, rel='a.txt', unsynced=None):
-	'''Finish one failed copy of src over the version entry rel, linked to the previous version; returns its path.'''
+def _finish_one(job, src, stderr, temp_content=None, returncode=1, rel='a.txt', unsynced=None, meanwhile=lambda: None, reported=None):
+	'''Finish one failed copy of src over the version entry rel, linked to the previous version; returns its path. meanwhile: called once src is opened.'''
 	version = os.path.join(job.job_vault, 'V1--x')
 	dest = os.path.join(version, rel)
 	os.makedirs(os.path.dirname(dest), exist_ok=True)
 	os.symlink(os.path.relpath(os.path.join(job.job_vault, 'V0--x', rel), os.path.dirname(dest)), dest)
-	temp = rv.partial_copy_path(dest)
-	if temp_content is not None:
-		open(temp, 'w').write(temp_content)
+	pending = ended_copies(job, [(src, dest, temp_content)], returncode, stderr)
+	meanwhile()
 	manifest = _tracked(job, version, rel)
 	try:
-		rv.finish_copies([rv.PendingCopy(FakeTask(returncode, [line.format(src=src, temp=temp) for line in stderr]), src, temp, dest)],
-			manifest, version, job.job_name, unsynced=unsynced)
+		rv.finish_copies(pending, manifest, version, job.job_name, reported=reported, unsynced=unsynced)
 	finally:
 		manifest.rollback(); manifest.close()
 	return dest
@@ -279,29 +243,35 @@ def _finish_one(job, src, stderr, temp_content=None, returncode=1, rel='a.txt', 
 @pytest.mark.parametrize('recreated', [False, True])
 def test_vanished_source_keeps_the_previous_entry_quietly(job, capsys, recreated):
 	src = os.path.join(job.monitor, 'gone.txt')
-	if recreated:
-		# gone while cp ran, back by the time the copy is looked at
-		open(src, 'w').write('back')
-	dest = _finish_one(job, src, ["cp: cannot stat '{src}': No such file or directory"], temp_content='partial')
+	open(src, 'w').write('there')
+	def gone():
+		os.remove(src)
+		if recreated:
+			# gone while cp ran, back by the time the copy is looked at
+			open(src, 'w').write('back')
+	dest = _finish_one(job, src, ["cp: cannot open '{src}' for reading: No such file or directory"], temp_content='partial', meanwhile=gone)
 	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
 	assert 'UNREADABLE' not in ''.join(capsys.readouterr())
 
 
-def test_source_read_error_named_by_cp_keeps_the_previous_entry(job, capsys):
+@pytest.mark.parametrize('said', ['Input/output error', 'No such file or directory', 'Stale file handle'])
+def test_source_read_error_named_by_cp_keeps_the_previous_entry(job, capsys, said):
 	src = os.path.join(job.monitor, 'a.txt')
-	open(src, 'w').write('a')   # opens fine, yet a read failed
-	dest = _finish_one(job, src, ["cp: error reading '{src}': Input/output error"], temp_content='part')
+	open(src, 'w').write('a')   # opens fine, yet a read failed: whatever cp says of it, it stands there
+	reported = set()
+	dest = _finish_one(job, src, [f"cp: error reading '{{src}}': {said}"], temp_content='part', reported=reported)
 	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
 	assert f'reverberator job {job.job_name} UNREADABLE: {src}: ' in ''.join(capsys.readouterr())
+	# it stands there: a change that makes it readable is an event of its own, so no batch looks at it again
+	assert src in reported and ('unread', src) not in reported
 
 
-def test_vault_error_named_by_cp_fails_the_job_whatever_the_source(job, monkeypatch):
+def test_vault_error_named_by_cp_fails_the_job_whatever_the_source(job):
 	src = os.path.join(job.monitor, 'a.txt')
 	open(src, 'w').write('a')
-	monkeypatch.setattr(rv, 'source_readable', lambda path: False)
 	with pytest.raises(rv.JobFailure) as exc:
 		# the vault folder vanished: an ENOENT on the destination is not a vanished source
-		_finish_one(job, src, ["cp: cannot create regular file '{temp}': No such file or directory"])
+		_finish_one(job, src, ["cp: cannot create regular file '{temp}': No such file or directory"], meanwhile=lambda: os.remove(src))
 	assert 'cannot create regular file' in exc.value.reason and not _partial_files(job.vault)
 
 
@@ -320,8 +290,8 @@ def test_metadata_only_failure_accepts_the_copy(job, capsys, temp_content):
 		# its extended attributes may be missing: the commit marks its row, so the next comparison that meets it copies it once more
 		assert unsynced == [src]
 	else:
-		# no partial file: nothing arrived to accept
-		with pytest.raises(rv.JobFailure):
+		# no copy: nothing arrived to accept, and the attempt fails as nothing can be put in place
+		with pytest.raises(OSError):
 			_finish_one(job, src, stderr)
 	assert not _partial_files(job.vault)
 
@@ -372,7 +342,7 @@ def test_a_copy_writes_through_nothing_at_its_hidden_name(stands, tmp_path):
 
 
 def test_file_name_cannot_make_a_content_failure_look_metadata_only(job):
-	# the partial file sits in the folder mirroring the source's, whose name is cp's metadata phrase
+	# cp's lines name the file's number and its copy's (CopyGroup), so no name of the tree reaches them: each of the three below is told as what it is, whatever its file is called
 	src = os.path.join(job.monitor, 'failed to preserve ownership for', 'a.txt')
 	os.makedirs(os.path.dirname(src))
 	open(src, 'w').write('abc')
@@ -401,6 +371,7 @@ def test_file_name_cannot_make_a_read_error_look_vanished(job, capsys):
 def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	monkeypatch.setattr(rv, 'COPY_STOP_WAIT_SECONDS', 0.5)
+	monkeypatch.setattr(rv, 'COPY_FILES', 1)
 	original = rv.multiCMD.AsyncExecutor
 	executors = []
 	class StubbornExecutor(original):
@@ -411,23 +382,26 @@ def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
 			# its commands ignore being stopped
 			return self.tasks
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', StubbornExecutor)
-	tasks = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
-		if tasks:
-			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest_path)
-		tasks.append(mcae.run_command(['sleep', '30']))
-		pending.append(rv.PendingCopy(tasks[-1], source_path, rv.partial_copy_path(dest_path), dest_path))
-		return tasks[-1]
-	monkeypatch.setattr(rv, 'cp_af_copy_path', slow_copy)
-	start = time.monotonic()
-	try:
-		with pytest.raises(OSError):
-			_backup(job)
-		assert time.monotonic() - start < 10
-		out = capsys.readouterr()
-		assert 'stopped commands still running' in out.out + out.err and 'sleep 30' in out.out + out.err
-	finally:
-		original.stop(executors[0], timeout=10)
+	real, held = rv.copy_entry, []
+	def copying(source_path, *args):
+		if held:
+			wait_until(lambda: children_running('cp'), timeout=10, message='no cp ever ran')
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), source_path)
+		held.append(source_path)
+		leases.enter_context(held_by_a_lease(source_path))
+		return real(source_path, *args)
+	monkeypatch.setattr(rv, 'copy_entry', copying)
+	with contextlib.ExitStack() as leases:
+		try:
+			start = time.monotonic()
+			with pytest.raises(OSError):
+				_backup(job)
+			assert time.monotonic() - start < 10
+			out = ''.join(capsys.readouterr())
+			# a cp names no file: the first that it was given is told beside it
+			assert re.search(rf'1 stopped commands still running after \d+s, no longer waiting for them: cp .* \( {held[0]} and what was queued with it \)', out), out
+		finally:
+			original.stop(executors[0], timeout=10)
 
 
 def test_entry_named_like_a_partial_copy_is_backed_up_as_itself(job, poll_fast):
@@ -466,25 +440,26 @@ class _DoneTask:
 
 
 def test_interrupted_complete_v0_leaves_its_partial_files_to_the_sweep(job, poll_fast, monkeypatch):
-	# unlinking each partial file of a large first backup would only hold up the stop: the uncommitted version goes whole
+	# removing each copy of a large first backup would only hold up the stop: the uncommitted version goes whole, and staging, where they are, is emptied
 	seed_monitor(job, {f'f{i}.txt': str(i) for i in range(20)})
-	def copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
-		temp = rv.partial_copy_path(dest_path)
-		open(temp, 'w').write('part')
-		pending.append(rv.PendingCopy(_DoneTask(), source_path, temp, dest_path))
-		rv.GREEN_LIGHT.clear()
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copy)
+	monkeypatch.setattr(rv, 'COPY_FILES', 4)
+	real, copied = rv.copy_entry, []
+	def copying(*args):
+		copied.append(real(*args))
+		if len(copied) == 10:
+			rv.GREEN_LIGHT.clear()
+		return copied[-1]
+	monkeypatch.setattr(rv, 'copy_entry', copying)
 	removed = []
-	real_remove = rv.remove_entry
-	monkeypatch.setattr(rv, 'remove_entry', lambda path: removed.append(path) or real_remove(path))
+	monkeypatch.setattr(rv, 'discard_copies', lambda pending: removed.extend(pending))
 	try:
 		_, manifest, committed = _backup(job)
 		manifest.close()
 	finally:
 		rv.GREEN_LIGHT.set()
 	assert committed is False and committed_versions(job) == []
-	assert removed == []
-	assert _partial_files(job.vault)
+	assert copied == [True] * 10 and removed == []
+	assert len(_partial_files(job.vault)) >= 3   # the folders of three cp, with what the first two copied
 	rv.get_vault_info(job.job_vault)
 	assert not _partial_files(job.vault)
 
@@ -494,7 +469,7 @@ def test_stopped_copies_lose_their_partial_files_by_default(job):
 	os.makedirs(version)
 	temp = os.path.join(version, '.a.txt.reverberator-partial')
 	open(temp, 'w').write('part')
-	pending = [rv.PendingCopy(_DoneTask(), os.path.join(job.monitor, 'a.txt'), temp, os.path.join(version, 'a.txt'))]
+	pending = [rv.PendingCopy(_DoneTask(), os.path.join(job.monitor, 'a.txt'), temp, os.path.join(version, 'a.txt'), new=True)]
 	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
 	rv.stop_copies(mcae, pending, version)
 	assert pending == [] and not os.path.lexists(temp)
@@ -3154,16 +3129,16 @@ def _copies_without_all_metadata(capsys) -> int:
 def test_cps_owner_line_marks_a_file_once(job, poll_fast, monkeypatch, capsys, cp_saying):
 	# FAILS: 0.55.9 (and the base) takes cp's owner line for a WARNING and an accepted copy that holds the matched time, and marks no file
 	# row, so nothing brings the file back: no retry. Margin 0, Only Sync Attributes off (as the cp route's test below). A new file copied by
-	# cp -af, then cp's owner line printed: a WARNING, the copy in place, the batch's own time recorded and the row marked; the next full
+	# cp -a, then cp's owner line printed: a WARNING, the copy in place, the batch's own time recorded and the row marked; the next full
 	# comparison copies it once more (the same stand-in, the same line, no new mark), one version; the one after none, the owner being
 	# 65534's on both sides. The tests file's item 11 names item 8's stand-in with an owner line (cp -f --preserve=mode,timestamps on a file
-	# with a user.* attribute, which loses the attribute): this one is cp -af on a plain file, so an owner line together with a lost
+	# with a user.* attribute, which loses the attribute): this one is cp -a on a plain file, so an owner line together with a lost
 	# attribute is not covered (the next test has that stand-in with the noacl line): a change from the tests file, named in the fix wave's calls to confirm
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
 	seed_monitor(job, {'n.txt': 'n'})
-	calls = cp_saying(CP_OWNER_LINE, ['cp', '-af'])
+	calls = cp_saying(CP_OWNER_LINE, ['cp', '-a'])
 	capsys.readouterr()
 	since = time.time_ns()
 	v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since, only_sync_attributes=False)[-1]
@@ -3184,9 +3159,10 @@ def test_a_cp_metadata_line_marks_the_file_and_it_is_retried_once(job, poll_fast
 	# the file's extended attributes again, finds user.x missing from its copy and copies it again, a version each, for good. The cp route:
 	# Only Sync Attributes off, margin 0. The stand-in copies with cp -f --preserve=mode,timestamps (the file's mode and mtime kept, no
 	# attribute: an ACL would be kept by mode, so the file carries a user.* one), then prints that line: through finish_copies() a WARNING,
-	# the copy in place, the time recorded, the row marked; the next full comparison makes one version (one retry: the same stand-in, the
-	# same line, a copy without the attribute again), the one after none. The line's fault is the ACL's alone, so the copy leaves nothing
-	# the row compares: one retry, then none (a mode or a times line would leave it copied again at each comparison, the caveat)
+	# the copy in place and given the attribute it lacks (the program gives what the source has), the time recorded, the row marked; the next
+	# full comparison makes one version (one retry: the same stand-in, the same line), the one after none. The line's fault is the ACL's
+	# alone, so the copy leaves nothing the row compares: one retry, then none (a mode or a times line would leave it copied again at each
+	# comparison, the caveat)
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -3202,7 +3178,7 @@ def test_a_cp_metadata_line_marks_the_file_and_it_is_retried_once(job, poll_fast
 	assert len(calls) == 1 and _copies_without_all_metadata(capsys) == 1
 	copy, source = os.lstat(os.path.join(v1, 'n.txt')), os.lstat(new)
 	assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns)
-	assert 'user.x' not in os.listxattr(os.path.join(v1, 'n.txt'))
+	assert os.getxattr(os.path.join(v1, 'n.txt'), 'user.x') == b'1'
 	assert _row(job, 'n.txt').mode == rv.META_RETRY_MODE
 	assert _matched(job) == (os.path.basename(v1), since)
 	v2 = run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1]
@@ -3214,7 +3190,7 @@ def test_a_cp_metadata_line_marks_the_file_and_it_is_retried_once(job, poll_fast
 
 def test_an_o_row_whose_copy_reports_a_metadata_line_is_marked_and_retried_once(job, poll_fast, monkeypatch, capsys, cp_saying):
 	# FAILS: 0.55.9 marks no 'o' row, so nothing brings the FIFO back after cp's owner line: no retry version. Margin 0. A FIFO in the
-	# monitored folder copied by cp -af (as itself), then cp's owner line: a WARNING, the row (kind 'o') marked; the next full comparison
+	# monitored folder copied by cp -a (as itself), then cp's owner line: a WARNING, the row (kind 'o') marked; the next full comparison
 	# makes one version, a whole cp copy (record_vouches() and same_contents() cannot vouch for a FIFO), the row then holding its mode; the
 	# one after none
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -3222,7 +3198,7 @@ def test_an_o_row_whose_copy_reports_a_metadata_line_is_marked_and_retried_once(
 	run_backup(job, matched_since=time.time_ns())
 	fifo = os.path.join(job.monitor, 'p')
 	os.mkfifo(fifo)
-	calls = cp_saying(CP_OWNER_LINE, ['cp', '-af'])
+	calls = cp_saying(CP_OWNER_LINE, ['cp', '-a'])
 	capsys.readouterr()
 	since = time.time_ns()
 	v1 = run_backup(job, OrderedDict([event_entry(job, 'p', 'create')]), matched_since=since)[-1]
@@ -3599,41 +3575,36 @@ def test_a_mkdir_that_fails_otherwise_fails_the_attempt_with_or_without_strict(t
 		assert failed.value.reason.startswith(f'making the folder {version}/d/e in the version failed: ') and os.strerror(errno.ENOSPC) in failed.value.reason and not failed.value.permanent
 
 
-@pytest.mark.parametrize('on_its_way_up', [True, False], ids=['version-an_error_on_its_way_up', 'version-none'])
-def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, tmp_path, monkeypatch, capsys, on_its_way_up):
-	# stop_copies() in a finally discards the partial files of the copies that will not be finished (discard_copies()): one whose folder
-	# cannot be looked at (EIO) is left, the others go, and the look's failure does not replace an exception already on its way up, which
-	# arrives as it was, with one error line naming the look; with none on its way up the look's failure is raised once every copy is dealt
-	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised.
-	# The line says neither "in the version" nor "next attempt" (fix round 1 of Task 5, M3)
+@pytest.mark.parametrize('on_its_way_up', [True, False], ids=['an_error_on_its_way_up', 'none'])
+def test_a_clean_up_that_fails_is_logged_not_raised_over_the_first_error(job, monkeypatch, capsys, on_its_way_up):
+	# stop_copies() in a finally removes what the copies that will not be finished left (discard_copies()): a folder of staging that cannot be removed (EIO) has an error line, the others go, and an exception already on
+	# its way up arrives as it was. the next scan takes what stayed
 	version = os.path.join(job.job_vault, 'V1--x')
-	temps = []
-	pending = []
-	for folder in ('d', 'e'):
-		os.makedirs(os.path.join(version, folder))
-		temp = os.path.join(version, folder, rv.PARTIAL_COPY_SUFFIX)
-		open(temp, 'w').write('part')
-		temps.append(temp)
-		pending.append(rv.PendingCopy(_DoneTask(), os.path.join(job.monitor, 'f.txt'), temp, os.path.join(version, folder, 'f.txt')))
-	_fail_lstat(monkeypatch, os.path.join(version, 'd'), errno.EIO)
+	os.makedirs(version)
+	src = os.path.join(job.monitor, 'f.txt')
+	open(src, 'w').write('f')
+	first, second = (ended_copies(job, [(src, os.path.join(version, 'f.txt'), 'part')]) for _ in range(2))
+	pending, stays, goes = first + second, first[0].group.folder, second[0].group.folder
+	real = os.rmdir
+	def rmdir(path, *args, **kwargs):
+		if opened_path(path, kwargs.get('dir_fd')) == stays:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'rmdir', rmdir)
 	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
 	capsys.readouterr()
-	with pytest.raises(rv.JobFailure) as failed:
+	with pytest.raises(rv.JobFailure, match='the first error') if on_its_way_up else contextlib.nullcontext():
 		try:
 			if on_its_way_up:
 				raise rv.JobFailure('the first error')
 		finally:
 			rv.stop_copies(mcae, pending, version)
-	out = capsys.readouterr()
+	out = ''.join(capsys.readouterr())
 	monkeypatch.undo()
-	look = f'cannot look at {os.path.join(version, "d")} in the version: '
-	if on_its_way_up:
-		assert failed.value.reason == 'the first error'
-	else:
-		assert failed.value.reason.startswith(look) and os.strerror(errno.EIO) in failed.value.reason, failed.value.reason
-	lines = [line for line in (out.out + out.err).splitlines() if f'Leaving a partial copy: cannot look at {os.path.join(version, "d")}: ' in line]
-	assert len(lines) == (1 if on_its_way_up else 0) and all(os.strerror(errno.EIO) in line and 'in the version' not in line and 'next attempt' not in line for line in lines), out
-	assert pending == [] and os.path.exists(temps[0]) and not os.path.lexists(temps[1])
+	assert out.count(f'Failed to remove the partial copy {stays}: ') == 1 and os.strerror(errno.EIO) in out, out
+	assert pending == [] and os.path.isdir(stays) and not os.path.lexists(goes)
+	rv.empty_staging(job.job_vault)
+	assert not _partial_files(job.vault)
 
 
 @needs_unreadable
@@ -4017,7 +3988,7 @@ def test_a_look_at_a_path_the_kernel_refuses_as_too_long_fails_the_attempt_with_
 def test_a_monitored_file_in_a_folder_made_unreadable_after_its_event_keeps_its_copy(job, poll_fast, capsys):
 	# its folder made mode 000 by the test user after the file's modify (a real EACCES at every look at the file): before, the replay's
 	# lexists() took it for gone ("Not tracking d/f.txt: source no longer exists"), and its copy was never tried. Now the copy is tried, fails
-	# reading it (cp: Permission denied), and keeps the last copy with its UNREADABLE line; a readable change beside it keeps the batch from
+	# opening it (Permission denied), and keeps the last copy with its UNREADABLE line; a readable change beside it keeps the batch from
 	# dropping out whole (entries_all_drop_out())
 	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
 	before = _settled(job)
@@ -4033,10 +4004,10 @@ def test_a_monitored_file_in_a_folder_made_unreadable_after_its_event_keeps_its_
 	out = capsys.readouterr()
 	text = out.out + out.err
 	assert 'source no longer exists' not in text, 'a look that failed was taken for a file gone'
-	# one line, the copy's own ( cp: cannot stat ...: Permission denied ), which copy_failure_side() takes for the source's failure, not a
-	# source gone ( the comparison after the replay meets the file too, and its line would stand in for a copy taken for gone )
+	# one line, the copy's own, whose open says that it may not: the source's failure, not a source gone ( the comparison after the replay
+	# meets the file too, and its line would stand in for a copy taken for gone )
 	assert text.count(f'reverberator job {job.job_name} UNREADABLE: {path}: ') == 1, text
-	assert f'reverberator job {job.job_name} UNREADABLE: {path}: cp: ' in text, text
+	assert f'reverberator job {job.job_name} UNREADABLE: {path}: Permission denied; keeping its last backed-up copy' in text, text
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
 	assert open(os.path.join(versions[-1], 'a.txt')).read() == 'a changed'
@@ -4085,17 +4056,36 @@ def test_eio_at_a_monitored_look_tries_the_copy(job, poll_fast, monkeypatch, cap
 	assert rel in _rows(job)
 
 
-@pytest.mark.parametrize('stderr', [["cp: cannot stat '{src}': Input/output error"], []], ids=['named_by_cp', 'no_line'])
-def test_eio_at_the_look_at_a_failed_copys_source_is_the_sources_failure(job, monkeypatch, capsys, stderr):
-	# copy_failure_side(): EIO at the lstat of the source of a copy that failed (a stand-in for os.lstat on that path), cp's line naming it
-	# with that error, or no line at all. Before, the look's failure was taken for the source gone ('vanished'): the last copy kept with no
-	# line. Now it is the source's failure: the last copy kept with its UNREADABLE line
+@pytest.mark.parametrize('line', ["cp: cannot open '{src}' for reading: Input/output error", "cp: error reading '{src}': Input/output error"], ids=['at_its_open', 'as_it_is_read'])
+def test_eio_at_the_look_at_a_failed_copys_source_is_the_sources_failure(job, monkeypatch, capsys, line):
+	# the lstat of the source of a copy that failed answers EIO too (a stand-in for os.lstat on that path): that look's error makes it one that does not answer, and the last copy stays with its UNREADABLE line
 	src = os.path.join(job.monitor, 'a.txt')
 	open(src, 'w').write('a')
-	_fail_lstat(monkeypatch, src, errno.EIO)
-	dest = _finish_one(job, src, stderr, temp_content='part')
+	reported = set()
+	dest = _finish_one(job, src, [line], temp_content='part', meanwhile=lambda: _fail_lstat(monkeypatch, src, errno.EIO), reported=reported)
 	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
 	assert f'reverberator job {job.job_name} UNREADABLE: {src}: ' in ''.join(capsys.readouterr())
+	# a disk or share that does not answer tells by no event when it does again: looked at before each batch
+	assert ('unread', src) in reported
+
+
+@pytest.mark.parametrize('said, look', [('No such file or directory', errno.ENOENT), ('Stale file handle', errno.ENOENT), ('Input/output error', errno.ENOENT), ('Input/output error', errno.ENOTDIR)])
+def test_a_failed_copys_source_that_is_not_at_its_path_is_gone_whatever_cp_says(job, monkeypatch, capsys, said, look):
+	# another machine removed it: the handle that is open can still count one name, from the cache of a share or of FUSE, and one look at the path says it
+	src = os.path.join(job.monitor, 'a.txt')
+	open(src, 'w').write('a')
+	looks, reported = [], set()
+	def gone():
+		lstat = os.lstat
+		def look_at(path, *args, **kwargs):
+			if path == src:
+				looks.append(path)
+				raise OSError(look, os.strerror(look), path)
+			return lstat(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'lstat', look_at)
+	dest = _finish_one(job, src, [f"cp: error reading '{{src}}': {said}"], temp_content='part', meanwhile=gone, reported=reported)
+	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
+	assert 'UNREADABLE' not in ''.join(capsys.readouterr()) and reported == set() and looks == [src]
 
 
 def test_monitored_there_answers_as_lexists_for_a_folder_path_with_its_slash(tmp_path):
@@ -5663,7 +5653,8 @@ def test_a_retried_path_whose_folder_became_a_link_backs_up_the_link_alone(job, 
 		through = []
 		real_lstat, real_open = os.lstat, os.open
 		def under_the_link(name, kwargs):
-			if kwargs.get('dir_fd') is None and isinstance(name, (str, bytes)) and os.path.abspath(os.fsdecode(name)).startswith(folder + '/'):
+			# (the walks and the opens of an entry name it in the folder of a handle, or by the link in /proc to what is opened)
+			if isinstance(name, (str, bytes, rv.Opened)) and opened_path(name, kwargs.get('dir_fd')).startswith(folder + '/'):
 				through.append(os.fsdecode(name))
 		def lstat(name, *args, **kwargs):
 			under_the_link(name, kwargs)

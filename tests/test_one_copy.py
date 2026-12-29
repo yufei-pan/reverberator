@@ -138,23 +138,22 @@ def to_a_folder(path, name='kept'):
 
 @pytest.mark.parametrize('first', [True, False], ids=['a first version', 'a later one'])
 def test_a_folder_that_took_a_files_place_is_no_source_of_a_copy(job, monkeypatch, first):
-	# cp would copy all of it, by none of the batch's rules, only for the copy to be thrown away
+	# cp would copy all of it, by none of the batch's rules
 	path = os.path.join(job.monitor, 'x')
 	seed_monitor(job, {'x': 'x', 'y': 'y'})
 	if not first:
 		run_backup(job)
 		write_tree(job.monitor, {'x': 'x2', 'y': 'y2'})
-	given, copy_command = [], rv.copy_command
-	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: given.append(os.path.relpath(source, job.monitor)) or copy_command(source, dest))
-	real, turned = rv.monitored_stat, []
-	def looking(source):
-		if rv.sys._getframe(1).f_code.co_name == 'cp_af_copy_path' and source == path and not turned:
+	given = opened_for_cp(monkeypatch)
+	real, turned = rv.copy_entry, []
+	def copying(source, *args):
+		if source == path and not turned:
 			turned.append(source)
 			to_a_folder(path)
-		return real(source)
-	monkeypatch.setattr(rv, 'monitored_stat', looking)
+		return real(source, *args)
+	monkeypatch.setattr(rv, 'copy_entry', copying)
 	run_backup(job)
-	assert turned and given == ['y']
+	assert turned and given == [os.path.join(job.monitor, 'y')]
 	assert (held(job, 'x'), held(job, 'y')) == ((None, 'y') if first else ('x', 'y2'))
 	# and the next backup takes the folder as one
 	run_backup(job)
@@ -162,26 +161,24 @@ def test_a_folder_that_took_a_files_place_is_no_source_of_a_copy(job, monkeypatc
 
 
 @pytest.mark.parametrize('first', [True, False], ids=['a first version', 'a later one'])
-@pytest.mark.parametrize('said', ["cp: cannot create directory '{temp}/deep': File name too long", "cp: cannot open '{source}/kept' for reading: Input/output error"])
-def test_a_copy_that_failed_of_a_folder_in_the_files_place_fails_no_backup(job, monkeypatch, first, said, capsys):
-	# it took the place between the look and cp: what cp met in it is no failure of this file's
+def test_a_folder_that_takes_a_files_place_as_cp_starts_is_not_copied_for_it(job, monkeypatch, first, capsys):
+	# it took the place between the look and cp: the version has the file, as it was opened
 	path = os.path.join(job.monitor, 'x')
 	seed_monitor(job, {'x': 'x', 'y': 'y'})
 	if not first:
 		run_backup(job)
 		write_tree(job.monitor, {'x': 'x2', 'y': 'y2'})
 	copy_command = rv.copy_command
-	def failing(source, temp):
-		if source != path or os.path.isdir(path):
-			return copy_command(source, temp)
-		to_a_folder(path)
-		return ['sh', '-c', 'mkdir "$1"; echo "$2" >&2; exit 1', 'sh', temp, said.format(temp=temp, source=source)]
-	monkeypatch.setattr(rv, 'copy_command', failing)
+	def turning(source, temp):
+		if source == path and not os.path.isdir(path):
+			to_a_folder(path)
+		return copy_command(source, temp)
+	monkeypatch.setattr(rv, 'copy_command', turning)
 	capsys.readouterr()
 	run_backup(job)
-	assert 'UNREADABLE' not in ''.join(capsys.readouterr())
-	assert (held(job, 'x'), held(job, 'y')) == ((None, 'y') if first else ('x', 'y2'))
-	assert not [name for _, folders, names in os.walk(job.vault) for name in folders + names if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	assert os.path.isdir(path) and 'UNREADABLE' not in ''.join(capsys.readouterr())
+	assert (held(job, 'x'), held(job, 'y')) == (('x', 'y') if first else ('x2', 'y2'))
+	assert os.listdir(rv.staging_path(job.job_vault)) == []
 	run_backup(job)
 	assert held(job, 'x/kept') == 'in the folder'
 
@@ -199,15 +196,14 @@ def looks_at(monkeypatch, path):
 	return made
 
 
-def queued(source, dest, **kwargs):
-	'''A copy of source to dest queued and waited for, its partial copy removed: what cp_af_copy_path() answered, and its PendingCopy.'''
+def queued(job, rel, names):
+	'''A copy of the monitored file at rel to its place in V0 of the vault, queued and waited for, then what it left removed: its PendingCopy.'''
 	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
-	answer = rv.cp_af_copy_path(source, dest, mcae, pending, **kwargs)
-	while mcae.runningThreads:
-		mcae.wait(timeout=0.1)
-	copies = list(pending)
+	writer = rv.TreeWriter(os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800'), vault_names=names)
+	assert rv.copy_entry(os.path.join(job.monitor, rel), rel, mcae, pending, writer) is True and writer.wait(mcae, lambda: None)
+	copy, = pending
 	rv.discard_copies(pending)
-	return answer, copies
+	return copy
 
 
 @pytest.mark.parametrize('folds', [False, True])
@@ -218,9 +214,9 @@ def test_what_a_copy_replaces_is_looked_at_only_where_two_names_can_be_one(job, 
 	names = rv.VaultNames(job.job_vault, False)
 	names.folds = folds
 	made = looks_at(monkeypatch, os.path.join(version, 'x'))
-	_, copies = queued(os.path.join(job.monitor, 'x'), os.path.join(version, 'x'), names=names)
+	copy = queued(job, 'x', names)
 	assert made == ['lstat'] * folds
-	assert copies[0].new is not folds
+	assert copy.new is not folds
 
 
 def failing_reads(monkeypatch, path, *said):
@@ -341,33 +337,29 @@ def test_every_commit_of_a_version_flushes_the_vault_first(job, monkeypatch, cas
 		assert steps == ['flush', 'list', 'commit']
 
 
-def test_a_copy_looks_at_nothing_in_the_version_but_its_own_finished_copy(job, monkeypatch):
-	# the folder it goes into was looked at just before, and its hidden name is new: each look more is one for every file backed up, a round trip on a share or a pool
+def test_a_copy_looks_at_nothing_in_the_version_nor_at_its_source_by_its_path(job, monkeypatch):
+	# the folder it goes into was looked at just before, and its copy is made elsewhere: each look more is one for every file backed up, a round trip on a share or a pool. the source is looked at as it was opened
 	seed_monitor(job, {'d/x': 'x'})
 	run_backup(job)
-	writer = rv.TreeWriter(versions(job)[0].path, previous=versions(job)[0].path)
-	source, inside, looked = os.path.join(job.monitor, 'd', 'x'), [False], []
-	real_copy = rv.cp_af_copy_path
-	def copying(*args, **kwargs):
+	names = rv.VaultNames(job.job_vault, False, monitor_path=job.monitor)
+	inside, looked = [False], []
+	real_copy = rv.copy_entry
+	def copying(*args):
 		inside[0] = True
 		try:
-			return real_copy(*args, **kwargs)
+			return real_copy(*args)
 		finally:
 			inside[0] = False
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copying)
+	monkeypatch.setattr(rv, 'copy_entry', copying)
 	for name in ('lstat', 'stat'):
 		def looking(path, *args, _real=getattr(os, name), **kwargs):
-			# not the ones of the program that cp is, which its executor looks for
-			if inside[0] and str(path).startswith(job.root):
+			# not the ones of the program that cp is, which its executor looks for, nor those at staging, for the folder that all one cp gets is copied into
+			if inside[0] and str(path).startswith((job.monitor, os.path.join(job.job_vault, 'V'))):
 				looked.append(path)
 			return _real(path, *args, **kwargs)
 		monkeypatch.setattr(os, name, looking)
-	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
-	copying(source, os.path.join(writer.tree, 'd', 'x'), mcae, pending)
-	while mcae.runningThreads:
-		mcae.wait(timeout=0.1)
-	rv.discard_copies(pending)
-	assert looked == [source]
+	queued(job, 'd/x', names)
+	assert looked == []
 
 
 @pytest.mark.parametrize('what', ['a file', 'a folder'])
@@ -439,9 +431,16 @@ def with_holes(path, length, text='some data'):
 
 
 def sources_of(monkeypatch):
-	'''The path that cp is given to read, of each copy from here on.'''
+	'''The path that a restore's cp is given to read, of each copy from here on.'''
 	given, copy_command = [], rv.copy_command
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: given.append(source) or copy_command(source, dest))
+	return given
+
+
+def opened_for_cp(monkeypatch):
+	'''The path of each file that a backup's cp is given, from here on: where it was opened.'''
+	given, copies_command = [], rv.copies_command
+	monkeypatch.setattr(rv, 'copies_command', lambda folder, files: given.extend(os.readlink(os.fspath(opened)) for opened in files) or copies_command(folder, files))
 	return given
 
 
@@ -453,7 +452,7 @@ def test_a_file_with_holes_on_a_pool_is_read_on_its_disk(job, fake_pool, monkeyp
 	with_holes(path, 1 << 24)
 	with_holes(small, rv.COMPARE_BLOCK_BYTES)
 	place, asked = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
-	given = sources_of(monkeypatch)
+	given = opened_for_cp(monkeypatch)
 	write_tree(job.monitor, {'a': 'a2'})
 	backup_events(job, [(True, 'create', 'd', None), (False, 'modify', 'a', None)], only_sync_attributes=True)
 	assert sorted(given) == sorted([place, small, os.path.join(job.monitor, 'a')]) and asked == ['d/image']
@@ -480,7 +479,7 @@ def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool,
 	os.utime(other, ns=(os.lstat(path).st_atime_ns, os.lstat(path).st_mtime_ns))
 	getxattr = os.getxattr
 	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: os.fsencode(other) if name == 'user.mergerfs.fullpath' else getxattr(path, name, *args, **kwargs))
-	given = sources_of(monkeypatch)
+	given = opened_for_cp(monkeypatch)
 	backup_events(job, [(False, 'create', 'd/image', None)], only_sync_attributes=True)
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
 
@@ -505,7 +504,7 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 		else:
 			with_holes(place, 1 << 24, 'old data')
 			os.utime(place, (1, 1))
-	given = sources_of(monkeypatch)
+	given = opened_for_cp(monkeypatch)
 	try:
 		run_backup(job)
 	finally:
@@ -515,7 +514,7 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 
 def moved_as_cp_starts(monkeypatch, path, place, then):
 	'''
-	The paths, 'disk' or 'pool', that cp is given from here on for the file that the pool shows at path and holds at place. Before the first of them starts, the file becomes what then says, or once that cp has read it.
+	The paths, 'disk' or 'pool', that a restore's cp is given from here on for the file that the pool shows at path and holds at place. Before the first of them starts, the file becomes what then says.
 	'''
 	given, copy_command = [], rv.copy_command
 	def failing(line):
@@ -525,17 +524,9 @@ def moved_as_cp_starts(monkeypatch, path, place, then):
 			return copy_command(source, temp)
 		given.append('disk' if source == place else 'pool')
 		if len(given) == 1:
-			if then == 'taken to another disk once cp has read it':
-				return ['sh', '-c', 'at=$1; shift; "$@" && rm "$at"', 'sh', place, *copy_command(source, temp)]
-			if then.startswith('saved anew'):
-				return failing(f"cp: skipping file '{source}', as it was replaced while being copied")
 			if then.startswith('still there'):
 				return failing(f"cp: error reading '{source}': Input/output error")
 			os.unlink(place)
-			if then.startswith('removed'):
-				os.unlink(path)
-			if then.endswith('a folder made in its place'):
-				os.mkdir(path)
 		elif then.endswith("not read by the pool's path"):
 			return failing(f"cp: error reading '{source}': Input/output error")
 		return copy_command(source, temp)
@@ -543,20 +534,18 @@ def moved_as_cp_starts(monkeypatch, path, place, then):
 	return given
 
 
-# what has become of a file that cp was given at its place on a disk of a pool, as cp starts: the paths cp is given, what the newest version holds of it, and the lines that say it was not read
-MOVED = {
-	'taken to another disk': (['disk', 'pool'], 'new', 0),
-	'taken to another disk once cp has read it': (['disk'], 'new', 0),
-	"taken to another disk, and not read by the pool's path": (['disk', 'pool'], 'old', 1),
-	'removed': (['disk', 'pool'], 'old', 0),
-	'removed, and a folder made in its place': (['disk', 'pool'], 'old', 0),
-	'saved anew by a rename on its disk': (['disk'], 'old', 0),
-	'still there and not read': (['disk'], 'old', 1),
+# what has become of a file by the time cp starts, which was opened at its place on a disk of a pool
+TURNED = {
+	'taken to another disk': lambda path, place: os.unlink(place),
+	'removed': lambda path, place: (os.unlink(place), os.unlink(path)),
+	'removed, and a folder made in its place': lambda path, place: (os.unlink(place), os.unlink(path), os.mkdir(path)),
+	'saved anew by a rename on its disk': lambda path, place: (with_holes(place + '.new', 1 << 24, 'later'), os.rename(place + '.new', place)),
 }
 
 
-@pytest.mark.parametrize('then', MOVED)
-def test_a_copy_whose_file_is_gone_from_its_disk_is_made_once_more_by_the_pool(job, fake_pool, monkeypatch, capsys, then):
+@pytest.mark.parametrize('then', TURNED)
+def test_a_file_that_leaves_its_disk_as_cp_starts_is_copied_as_it_was_opened(job, fake_pool, monkeypatch, capsys, then):
+	# it was opened there, and what was opened is what cp reads: no line, no second copy by the pool
 	seed_monitor(job, {'a': 'a'})
 	path = os.path.join(job.monitor, 'image')
 	with_holes(path, 1 << 24, 'old')
@@ -564,11 +553,18 @@ def test_a_copy_whose_file_is_gone_from_its_disk_is_made_once_more_by_the_pool(j
 	with_holes(path, 1 << 24, 'new')
 	write_tree(job.monitor, {'a': 'a2'})
 	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'image')
-	given = moved_as_cp_starts(monkeypatch, path, place, then)
+	given, copies_command = opened_for_cp(monkeypatch), rv.copies_command
+	def command(folder, files):
+		made = copies_command(folder, files)
+		if os.path.lexists(place):
+			TURNED[then](path, place)
+		return made
+	monkeypatch.setattr(rv, 'copies_command', command)
 	capsys.readouterr()
 	run_backup(job)
-	assert (given, held(job, 'image')[:3], held(job, 'a')) == (MOVED[then][0], MOVED[then][1], 'a2')
-	assert ''.join(capsys.readouterr()).count('UNREADABLE') == MOVED[then][2]
+	assert sorted(given) == sorted([place, os.path.join(job.monitor, 'a')])
+	assert (held(job, 'image')[:3], held(job, 'a')) == ('new', 'a2')
+	assert 'UNREADABLE' not in ''.join(capsys.readouterr())
 
 
 def test_a_read_that_failed_keeps_no_moved_file_of_the_batch_from_being_copied(job, fake_pool, monkeypatch):
@@ -583,27 +579,6 @@ def test_a_read_that_failed_keeps_no_moved_file_of_the_batch_from_being_copied(j
 	failing_reads(monkeypatch, bad, *['Input/output error'] * 9)
 	backup_events(job, [(False, 'modify', 'bad', None), (False, 'modify', 'image', None)], only_sync_attributes=True)
 	assert (held(job, 'bad'), held(job, 'image')[:3]) == ('old', 'new')
-
-
-def test_no_copy_is_made_once_more_through_a_link_in_a_folders_place(job, tmp_path, fake_pool, monkeypatch):
-	# a folder above the copy's place in the version is a link by the time its failed copy is dealt with
-	path = os.path.join(job.monitor, 'd', 'image')
-	with_holes(path, 1 << 24)
-	elsewhere = tmp_path / 'elsewhere'
-	elsewhere.mkdir()
-	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
-	given, copy_command = [], rv.copy_command
-	def command(source, temp):
-		if source not in (path, place):
-			return copy_command(source, temp)
-		given.append(source)
-		if len(given) > 1:
-			return copy_command(source, temp)
-		os.unlink(place)
-		return ['sh', '-c', 'mv "$1" "$1.gone"; ln -s "$2" "$1"; echo "$3" >&2; exit 1', 'sh', os.path.dirname(temp), str(elsewhere), f"cp: cannot stat '{source}': No such file or directory"]
-	monkeypatch.setattr(rv, 'copy_command', command)
-	run_backup(job)
-	assert given == [place] and os.listdir(elsewhere) == []
 
 
 @pytest.mark.parametrize('then, given_to_cp, code', [('taken to another disk', ['disk', 'pool'], 0), ("taken to another disk, and not read by the pool's path", ['disk', 'pool'], 1), ('still there and not read', ['disk'], 1)])
@@ -720,20 +695,20 @@ def test_a_restore_onto_a_disk_that_has_no_entries_of_a_kind_ends(job, tmp_path,
 	assert {rel for rel in tree(target) if rel != rv.RESTORE_MARKER_NAME} == {'a', 's/', 's/b'}
 
 
-def test_a_finished_copy_is_looked_at_once(job, monkeypatch):
-	# its kind says all that is asked of it: a folder, a link, or neither. a file's copy has no text to read
+def test_a_finished_copy_is_not_looked_at(job, monkeypatch):
+	# what cp said and how it ended tell what became of each file
 	seed_monitor(job, {'x': 'x', 'y': 'y'})
 	run_backup(job)
 	write_tree(job.monitor, {'x': 'x2'})
 	looked = []
 	for name in ('lstat', 'stat', 'readlink'):
 		def looking(path, *args, _name=name, _real=getattr(os, name), **kwargs):
-			if not isinstance(path, int) and os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			if not isinstance(path, int) and os.path.dirname(os.path.dirname(os.fsdecode(path))) == rv.staging_path(job.job_vault):
 				looked.append(_name)
 			return _real(path, *args, **kwargs)
 		monkeypatch.setattr(os, name, looking)
 	backup_events(job, [(False, 'modify', 'x', None)], only_sync_attributes=True)
-	assert looked == ['lstat'] and held(job, 'x') == 'x2'
+	assert looked == [] and held(job, 'x') == 'x2'
 
 
 def test_a_file_dated_past_what_the_vaults_filesystem_keeps_makes_one_version(job, monkeypatch):
@@ -883,7 +858,7 @@ def test_a_copy_has_the_access_list_of_its_file_and_none_of_its_folders(job, fol
 
 @pytest.mark.parametrize('meanwhile, listed', [('another file without one takes its path', True), ('its list is taken off', True), ('another of its attributes goes', False)])
 def test_a_copy_keeps_the_access_list_of_the_file_it_was_made_of(job, monkeypatch, meanwhile, listed):
-	# between cp and the copy's placing: the copy is of what cp read, and nothing but the folder's gift is ever taken off it
+	# between cp and the copy's placing: the copy is of what cp read
 	seed_monitor(job, {'d/a': 'a'})
 	at = os.path.join(job.monitor, 'd')
 	try:
@@ -898,72 +873,27 @@ def test_a_copy_keeps_the_access_list_of_the_file_it_was_made_of(job, monkeypatc
 	if not listed:
 		os.removexattr(path, 'system.posix_acl_access')
 		os.chmod(path, 0o640)
-	mode, drop = os.lstat(path).st_mode, rv.TreeWriter.drop_given_list
-	def changing(writer, source, *args):
-		if source == path and meanwhile == 'another file without one takes its path':
+	mode, finish, turned = os.lstat(path).st_mode, rv.finish_copies, []
+	def finishing(pending, *args, **kwargs):
+		if turned or path not in [copy.source_path for copy in pending]:
+			return finish(pending, *args, **kwargs)
+		turned.append(path)
+		if meanwhile == 'another file without one takes its path':
 			other = os.path.join(job.monitor, 'other')
 			write_tree(job.monitor, {'other': 'o'})
 			os.chmod(other, stat.S_IMODE(mode))
 			os.rename(other, path)
-		elif source == path and meanwhile == 'its list is taken off':
+		elif meanwhile == 'its list is taken off':
 			os.removexattr(path, 'system.posix_acl_access')
 			os.chmod(path, 0o600)
-		elif source == path:
+		else:
 			os.removexattr(path, 'user.kept')
-		return drop(writer, source, *args)
-	monkeypatch.setattr(rv.TreeWriter, 'drop_given_list', changing)
+		return finish(pending, *args, **kwargs)
+	monkeypatch.setattr(rv, 'finish_copies', finishing)
 	backup_events(job, [(False, 'create', 'd/new', None)], only_sync_attributes=False)
 	copy = os.path.join(versions(job)[-1].path, 'd', 'new')
-	assert ('system.posix_acl_access' in os.listxattr(copy), os.getxattr(copy, 'user.kept'), os.lstat(copy).st_mode) == (listed, b'1', mode)
+	assert turned and ('system.posix_acl_access' in os.listxattr(copy), os.getxattr(copy, 'user.kept'), os.lstat(copy).st_mode) == (listed, b'1', mode)
 	assert held(job, 'd/new') == 'n'
-
-
-def test_the_folders_that_were_asked_for_a_default_list_are_not_all_kept(tmp_path):
-	# a first version of a million folders would hold some 285 MB of them
-	writer = rv.TreeWriter(str(tmp_path))
-	tracemalloc.start()
-	try:
-		for number in range(2000):
-			writer.drop_given_list('/nowhere', f'{tmp_path}/{number}/.temp', None)
-		kept, _ = tracemalloc.get_traced_memory()
-	finally:
-		tracemalloc.stop()
-	assert kept < 1 << 16
-
-
-def test_a_folder_with_no_default_list_is_asked_once_for_the_copies_that_follow_one_another(tmp_path, monkeypatch):
-	# one getxattr for them all, not one a copy
-	asked, getxattr = [], os.getxattr
-	def asking(path, name, *args, **kwargs):
-		if name == 'system.posix_acl_default':
-			asked.append(path)
-		return getxattr(path, name, *args, **kwargs)
-	monkeypatch.setattr(os, 'getxattr', asking)
-	writer = rv.TreeWriter(str(tmp_path))
-	for rel in ('d', 'e'):
-		os.mkdir(tmp_path / rel)
-	for rel in ('d/.1', 'd/.2', 'd/.3', 'e/.1'):
-		writer.drop_given_list('/nowhere', f'{tmp_path}/{rel}', None)
-	assert asked == [f'{tmp_path}/d', f'{tmp_path}/e']
-
-
-@pytest.mark.parametrize('error', [errno.ENOTSUP, errno.ENOSYS])
-def test_a_copy_of_a_file_whose_filesystem_keeps_no_access_lists_has_none_of_its_folders(job, monkeypatch, error):
-	# the job's folder in the vault has a default list, the file's filesystem answers that it keeps none
-	seed_monitor(job, {'a': 'a'})
-	os.makedirs(job.job_vault, exist_ok=True)
-	try:
-		os.setxattr(job.job_vault, 'system.posix_acl_default', DEFAULT_LIST)
-	except OSError as e:
-		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
-	path, getxattr = os.path.realpath(os.path.join(job.monitor, 'a')), os.getxattr
-	def unsupported(where, name, *args, **kwargs):
-		if name == 'system.posix_acl_access' and not isinstance(where, int) and os.path.realpath(where) == path:
-			raise OSError(error, os.strerror(error), where)
-		return getxattr(where, name, *args, **kwargs)
-	monkeypatch.setattr(os, 'getxattr', unsupported)
-	run_backup(job)
-	assert 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[0].path, 'a'))
 
 
 def test_a_copy_of_a_first_version_keeps_the_access_list_of_its_file_alone(job):
@@ -990,7 +920,7 @@ def test_a_backup_compares_a_moved_file_with_holes_of_a_pool_on_its_disk(job, fa
 	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'n/image')
 	opened, no_follow_opener = [], rv.no_follow_opener
 	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
-	given = sources_of(monkeypatch)
+	given = opened_for_cp(monkeypatch)
 	# as the watcher sees such a move: a delete of the old place, a create of the new folder
 	backup_events(job, [(False, 'delete', 'image', None), (True, 'create', 'n', None)])
 	assert place in opened and os.path.join(job.monitor, 'n', 'image') not in opened and given == []
@@ -1043,30 +973,23 @@ def test_each_kind_of_entry_is_asked_of_the_vault_for_itself(job, monkeypatch):
 	assert asked == ['p', 's', 'c', 'b']
 
 
-@pytest.mark.parametrize('call, error', [('getxattr', errno.EIO), ('removexattr', errno.EIO), ('removexattr', errno.EPERM)],
-	ids=['not looked at', 'not taken off, a disk error', 'not taken off, not permitted'])
-def test_a_copy_whose_access_list_could_not_be_looked_at_or_taken_off_is_made_once_more(job, monkeypatch, call, error):
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'d/a': 'a'})
-	at = os.path.join(job.monitor, 'd')
+@pytest.mark.parametrize('call', ['listxattr', 'removexattr'], ids=['looked at', 'taken off'])
+def test_a_folder_for_copies_whose_default_list_cannot_be_taken_off_fails_the_attempt(job, monkeypatch, call):
+	# the job's folder in the vault gives one to staging, and staging to it: every copy made in it would keep a list that its file has not
+	seed_monitor(job, {'a': 'a'})
+	os.makedirs(job.job_vault, exist_ok=True)
 	try:
-		os.setxattr(at, 'system.posix_acl_default', DEFAULT_LIST)
+		os.setxattr(job.job_vault, 'system.posix_acl_default', DEFAULT_LIST)
 	except OSError as e:
 		pytest.skip(f'the filesystem of the test folder keeps no access lists: {e}')
-	run_backup(job)
-	path = os.path.join(at, 'new')
-	write_tree(job.monitor, {'d/new': 'n'})
-	os.removexattr(path, 'system.posix_acl_access')
-	os.chmod(path, 0o640)
 	real = getattr(os, call)
-	def failing(where, name, *args, **kwargs):
-		# the look is at the file, the removal at its finished copy
-		if name == 'system.posix_acl_access' and (where == path if call == 'getxattr' else str(where).endswith(rv.PARTIAL_COPY_SUFFIX)):
-			raise OSError(error, os.strerror(error), where)
-		return real(where, name, *args, **kwargs)
+	def failing(path, *args, **kwargs):
+		if call == 'removexattr' and args[0] == 'system.posix_acl_default' or call == 'listxattr' and isinstance(path, str) and os.path.basename(os.path.dirname(path)) == rv.STAGING_NAME:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
 	with monkeypatch.context() as patch:
 		patch.setattr(os, call, failing)
-		backup_events(job, [(False, 'create', 'd/new', None)], only_sync_attributes=False)
-	assert 'system.posix_acl_access' in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
-	run_backup(job, matched_since=time.time_ns())
-	assert len(versions(job)) == 3 and 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[-1].path, 'd', 'new'))
+		with pytest.raises(rv.JobFailure, match='making a folder for copies in .* failed: Input/output error'):
+			run_backup(job)
+	run_backup(job)
+	assert held(job, 'a') == 'a' and 'system.posix_acl_access' not in os.listxattr(os.path.join(versions(job)[0].path, 'a'))

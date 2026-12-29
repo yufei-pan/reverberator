@@ -359,7 +359,7 @@ def test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fa
 	books = (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared.copy())
 	real_link, (look, code) = os.link, LOOK_FAILURES.get(answer, (None, None))
 	def link(a, b, **kwargs):                            # an answer for copy names only: the record's own links go through
-		if not b.endswith(rv.PARTIAL_COPY_SUFFIX):
+		if not is_copy_name(b):
 			return real_link(a, b, **kwargs)
 		calls.append(b)
 		if answer == 'symlink_at_the_copy_name':         # as mergerfs's documentation says a link-exdev symlink mode does (2.42.0 aborts there instead, P19): os.link() succeeds, with a symlink at b
@@ -394,7 +394,7 @@ def test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fa
 		assert not os.path.lexists(writer.path('n'))     # n/x, so a record there would make nothing: this test cannot show one)
 	else:
 		assert calls and (look is None or looked)        # the stand-ins were reached
-		assert not [name for name in os.listdir(os.path.join(writer.tree, 'n')) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+		assert os.listdir(os.path.join(writer.tree, 'n')) == [] and os.listdir(os.path.dirname(calls[0])) == []
 	assert os.lstat(writer.kept_path('old/x')).st_nlink == st.st_nlink and writer.sizes.alone('old/x', writer.two_renames) is True
 	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == books
 	assert writer.links_refused == (answer in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS))
@@ -408,10 +408,11 @@ def test_a_finished_link_is_placed_and_one_whose_folder_became_a_link_is_left(tm
 	open(source, 'w').close()
 	for folder in ('d1', 'd2'):
 		os.mkdir(os.path.join(version, folder))
-	temp_a, temp_b = (rv.partial_copy_path(os.path.join(version, folder, name)) for folder, name in (('d1', 'a'), ('d2', 'b')))
+	group = writer.gathering()
+	temp_a, temp_b = (os.path.join(group.folder, name) for name in ('linked-1', 'linked-2'))
 	os.link(writer.kept_path('old/a'), temp_a)           # the copy names: links of the old files, as link_kept() makes them
 	os.link(writer.kept_path('old/b'), temp_b)
-	pending = [rv.PendingCopy(None, source, temp_a, os.path.join(version, 'd1/a')), rv.PendingCopy(None, source, temp_b, os.path.join(version, 'd2/b'))]
+	pending = [rv.PendingCopy(None, source, temp_a, os.path.join(version, 'd1/a'), new=True, group=group), rv.PendingCopy(None, source, temp_b, os.path.join(version, 'd2/b'), new=True, group=group)]
 	manifest = rv.VaultManifest(job_vault)               # as tests/test_verify_replay.py's finish_copies() tests make one
 	manifest.begin()
 	try:
@@ -1021,20 +1022,24 @@ def raising(error):
 	raise error
 
 
+def is_copy_name(path) -> bool:
+	'''Whether path is one that TreeWriter.link_kept() makes its link at, in the folder of staging that the batch's copies are made in.'''
+	return os.path.basename(str(path)).startswith('linked-') and os.path.basename(os.path.dirname(os.path.dirname(str(path)))) == rv.STAGING_NAME
+
+
 def copy_names(top) -> list:
-	'''The names under top that end with rv.PARTIAL_COPY_SUFFIX: copies and links not put in place. A folder it cannot list raises.'''
-	return [os.path.join(folder, name) for folder, folders, files in os.walk(top, onerror=raising) for name in folders + files
-		if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	'''What is in the staging folders under top: copies and links not put in place. A folder it cannot list raises.'''
+	return [os.path.join(folder, name) for folder, folders, files in os.walk(top, onerror=raising) for name in folders + files if f'/{rv.STAGING_NAME}' in folder]
 
 
 def linking(monkeypatch, answer=None) -> list:
 	'''
-	A stand-in for os.link: the destinations of the links made to a copy name (rv.PARTIAL_COPY_SUFFIX), recorded before the call, and an
+	A stand-in for os.link: the destinations of the links made to a copy name (is_copy_name()), recorded before the call, and an
 	OSError of answer (an errno) for them when given. Every other link (the records', on two renames) goes through.
 	'''
 	made, real = [], os.link
 	def link(src, dst, *args, **kwargs):
-		if str(dst).endswith(rv.PARTIAL_COPY_SUFFIX):
+		if is_copy_name(dst):
 			made.append(dst)
 			if answer is not None:
 				raise OSError(answer, os.strerror(answer), src, None, dst)
@@ -2470,7 +2475,7 @@ def test_a_kept_file_swapped_after_its_compare_is_a_copy(job, monkeypatch, swap)
 	mv(job, 'big', 'n/big')
 	real, made = os.link, []
 	def link(src, dst, *args, **kwargs):
-		if not str(dst).endswith(rv.PARTIAL_COPY_SUFFIX):
+		if not is_copy_name(dst):
 			return real(src, dst, *args, **kwargs)
 		made.append(dst)
 		if swap == 'symlink_at_the_copy_name':
@@ -2487,18 +2492,17 @@ def test_a_kept_file_swapped_after_its_compare_is_a_copy(job, monkeypatch, swap)
 	assert_right(job, expected)
 
 
-def test_a_copy_name_that_cannot_be_removed_fails_the_attempt(job, monkeypatch):
-	# FAILS: the stand-ins are never reached on the base, which commits. An os.lstat stand-in for the copy name that calls the real lstat and
-	# answers another st_ino when it succeeds, once the link to that name is made (link_kept()'s name loop, whose looks find nothing there,
-	# has ended), so the name is not the compared inode; and an os.remove stand-in (what remove_entry() calls) raising EIO for it: a name of
-	# the kept inode left in the tree fails the attempt. Stand-ins off, the next attempt commits, and no two paths of a version share an inode
+def test_a_copy_name_that_cannot_be_removed_goes_with_its_folder(job, monkeypatch):
+	# FAILS: the stand-ins are never reached on the base. An os.lstat stand-in for the copy name that calls the real lstat and
+	# answers another st_ino when it succeeds, once the link to that name is made, so the name is not the compared inode; and an os.unlink
+	# stand-in raising EIO for it: a name of the kept inode is left in staging, in the folder of the batch's copies, which goes with all that is in it. The file is copied, and no two paths of a version share an inode
 	expected = first_version(job, {'big/a': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
 	made, removals = [], []
-	real_link, real_lstat, real_remove = os.link, os.lstat, os.remove
+	real_link, real_lstat, real_unlink = os.link, os.lstat, os.unlink
 	def link(src, dst, *args, **kwargs):
 		answer = real_link(src, dst, *args, **kwargs)
-		if str(dst).endswith(rv.PARTIAL_COPY_SUFFIX):
+		if is_copy_name(dst):
 			made.append(dst)
 		return answer
 	class Other:                                         # an lstat with another inode number, every other field as read
@@ -2509,19 +2513,18 @@ def test_a_copy_name_that_cannot_be_removed_fails_the_attempt(job, monkeypatch):
 	def lstat(path, *args, **kwargs):
 		st = real_lstat(path, *args, **kwargs)
 		return Other(st) if path in made else st
-	def remove(path, *args, **kwargs):
+	def unlink(path, *args, **kwargs):
 		if path in made:
 			removals.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return real_remove(path, *args, **kwargs)
+		return real_unlink(path, *args, **kwargs)
 	with monkeypatch.context() as failing:
 		failing.setattr(os, 'link', link)
 		failing.setattr(os, 'lstat', lstat)
-		failing.setattr(os, 'remove', remove)
-		with pytest.raises(rv.JobFailure):
-			attempt_events(job, into_new('big', 'n'), **BATCH)
-	assert made and removals == made
-	run_backup(job, **BATCH, only_sync_attributes=False)
+		failing.setattr(os, 'unlink', unlink)
+		assert attempt_events(job, into_new('big', 'n'), **BATCH)
+	assert made and removals == made and copy_names(job.job_vault) == []
+	assert not one_inode(job, 'big/a', 'n/big/a')
 	expected[1] = snapshot_tree(job.monitor)
 	for version in committed_versions(job):
 		assert paths_sharing_an_inode(job.job_vault, os.path.basename(version)) == [], version

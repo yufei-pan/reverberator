@@ -88,19 +88,8 @@ def newest(job) -> str:
 	return os.path.join(job.job_vault, max(filter(rv.is_version_folder_name, os.listdir(job.job_vault)), key=rv.vault_version_number))
 
 
-def copies_waited_for(monkeypatch) -> None:
-	'''Each copy has read its source before the walk goes on.'''
-	copy = rv.cp_af_copy_path
-	def copied(source_path, dest_path, mcae=..., pending=None, *args, **kwargs):
-		task = copy(source_path, dest_path, mcae, pending, *args, **kwargs)
-		while mcae.runningThreads:
-			mcae.wait(timeout=1)
-		return task
-	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
-
-
-def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int = 1000, wait: bool = False) -> list:
-	'''The first backup of job, the monitored folder listed in the order given and then again: the lines of the names left out. With wait, each copy has read its source before the walk goes on.'''
+def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int = 1000) -> list:
+	'''The first backup of job, the monitored folder listed in the order given and then again: the lines of the names left out.'''
 	if mode is not None:
 		Folding(monkeypatch, os.path.realpath(job.vault), mode)
 	scandir, again = os.scandir, list(again)
@@ -110,8 +99,6 @@ def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int 
 		return Listing(scandir(path), order, ()) if isinstance(path, int) else scandir(path)
 	monkeypatch.setattr(os, 'scandir', listing)
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
-	if wait:
-		copies_waited_for(monkeypatch)
 	said, log = [], rv.job_log
 	monkeypatch.setattr(rv, 'job_log', lambda name, text: said.append(text.partition('; the vault keeps')[0]) or log(name, text))
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
@@ -215,7 +202,7 @@ def test_a_name_listed_twice_is_taken_once(job, monkeypatch, mode, kind, size):
 			'folder_then_file': [('a', to_file(name), False)]}[kind]
 		held = None
 	before = seen(outside)
-	first_version(job, monkeypatch, mode, ['a', 'b0'], again, size=size, wait=True)
+	first_version(job, monkeypatch, mode, ['a', 'b0'], again, size=size)
 	assert seen(outside) == before
 	tree = holds(newest(job))
 	assert tree['a'] == held and tree['b0'] == 'b'
@@ -275,13 +262,12 @@ def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, mon
 	Folding(monkeypatch, os.path.realpath(job.vault), 'casefold', lambda name: unicodedata.normalize('NFD', name))
 	scandir = os.scandir
 	monkeypatch.setattr(os, 'scandir', lambda path='.': Listing(scandir(path), [link, folder], ()) if isinstance(path, int) else scandir(path))
-	copies_waited_for(monkeypatch)
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
 	assert seen(outside) == before
 	if size == 2:
 		# the link's copy goes, and its row with it (before the bound the link's row stays beside the folder's)
-		assert not [rel for rel in holds(newest(job)) if rv.PARTIAL_COPY_NAME.fullmatch(os.path.basename(rel))]
+		assert os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
 		manifest = rv.VaultManifest(job.job_vault)
 		try:
 			assert link not in {*manifest.iter_folders(), *manifest.iter_files()}
@@ -293,11 +279,13 @@ def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, mon
 TWICE_LATER = {'link_then_folder': 3, 'folder_link_folder': 9}
 
 
+@pytest.mark.parametrize('under', [('there/more', 'same/in', 'x0', 'x1', 'x2', 'x3'), ('x0', 'x1', 'x2', 'x3', 'zz/in')], ids=['folders first', 'a folder after the files'])
 @pytest.mark.parametrize('kind', TWICE_LATER)
-def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
-	# FAILS where the walk goes on below a folder whose place a copy took
+def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind, under):
+	# FAILS where the walk goes on below a folder whose place a copy took: a folder that it lists after the copy took that place would be made through the link, out of the version
 	outside = elsewhere(job)
 	put(os.path.join(outside, 'same'), 'theirs')
+	put(os.path.join(outside, 'zz'), 'theirs')
 	mon = job.monitor
 	put(f'{mon}/k', 'k')
 	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
@@ -306,7 +294,7 @@ def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
 	def folder():
 		if os.path.islink(name):
 			os.remove(name)
-		for rel in ('there/more', 'same/in', 'x0', 'x1', 'x2', 'x3'):
+		for rel in under:
 			put(f'{name}/{rel}', 'mine ' + rel)
 	def link():
 		shutil.rmtree(name)
@@ -325,7 +313,6 @@ def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind):
 		# the walk that writes alone meets the name again: the estimate lists the folder as it is
 		writing = os.readlink(f'/proc/self/fd/{path}') == os.path.realpath(f'{mon}/d') and 'copy_path' in [frame.name for frame in traceback.extract_stack()]
 		return Listing(scandir(path), ['a', 'b0'], again if writing else ())
-	copies_waited_for(monkeypatch)
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'scandir', listing)
 		patched.setattr(rv, 'MANIFEST_BATCH_SIZE', TWICE_LATER[kind])

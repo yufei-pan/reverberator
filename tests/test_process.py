@@ -17,7 +17,7 @@ from tests.test_log_text import alerting_lines
 from tests.test_restore import destination, read_text, restore, Terminal, tree, turned_reason, two_jobs_one_through_a_turned_link
 from tests.harness import (
 	write_rule, seed_monitor, wait_for_committed_count, committed_versions,
-	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths, reverberator_script,
+	write_incomplete_version, write_pending, write_tree, wait_until, create_job, rule_row, JobPaths, reverberator_script, children_running, held_by_a_lease,
 )
 
 pytestmark = pytest.mark.process
@@ -236,27 +236,30 @@ def test_failing_job_retries_and_others_keep_running(job, tmp_path, run_reverber
 	assert proc.poll() is None
 
 
-def test_a_job_whose_copies_wait_for_their_source_holds_up_no_other_job(job, tmp_path, run_reverberator, process_env):
-	# FAILS: --threads 2 was two copies for all jobs together, so with two that waited no other job made a backup. A copy of the first job's files waits here as one does whose disk does not answer
-	tools, waiting, other = tmp_path / 'tools', tmp_path / 'waiting', create_job(str(tmp_path / 'other'), 'other')
-	tools.mkdir()
-	waiting.mkdir()
-	(tools / 'cp').write_text(f'#!/bin/sh\ncase "$*" in *" {job.monitor}/"*) : > "{waiting}/$$"; exec sleep 90;; esac\nexec {shutil.which("cp")} "$@"\n')
-	(tools / 'cp').chmod(0o755)
-	process_env['PATH'] = f'{tools}:{process_env["PATH"]}'
+def test_a_job_whose_copies_wait_for_their_source_holds_up_no_other_job(job, tmp_path, run_reverberator):
+	# FAILS: --threads 2 was two copies for all jobs together, so with two that waited no other job made a backup. The first job's files are leased, so that each cp waits as it opens one, as it does where a disk
+	# does not answer, and each file is long enough for a cp of its own
+	other = create_job(str(tmp_path / 'other'), 'other')
 	seed_monitor(job, {f'{number}.txt': 'x' for number in range(4)})
+	leased = [os.path.join(job.monitor, name) for name in os.listdir(job.monitor)]
+	for path in leased:
+		os.truncate(path, rv.COPY_BYTES)
 	seed_monitor(other, {'a.txt': 'a'})
 	write_rule(job, extra_rows=[rule_row(other)])
-	proc = run_reverberator(job.rule_path, ['--threads', '2'])
-	wait_until(lambda: len(os.listdir(waiting)) == 2, timeout=15, message='the first job copies nothing')
-	wait_for_committed_count(other, 1, timeout=15)
-	seed_monitor(other, {'b.txt': 'b'})
-	wait_for_committed_count(other, 2, timeout=15)
-	# the job that waits keeps to its two, and a stop ends them
-	assert len(os.listdir(waiting)) == 2 and committed_versions(job) == []
-	proc.terminate()
-	assert proc.wait(timeout=30) == 0
-	wait_until(lambda: all(rv.process_start_ticks(int(pid)) is None for pid in os.listdir(waiting)), timeout=5, message='a copy outlived the daemon')
+	with held_by_a_lease(*leased):
+		proc = run_reverberator(job.rule_path, ['--threads', '2'])
+		wait_until(lambda: len(children_running('cp', proc.pid)) == 2, timeout=15, message='the first job copies nothing')
+		waiting = children_running('cp', proc.pid)
+		wait_for_committed_count(other, 1, timeout=15)
+		seed_monitor(other, {'b.txt': 'b'})
+		wait_for_committed_count(other, 2, timeout=15)
+		# the job that waits keeps to its two, and a stop ends the daemon and them at once, not as the leases end (45 s)
+		now = children_running('cp', proc.pid)
+		assert set(waiting) <= set(now) and len(now) == 2 and committed_versions(job) == []
+		stopped = time.monotonic()
+		proc.terminate()
+		assert proc.wait(timeout=30) == 0 and time.monotonic() - stopped < 10
+		wait_until(lambda: all(rv.process_start_ticks(pid) is None for pid in waiting), timeout=5, message='a copy outlived the daemon')
 
 
 def test_every_job_stopped_exits_3(job, run_reverberator):
@@ -364,7 +367,7 @@ def test_names_that_are_not_text_are_kept_exactly_and_never_alert(job, run_rever
 
 
 def test_a_copy_and_a_restore_run_cp_alone_in_the_c_locale_and_no_posix_mode(job, tmp_path, run_reverberator, process_env):
-	# FAILS on 0.56.6: a second program (env) for each copied file. With POSIXLY_CORRECT set where the daemon or a restore runs, cp would go by other rules than copy_command() counts on,
+	# FAILS on 0.56.6: a second program (env) for each copied file. A backup's cp copies both files. With POSIXLY_CORRECT set where the daemon or a restore runs, cp would go by other rules than copy_command() counts on,
 	# and in another language its lines could not be read
 	tools, log = tmp_path / 'tools', tmp_path / 'log'
 	tools.mkdir()
@@ -377,7 +380,7 @@ def test_a_copy_and_a_restore_run_cp_alone_in_the_c_locale_and_no_posix_mode(job
 	write_rule(job)
 	proc = run_reverberator(job.rule_path)
 	wait_for_committed_count(job, 1, timeout=15)
-	assert log.read_text().splitlines() == ['cp C []'] * 2
+	assert log.read_text().splitlines() == ['cp C []']
 	proc.send_signal(signal.SIGTERM)
 	proc.wait(timeout=15)
 	log.unlink()

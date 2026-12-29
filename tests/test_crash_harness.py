@@ -1309,19 +1309,21 @@ def killed_in_the_large_copy(written):
 	while it waits for its copies. cp copies the bytes also where the filesystem could clone the file, as a clone is whole at once.
 	'''
 	def fault(module):
-		real = module.copy_command
+		real = module.copies_command
 		def watch(copy):
 			while True:
 				with contextlib.suppress(FileNotFoundError):
 					if written <= os.stat(copy).st_size < LARGE:
 						kill_own_group()
 				time.sleep(0.0002)
-		def command(source, dest):
-			if os.path.basename(source) != 'large.bin':
-				return real(source, dest)
-			threading.Thread(target=watch, args=(dest,), daemon=True).start()
-			return ['--reflink=never' if part == '--reflink=auto' else part for part in real(source, dest)]
-		module.copy_command = command
+		def command(folder, files):
+			words = real(folder, files)
+			large = [opened for opened in files if os.path.basename(opened.name) == 'large.bin']
+			if not large:
+				return words
+			threading.Thread(target=watch, args=(f'{folder}/{large[0].fd}',), daemon=True).start()
+			return ['--reflink=never' if part == '--reflink=auto' else part for part in words]
+		module.copies_command = command
 	return fault
 
 
