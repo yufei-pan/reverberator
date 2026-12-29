@@ -856,13 +856,22 @@ class JobControl:
 	def note_inner_mounts(self, rels):
 		'''
 		Add rels, the job's inner mount points (folder rels ending with /) in a mount table the monitor read, to the set its backups
-		read (inner_mounts_seen()). The watcher's subscription calls it with each table, on the monitor's thread, which must not block.
+		read (inner_mounts_seen()). The watcher's subscription calls it with each table, on the monitor's thread, and the watcher itself with the one it reads after a folder's rename: it must not block.
 		'''
 		if rels or self._inner_mounts_last:
 			with self._lock:
 				self._inner_mounts_seen.update(rels)
 				self._inner_mounts_left |= self._inner_mounts_last - rels
 				self._inner_mounts_last = rels
+
+	def inner_mounts_moved(self, old:str):
+		'''
+		A folder of the monitored folder was moved or renamed (old, its rel ending with /), and the mounts in it with it: their old rels leave each set, so that none is taken for a mount that left ( the batch that runs would
+		compare its old path with the version from before the move, and what cannot be read there would be in no new one ), and none piles up with each rename. A table read after the move gives the new ones ( note_inner_mounts() ).
+		'''
+		with self._lock:
+			for rels in (self._inner_mounts_seen, self._inner_mounts_left, self._inner_mounts_last):
+				rels.difference_update([rel for rel in rels if rel.startswith(old)])
 
 	def clear_inner_mounts_seen(self):
 		'''Empty the set, and that of those that left: the backuper does right before a batch's waits, and a first version right before it reads the table again.'''
@@ -3569,7 +3578,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	given as monitor_path pointed elsewhere, raises no event on it. So the device and inode of the folder the path leads to
 	(following a link, as the root watch does) are recorded right before the root watch is set, and each mount table the
 	filesystem monitor hands over is followed by one stat of the path, outside the lock the monitor hands it under, before
-	the inner mounts are followed and the read's events are handled: a path that leads to no folder any more (ENOENT,
+	the inner mounts are followed. A table is followed before a read, so once the events read so far are handled; where a mount is
+	followed, one that changed while events wait in the kernel is held for one read, as it can tell of a rename that is unread. A path that leads to no folder any more (ENOENT,
 	ENOTDIR) returns WATCH_RESULT_SELF_DESTRUCT, and one that leads to another device or inode WATCH_RESULT_ROOT_REPLACED,
 	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
 	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
@@ -3642,6 +3652,13 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				watcherTeeLogToTl(monitor_path,f'Updating wdDic entry {wd}: {wd_path} -> {new_wd_path}')
 			wdDic[wd] = new_wd_path
 			moved.append((wd, wd_path))
+		# each inner mount at or under it went along: noted for the next table that is followed, which finds it at one of these paths ( follow_inner_mounts() ). One that the skip list leaves out there is none of them
+		for path in inner_mounts:
+			at = renamed_mounts.get(path, [path])[-1]
+			if (at + '/').startswith(old_prefix):
+				at = new_path_norm + at[len(old_path_norm):]
+				if skip_list is None or not skips_folder_or_parent(skip_list.skips, skip_list.folder_rel(at)):
+					renamed_mounts.setdefault(path, []).append(at)
 		if tops > 1:
 			for wd, wd_path in moved:
 				notes.doubtful.setdefault(wd, wd_path)
@@ -3971,16 +3988,18 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	inner_pools = watched_inner_pools(start_table, inner_mounts, inner_points, {})
 	# what the walks ask the pools' disks by, of the newest table taken; None off a pool
 	disks = disks_to_ask(start_table, pool_seen[0], inner_mounts, inner_pools)
-	# the newest mount table from the monitor, until the loop takes it
+	# a mount table from the monitor or read after a folder's rename, until the loop takes it: the signal that the table changed
 	latest_mount_table = [None]
 	mount_table_lock = threading.Lock()
+	# {an inner mount followed: the paths that the renames of folders read since its table gave its folder, the latest last} ( move_watches() )
+	renamed_mounts = {}
 	def store_mount_table(mount_table):
 		with mount_table_lock:
 			latest_mount_table[0] = mount_table
 		if job is not None:
 			# the loop takes the newest table alone, but the job's backups need the inner mounts of each: a disk mounted and gone between the
 			# tables a batch reads itself, which a walk or copy of the batch may have met ( JobControl.note_inner_mounts(), do_backup() ). On
-			# the monitor's thread, which a subscriber must not block: string work alone, from the root resolved above and the pool's disks
+			# the monitor's thread, which a subscriber must not block, or this watcher's after a folder's rename: string work alone, from the root resolved above and the pool's disks
 			# the loop read last
 			job.note_inner_mounts(inner_mount_rels(mount_table, root_real, None if skip_list is None else skip_list.skips, pool=pool_seen[0], resolved=True))
 	irm = inotify_usage(irm)
@@ -4018,7 +4037,39 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		lastReadTime = time.monotonic()
 		# with a job, also stop once it failed, so its supervisor can join this thread
 		running = GREEN_LIGHT.is_set if job is None else job.should_run
+		# a mount table held back for a read ( below )
+		held_table = None
 		while running():
+			# the newest table, followed once the events of what it can tell are handled, so before the next read
+			with mount_table_lock:
+				mount_table, latest_mount_table[0] = latest_mount_table[0], None
+			if mount_table is not None:
+				# read here: of the monitor's and the one read after a rename, the later stored need not be the newer
+				mount_table = current_mount_table() or mount_table
+				# a rename that it tells can have its events still unread, and a followed mount would read as gone and new: held for one read. One that stays as it was before a read is followed, however busy the tree is
+				held_table = mount_table if inner_mounts and mount_table != held_table and queued_events(inotify_obj) else None
+				if held_table is not None:
+					latest_mount_table[0], mount_table = held_table, None
+			if mount_table is not None:
+				# out of the lock, which the monitor's thread takes to hand a table over: a stat of a folder that hangs would hold
+				# every job's flags there. before the inner mounts and the next read's events, which a root lost drops with this
+				# instance, as the root's own IN_UNMOUNT does: the full comparison of the next watch covers them
+				difference = root_difference()
+				if difference is not None:
+					watcherTeeLogToTl(monitor_path,f'The monitored folder {monitor_path} is no longer the folder its watch was set on ({difference}): watching the folder at that path once it is ready',warning=True)
+					# not the events' monTime and isDir, set only below
+					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
+					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
+				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools,renamed=renamed_mounts):
+					# like an event, so the backuper waits for the tree to settle before comparing the folders
+					lastReadTime = time.monotonic()
+				# a watch that its walk met at another path goes there now, not after the read: what comes meanwhile would be told at the old one, and a take meanwhile would pass for none
+				settle()
+				if mainWatchDescriptor not in wdDic:
+					# the watch of the monitored folder itself had the name of a mount in it that showed it a second time, and went with that: the next watch compares the whole tree
+					watcherTeeLogToTl(monitor_path,f'The watch of {monitor_path} went with a mount in it that showed it too: watching the tree again')
+					return WATCH_RESULT_OVERFLOW
+				disks = disks_to_ask(mount_table, pool_seen[0], inner_mounts, inner_pools)
 			# only an event or a move-out that waits, with the backup not signalled yet, is due once the tree is quiet: with none, a short interval, or none at all,
 			# is no reason to look more often, and the read returns at the first event anyway
 			waits = pendingMoveFromEvents or (to_process and not to_process_flag.is_set())
@@ -4036,22 +4087,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# may come after the copy passed its entry, and is kept (a kept duplicate costs nothing)
 				newDirWDs.clear()
 				discardLoggedWDs.clear()
-			with mount_table_lock:
-				mount_table, latest_mount_table[0] = latest_mount_table[0], None
-			if mount_table is not None:
-				# out of the lock, which the monitor's thread takes to hand a table over: a stat of a folder that hangs would hold
-				# every job's flags there. before the inner mounts and the read's events, which a root lost drops with this
-				# instance, as the root's own IN_UNMOUNT does: the full comparison of the next watch covers them
-				difference = root_difference()
-				if difference is not None:
-					watcherTeeLogToTl(monitor_path,f'The monitored folder {monitor_path} is no longer the folder its watch was set on ({difference}): watching the folder at that path once it is ready',warning=True)
-					# not the events' monTime and isDir, set only below
-					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
-					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
-				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools):
-					# like an event, so the backuper waits for the tree to settle before comparing the folders
-					lastReadTime = time.monotonic()
-				disks = disks_to_ask(mount_table, pool_seen[0], inner_mounts, inner_pools)
 			if taken and not unwatched:
 				# retry_unwatched() meets no refused top at a take with none to try, and does not run: the top it kept goes too, or the next
 				# take that has some would start after the place of one that is gone
@@ -4184,6 +4219,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					continue
 				eventPath = os.path.join(wdDic[event.wd],event.name)
 				skipped = skip_list is not None and skip_list.skips_path(eventPath,isDir)
+				if isDir and event.mask & flags.MOVED_FROM and job is not None:
+					job.inner_mounts_moved(os.path.relpath(eventPath,monitor_path) + '/')
 				if event.wd in newDirWDs:
 					if event.wd not in discardLoggedWDs:
 						discardLoggedWDs.add(event.wd)
@@ -4332,6 +4369,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					append_change_event(to_process, to_process_lock, ChangeEvent(monTime,isDir,'modify',eventPath,None))
 				else:
 					watcherTeeLogToTl(monitor_path,f'Unprocessed event {event}')
+			if any(event.mask & flags.MOVED_TO and event.mask & flags.ISDIR for event in events) and (renamed_table := current_mount_table()):
+				# a mount below the renamed folder went with it, and the table names what a mount shows of it by its new name, but nobody is told that the table changed: read here, for the next turn. In a job with no
+				# inner mount too, as one made right before the rename is at no path of the table that told of it
+				store_mount_table(renamed_table)
 			# before the stamp below: its claim covers every change made before this read, the settle's copies too
 			settle()
 			# a pair can straddle one read boundary: a move-out read in this read may still pair in the next one, so only
@@ -4569,7 +4610,50 @@ def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> bool:
 		unwatched.difference_update(held)
 	return bool(held)
 
-def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None) -> int:
+def also_shown(mount_table:list, monitor_path:str, were:dict, now:dict, gone:list) -> dict:
+	r'''
+	Where the tree at monitor_path shows what was shown at or below a path of gone, those where an inner mount came, went or was replaced: {folder of the tree, itself among them: that path}. No path is an answer for itself,
+	but it can be one for another of gone. were and now are the followed inner mounts (path -> fingerprint) before and after.
+	By the mount table's word alone, with no look at a file: it names the folder of its filesystem that each mount shows (the root field). NFS says / there whatever is shown (nfs_show_path()), so each NFS mount counts as a filesystem
+	of its own, and what one shows a second time is not found.
+
+	Examples:
+		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'))]
+		>>> was = lambda *mount: also_shown(table, '/tmp/reverb_doctest/m', {'/tmp/reverb_doctest/m/mnt': (b'2', *mount)}, {'/tmp/reverb_doctest/m/b': (b'3', b'0:60', b'/', b'nas:/b', b'nfs4')}, ['/tmp/reverb_doctest/m/mnt'])
+		>>> was(b'8:1', b'/tmp/reverb_doctest/m/my\\040data', b'/dev/sda1', b'ext4'), was(b'8:1', b'/', b'/dev/sda1', b'ext4')
+		({'/tmp/reverb_doctest/m/my data': '/tmp/reverb_doctest/m/mnt'}, {'/tmp/reverb_doctest/m': '/tmp/reverb_doctest/m/mnt'})
+		>>> was(b'8:1', b'/srv/volume', b'/dev/sda1', b'ext4'), was(b'0:60', b'/', b'nas:/a', b'nfs4')
+		({}, {})
+
+		The monitored folder on a subvolume of a disk of its own, given through a link, and itself a bind mount: its own mount says what it shows of its filesystem, by its real path.
+		>>> top = os.path.realpath(tempfile.mkdtemp()); os.makedirs(top + '/disk/m'); os.symlink(top + '/disk', top + '/link')
+		>>> table.append((top + '/disk', (b'4', b'8:17', b'/@home', b'/dev/sdb1', b'btrfs')))
+		>>> def data_shown(root, m=top + '/link/m'):
+		... 	places = also_shown(table, m, {m + '/mnt': (b'6', b'8:17', root, b'/dev/sdb1', b'btrfs')}, {}, [m + '/mnt'])
+		... 	return {os.path.relpath(place, top): os.path.relpath(path, top) for place, path in places.items()}
+		>>> data_shown(b'/@home/m/data')
+		{'link/m/data': 'link/m/mnt'}
+		>>> table.append((top + '/disk/m', (b'5', b'8:17', b'/@home/real', b'/dev/sdb1', b'btrfs'))); data_shown(b'/@home/real/data')
+		{'link/m/data': 'link/m/mnt'}
+		>>> shutil.rmtree(top)
+	'''
+	def across(path:str, top:str, other:str) -> 'str | None':
+		# path, at or under top, as it lies under other; other where path is above top; None where the two are apart
+		path, top = path.rstrip('/') + '/', top.rstrip('/') + '/'
+		return os.path.join(other, path[len(top):]).rstrip('/') or '/' if path.startswith(top) else other if top.startswith(path) else None
+	def shows(mounts:dict) -> dict:
+		return {top: (mount[0 if mount[4].startswith(b'nfs') else 1], os.fsdecode(unescape_octal(mount[2]))) for top, mount in mounts.items()}
+	real = real_path(monitor_path)
+	holder = mount_fingerprint(mount_table, real)
+	# none in a chroot whose root is no mount point: the table does not name it
+	own = {monitor_path.rstrip('/') or '/': (device, across(real, point, folder)) for point, (device, folder) in shows({point: mount for point, mount in mount_table if mount == holder}).items()}
+	were, now, places = own | shows(were), own | shows(now), {}
+	for path in gone:
+		lost = {(device, across(path, top, folder)) for top, (device, folder) in were.items()}
+		places.update({place: path for device, folder in lost if folder for top, (its, shown) in now.items() if its == device and (place := across(folder, shown, top)) not in (None, path)})
+	return places
+
+def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None,renamed:dict = None) -> int:
 	'''
 	Bring the watches in line with a new mount table. Each inner mount mounted, unmounted or replaced since inner_mounts
 	(path -> fingerprint, updated here) is watched again from what is there now, and gets a 'scan' event so the backuper
@@ -4577,6 +4661,11 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	queued any (a full comparison drops the scans queued before it, as it covers them: ChangeEventQueue.append()).
 	Folders left unwatched go into unwatched, and a watch the walk finds held at another path goes into found
 	( initializeFolderWatchers() ); forget is told of each watch removed ( remove_watches() ).
+	renamed, given by the watcher and emptied here, holds {an inner mount followed: the paths that the renames of folders read since its table gave its folder} ( watchFolder()'s move_watches() ): the mount is
+	followed at the one of them where this table shows it, unchanged, with its pool's list, and nothing is compared for it, as the rename's own event carries the versions along. One that the table shows nowhere,
+	with no other mount at the latest of them, is gone from there. Any other (moved by itself since, or with another mount at its new path) is gone from its old path, and what is at the new one is new.
+	Where the tree still shows at another place what was shown at such a mount's path ( also_shown(), and found for a folder renamed a moment ago ), as it does a folder that a bind mount showed a second time,
+	that place alone is watched again and compared too, after all of them; the whole tree instead where the table spells that place other than its folders list it.
 	An unmounted disk's watches go with its IN_UNMOUNT events, or here if those come later (a lazy unmount sends none
 	while the disk is still in use); the mount point folder it uncovers is watched in their place. One mounted again before a table showed it out can have the fingerprint it had, as the
 	kernel gives a mount id again, and is told by its watch, which went with it: one add_watch for each inner mount at each table.
@@ -4607,6 +4696,18 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
 	points = None if inner_pools is None else {}
 	current = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=pool_seen[0], points=points)
+	# a mount that went along with a renamed folder is the same mount at its new path, not one gone and one come: those are compared with the version from before the rename, and what cannot be read on the disk
+	# is then in no new version. It is known by its fingerprint but for the root field, which names the folder that it shows. All are taken out before any is put back: two folders can have changed places
+	moved = [(path, paths, inner_mounts.pop(path), inner_pools and inner_pools.pop(path, None)) for path, paths in (renamed or {}).items()]
+	for path, paths, was, state in moved:
+		there = [at for at, now in current.items() if now[:2] + now[3:] == was[:2] + was[3:]]
+		# one that no table shows, as unmounted since, is gone from where its folder is now; one moved by itself, and one whose new path has another mount, is compared from where it was
+		path = next((at for at in paths if at in there), path if there or paths[-1] in current else paths[-1])
+		inner_mounts[path] = current[path] if path in there else was
+		if state:
+			inner_pools[path] = state._replace(pool=points.get(path, state.pool))
+	if renamed:
+		renamed.clear()
 	# every followed inner pool's list at this table, kept beside its fingerprint: a pool newly mounted or replaced has its own at the next table
 	lists = None if inner_pools is None else watched_inner_pools(mount_table, current, points, inner_pools)
 	disks = disks_to_ask(mount_table, pool_seen[0], current, lists or {})
@@ -4639,7 +4740,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			return (unwatched is not None and folder in unwatched) or inotify_obj.add_watch(folder, watch_flags | flags.ONLYDIR | flags.DONT_FOLLOW) in wdDic
 		except OSError as e:
 			return e.errno not in (errno.ENOSPC, errno.ENOMEM)
-	queued = 0
+	queued, were, gone, met = 0, dict(inner_mounts), [], {}
 	for mount_point in sorted(current.keys() | inner_mounts.keys()):
 		fingerprint = current.get(mount_point)
 		if fingerprint == inner_mounts.get(mount_point):
@@ -4662,18 +4763,48 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 				unwatched.add(mount_point)
 			continue
 		change = 'mounted' if mount_point not in inner_mounts else 'unmounted' if fingerprint is None else 'replaced'
-		watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} {change}, watching what is there now and comparing it with the vault')
+		# the folder that holds the path can have been moved by now, and a link or a file put in its place: the path is no folder of the tree then, and nothing is walked or compared through the link
+		linked = link_on_the_way(os.path.dirname(mount_point), monitor_path)
+		watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} {change}, ' + (f'{linked} is no folder now, so nothing is looked at there' if linked else 'watching what is there now and comparing it with the vault'))
+		# a walk met some of these watches at another path, as those of a folder renamed right before, and settle() has not put them there yet: they go all the same, and are missing there
+		if found:
+			met.update((found[wd].rstrip('/') or '/', mount_point) for wd in watches_under(wdDic, mount_point) if wd in found)
 		remove_watches_under(inotify_obj,wdDic,irm,mount_point,forget)
-		# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come. A walk that cannot start
-		# (-1: its stat fails with EIO or EACCES, or its own watch) leaves the folder unwatched for retry_unwatched(), as the relist's does,
-		# unless the path is gone or a file or a link now (walk_again())
-		walk_again(mount_point, follow_root=False)
+		gone.append(mount_point)
 		if fingerprint is None:
 			del inner_mounts[mount_point]
 		else:
 			inner_mounts[mount_point] = fingerprint
+		if linked:
+			continue
+		# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come. A walk that cannot start
+		# (-1: its stat fails with EIO or EACCES, or its own watch) leaves the folder unwatched for retry_unwatched(), as the relist's does,
+		# unless the path is gone or a file or a link now (walk_again())
+		walk_again(mount_point, follow_root=False)
 		# queued after its watches are in place, so the comparison cannot run first and miss a change made in between
 		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
+		queued += 1
+	places = met | also_shown(mount_table, monitor_path, were, current, gone) if gone else {}
+	# the names in a folder, listed once for all the places below it
+	listed_in_level = functools.cache(names_in)
+	for folder, path in sorted(places.items()):
+		# the kernel gives a folder one watch, whatever names it has: where it had the name of a mount above, it went with that, and what it told is in the versions under that name alone. So once every watch
+		# that goes has gone, the folder is watched and compared at the names it still has
+		whole = folder == (monitor_path.rstrip('/') or '/')
+		# the table can name the folder by a path with a link above it by now, through which it would be looked at and walked. link_on_the_way() answers None for the monitored folder itself (whole), which may be given through one
+		if (os.path.dirname(folder) in places and not whole) or (skip_list is not None and skips_folder_or_parent(skip_list.skips, skip_list.folder_rel(folder))) or link_on_the_way(folder, monitor_path) or quiet_look(folder, follow=whole) in ('gone', 'other'):
+			continue
+		# on a filesystem that takes two spellings for one, the table names a folder as the bind mount was made, which can be other than its folder lists it: the tree is walked in its place then, by the names that are listed
+		level = monitor_path
+		for name in [] if whole else os.path.relpath(folder, monitor_path).split('/'):
+			# a level that cannot be listed counts as listed: the look after it says what it is
+			with contextlib.suppress(OSError):
+				whole = whole or name not in listed_in_level(level)[0]
+			level = os.path.join(level, name)
+		scope = monitor_path if whole else folder
+		watcherTeeLogToTl(monitor_path,f'What {path} showed was at {folder}, watching {scope} again and comparing it with the vault')
+		walk_again(scope, follow_root=whole)
+		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),not whole,'full_scan' if whole else 'scan',scope,None))
 		queued += 1
 	if inner_pools is not None:
 		inner_pools.clear()

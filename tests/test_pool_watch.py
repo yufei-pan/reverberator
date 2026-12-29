@@ -586,3 +586,21 @@ def test_a_disk_mounted_over_a_pool_at_the_same_table_answers_for_itself(job, fa
 	fake_pool.add_mount(os.path.join(job.monitor, 'inner/usb'))
 	assert watcher.follow() == 2
 	assert watcher.unwatched == set() and not [line for line, _ in watcher.lines if line.startswith(LINE)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('inside', ['', 'inner'], ids=['the_monitored_folders_pool', 'a_pool_inside_it'])
+def test_the_walk_for_a_disk_listed_anew_leaves_a_watch_held_elsewhere_to_settle(job, fake_pool, monkeypatch, inside):
+	# pin: a rename may still be queued as the walk runs. A watch it meets held at another path stays where the events have it, and the walk's path is noted for settle()
+	top = os.path.normpath(os.path.join(os.path.realpath(job.monitor), inside))
+	pool = Pool(fake_pool, top, monkeypatch, 'd1', 'd2')
+	pool.put('d2', {'new/f': 'f'})
+	fake_pool.leave(top, pool.disks['d2'])
+	watcher = _AnInnerPoolsWatcher(job.monitor, monkeypatch)
+	fake_pool.come_back(top, pool.disks['d2'])
+	old, new, found = os.path.join(top, 'old'), os.path.join(top, 'new'), {}
+	wd = _InnerWatches.wd(new)
+	watcher.watches[wd] = old
+	rv.follow_inner_mounts(_InnerWatches(watcher.queue), watcher.monitor, rv.read_mount_table(), watcher.inner, watcher.seen, watcher.watches, rv.inotify_resource_manager(), 0, watcher.queue,
+		threading.Lock(), unwatched=watcher.unwatched, found=found, inner_pools=watcher.pools)
+	assert ({key: path.rstrip('/') for key, path in found.items()}, watcher.watches[wd]) == ({wd: new}, old)

@@ -1314,17 +1314,21 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	raises ENOENT, and a folder watched again, at any name, gets its watch back.
 	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned. timeouts, a list when given, gets the milliseconds each read
 	was given at most.
+	The watcher asks the size of the inotify's queue before it follows a new mount table where a mount is followed (rv.queued_events()): the fake's holds nothing, a pipe nobody writes to, so a table is followed at once.
 	'''
 	queue = rv.ChangeEventQueue(monitor) if queue is None else queue
 	flag = threading.Event() if flag is None else flag
 	returned = []
 	Event = namedtuple('Event', ['wd', 'mask', 'cookie', 'name'])
 	pending = list(reads)
+	nothing_queued, write_end = os.pipe()
 	class FakeINotify:
 		def __enter__(self):
 			return self
 		def __exit__(self, *args):
 			return False
+		def fileno(self):
+			return nothing_queued
 		def read(self, timeout=None):
 			if timeouts is not None:
 				timeouts.append(timeout)
@@ -1363,7 +1367,11 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	if watches is None:
 		monkeypatch.setattr(rv, 'initializeFolderWatchers', initialize)
-	rv.watchFolder(monitor, queue, threading.Lock(), flag, rv.inotify_resource_manager() if irm is None else irm, **watch_kwargs)
+	try:
+		rv.watchFolder(monitor, queue, threading.Lock(), flag, rv.inotify_resource_manager() if irm is None else irm, **watch_kwargs)
+	finally:
+		os.close(nothing_queued)
+		os.close(write_end)
 	return queue, flag, returned
 
 

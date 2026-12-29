@@ -1,15 +1,20 @@
 import errno
+import functools
 import json
 import os
+import random
 import shutil
 import sqlite3
+import stat
 import subprocess
 import threading
 import time
 import pytest
 import reverberator as rv
 from tests.conftest import stop_fs_signature_monitor
-from tests.harness import committed_versions, event_entry, fstab_escape, on_folder_open, run_backup, seed_monitor, tracked_manifest, wait_until
+from tests.folding import Folding
+from tests.harness import committed_versions, event_entry, fstab_escape, latest_version, on_folder_open, opened_path, run_backup, seed_monitor, tracked_manifest, wait_until
+from tests.test_moves_into_new_folders import Session, live_view, session, version_view
 from tests.test_r_scan import cut_once_its_list_has_its_name, folder_of, privates, root_records
 from tests.test_restore_lock import _logged_lines as _lines
 
@@ -42,11 +47,11 @@ def _events(queue, lock):
 		return list(queue)
 
 
-def _start(job, irm=None, skip_list=None):
+def _start(job, irm=None, skip_list=None, watch=None):
 	queue = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
 	watching = threading.Event()
-	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=queue,
+	thread = threading.Thread(target=watch or rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=queue,
 		to_process_lock=lock, to_process_flag=threading.Event(), irm=rv.inotify_resource_manager() if irm is None else irm,
 		min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60, skip_list=skip_list, watching=watching), daemon=True)
 	thread.start()
@@ -132,10 +137,13 @@ def fake_mount_table(tmp_path, monkeypatch):
 		def __init__(self):
 			self.monitor = monitor
 
-		def write(self, *lines):
-			with open(path, 'w', encoding='utf-8') as f:
+		def write(self, *lines, tell=True):
+			# whoever reads it meanwhile gets the one before whole, as the kernel gives it
+			with open(path + '.new', 'w', encoding='utf-8') as f:
 				f.write(ROOT_LINE + ''.join(lines))
-			monitor.wake()
+			os.replace(path + '.new', path)
+			if tell:
+				monitor.wake()
 	yield Table()
 	stop_fs_signature_monitor(monitor)
 
@@ -3237,3 +3245,1090 @@ def test_only_the_disks_of_a_pool_that_root_or_the_daemon_serves_are_asked(tmp_p
 		return rv.disks_to_ask(table, None, {point: table[1][1]}, {point: state}) is not None, rv.PoolGuard([point], mount_table=table).tell is not None
 	assert [asked(options) for options in ('rw,user_id=1234,group_id=1234,allow_other', 'rw,user_id=0,group_id=0,allow_other', f'rw,user_id={os.geteuid()},group_id=0', 'rw')] \
 		== [(False, False), (True, True), (True, True), (True, True)]
+
+
+class _ByName:
+	'''A listing of os.scandir()'s in the order of its names, or in the one that first gives them.'''
+	def __init__(self, listing, first):
+		self.close, self.entries = listing.close, iter(sorted(listing, key=lambda entry: first(entry.name)))
+
+	def __iter__(self):
+		return self.entries
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_):
+		self.close()
+
+
+class _Mounts:
+	'''
+	Mounts inside the monitored folder as the watcher meets them, each a folder shown at a path: where the watcher looks (its walks, the watches it asks for) a path at or below a mount is the shown folder's, and the events are the kernel's
+	own, which gives a folder one watch, whatever names it has. The folder shown is one of the monitored folder, one outside it on the same disk, or one of another disk (disk). The walks go by name.
+	mounts: (number in the table, path below the monitored folder, folder shown), in the order they were made. queued: (event, path below the monitored folder) of all that the watcher queued; lines: what it logged;
+	walks: how often it walked the whole tree since the start; moment: called once, right before the watcher follows the next table.
+	'''
+	def __init__(self, job, monkeypatch, table, skip_list=None, first=lambda name: name, control=None):
+		self.job, self.table, self.skip_list, self.control, self.monkeypatch = job, table, skip_list, control, monkeypatch
+		self.m, top = job.monitor.rstrip('/'), os.path.dirname(job.monitor.rstrip('/'))
+		self.outside, self.disk = os.path.join(top, 'outside'), os.path.join(top, 'the-disk')
+		for folder in (self.outside, self.disk):
+			os.makedirs(os.path.join(folder, 'sub'))
+		self.mounts, self.number, self.queued, self.lines, self.walks, self.moment = [], 40, [], [], -1, None
+		self.reads = self.busy = 0
+		self.taken, self.watches = None, {}
+		self.add, self.stat, scandir = rv.inotify_simple.INotify.add_watch, os.stat, os.scandir
+		append, walk, read, follow = rv.ChangeEventQueue.append, rv.initializeFolderWatchers, rv.inotify_simple.INotify.read, rv.follow_inner_mounts
+		def noted(queue, event):
+			self.queued.append((event.event, os.path.relpath(event.path, self.m)))
+			append(queue, event)
+		def walked(inotify, path, watches, irm, mask, *args, **kwargs):
+			self.walks += path == job.monitor
+			self.inotify, self.watches, self.mask = inotify, watches, mask
+			return walk(inotify, path, watches, irm, mask, *args, **kwargs)
+		def was_read(inotify, *args, **kwargs):
+			events = read(inotify, *args, **kwargs)
+			self.reads += 1
+			if events:
+				self.busy = self.reads
+			return events
+		def followed(inotify, path, mount_table, *args, **kwargs):
+			if self.moment is not None:
+				moment, self.moment = self.moment, None
+				moment()
+			queued = follow(inotify, path, mount_table, *args, **kwargs)
+			self.taken, self.busy = mount_table, self.reads
+			return queued
+		monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', lambda inotify, path, mask: self.add(inotify, self.real(path), mask))
+		monkeypatch.setattr(rv.inotify_simple.INotify, 'read', was_read)
+		monkeypatch.setattr(os, 'scandir', lambda path='.': _ByName(scandir(path), first) if isinstance(path, int) else scandir(self.real(path)))
+		for name in ('stat', 'lstat', 'open'):
+			monkeypatch.setattr(os, name, lambda path, *args, look=getattr(os, name), **kwargs: look(self.real(path), *args, **kwargs))
+		mounts = self
+		class Shown(rv.Opened):
+			# a walk opens a mount point name by name from the folder above, which would find the folder that the mount covers
+			__slots__ = ()
+			def __init__(opened, path, root):
+				real = mounts.real(path)
+				super().__init__(real, root if real.startswith(root) else os.path.dirname(real))
+				opened.name = path.rstrip('/')
+		monkeypatch.setattr(rv, 'Opened', Shown)
+		monkeypatch.setattr(rv.ChangeEventQueue, 'append', noted)
+		monkeypatch.setattr(rv, 'initializeFolderWatchers', walked)
+		monkeypatch.setattr(rv, 'follow_inner_mounts', followed)
+		monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: self.lines.append(message))
+		# a wait for the watcher is some reads of it, each as long as this where nothing comes
+		monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 0.001)
+
+	def __enter__(self):
+		self.thread, self.queue, self.lock = _start(self.job, skip_list=self.skip_list, watch=functools.partial(Session.watch, job=self.control))
+		return self
+
+	def __exit__(self, *_):
+		rv.GREEN_LIGHT.clear()
+		self.thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+	# a Session's: the watcher reads nothing of what the block does before the block ends
+	unread = Session.unread
+
+	def at(self, rel):
+		return os.path.join(self.m, rel)
+
+	def seen(self):
+		'''The mounts that no later one hides.'''
+		return [mount for n, mount in enumerate(self.mounts) if not any((mount[1] + '/').startswith(later[1] + '/') for later in self.mounts[n + 1:])]
+
+	def real(self, path):
+		'''The folder or file that path leads to beneath the mounts, itself where it is below none.'''
+		if not isinstance(path, str) or not path.startswith(self.m + '/'):
+			return path
+		rel = path[len(self.m) + 1:].rstrip('/')
+		over = max((mount for mount in self.seen() if (rel + '/').startswith(mount[1] + '/')), key=lambda mount: len(mount[1]), default=None)
+		return path if over is None else over[2] + rel[len(over[1]):]
+
+	def write(self, tell=True):
+		'''Has the mount table say what is mounted, and the watcher told that it changed.'''
+		# the kernel's table names a mount point by its real path, whatever link the monitored folder is given through
+		disk, top = self.disk + '/', os.path.realpath(self.m)
+		self.table.write(*(f'{number} 22 {"8:17" if (folder + "/").startswith(disk) else "8:1"} {(folder[len(self.disk):] or "/") if (folder + "/").startswith(disk) else folder} {os.path.join(top, point)} rw - ext4 /dev/x rw\n'
+			for number, point, folder in self.mounts), tell=tell)
+
+	def now(self, there, anew=()):
+		'''The mounts from now on, {path: folder shown}, in the order they were made; one that was there already keeps its number in the table, but for a path of anew.'''
+		numbers = {(point, folder): number for number, point, folder in self.mounts if point not in anew}
+		self.mounts = [(numbers.get((point, folder), self.number + n), point, folder) for n, (point, folder) in enumerate(there.items(), 1)]
+		self.number += len(there)
+		self.write()
+
+	def renamed(self, old, new):
+		'''A folder of the tree gets another name, and so does the path of each mount below it, and what the table says of a mount that shows it or a folder in it: to whoever reads the table next, as nobody is told that it changed.'''
+		def now_at(path, old, new):
+			return new + path[len(old):] if (path + '/').startswith(old + '/') else path
+		self.mounts = [(number, now_at(point, old, new), now_at(folder, self.at(old), self.at(new))) for number, point, folder in self.mounts]
+		self.write(tell=False)
+		os.rename(self.at(old), self.at(new))
+
+	def settled(self, table=True):
+		'''The watcher took the newest table, which it need not have without table, and its last reads found nothing more.'''
+		began, newest = self.reads, rv.current_mount_table()
+		wait_until(lambda: (self.taken == newest or not table) and self.reads - max(began, self.busy) > 3, interval=0.001, message='the watcher does not come to rest')
+
+	def backed_up(self):
+		'''A backup took all that is queued.'''
+		self.settled()
+		while self.queue:
+			with self.lock:
+				self.queue.take()
+			self.settled()
+
+	def brings(self, there, anew=()):
+		'''What the watcher queues for these mounts, after a backup took what was queued.'''
+		self.backed_up()
+		self.queued.clear()
+		self.lines.clear()
+		self.now(there, anew)
+		self.settled()
+		return list(self.queued)
+
+	def told(self, folder, name):
+		'''Makes the file name in folder, after a backup took what was queued, and returns the path below the monitored folder that the watcher queued it at, or None.'''
+		self.backed_up()
+		open(os.path.join(folder, name), 'w').close()
+		self.settled()
+		return next((path for _, path in self.queued if os.path.basename(path) == name), None)
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('name, bound', [('mnt', 'while it runs'), ('mnt', 'before the start'), ('amnt', 'before the start')])
+def test_a_folder_is_watched_again_once_the_bind_mount_that_showed_it_too_goes(job, monkeypatch, fake_mount_table, name, bound):
+	# FAILS at mnt where the look at also_shown()'s places is left out (nothing tells of data/two): data's one watch had the mount's name, and went with it. data alone is watched again and compared, as what changed there was told under the
+	# mount's name; no other folder is walked. Where the start's walk met the mount first, the watch has data's own name and stays: compared all the same, as nothing kept says which it was
+	seed_monitor(job, {'data/sub/': None, f'{name}/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	data = mounts.at('data')
+	if bound == 'before the start':
+		mounts.now({name: data})
+	with mounts:
+		mounts.now({name: data})
+		assert mounts.told(data, 'one') == ('mnt/one' if name == 'mnt' else 'data/one')
+		brought = mounts.brings({})
+		assert [mounts.told(data, 'two'), mounts.told(data + '/sub', 'three')] == ['data/two', 'data/sub/three']
+		assert brought == [('scan', name), ('scan', 'data')] and mounts.walks == 0
+		assert [line for line in mounts.lines if 'showed was at' in line] == [f'What {mounts.at(name)} showed was at {data}, watching {data} again and comparing it with the vault']
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('what', ['a folder outside', 'a disk of its own'])
+def test_a_mount_that_showed_nothing_of_the_tree_goes_with_no_comparison_of_it(job, monkeypatch, fake_mount_table, what):
+	# FAILS where the disk alone decides: a container's volume bound from the monitored folder's own disk would have the tree walked and compared at each restart
+	seed_monitor(job, {'data/sub/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		folder = mounts.outside if what == 'a folder outside' else mounts.disk
+		for there in ({'mnt': folder}, {}, {'mnt': folder}, {'mnt': folder}, {}):
+			assert mounts.brings(there, anew=('mnt',)) == [('scan', 'mnt')]
+		assert mounts.walks == 0 and [mounts.told(mounts.at('data/sub'), 'one'), mounts.told(mounts.at('mnt'), 'two')] == ['data/sub/one', 'mnt/two']
+
+
+@pytest.mark.inotify
+def test_a_mount_that_goes_beside_a_bind_mount_leaves_its_name_alone(job, monkeypatch, fake_mount_table):
+	# pin: the umount of another folder of the same disk moves no watch and compares nothing of data, and data is watched and compared once its own mount goes
+	seed_monitor(job, {'data/sub/': None, 'mnt/': None, 'volume/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	bind = {'mnt': mounts.at('data')}
+	mounts.now(bind)
+	with mounts:
+		assert mounts.told(mounts.at('data'), 'one') == 'mnt/one'
+		assert [mounts.brings({**bind, 'volume': mounts.outside}), mounts.brings(bind)] == [[('scan', 'volume')]] * 2
+		assert mounts.told(mounts.at('data'), 'two') == 'mnt/two'
+		brought = mounts.brings({})
+		assert mounts.told(mounts.at('data'), 'three') == 'data/three' and brought == [('scan', 'mnt'), ('scan', 'data')]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('moment', ['a folder is made in the tree as it goes', 'a folder in it is renamed as it is made anew'])
+def test_what_changes_as_a_mount_from_outside_goes_brings_no_comparison(job, monkeypatch, fake_mount_table, moment):
+	# pin: neither a watch that is added in that moment nor one that is met at another name of the same mount counts as one that the tree lost
+	seed_monitor(job, {'work/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'mnt': mounts.outside})
+		mounts.backed_up()
+		if moment.startswith('a folder is made'):
+			mounts.moment = lambda: os.mkdir(mounts.at('work/new'))
+			assert mounts.brings({}) == [('scan', 'mnt'), ('create', 'work/new')]
+		else:
+			mounts.moment = lambda: os.rename(mounts.outside + '/sub', mounts.outside + '/other')
+			assert 'full_scan' not in dict(mounts.brings({'mnt': mounts.outside}, anew=('mnt',)))
+			assert mounts.told(mounts.outside + '/other', 'one') == 'mnt/other/one'
+		assert mounts.walks == 0
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('then', ['a chmod of it', 'removed and made again'])
+def test_the_monitored_folder_bound_inside_itself_keeps_its_watch(job, monkeypatch, fake_mount_table, then):
+	# FAILS where the root's watch goes with the mount and no new watch of the tree follows: the watcher goes on knowing the old one, so a chmod of the monitored folder is told nowhere, and one removed and made again is not
+	# noticed, with nothing watched and no line
+	seed_monitor(job, {'data/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'mnt': mounts.m})
+		assert mounts.told(mounts.m, 'one') == 'mnt/one'
+		brought = mounts.brings({})
+		assert [mounts.told(mounts.m, 'two'), mounts.told(mounts.at('data'), 'three')] == ['two', 'data/three'] and ('full_scan', '.') in brought
+		mounts.queued.clear()
+		if then == 'a chmod of it':
+			os.chmod(job.monitor, 0o700)
+			wait_until(lambda: ('attrib', '.') in mounts.queued, timeout=5, message='the chmod was not told')
+		else:
+			shutil.rmtree(job.monitor)
+			os.mkdir(job.monitor)
+			wait_until(lambda: ('self_destruct', '.') in mounts.queued, timeout=5, message='the monitored folder went and came unnoticed')
+
+
+@pytest.mark.inotify
+def test_the_monitored_folder_given_through_a_link_is_walked_through_it_once_a_bind_mount_of_it_goes(job, monkeypatch, fake_mount_table):
+	# FAILS where the walk of the monitored folder, which the mount showed a second time, does not follow the link that it is given through: a line says that its watch could not be added
+	real = job.monitor.rstrip('/') + '-real'
+	os.rename(job.monitor, real)
+	os.symlink(real, job.monitor)
+	seed_monitor(job, {'data/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'mnt': real})
+		assert mounts.told(real, 'one') == 'mnt/one'
+		brought = mounts.brings({})
+		assert ('full_scan', '.') in brought and not [line for line in mounts.lines if line.startswith('Failed to add watch')]
+		assert [mounts.told(real, 'two'), mounts.told(mounts.at('data'), 'three')] == ['two', 'data/three']
+
+
+@pytest.mark.inotify
+def test_a_bind_of_a_folder_of_an_inner_disk_is_watched_again_where_the_disk_goes_first(job, monkeypatch, fake_mount_table):
+	# FAILS without also_shown(): the watches of what the bind mount still shows had the disk's name. (amnt sorts before disk: the start's walk leaves them there, and the look at a mount that stayed is done before the disk's go)
+	seed_monitor(job, {'amnt/': None, 'disk/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	folder = mounts.disk + '/sub'
+	mounts.now({'disk': mounts.disk, 'amnt': folder})
+	with mounts:
+		assert mounts.told(folder, 'one') == 'disk/sub/one'
+		brought = mounts.brings({'amnt': folder})
+		assert mounts.told(folder, 'two') == 'amnt/two' and brought == [('scan', 'disk'), ('scan', 'amnt')]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('what', ['amnt hides the folder that bmnt shows', 'bmnt hides the folder that amnt shows', 'each shows the folder that holds the other'])
+def test_two_mounts_that_go_in_one_table_leave_each_folder_watched(job, monkeypatch, fake_mount_table, what):
+	# FAILS where a mount's folder is looked for before every watch that goes has gone, or not at all: which of the two comes first by its name then decides whether a folder is left with no watch, and no line
+	hider, bound = what[:4], 'bmnt' if what.startswith('amnt') else 'amnt'
+	seed_monitor(job, {'amnt/data/sub/': None, 'bmnt/data/sub/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		if what.startswith('each'):
+			there = {'amnt/data': mounts.at('bmnt'), 'bmnt/data': mounts.at('amnt')}
+			folders = ['amnt', 'amnt/data', 'amnt/data/sub', 'bmnt', 'bmnt/data', 'bmnt/data/sub']
+		else:
+			there = {bound: mounts.at(f'{hider}/data'), hider: mounts.outside}
+			folders = [f'{hider}/data', f'{hider}/data/sub']
+		for n in range(1, len(there) + 1):
+			mounts.now(dict(list(there.items())[:n]))
+			mounts.settled()
+		mounts.brings({})
+		assert 'full_scan' not in dict(mounts.queued) and mounts.walks == 0
+		assert [mounts.told(mounts.at(folder), str(n)) for n, folder in enumerate(folders)] == [f'{folder}/{n}' for n, folder in enumerate(folders)]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('old, new', [('amnt', 'bmnt'), ('bmnt', 'amnt')])
+def test_a_disk_moved_to_another_path_is_watched_there(job, monkeypatch, fake_mount_table, old, new):
+	# FAILS to amnt, the name that sorts first, where the paths that changed themselves are left out of the places looked at: its walk met the watches while they still had the old name, and they went with that
+	seed_monitor(job, {'amnt/': None, 'bmnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({old: mounts.disk})
+		assert mounts.told(mounts.disk + '/sub', 'one') == f'{old}/sub/one'
+		brought = mounts.brings({new: mounts.disk})
+		assert [mounts.told(mounts.disk, 'two'), mounts.told(mounts.disk + '/sub', 'three')] == [f'{new}/two', f'{new}/sub/three']
+		assert set(brought) == {('scan', old), ('scan', new)}
+
+
+@pytest.mark.inotify
+def test_a_folder_is_watched_again_once_a_disk_hides_the_bind_mount_that_showed_it_too(job, monkeypatch, fake_mount_table):
+	# FAILS where only the mounts that left the table are asked for what they showed: the table goes on naming the hidden one, and data's watch, which had its name, goes with what the disk hides
+	seed_monitor(job, {'data/sub/': None, 'box/mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		data = mounts.at('data')
+		mounts.now({'box/mnt': data})
+		assert mounts.told(data, 'one') == 'box/mnt/one'
+		brought = mounts.brings({'box/mnt': data, 'box': mounts.disk})
+		assert [mounts.told(data, 'two'), mounts.told(data + '/sub', 'three')] == ['data/two', 'data/sub/three']
+		assert brought == [('scan', 'box'), ('scan', 'data')]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('when', ['while it is mounted', 'in the moment it is mounted'])
+@pytest.mark.parametrize('what', ['the folder that holds the mount', 'the folder that it shows'])
+def test_a_folder_renamed_while_a_mount_is_below_it_or_shows_it_is_watched_once_that_goes(job, monkeypatch, fake_mount_table, what, when):
+	# FAILS where the table is not read again after a folder's rename, which changes what the table says and tells nobody (but where the shown folder is renamed later on: its watch goes with it): the umount is looked for at the old
+	# path, and the folder it uncovers has no watch; or the table that told of the mount names the shown folder by its old name, or the mount at a path that is gone, and the shown folder has no watch once the mount goes
+	seed_monitor(job, {'data/sub/': None, 'box/mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		old = 'box' if what == 'the folder that holds the mount' else 'data'
+		def renamed():
+			mounts.renamed(old, old + '.old')
+		# (the start's own table is taken: what the monitor hands over next is the mount's, once)
+		mounts.settled()
+		if when == 'in the moment it is mounted':
+			mounts.moment = renamed
+		mounts.now({'box/mnt': mounts.at('data')})
+		if when == 'while it is mounted':
+			mounts.settled()
+			renamed()
+		wait_until(lambda: mounts.moment is None, timeout=5, message='the watcher did not take the table')
+		# (its reads alone: whether it takes the table that the rename changed is what is tested)
+		mounts.settled(table=False)
+		mounts.now({})
+		folders = ['box.old/mnt', 'data', 'data/sub'] if old == 'box' else ['box/mnt', 'data.old', 'data.old/sub']
+		assert [mounts.told(mounts.at(folder), str(n)) for n, folder in enumerate(folders)] == [f'{folder}/{n}' for n, folder in enumerate(folders)]
+
+
+@pytest.mark.inotify
+def test_a_folder_renamed_right_as_the_bind_mount_that_showed_it_goes_is_watched(job, monkeypatch, fake_mount_table):
+	# FAILS where only the paths that the table names are looked at: it names the folder by its old name, and its watch, which the rename's walk met at the new one, still has the mount's name in a busy tree, as settle() waits for a read
+	# that leaves no event behind
+	seed_monitor(job, {'data/sub/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'mnt': mounts.at('data')})
+		mounts.backed_up()
+		busy = [True]
+		queued_events = rv.queued_events
+		monkeypatch.setattr(rv, 'queued_events', lambda inotify: busy[0] or queued_events(inotify))
+		mounts.queued.clear()
+		mounts.mounts = []
+		mounts.write(tell=False)
+		mounts.renamed('data', 'data.old')
+		mounts.settled()
+		busy[0] = False
+		# (the folder alone: what is in it is looked at with it)
+		assert [event for event in mounts.queued if event[0] == 'scan'] == [('scan', 'mnt'), ('scan', 'data.old')]
+		assert [mounts.told(mounts.at('data.old'), 'one'), mounts.told(mounts.at('data.old/sub'), 'two')] == ['data.old/one', 'data.old/sub/two']
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('first', ['the rename is read', 'a table is handed over'])
+def test_a_backup_is_told_of_a_disk_that_a_rename_took_to_another_path(job, monkeypatch, fake_mount_table, first):
+	# FAILS where the watcher alone gets the table that it reads after a rename: the disk unmounted again before the monitor's next one, a backup that met its files at the new path meanwhile takes the bare folder there for an emptied one.
+	# [a table is handed over] FAILS where the old path stays in what left: the job is told of the new path before the watcher has read the rename, so the old one counts as a mount that went
+	seed_monitor(job, {'box/usb/': None})
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	with _Mounts(job, monkeypatch, fake_mount_table, control=control) as mounts:
+		mounts.now({'box/usb': mounts.disk})
+		mounts.settled()
+		if first == 'a table is handed over':
+			with mounts.unread():
+				mounts.renamed('box', 'box.old')
+				_a_table_waits(monkeypatch, fake_mount_table.monitor)
+		else:
+			mounts.renamed('box', 'box.old')
+		mounts.settled(table=False)
+		# the old path goes as the new one comes, and is not one that left
+		assert control.inner_mounts_seen() == {'box.old/usb/'} and not control.inner_mounts_left()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('way', ['to another name', 'by way of a folder that the skip list leaves out'])
+def test_a_folder_renamed_over_and_over_leaves_the_job_one_path_for_the_mount_in_it(job, monkeypatch, fake_mount_table, way):
+	# FAILS where the job keeps the mount's path under each name that the folder has had, in what it has seen and in what left, until its next batch
+	seed_monitor(job, {'box/usb/': None, 'skip/': None})
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	with _Mounts(job, monkeypatch, fake_mount_table, skip_list=rv.SkipList(job.monitor, ['skip/']), control=control) as mounts:
+		mounts.now({'box/usb': mounts.disk})
+		mounts.settled()
+		name = 'box'
+		for n in range(100):
+			if way != 'to another name':
+				mounts.renamed(name, 'skip/held')
+				name = 'skip/held'
+			mounts.renamed(name, f'box{n}')
+			name = f'box{n}'
+		mounts.settled(table=False)
+		assert control.inner_mounts_seen() == {'box99/usb/'} and not control.inner_mounts_left()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('bound', ['while it runs', 'before the start'])
+@pytest.mark.parametrize('name', ['mnt', 'amnt'])
+def test_a_folder_moved_out_of_the_tree_while_a_mount_shows_it_is_watched_there_from_the_next_table(job, monkeypatch, fake_mount_table, name, bound):
+	# pin: its watch had its own name, and went with that. The monitor reads the table anew each FS_RECHECK_SECONDS, and it names the folder by its new path then, as of a mount that was replaced
+	seed_monitor(job, {'data/sub/': None, name + '/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	if bound == 'before the start':
+		mounts.now({name: mounts.at('data')})
+	with mounts:
+		mounts.now({name: mounts.at('data')})
+		mounts.backed_up()
+		mounts.renamed('data', mounts.outside + '/data')
+		mounts.settled(table=False)
+		fake_mount_table.monitor.wake()
+		assert [mounts.told(mounts.outside + '/data', 'one'), mounts.told(mounts.outside + '/data/sub', 'two')] == [name + '/one', name + '/sub/two']
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('left_out', ['/data/', '/data/sub/'])
+def test_a_folder_that_the_skip_list_leaves_out_is_not_watched_once_its_bind_mount_goes(job, monkeypatch, fake_mount_table, left_out):
+	# FAILS where the skip list is not asked about the folder itself: a walk asks it only of what is below the folder it starts at
+	seed_monitor(job, {'data/sub/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table, skip_list=rv.SkipList(job.monitor, [left_out])) as mounts:
+		data = mounts.at('data')
+		mounts.now({'mnt': data})
+		assert mounts.told(data, 'one') == 'mnt/one'
+		watched = left_out == '/data/sub/'
+		brought = mounts.brings({})
+		assert [mounts.told(data, 'two'), mounts.told(data + '/sub', 'three')] == ['data/two' if watched else None, None]
+		assert brought == [('scan', 'mnt')] + [('scan', 'data')] * watched
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('by_then', ['gone', 'a link'])
+def test_a_folder_that_is_none_by_the_time_its_bind_mount_goes_is_passed_over(job, monkeypatch, fake_mount_table, by_then):
+	# FAILS where the folder that the table names is not looked at: a line and a comparison of what is not there, and a link followed to a folder outside
+	seed_monitor(job, {'data/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		data = mounts.at('data')
+		def goes():
+			os.rename(data, mounts.outside + '/data')
+			if by_then == 'a link':
+				os.symlink(mounts.outside + '/data', data)
+		mounts.now({'mnt': data})
+		mounts.backed_up()
+		mounts.moment = goes
+		brought = mounts.brings({})
+		assert ('scan', 'mnt') in brought and ('scan', 'data') not in brought and not [line for line in mounts.lines if 'showed was at' in line]
+		assert mounts.told(mounts.outside + '/data', 'one') is None
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('then', ['the bind mount goes', 'the next table is read'])
+def test_a_link_in_place_of_a_folder_above_one_that_a_mount_shows_stays_a_link(job, session, monkeypatch, fake_mount_table, then):
+	# FAILS where the folder that the table names is looked at through a link that stands above it: the next version then does not hold the link
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	one = session({'top/data/f': 'old', 'mnt/': None})
+	mounts.now({'mnt': mounts.at('top/data')})
+	mounts.settled()
+	one.back_up_next()
+	# mv top <outside>/top; ln -s <outside>/top top: the mount goes on showing data, by its new path, which the table has for whoever reads it next
+	moved = mounts.outside + '/top'
+	mounts.mounts = [(number, point, moved + '/data') for number, point, _ in mounts.mounts]
+	mounts.write(tell=False)
+	os.rename(mounts.at('top'), moved)
+	os.symlink(moved, mounts.at('top'))
+	one.back_up_next()
+	mounts.lines.clear()
+	if then == 'the bind mount goes':
+		mounts.now({})
+	else:
+		fake_mount_table.monitor.wake()
+	mounts.settled()
+	one.back_up_next()
+	assert version_view(job)['top'] == live_view(job)['top'] and live_view(job)['top'][0] == 'l'
+	assert not [line for line in mounts.lines if 'showed was at' in line] and not [path for path in mounts.watches.values() if path.startswith(mounts.at('top') + '/')]
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('bound', ['while it runs', 'before the start'])
+@pytest.mark.parametrize('spelled', ['top/DATA', 'TOP/data'])
+def test_a_folder_that_a_bind_mount_names_by_another_spelling_is_watched_by_its_listed_name(job, monkeypatch, fake_mount_table, spelled, bound):
+	# FAILS where the folder that the table names is walked as it names it: on a filesystem that takes both spellings for one, a change is told under a second folder, top/DATA/ or TOP/, and the listed one stays as it was
+	seed_monitor(job, {'top/data/sub/': None, 'mnt/': None})
+	folding = Folding(monkeypatch, os.path.realpath(job.monitor), 'casefold')
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	real = mounts.real
+	monkeypatch.setattr(mounts, 'real', lambda path: folding.spelled(real(path)))
+	data, bind = mounts.at('top/data'), {'mnt': mounts.at(spelled)}
+	if bound == 'before the start':
+		mounts.now(bind)
+	with mounts:
+		mounts.now(bind)
+		brought = mounts.brings({})
+		assert [mounts.told(data, 'one'), mounts.told(data + '/sub', 'two')] == ['top/data/one', 'top/data/sub/two']
+		assert brought == [('scan', 'mnt'), ('full_scan', '.')] and mounts.walks == 1
+		assert [line for line in mounts.lines if 'showed was at' in line] == [f'What {mounts.at("mnt")} showed was at {bind["mnt"]}, watching {job.monitor} again and comparing it with the vault']
+
+
+@pytest.mark.inotify
+def test_a_level_above_a_shown_folder_that_cannot_be_listed_counts_as_listed(job, monkeypatch, fake_mount_table):
+	# pin: the listing that is asked for the spelling is no more than that. Where it fails, the folder is watched at its own name, as the look after it says what it is
+	seed_monitor(job, {'top/data/sub/': None, 'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		data = mounts.at('top/data')
+		mounts.now({'mnt': data})
+		mounts.backed_up()
+		scandir = os.scandir
+		def refused(path='.'):
+			if path == mounts.at('top'):
+				raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+			return scandir(path)
+		monkeypatch.setattr(os, 'scandir', refused)
+		assert mounts.brings({}) == [('scan', 'mnt'), ('scan', 'top/data')] and mounts.walks == 0
+		assert mounts.told(data, 'one') == 'top/data/one'
+
+
+@pytest.mark.inotify
+def test_a_mount_table_that_is_older_than_the_one_it_replaced_is_read_again_as_it_is_taken(job, monkeypatch, fake_mount_table):
+	# FAILS where the loop follows the table that was stored last: the one read after a folder's rename can be stored after the monitor's newer one, and a mount that went since is then followed at the next minute's table only
+	seed_monitor(job, {'mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'mnt': mounts.disk})
+		mounts.backed_up()
+		older = rv.current_mount_table()
+		mounts.lines.clear()
+		mounts.mounts = []
+		mounts.write(tell=False)
+		for store in list(fake_mount_table.monitor.subscribers.values()):
+			store(older)
+		# (its reads alone: whether it follows the table that is, not the one it was handed, is what is tested)
+		mounts.settled(table=False)
+		assert f'Inner mount {mounts.at("mnt")} unmounted, watching what is there now and comparing it with the vault' in mounts.lines
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('moved', ['out of the tree', 'to another name in it'])
+def test_a_link_in_place_of_a_folder_above_a_mount_point_stays_a_link(job, session, monkeypatch, fake_mount_table, moved):
+	# FAILS where the mount point's path is walked and compared whatever stands above it: the next version then does not hold the link
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	one = session({'box/mnt/': None, 'keep': 'k'})
+	mounts.now({'box/mnt': mounts.disk})
+	mounts.settled()
+	one.back_up_next()
+	new = os.path.join(mounts.outside, 'box') if moved == 'out of the tree' else 'box2'
+	# mv box <new>; ln -s <new> box: the mount point goes along, and the table that is read after it names it there
+	mounts.renamed('box', new)
+	os.symlink(new, mounts.at('box'))
+	mounts.queued.clear()
+	fake_mount_table.monitor.wake()
+	mounts.settled()
+	one.back_up_next()
+	assert ('scan', 'box/mnt') not in mounts.queued and not [path for path in mounts.watches.values() if path.startswith(mounts.at('box') + '/')]
+	assert version_view(job)['box'][0] == 'l'
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('seed', range(40))
+def test_random_mounts_leave_every_folder_watched_and_every_change_compared(job, monkeypatch, fake_mount_table, seed):
+	'''
+	Up to three mounts, umounts (umount -R too), moves and mounts made anew in one table, of folders of the tree, the tree whole, folders outside it and another disk, nested, crossed and hidden, in walks of any order. After each table:
+	every folder that the tree shows has its watch, at a path that shows it; what was told of a folder is in the vault at one path that shows it still, or that path is compared; and the whole tree is compared only where a mount that came or
+	went showed all of it.
+	'''
+	rng = random.Random(seed)
+	tree, points = ['a/x/sub', 'a/y', 'b/x', 'b/y', 'c/x/sub', 'd'], ['a', 'a/x', 'a/y', 'b', 'b/x', 'c', 'c/x', 'd']
+	seed_monitor(job, {rel + '/': None for rel in tree})
+	order = rng.sample(['a', 'b', 'c', 'd', 'x', 'y', 'sub'], 7)
+	mounts = _Mounts(job, monkeypatch, fake_mount_table, first=order.index)
+	for top in (mounts.outside, mounts.disk):
+		os.makedirs(top + '/x/sub')
+		os.makedirs(top + '/y')
+		os.rmdir(top + '/sub')
+	shown = [mounts.m] + [mounts.at(rel) for rel in [*tree, 'a', 'b', 'c', 'a/x', 'c/x']] * 2 + [top + rel for top in (mounts.outside, mounts.disk) for rel in ('', '/x', '/y')]
+	def mount(point, folder):
+		# the path is a folder now, whatever is mounted above it
+		if stat.S_ISDIR(mode_of(mounts.real(mounts.at(point)))):
+			mounts.number += 1
+			mounts.mounts.append((mounts.number, point, folder))
+	def mode_of(path):
+		try:
+			return mounts.stat(path).st_mode
+		except OSError:
+			return 0
+	def change():
+		what, seen = rng.choice(['mount'] * 3 + ['umount'] * 3 + ['umount -R', 'made anew', 'moved']), mounts.seen()
+		if what == 'mount' or not seen:
+			mount(rng.choice(points), rng.choice(shown))
+			return
+		one = rng.choice(seen)
+		# the kernel takes no mount away while another stays mounted in it, so whatever takes one away takes those in it too
+		for gone in [other for other in seen if (other[1] + '/').startswith(one[1] + '/')]:
+			mounts.mounts.remove(gone)
+		if what in ('made anew', 'moved'):
+			mount(one[1] if what == 'made anew' else rng.choice(points), one[2])
+	def names():
+		'''{folder: the paths in the tree that show it}'''
+		found = {}
+		def walk(path):
+			folder = mounts.real(path)
+			found.setdefault(folder, set()).add(path)
+			for name in os.listdir(folder):
+				if stat.S_ISDIR(mode_of(mounts.real(f'{path}/{name}'))):
+					walk(f'{path}/{name}')
+		walk(mounts.m)
+		return found
+	def told_at(folder):
+		'''The path that the folder's watch has, or None.'''
+		watch = mounts.add(mounts.inotify, folder, mounts.mask)
+		if watch in mounts.watches:
+			return mounts.watches[watch].rstrip('/')
+		mounts.inotify.rm_watch(watch)
+	def whole():
+		return {mount for mount in mounts.mounts if mount[2] == mounts.m}
+	if rng.random() < 0.6:
+		change()
+		mounts.write()
+	# {folder: [the paths at which the vault has each change of it]}
+	changes = {}
+	with mounts:
+		mounts.backed_up()
+		for _ in range(7):
+			for folder, paths in names().items():
+				changes.setdefault(folder, []).append({told_at(folder)} & paths)
+			mounts.queued.clear()
+			before = whole()
+			for _ in range(rng.choice([1, 1, 2, 3])):
+				change()
+			mounts.write()
+			mounts.backed_up()
+			compared = [os.path.normpath(mounts.at(path)) for event, path in mounts.queued if event in ('scan', 'full_scan', 'create')]
+			assert 'full_scan' not in dict(mounts.queued) or before | whole()
+			for folder, paths in names().items():
+				assert told_at(folder) in paths, mounts.mounts
+				again = {path for path in paths if any((path + '/').startswith(top + '/') for top in compared)}
+				changes[folder] = [having & paths | again for having in changes.get(folder, ())]
+				assert all(changes[folder]), (folder, mounts.mounts)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('box', ['a_folder', 'a_link'])
+def test_a_mount_that_left_is_not_compared_while_a_link_stands_above_it(job, monkeypatch, tmp_path, box):
+	# FAILS for the link: a scan of box/mnt/ is queued while a link stands above it, where nothing is looked at
+	from tests.test_jobs import a_changed_file, one_batch_through_the_backuper
+	seed_monitor(job, {'a.txt': 'a', 'box/mnt/f': 'f'})
+	left, scans, event = set(), [], rv.ChangeEvent
+	monkeypatch.setattr(rv.JobControl, 'inner_mounts_left', lambda control: set(left))
+	def noted(*args):
+		if args[2] == 'scan':
+			scans.append(args[3])
+			left.clear()
+		return event(*args)
+	monkeypatch.setattr(rv, 'ChangeEvent', noted)
+	def before():
+		left.add('box/mnt/')
+		if box == 'a_link':
+			os.rename(os.path.join(job.monitor, 'box'), str(tmp_path / 'elsewhere'))
+			os.symlink(str(tmp_path / 'elsewhere'), os.path.join(job.monitor, 'box'))
+	one_batch_through_the_backuper(job, monkeypatch, lambda: [a_changed_file(job)], before=before)
+	assert scans == ([os.path.join(job.monitor, 'box', 'mnt')] if box == 'a_folder' else [])
+
+
+def _below(root: str) -> dict:
+	'''{path below root: its inode} of every entry but the probes, by its folders' listings alone, as no file is opened.'''
+	return {os.path.relpath(os.path.join(folder, name), root): os.lstat(os.path.join(folder, name)).st_ino for folder, folders, files in os.walk(root) for name in folders + files if not name.startswith('.probe')}
+
+
+def _points(m: str, mounts: dict) -> list:
+	'''A mount table line for each {number: path below the monitored folder} of mounts, by its real path, as the kernel names a mount point.'''
+	return [_mount_line(number, os.path.join(os.path.realpath(m), rel)) for number, rel in mounts.items()]
+
+
+def _no_longer_readable(monkeypatch, m: str, rels, places):
+	'''The file f in each folder of rels loses its mode, and its folder d cannot be listed at any of places, the paths that it has before and after a rename.'''
+	def fail():
+		raise OSError(errno.EIO, os.strerror(errno.EIO))
+	for rel in places:
+		on_folder_open(monkeypatch, os.path.join(m, rel, 'd'), fail, by_path=False)
+	for rel in rels:
+		os.chmod(os.path.join(m, rel, 'f'), 0)
+
+
+def _queued(batch, m: str) -> list:
+	return [(event.event, os.path.relpath(event.path, m)) for event in batch if '.probe' not in event.path]
+
+
+def _a_table_waits(monkeypatch, monitor):
+	'''The monitor hands its subscribers a table now, and this returns once they have it.'''
+	handed, notify = [], monitor.notify
+	monkeypatch.setattr(monitor, 'notify', lambda table: (notify(table), handed.append(1)))
+	monitor.wake()
+	wait_until(lambda: handed, message='no table')
+
+
+# (the disks mounted, {number: path}; what is done; where they are mounted then)
+_RENAMES_WITH_MOUNTS = {
+	'the folder that holds one': ({40: 'box/usb'}, [('mv', 'box', 'box.old')], {40: 'box.old/usb'}),
+	'two below it': ({40: 'box/usb', 41: 'box/usb2'}, [('mv', 'box', 'box.old')], {40: 'box.old/usb', 41: 'box.old/usb2'}),
+	'one below another': ({40: 'box/usb', 41: 'box/usb/in'}, [('mv', 'box', 'box.old')], {40: 'box.old/usb', 41: 'box.old/usb/in'}),
+	'a rename of a rename in one read': ({40: 'box/usb'}, [('mv', 'box', 'box2'), ('mv', 'box2', 'box3')], {40: 'box3/usb'}),
+	'beside a held move-out': ({40: 'box/usb'}, [('mv', 'two', '@out/two'), ('mv', 'box', 'box.old')], {40: 'box.old/usb'}),
+}
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('table', ['read after the rename', 'waiting as its events are read'])
+@pytest.mark.parametrize('state', _RENAMES_WITH_MOUNTS)
+def test_a_renamed_folder_keeps_what_cannot_be_read_on_the_disks_mounted_in_it(job, session, monkeypatch, fake_mount_table, state, table):
+	# FAILS where the mounts stay at their old paths: the table shows each gone and one come, both are compared with the version from before the rename, and what cannot be read on a disk is in no new version. And
+	# [waiting] where a table is followed before the events of the renames that it tells are handled, as one that the monitor hands over in the meantime is
+	before, steps, after = _RENAMES_WITH_MOUNTS[state]
+	m = job.monitor.rstrip('/')
+	out = os.path.join(os.path.dirname(m), 'outside')
+	os.makedirs(out)
+	tree = {f'{rel}/{name}': f'{rel} {name} ' * 500 for rel in before.values() for name in ('f', 'd/g', 'ok')}
+	fake_mount_table.write(*_points(m, before), tell=False)
+	one = session({**tree, 'two/note': 'n', 'keep': 'k'})
+	_no_longer_readable(monkeypatch, m, before.values(), {*before.values(), *after.values()})
+	one.back_up_next()
+	was = _below(latest_version(job).path)
+	compared, same_file = [], rv.same_file
+	monkeypatch.setattr(rv, 'same_file', lambda *args, **kwargs: (compared.append(args[0]), same_file(*args, **kwargs))[1])
+	with one.unread():
+		for step in steps:
+			one.apply(tuple(part.replace('@out', out) for part in step))
+		fake_mount_table.write(*_points(m, after), tell=False)
+		if table == 'waiting as its events are read':
+			_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert not [event for event, _ in _queued(batch, m) if event in ('scan', 'full_scan')], _queued(batch, m)
+	one.back_up(batch)
+	version = _below(latest_version(job).path)
+	assert set(version) == set(_below(m))
+	assert not compared
+	for number, rel in before.items():
+		for name in ('f', 'd/g'):
+			assert version[f'{after[number]}/{name}'] == was[f'{rel}/{name}']
+	# the disks are watched where they are now, and the next table that the monitor hands over finds nothing to compare
+	for rel in after.values():
+		open(os.path.join(m, rel, 'new'), 'w').close()
+	_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert not [event for event, _ in _queued(batch, m) if event in ('scan', 'full_scan')], _queued(batch, m)
+	one.back_up(batch)
+	assert set(_below(latest_version(job).path)) == set(_below(m))
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('table', ['read after the renames', 'waiting as their events are read'])
+@pytest.mark.parametrize('before, steps, after', [
+	({40: 'box/usb', 41: 'two/usb'}, [('mv', 'box', 't'), ('mv', 'two', 'box'), ('mv', 't', 'two')], {40: 'two/usb', 41: 'box/usb'}),
+	({40: 'box/usb', 41: 'two/usb'}, [('exchange', 'box', 'two')], {40: 'two/usb', 41: 'box/usb'}),
+	({40: 'box/usb'}, [('exchange', 'box', 'two')], {40: 'two/usb'}),
+], ids=['by three moves', 'by one exchange', 'one mount, by one exchange'])
+def test_two_folders_that_change_places_take_their_mounts_along(job, session, monkeypatch, fake_mount_table, before, steps, after, table):
+	# FAILS as above. (What cannot be read is left out of this: such a change of places loses it with no mount in either folder too)
+	m = job.monitor.rstrip('/')
+	fake_mount_table.write(*_points(m, before), tell=False)
+	one = session({**{f'{rel}/{name}': f'{rel} {name} ' * 500 for rel in before.values() for name in ('f', 'd/g')}, 'two/note': 'n', 'keep': 'k'})
+	with one.unread():
+		for step in steps:
+			one.apply(step)
+		fake_mount_table.write(*_points(m, after), tell=False)
+		if table == 'waiting as their events are read':
+			_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert not [event for event, _ in _queued(batch, m) if event in ('scan', 'full_scan')], _queued(batch, m)
+	one.back_up(batch)
+	assert version_view(job) == live_view(job)
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('way', ['out of the monitored folder', 'into it'])
+def test_a_folder_that_holds_a_disk_leaves_the_monitored_folder_or_comes_into_it(job, session, monkeypatch, fake_mount_table, way):
+	# pin: no folder of the tree is renamed, so nothing is carried: the mount that went and the one that came are compared
+	m = job.monitor.rstrip('/')
+	out = os.path.join(os.path.dirname(m), 'outside')
+	os.makedirs(out + '/in/usb')
+	open(out + '/in/usb/g', 'w').close()
+	fake_mount_table.write(*_points(m, {40: 'box/usb'}), tell=False)
+	one = session({'box/usb/f': 'F' * 5000, 'keep': 'k'})
+	with one.unread():
+		if way == 'into it':
+			one.apply(('mv', out + '/in', 'in'))
+			fake_mount_table.write(*_points(m, {40: 'box/usb', 41: 'in/usb'}), tell=False)
+		else:
+			one.apply(('mv', 'box', out + '/box'))
+			fake_mount_table.write(_mount_line(40, os.path.join(out, 'box/usb')), tell=False)
+		_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert ('scan', 'in/usb' if way == 'into it' else 'box/usb') in _queued(batch, m)
+	one.back_up(batch)
+	assert version_view(job) == live_view(job)
+
+
+@pytest.mark.inotify
+def test_a_table_read_between_the_two_events_of_a_rename_is_followed_after_the_second(job, session, monkeypatch, fake_mount_table):
+	# FAILS where a table is followed while an event of the rename that it tells is unread: the mount is at neither path that is known then, and both are compared
+	m = job.monitor.rstrip('/')
+	fake_mount_table.write(*_points(m, {40: 'box/usb'}), tell=False)
+	one = session({'box/usb/f': 'F' * 5000, 'keep': 'k'})
+	_no_longer_readable(monkeypatch, m, ['box/usb'], [])
+	one.back_up_next()
+	real_read, real_queued, unread, split = rv.inotify_simple.INotify.read, rv.queued_events, [], [True]
+	def read(inotify, *args, **kwargs):
+		if unread:
+			events, unread[:] = list(unread), []
+			return events
+		events = real_read(inotify, *args, **kwargs)
+		for n, event in enumerate(events):
+			if split and event.mask & rv.inotify_simple.flags.MOVED_FROM:
+				split.clear()
+				unread.extend(events[n + 1:])
+				return events[:n + 1]
+		return events
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read)
+	monkeypatch.setattr(rv, 'queued_events', lambda inotify: real_queued(inotify) + len(unread))
+	with one.unread():
+		one.apply(('mv', 'box', 'box.old'))
+		fake_mount_table.write(*_points(m, {40: 'box.old/usb'}), tell=False)
+		_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert not split and ('move', 'box.old') in _queued(batch, m) and not [event for event, _ in _queued(batch, m) if event == 'scan'], _queued(batch, m)
+	one.back_up(batch)
+	assert set(_below(latest_version(job).path)) == set(_below(m))
+
+
+@pytest.mark.inotify
+def test_a_busy_tree_does_not_hold_back_a_mount_table(job, monkeypatch, fake_mount_table):
+	# pin: a table is held back while events are unread, and no longer than one read where it stays as it is: with events unread at every look, a second disk mounted is still followed
+	seed_monitor(job, {'mnt/': None, 'usb/': None})
+	monkeypatch.setattr(rv, 'queued_events', lambda inotify: 32)
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	mounts.now({'mnt': mounts.disk})
+	with mounts:
+		mounts.now({'mnt': mounts.disk, 'usb': mounts.outside})
+		wait_until(lambda: ('scan', 'usb') in mounts.queued, interval=0.001, message='the table is never followed')
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('shown', ['data', 'box/data'])
+def test_a_renamed_folder_takes_a_bind_mount_in_it_along(job, session, monkeypatch, fake_mount_table, shown):
+	# FAILS where the mount stays at its old path: box/mnt is gone and box.old/mnt new, both are compared, and what cannot be read under it is in no new version. [box/data] the folder that it shows is renamed with it, so
+	# the table names that one by another path too. (The files at box/mnt stand for what the mount shows there)
+	m = job.monitor.rstrip('/')
+	moved = shown.replace('box/', 'box.old/')
+	def bound(point, folder):
+		return f'40 22 8:1 {os.path.join(os.path.realpath(m), folder)} {os.path.join(os.path.realpath(m), point)} rw - ext4 /dev/sda1 rw\n'
+	fake_mount_table.write(bound('box/mnt', shown), tell=False)
+	one = session({'box/mnt/f': 'F' * 5000, 'box/mnt/ok': 'O' * 5000, f'{shown}/x': 'x', 'keep': 'k'})
+	_no_longer_readable(monkeypatch, m, ['box/mnt'], [])
+	one.back_up_next()
+	was = _below(latest_version(job).path)
+	with one.unread():
+		one.apply(('mv', 'box', 'box.old'))
+		fake_mount_table.write(bound('box.old/mnt', moved), tell=False)
+		_a_table_waits(monkeypatch, fake_mount_table.monitor)
+	batch = one.take()
+	assert not [event for event, _ in _queued(batch, m) if event in ('scan', 'full_scan')], _queued(batch, m)
+	one.back_up(batch)
+	version = _below(latest_version(job).path)
+	assert set(version) == set(_below(m)) and version['box.old/mnt/f'] == was['box/mnt/f']
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('then, at', [('moved by itself', 'two'), ('replaced', 'box2/mnt')])
+def test_a_mount_that_goes_its_own_way_after_a_rename_is_compared_where_it_was_and_where_it_is(job, monkeypatch, fake_mount_table, then, at):
+	# FAILS where a mount that the table does not show at the new path of its folder is followed there all the same: box/mnt is not compared, and the version keeps at box2/mnt what the disk held, which the folder there
+	# does not. [moved by itself] mv box box2 && mount --move box2/mnt two, no rename leads to where the mount is and no event tells of it. [replaced] umount box/mnt && mv box box2 && mount another at box2/mnt
+	seed_monitor(job, {'box/mnt/': None, 'two/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'box/mnt': mounts.disk})
+		mounts.backed_up()
+		mounts.queued.clear()
+		def both():
+			mounts.renamed('box', 'box2')
+			if then == 'replaced':
+				mounts.number += 1
+				mounts.mounts = [(mounts.number, 'box2/mnt', mounts.outside)]
+			else:
+				mounts.mounts = [(number, 'two', folder) for number, _, folder in mounts.mounts]
+			mounts.write()
+		mounts.moment = both
+		fake_mount_table.monitor.wake()
+		wait_until(lambda: ('scan', at) in mounts.queued, interval=0.001, message='the mount at its new place is not compared')
+		mounts.settled()
+		assert ('scan', 'box/mnt') in mounts.queued, mounts.queued
+		assert mounts.told(mounts.disk if then == 'moved by itself' else mounts.outside, 'one') == f'{at}/one'
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('when', ['in one read', 'once the table after the rename is taken'])
+def test_a_folder_renamed_right_as_the_mount_in_it_goes_is_watched_once_it_is_gone(job, session, monkeypatch, fake_mount_table, when):
+	# FAILS where the mount is looked for at its old path: box/mnt, which is no more, is compared, and what the umount uncovers at the new name has no watch until the next start
+	m = job.monitor.rstrip('/')
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	one = session({'box/mnt/': None, 'keep': 'k'})
+	mounts.now({'box/mnt': mounts.disk})
+	mounts.settled()
+	one.back_up_next()
+	mounts.queued.clear()
+	with one.unread():
+		mounts.renamed('box', 'box.old')
+		if when == 'in one read':
+			mounts.now({})
+	if when != 'in one read':
+		mounts.moment = lambda: mounts.now({})
+		fake_mount_table.monitor.wake()
+		# (the line, not the moment: that is taken before the table it writes is there)
+		wait_until(lambda: any(' unmounted, ' in line for line in mounts.lines), message='the umount is not followed')
+	mounts.settled()
+	assert ('scan', 'box.old/mnt') in mounts.queued and ('scan', 'box/mnt') not in mounts.queued, mounts.queued
+	open(mounts.at('box.old/mnt/after'), 'w').close()
+	batch = one.take()
+	assert ('create', 'box.old/mnt/after') in _queued(batch, m)
+	one.back_up(batch)
+	assert 'box.old/mnt/after' in _below(latest_version(job).path)
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('when', ['as the table is followed', 'inside the next read'])
+def test_a_batch_taken_right_after_a_table_is_followed_leaves_no_folder_that_drops_its_events(job, monkeypatch, fake_mount_table, when):
+	# FAILS where the watch that the walk of a mount met at another path is put there after the next read, not before it: a batch taken meanwhile passes for none, so no copy of the folder is queued, and what comes in it is
+	# dropped until that copy runs. a shows box/data, whose watch has data's own name until box is renamed and the table names what a shows by its new path.
+	# [inside the next read] FAILS where the walk's find is only noted with the takes counted before the read, and the watch is put there after it: the take then queues a copy that nothing calls for
+	seed_monitor(job, {'box/data/sub/': None, 'a/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	mounts.now({'a': mounts.at('box/data')})
+	follow, read, due, taken = rv.follow_inner_mounts, rv.inotify_simple.INotify.read, [], []
+	def take():
+		with mounts.lock:
+			taken.append(mounts.queue.take())
+	def followed(*args, **kwargs):
+		queued = follow(*args, **kwargs)
+		if queued and not taken:
+			take() if when == 'as the table is followed' else due.append(True)
+		return queued
+	def reading(*args, **kwargs):
+		if due and not taken:
+			take()
+		return read(*args, **kwargs)
+	monkeypatch.setattr(rv, 'follow_inner_mounts', followed)
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'read', reading)
+	with mounts:
+		mounts.settled()
+		mounts.renamed('box', 'box.old')
+		fake_mount_table.monitor.wake()
+		wait_until(lambda: taken, interval=0.001, message='the table is not followed')
+		mounts.settled(table=False)
+		# a take right at the table has a copy queued, as it left no event of the folder to the batch it took; one that comes after the watch is put there has none due
+		assert (('create', 'a') in mounts.queued) == (when == 'as the table is followed'), mounts.queued
+		data = mounts.at('box.old/data')
+		assert [mounts.told(data, 'one'), mounts.told(data + '/sub', 'two')] == ['a/one', 'a/sub/two']
+
+
+@pytest.mark.inotify
+def test_a_mount_renamed_into_a_folder_that_the_skip_list_leaves_out_there_is_not_walked(job, monkeypatch, fake_mount_table):
+	# pin: the skip list judges the path that a rename gives a mount too: none is looked at where it leaves it out
+	seed_monitor(job, {'box/usb/': None})
+	m = job.monitor.rstrip('/')
+	fake_mount_table.write(*_points(m, {40: 'box/usb'}), tell=False)
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	thread, queue, lock = _start(job, skip_list=rv.SkipList(job.monitor, ['box.old/usb/']))
+	try:
+		os.rename(m + '/box', m + '/box.old')
+		fake_mount_table.write(*_points(m, {40: 'box.old/usb'}))
+		wait_until(lambda: ('scan', 'box/usb') in _queued(_events(queue, lock), m), message='the mount is not followed')
+		assert ('scan', 'box.old/usb') not in _queued(_events(queue, lock), m)
+		assert not [line for line in lines if line.startswith('Adding watch for ') and line.endswith('box.old/usb')]
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('listed', ['as before', 'with a disk more'])
+def test_a_renamed_folder_takes_the_list_of_a_pool_mounted_in_it_along(job, session, monkeypatch, fake_pool, listed):
+	# FAILS [as before] where the pool's mount stays at its old path, and is compared at both. [a disk more] pin: the list kept goes with the mount, so a disk that joins at the very table of the rename is still told
+	m = job.monitor.rstrip('/')
+	pool = os.path.join(os.path.realpath(m), 'box/pool')
+	fake_pool.add(pool, ['a', 'b'])
+	one = session({'box/pool/': None, 'keep': 'k'})
+	new = os.path.join(os.path.realpath(m), 'box.old/pool')
+	with one.unread():
+		os.rename(m + '/box', m + '/box.old')
+		fake_pool.lines = [(new, line.replace(fstab_escape(pool), fstab_escape(new)), mount_id, unique) if point == pool else (point, line, mount_id, unique) for point, line, mount_id, unique in fake_pool.lines]
+		fake_pool.pools[new] = fake_pool.pools.pop(pool) + ([fake_pool.named('c')] if listed == 'with a disk more' else [])
+		os.makedirs(fake_pool.named('c'), exist_ok=True)
+		fake_pool.write()
+	batch = one.take()
+	assert [path for event, path in _queued(batch, m) if event == 'scan'] == (['box.old/pool'] if listed == 'with a disk more' else []), _queued(batch, m)
+
+
+@pytest.mark.inotify
+def test_a_folder_renamed_while_a_batch_runs_keeps_what_cannot_be_read_on_the_disk_in_it(job, poll_fast, monkeypatch, fake_mount_table):
+	# FAILS where the batch that ran compares the mount that left its old path, as the table read after the rename shows it: the next batch compares box/usb with the version from before the rename, and what cannot
+	# be read on the disk is in no new version. The job's own backuper and watcher, whose table the job is told of
+	m = job.monitor.rstrip('/')
+	seed_monitor(job, {'box/usb/f': 'F' * 5000, 'box/usb/d/g': 'G' * 5000, 'box/usb/ok': 'O' * 5000, 'keep': 'k'})
+	fake_mount_table.write(*_points(m, {40: 'box/usb'}), tell=False)
+	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), rv.JobControl(job.job_name)
+	control.start_attempt()
+	mounted, watching, held, go, armed = threading.Event(), threading.Event(), threading.Event(), threading.Event(), []
+	mounted.set()
+	do_backup = rv.do_backup
+	def held_once(*args, **kwargs):
+		done = do_backup(*args, **kwargs)
+		if armed:
+			armed.clear()
+			held.set()
+			go.wait(20)
+		return done
+	monkeypatch.setattr(rv, 'do_backup', held_once)
+	watcher = threading.Thread(target=Session.watch, kwargs=dict(monitor_path=job.monitor, to_process=queue, to_process_lock=lock, to_process_flag=flag, irm=rv.inotify_resource_manager(),
+		min_snapshot_delay_seconds=0.2, max_shapshot_delay_seconds=60, watching=watching, job=control), daemon=True)
+	backuper = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, mounted), kwargs=dict(job=control), daemon=True)
+	watcher.start()
+	assert watching.wait(10), 'the watcher did not start'
+	backuper.start()
+	try:
+		wait_until(lambda: committed_versions(job), timeout=30, message='no first version')
+		_no_longer_readable(monkeypatch, m, ['box/usb'], ['box/usb', 'box.old/usb'])
+		armed.append(True)
+		open(m + '/keep', 'w').write('changed')
+		assert held.wait(30), 'no batch'
+		# (the table first, told to nobody: the kernel's changes with the rename itself)
+		fake_mount_table.write(*_points(m, {40: 'box.old/usb'}), tell=False)
+		os.rename(m + '/box', m + '/box.old')
+		wait_until(lambda: 'box.old/usb/' in control.inner_mounts_seen(), timeout=10, message='the job is not told of the new path')
+		go.set()
+		# not by latest_version(), which would place a list that the batch is about to, and fail it
+		wait_until(lambda: 'box.old/usb/ok' in _below(committed_versions(job)[-1]), timeout=30, message='no version of the rename')
+		assert {'box.old/usb/f', 'box.old/usb/d/g'} <= set(_below(committed_versions(job)[-1]))
+	finally:
+		go.set()
+		control.fail('the test ends')
+		rv.GREEN_LIGHT.clear()
+		watcher.join(timeout=5)
+		backuper.join(timeout=5)
+		rv.GREEN_LIGHT.set()
+
+
+@pytest.mark.inotify
+def test_the_folders_of_a_disk_mounted_before_the_start_are_watched(job, monkeypatch, fake_mount_table):
+	# pin: of the stand-in too, whose walk must find what the mount shows and not the folder that it covers
+	seed_monitor(job, {'mnt/': None})
+	mounts = _Mounts(job, monkeypatch, fake_mount_table)
+	os.makedirs(mounts.disk + '/sub/deeper')
+	mounts.now({'mnt': mounts.disk})
+	with mounts:
+		assert [mounts.told(mounts.disk + '/sub', 'one'), mounts.told(mounts.disk + '/sub/deeper', 'two')] == ['mnt/sub/one', 'mnt/sub/deeper/two']
+
+
+@pytest.mark.unit
+def test_the_comparisons_of_what_a_mount_showed_are_counted(tmp_path, fake_mount_table, monkeypatch):
+	# FAILS where the folder that the mount showed is compared and not counted: the watcher takes the count for whether to let the tree settle before the batch
+	m = os.path.realpath(tmp_path / 'm')
+	os.makedirs(m + '/data')
+	os.makedirs(m + '/mnt')
+	fake_mount_table.write(f'40 22 8:1 {m}/data {m}/mnt rw - ext4 /dev/sda1 rw\n', tell=False)
+	watcher = _AnInnerPoolsWatcher(m, monkeypatch)
+	fake_mount_table.write(tell=False)
+	assert watcher.follow() == 2
+	assert watcher.queued() == [('scan', m + '/mnt'), ('scan', m + '/data')]
+
+
+@pytest.mark.unit
+def test_a_mount_that_comes_asks_no_pass_over_the_watches_for_one_found_where_none_is(tmp_path, fake_pool, monkeypatch):
+	# FAILS where the watches under the mount are looked through before found is asked, though it holds none: one pass over the watch map is the removal's own
+	monitor = os.path.realpath(tmp_path / 'm')
+	os.makedirs(monitor + '/disk')
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	passes, watches_under = [], rv.watches_under
+	monkeypatch.setattr(rv, 'watches_under', lambda *args: (passes.append(args[1]), watches_under(*args))[1])
+	fake_pool.add_mount(monitor + '/disk')
+	assert watcher.follow() == 1
+	assert passes == [monitor + '/disk']
