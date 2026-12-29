@@ -146,6 +146,23 @@ def test_the_memory_asked_for_is_by_the_paths_a_batch_holds(monkeypatch, events)
 	assert queue.full_scan_requested
 
 
+@pytest.mark.parametrize('room, kept', [(120 * 50 * 4, 59), (300 * 50 * 4, 100)], ids=['less than its events take', 'enough for them'])
+def test_the_memory_asked_for_is_by_the_events_of_one_path_too(monkeypatch, room, kept):
+	# FAILS on 0.56.7, which asks for the two paths of the batch alone: a journal that a database makes and removes around each write was kept however often it came and however little memory there was, and its batch took some 50 bytes
+	# for each time that nobody had asked for. 100 writes are 201 events, as of the writes to db the last alone is kept;
+	# with room for 120 the queue is given up at the 60th delete
+	monkeypatch.setattr(rv, 'QUEUE_KEEP_EVENTS', 20)
+	monkeypatch.setattr(rv, 'MEMORY_CHECK_SECONDS', 0)
+	_memory(monkeypatch, room, room, 0.0)
+	queue, writes = rv.ChangeEventQueue('/m'), 0
+	for n, event in enumerate(_a_journal_around_each_write(100)):
+		queue.append(event)
+		if queue.full_scan_requested:
+			break
+		writes += n % 3 == 2
+	assert (writes, queue.full_scan_requested) == (kept, kept < 100)
+
+
 def test_read_memory_state_takes_the_tightest_limit_and_worst_stall(tmp_path):
 	proc = tmp_path / 'proc'
 	(proc / 'pressure').mkdir(parents=True)
@@ -187,6 +204,22 @@ def test_memory_short_at_a_compaction_point_gives_up_the_queue_before_compacting
 	for t in range(21, 30):
 		queue.append(_ev(t, 'create', f'/m/f{t}'))
 	assert queue.full_scan_requested
+
+
+@pytest.mark.parametrize('room', [100, 30], ids=['the look at memory compacts nothing', 'the look at memory compacts'])
+def test_a_queue_is_compacted_once_for_one_event(monkeypatch, room):
+	# FAILS on 0.56.7 where the events would take more memory than there is for a batch: the look at memory compacts the queue to ask by its paths, and then it was compacted again for the same event, as long as the first.
+	# A file made and written, over and over: 20 paths, 2 events each, of which compacting drops none as they come (a create and a modify take turns)
+	monkeypatch.setattr(rv, 'QUEUE_COMPACT_EVENTS', 40)
+	monkeypatch.setattr(rv, 'QUEUE_KEEP_EVENTS', 20)
+	monkeypatch.setattr(rv, 'MEMORY_CHECK_SECONDS', 10**6)
+	_memory(monkeypatch, room * 900 * 4, room * 900 * 4, 0.0)
+	at, compact = [], rv.ChangeEventQueue.compact
+	monkeypatch.setattr(rv.ChangeEventQueue, 'compact', lambda self: (at.append(self._count), compact(self))[1])
+	queue = rv.ChangeEventQueue('/m')
+	for t in range(80):
+		queue.append(_ev(t, ('create', 'modify')[t % 2], f'/m/f{t // 2 % 20}'))
+	assert at == [40, 80] and len(queue) == 80 and not queue.full_scan_requested
 
 
 def test_the_next_compaction_waits_until_the_queue_has_doubled_by_what_its_events_count(monkeypatch):
@@ -263,3 +296,18 @@ def test_the_queue_counts_what_its_batch_takes():
 			tracemalloc.stop()
 		counted = queue._load * rv.BATCH_EVENT_BYTES
 		assert held and counted / 3 < measured < counted * 1.5, (length, measured // 4000, counted // 4000)
+
+
+def test_the_queue_counts_what_its_batch_takes_for_each_event_of_one_path():
+	import tracemalloc
+	queue = rv.ChangeEventQueue('/m')
+	for t in range(60_000):
+		queue.append(_ev(1000 + t, ('create', 'delete')[t % 2], '/m/db-journal'))
+	tracemalloc.start()
+	try:
+		held = rv.change_events_to_backup_entries(queue, '/m'), rv.touched_scopes(queue, '/m')
+		measured = tracemalloc.get_traced_memory()[1] / len(queue)
+	finally:
+		tracemalloc.stop()
+	assert held and measured / 1.5 < rv.EVENT_TIME_BYTES < measured * 1.5, measured
+

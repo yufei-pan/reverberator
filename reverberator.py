@@ -411,7 +411,9 @@ class ChangeEventQueue:
 			# compacting holds every distinct path it meets: check memory first. it takes half of what the batch does at most
 			if self._load > QUEUE_KEEP_EVENTS and self._give_up_if_memory_short():
 				return
-			self.compact()
+			# that look compacts it where its events alone would be too many
+			if self._load >= self._compact_at:
+				self.compact()
 		if self._load > QUEUE_KEEP_EVENTS and time.monotonic() >= self._next_memory_check:
 			self._give_up_if_memory_short()
 
@@ -477,7 +479,7 @@ class ChangeEventQueue:
 		return min(self._load, sum(1 + sys.getsizeof(path) // EVENT_PATH_BYTES for path in next_touch))
 
 	def _memory_short(self) -> str:
-		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and the batch asked by its paths.'''
+		'''Why memory is too short to keep queueing events, or '' when it is not. Where only the batch's size says so, the queue is compacted and the batch asked by its paths, or by its events where those take more: one path can have millions.'''
 		available, total, stall = read_memory_state()
 		if stall is not None and stall >= MEMORY_STALL_PERCENT:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
@@ -488,7 +490,7 @@ class ChangeEventQueue:
 			if load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
 				# what compacting drops, and a path's further events, are no part of the batch: without that, the same files written over and over are given up though their batch fits
 				load = self.compact()
-			needs = load * BATCH_EVENT_BYTES
+			needs = max(load * BATCH_EVENT_BYTES, self._count * EVENT_TIME_BYTES)
 			if needs > available * QUEUE_MEMORY_SHARE:
 				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
 		return ''
@@ -1466,6 +1468,9 @@ QUEUE_BLOCK_EVENTS = 4096
 # 12,000 to 14,000 bytes an event at a path of 3,800 of 1 byte each; run on 15,000 events)
 BATCH_EVENT_BYTES = 900
 EVENT_PATH_BYTES = 300
+# and for each event of a path, however many it has, when it came: some 50 bytes, at a file made and removed over and over (run: 51 and 60 on 300,000 and 60,000 events; 71 and 81 at one that each save
+# replaces by a rename)
+EVENT_TIME_BYTES = 50
 # a queue this long drops the events the backup conversion would skip, and again each time it doubles
 QUEUE_COMPACT_EVENTS = 16384
 # a queue longer than this becomes one full scan when memory runs short: tasks stall on memory for MEMORY_STALL_PERCENT

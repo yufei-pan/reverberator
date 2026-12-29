@@ -512,6 +512,8 @@ def split_move_self(one, monkeypatch, name, lag):
 	read (held for back_up_next()). The folder's IN_MOVE_SELF comes in that next read, or, with lag 'read_after', in the
 	read after it, the next one holding a write of other/w alone. state['stage'] is 3 once the IN_MOVE_SELF was read. It
 	returns once the watcher reads through it (a read begun before it was set is over).
+	The kernel queues the IN_MOVE_SELF right after the MOVED_FROM, and a read of its own can end between the two: then
+	this reads on until it came, within 10 s, and holds it back the same.
 	'''
 	real_read, flags = rv.inotify_simple.INotify.read, rv.inotify_simple.flags
 	state = {'rest': None, 'stage': 0}
@@ -523,8 +525,11 @@ def split_move_self(one, monkeypatch, name, lag):
 			at = next((i for i, e in enumerate(events) if e.mask & flags.MOVED_FROM and e.name == name), None)
 			if at is None:
 				return events
+			end = time.monotonic() + 10
+			while not any(e.mask & flags.MOVE_SELF for e in events[at + 1:]):
+				assert time.monotonic() < end, events
+				events += real_read(inotify, timeout=100)
 			state['rest'] = events[at + 1:]
-			assert any(e.mask & flags.MOVE_SELF for e in state['rest']), events
 			state['stage'] = 1
 			return events[:at + 1]
 		if state['stage'] == 1:
