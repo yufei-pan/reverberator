@@ -43,7 +43,7 @@ def mode(request):
 
 class Vault:
 	'''
-	The vault of job on such a filesystem, with the monitored folder too where whole says so, and what every version read as it was committed. out is {a name of the monitored folder left out: the
+	The vault of job on such a filesystem, with the monitored folder too where whole says so, or with 'monitored' that folder alone, and what every version read as it was committed. out is {a name of the monitored folder left out: the
 	one the vault holds in its place}, as the test says it, or as one_of() finds it.
 	'''
 
@@ -51,7 +51,7 @@ class Vault:
 		self.job, self.monkeypatch, self.first, self.folder_times, self.two, self.older, self.cut = job, monkeypatch, {}, True, False, set(), False
 		self.seen, self.lines_seen, self.foreign = None, 0, False
 		self.options = {'keep_n_versions': 0, 'only_sync_attributes': False, **options}
-		self.folding = Folding(monkeypatch, os.path.realpath(job.root if whole else job.vault), mode, one_name)
+		self.folding = Folding(monkeypatch, os.path.realpath({False: job.vault, True: job.root, 'monitored': job.monitor}[whole]), mode, one_name)
 		self.out, self.skipped, self.said, self.lines, log, tee = {}, skipped, [], [], rv.job_log, rv.backuperTeeLogToTl
 		def marked(name, text):
 			# (the marker for the rest is a count, and names none)

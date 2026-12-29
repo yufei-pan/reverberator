@@ -8585,6 +8585,7 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	changed_since is the monotonic time of the first event: an inode the batch changed (its extended attributes too, or a
 	rename of it) has a ctime from about then on. changed_since_wall is the wall clock time a ChangeEventQueue took when
 	its first event came in (first_wall_ns), None for events of another kind.
+	left are the names that a delete or a move took away, and those held moved out.
 	folders are the folders whose times the batch moved, each event's folder (a create's, delete's or move's, the
 	move's source's too) followed through the folder moves after it (WrittenFolders).
 
@@ -8597,7 +8598,9 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		>>> touched_scopes([ChangeEvent(1.0, False, 'modify', '/etc/x', None), ChangeEvent(2.0, True, 'attrib', '/', None)], '/')[:2]
 		(['etc/x/'], ['etc/x'])
 		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/', None)], '/m')
-		TouchedScopes(subtrees=[], paths=[], changed_since=1.0, changed_since_wall=None, folders=(), root=True)
+		TouchedScopes(subtrees=[], paths=[], changed_since=1.0, changed_since_wall=None, folders=(), root=True, left=set())
+		>>> sorted(touched_scopes([ChangeEvent(1.0, False, 'move', '/m/README', '/m/readme'), ChangeEvent(2.0, False, 'delete', '/m/x', None), ChangeEvent(3.0, False, 'modify', '/m/y', None)], '/m').left)
+		['readme', 'x']
 		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/A', None)], '/m').root
 		False
 		>>> touched_scopes([ChangeEvent(2.0, False, 'modify', '/m/x', None), ChangeEvent(1.5, False, 'modify', '/m/y', None)], '/m').changed_since
@@ -8618,6 +8621,8 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	first = None
 	folders = WrittenFolders()
 	named_root = False
+	# what an event took away, the last of its rels
+	left = set()
 	for event in events:
 		if event.event in ('scan', 'full_scan', 'self_destruct'):
 			continue
@@ -8633,6 +8638,8 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 					folders.wrote_in(rel)
 			if event.is_dir and event.event == 'move' and None not in rels and len(rels) == 2:
 				folders.moved(rels[1], rels[0])
+		if (event.event == 'delete' or len(rels) > 1) and rels[-1] is not None:
+			left.add(rels[-1])
 		rels = [rel for rel in rels if rel is not None]
 		if event.is_dir and event.event in ('create', 'delete', 'move'):
 			subtrees.update(rel + '/' for rel in rels)
@@ -8651,6 +8658,7 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		if rel is not None:
 			subtrees.add(rel + '/')
 			paths.add(rel)
+			left.add(rel)
 			folders.wrote_in(rel)
 	subtrees = sorted(rel for rel in subtrees if not inside_folders(rel, subtrees))
 	kept = set(subtrees)
@@ -8659,7 +8667,7 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		folders = scope_folders(rel)
 		return any(folder in kept for folder in (folders if rel.endswith('/') else folders[:-1]))
 	return TouchedScopes(subtrees, sorted(rel for rel in paths if not covered(rel)), first,
-		getattr(events, 'first_wall_ns', None) if first is not None else None, tuple(folders.rels), named_root)
+		getattr(events, 'first_wall_ns', None) if first is not None else None, tuple(folders.rels), named_root, left)
 
 def ctime_bound(changed_since:float, changed_since_wall:int = None) -> int:
 	'''
@@ -18084,10 +18092,42 @@ def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str) -> bool:
 	kept = attributes(vault_entry, False)
 	return kept is not None and live != kept
 
-def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list = None):
+def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 'str | None':
+	'''
+	The rel by which the folder of monitor_path that holds rel (no trailing /) lists the entry that a look finds at rel, a name that a batch's event took away, where that is another one: a filesystem that takes two names that
+	differ in case alone for one (a Windows share, FAT, exFAT) finds an entry renamed so by the name it had, and one that lists a name otherwise than it was made (FAT mounted shortname=lower) finds one made anew. None where the folder lists rel
+	itself, or where nothing tells by what name it lists the entry. A file's name is looked for with one letter in the other case, an ASCII one where it has one (vfat mounted utf8 folds no other), and by the other way to write its accents (a
+	folder can take those two for one and tell the cases apart): where nothing is there by either, as in a folder that tells both apart, nothing more is asked. A folder is not looked for by another spelling (a Linux CIFS client gives up the
+	server's file numbers over such a look): its parent is listed. listings keeps {a folder: its names, {a name in lower case or by its letters(): that name}}, the second empty where the name the listing was made for is listed, and a name that is
+	in neither is looked for in a new listing, as it can have been made since. Raises OSError where the folder cannot be listed.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     for name in ('readme', 'Readme', 'k', '2019'): open(os.path.join(folder, name), 'w').close()
+		...     [renamed_in_case(folder, name, False, {}) for name in ('readme', 'k', '2019')]
+		[None, None, None]
+	'''
+	folder, name = os.path.split(os.path.join(monitor_path, rel))
+	if not is_dir:
+		turned = next((name.replace(letter, other, 1) for letter in sorted(name, key=lambda c: not c.isascii())
+			if (other := letter.swapcase()) != letter and len(other) == 1 and other.swapcase() == letter), None)
+		others = turned, unicodedata.normalize('NFD', name), unicodedata.normalize('NFC', name)
+		# (lexists() answers False for one that the locale cannot encode)
+		if not any(other not in (None, name) and os.path.lexists(os.path.join(folder, other)) for other in others):
+			return None
+	listed, alike = listings.get(folder, ((), {}))
+	if name not in listed and name.lower() not in alike and letters(name) not in alike:
+		listed = set(os.listdir(folder))
+		# put together only for a name that is not listed: never for one made again where the cases are told apart, however many names are beside it
+		alike = {} if name in listed else {way(other): other for way in (letters, str.lower) for other in listed}
+		listings[folder] = listed, alike
+	other = None if name in listed else alike.get(name.lower()) or alike.get(letters(name))
+	return None if other is None else os.path.join(os.path.dirname(rel), other)
+
+def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list = None, renamed = lambda rel: False):
 	'''
 	Walk the folder scope_rel (ending with /) of monitor_path as iter_tree_entries walks the whole tree, the folder itself
-	first, as the walk of its parent would list it. Nothing is yielded when it is gone; when it cannot be looked at,
+	first, as the walk of its parent would list it. Nothing is yielded when it is gone, or renamed(its rel, no trailing /) says that what is there has another name; when it cannot be looked at,
 	(scope_rel, error) is appended to errors like a folder that cannot be read. Its lstat found a folder, so the walk opens
 	it as any folder below a root, without following a link that took its place since.
 	'''
@@ -18101,13 +18141,15 @@ def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list
 			errors.append((scope_rel, e))
 		backuperTeeLogToTl(path=path,error=True,message=f'Error scanning {path}: {e}')
 		return
+	if renamed(scope_rel[:-1]):
+		return
 	if not stat.S_ISDIR(mode):
 		# no longer a folder: the entry in its place
 		if skip is None or not skip(scope_rel[:-1]):
 			yield path, scope_rel[:-1], False
 		return
 	yield path + '/', scope_rel, True
-	yield from iter_tree_entries(path, scope_rel, skip=skip, errors=errors, follow_root=False)
+	yield from iter_tree_entries(path, scope_rel, skip=skip, errors=errors, follow_root=False, below=monitor_path)
 
 # what a comparison covers: subtrees are folder rels ending with /, each compared with everything under it ('' for the
 # whole tree), and paths are file rels or folder rels ending with /, each compared alone. changed_since, when not None,
@@ -18117,8 +18159,9 @@ def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list
 # rels ( no trailing / ) of the monitored folders the batch made, removed or renamed an entry in, at their places once its
 # folder moves are made: their times moved, even where the collapse leaves nothing to replay there ( mv f d/g; rm d/g ). root is
 # whether an event names the monitored root itself ( the watcher's attrib of its own watch ): the backup then checks the root's own
-# metadata against the newest version's record ( root_meta_changed() ), which no scope compares
-TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'changed_since', 'changed_since_wall', 'folders', 'root'], defaults=(None, None, (), False))
+# metadata against the newest version's record ( root_meta_changed() ), which no scope compares. left are the rels ( no trailing / )
+# that an event took away, a delete's or a move's source: one that a look finds all the same can be there by another name ( renamed_in_case() )
+TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'changed_since', 'changed_since_wall', 'folders', 'root', 'left'], defaults=(None, None, (), False, frozenset()))
 
 def scope_folders(rel:str) -> list:
 	'''
@@ -18134,11 +18177,11 @@ def scope_folders(rel:str) -> list:
 	parts = rel.rstrip('/').split('/')
 	return [''] + ['/'.join(parts[:depth]) + '/' for depth in range(1, len(parts) + 1)]
 
-def scope_path_entry(monitor_path:str, rel:str, skip = None, errors:list = None):
+def scope_path_entry(monitor_path:str, rel:str, skip = None, errors:list = None, renamed = lambda rel: False):
 	'''
 	The entry at rel of monitor_path (a file rel, or a folder rel ending with /) as (entry path, rel, is_dir), the way
 	the walk of its parent would yield it: under the rel of what it now is, which can be the other kind. None when it
-	is gone or skip leaves it out; when it cannot be looked at, (rel, error) is appended to errors as for a folder that
+	is gone, as iter_scope_entries() has it, or skip leaves it out; when it cannot be looked at, (rel, error) is appended to errors as for a folder that
 	cannot be read.
 	'''
 	name = rel.rstrip('/')
@@ -18153,7 +18196,7 @@ def scope_path_entry(monitor_path:str, rel:str, skip = None, errors:list = None)
 		backuperTeeLogToTl(path=path,error=True,message=f'Error scanning {path}: {e}')
 		return None
 	entry_rel = name + '/' if is_dir else name
-	if skip is not None and skip(entry_rel):
+	if renamed(name) or skip is not None and skip(entry_rel):
 		return None
 	return (path + '/' if is_dir else path), entry_rel, is_dir
 
@@ -18270,7 +18313,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	Each subtree is walked, and the rows at or under it the walk did not find are deleted (every such row for the whole
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
-	their rels, so a folder comes before what lies under it.
+	their rels, so a folder comes before what lies under it. What a scope itself names is gone too where a look finds it by the name it had (scopes.left, renamed_in_case()), and what its folder lists in its place is compared as well.
 	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE, and so does one that a disk of a mergerfs pool cannot list, or holds a name of that the pool does
 	not show, for what the pass did not find in it (held_by_a_disk(), by pool_guard, the batch's: with none nothing is asked). What the pass did not find that a disk holds and the pool
 	shows when asked for it by name is compared by that name before this returns, as scopes of its own, and counted in what it returns. What the pool shows of the other kind at a name that is so kept is left out, with a NOT BACKED UP line. When the monitored root itself
@@ -18284,6 +18327,17 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	found_at = datetime.datetime.now().isoformat()
 	kinds = {event: BackupEntryValues(found_at,event,None) for event in ('create','modify','attrib','delete')}
 	xattrs_since = ctime_bound(scopes.changed_since, scopes.changed_since_wall)
+	# {a rel that an event took away: the one its folder lists now for what a look finds there, renamed_in_case()}: the first is gone, and the second is compared, as a file and as a folder
+	listings, renamed_to = {}, {}
+	for rel in sorted({rel.rstrip('/') for rel in (*scopes.subtrees, *scopes.paths)}.intersection(scopes.left)):
+		if not GREEN_LIGHT.is_set():
+			break
+		# one that cannot be looked at is compared as it is named
+		with contextlib.suppress(OSError):
+			if other := renamed_in_case(monitor_path, rel, stat.S_ISDIR(os.lstat(os.path.join(monitor_path, rel)).st_mode), listings):
+				renamed_to[rel] = other
+	if renamed_to:
+		scopes = scopes._replace(subtrees=[*scopes.subtrees, *(other + '/' for other in renamed_to.values())], paths=[*scopes.paths, *renamed_to.values()])
 	if manifest.folds:
 		scopes = with_names_alike(manifest, version_path, monitor_path, scopes)
 	given_skip, skip = skip, skip_paused(skip, paused)
@@ -18323,6 +18377,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	recorded = 0
 	walk_errors = []
 	path_errors = []
+	renamed = renamed_to.__contains__
 	def settle(limit):
 		nonlocal recorded
 		while len(pending) > limit:
@@ -18334,7 +18389,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			if event and (attributes or event != 'attrib'):
 				backup_entries[monitor_entry] = kinds[event]
 	def walk(rel):
-		return iter_scope_entries(monitor_path,rel,skip=skip,errors=walk_errors) if rel else iter_tree_entries(monitor_path,skip=skip,errors=walk_errors)
+		return iter_scope_entries(monitor_path,rel,skip=skip,errors=walk_errors,renamed=renamed) if rel else iter_tree_entries(monitor_path,skip=skip,errors=walk_errors)
 	# a subtree as a file, before it became a folder: no row under the subtree, so not found deleted there
 	stale_files = {rel[:-1] for rel in subtrees if rel and manifest.lookup(rel[:-1]) is not None}
 	# the tracked paths gone from the tree, or now of the other kind
@@ -18373,7 +18428,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 					compare(monitor_entry, entry_rel)
 				continue
 			errors = len(path_errors)
-			entry = scope_path_entry(monitor_path, rel, skip=skip, errors=path_errors)
+			entry = scope_path_entry(monitor_path, rel, skip=skip, errors=path_errors, renamed=renamed)
 			if entry is not None and entry[1] not in path_entries:
 				path_entries.add(entry[1])
 				compare(entry[0], entry[1])
@@ -18448,8 +18503,9 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	backuperTeeLogToTl(path=monitor_path,message=f'Compared {compared} tracked entries{compared_what} in {time.monotonic() - start_time:.1f}s, {recorded} read from the vault, {len(backup_entries)} differences')
 	if shown:
 		# compared by name now: left for a later batch, a name that no listing of the pool ever gives would be looked for at every one. this ends, as a folder's walk meets the folder itself
-		# and so misses only what is deeper, and a name asked alone is missed again only where it went and came back between two looks
-		compared += compare_scopes(backup_entries, manifest, version_path, monitor_path, scopes._replace(subtrees=[rel for rel in shown if rel.endswith('/')], paths=[rel for rel in shown if not rel.endswith('/')]),
+		# and so misses only what is deeper, and a name asked alone is missed again only where it went and came back between two looks. none of them is held to be renamed: a listing that left it
+		# out would have it gone again, and so without end
+		compared += compare_scopes(backup_entries, manifest, version_path, monitor_path, scopes._replace(subtrees=[rel for rel in shown if rel.endswith('/')], paths=[rel for rel in shown if not rel.endswith('/')], left=frozenset()),
 			given_skip, paused, job_name, reported, trusted, attributes, folder_times, many_names, pool_guard)
 	return compared
 

@@ -1,17 +1,23 @@
 '''
 A rename in case alone on a vault that takes the two names for one is a rename in the version, by way of staging (TreeWriter.respell()), and only within one folder.
 '''
+import collections
+import contextlib
 import errno
 import os
 import subprocess
+import time
 from collections import Counter
 
 import pytest
 
 import reverberator as rv
-from tests import version_view_ground_truth as view_truth
+from tests import crash_batches, version_view_ground_truth as view_truth
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
-from tests.folding import MODES, SHARES, Folding, by_case, by_case_and_accents
+from tests.folding import MODES, SHARES, Folding, by_accents, by_case, by_case_and_accents
+from tests.harness import committed_versions, run_backup
+from tests.test_io_errors import _read
+from tests.test_pool_short_listing import Disks
 from tests.test_names_in_case import Vault, WITHIN, one_of
 
 pytestmark = pytest.mark.unit
@@ -565,3 +571,326 @@ def test_a_rename_in_case_in_a_batch_on_a_pool(job, fake_pool, monkeypatch, mode
 	assert pooled == [True, True] and did == {} and set(vault.inodes()) == held, (pooled, did)
 	assert sorted(vault.rows()) == [('move', 'README', 'readme'), ('move', 'photos/', 'Photos/')]
 	assert not os.listdir(rv.staging_path(job.job_vault))
+
+
+# ---- the monitored folder takes the two names for one: a Windows share, FAT, exFAT
+
+def renamed_there(vault, *names):
+	'''The renames of one entry of the monitored folder from the first of names on through each, a folder's ending with /, as events. By way of a third name where the folder's filesystem answers done and does nothing.'''
+	events = []
+	for source, target in zip(names, names[1:]):
+		vault.move(source.rstrip('/'), target.rstrip('/'))
+		folder, name = os.path.split(target.rstrip('/'))
+		if name in os.listdir(os.path.join(vault.job.monitor, folder)):
+			events.append(('move', target, source))
+		else:
+			aside = os.path.join(folder, 'aside') + target[len(target.rstrip('/')):]
+			vault.move(source.rstrip('/'), aside.rstrip('/'))
+			vault.move(aside.rstrip('/'), target.rstrip('/'))
+			events += [('move', aside, source), ('move', target, aside)]
+	return events
+
+
+def and_a_write(vault):
+	vault.write({'d/README': 'written on'})
+	return [('modify', 'd/README')]
+
+
+# {what happens: the batches it makes, each a function of the vault that does it and gives its events}
+IN_THE_MONITORED_FOLDER = {
+	'a file': [lambda vault: renamed_there(vault, 'd/readme', 'd/README')],
+	'a folder': [lambda vault: renamed_there(vault, 'Raw/', 'raw/')],
+	'a name with no ASCII letter': [lambda vault: renamed_there(vault, 'd/\u00e9\u00e0', 'd/\u00c9\u00c0')],
+	'a file, and the write that follows': [lambda vault: renamed_there(vault, 'd/readme', 'd/README') + and_a_write(vault)],
+	'a file, and the write that follows in a batch of its own': [lambda vault: renamed_there(vault, 'd/readme', 'd/README'), and_a_write],
+	'a write, and then the rename': [lambda vault: (vault.write({'d/readme': 'written'}), [('modify', 'd/readme')] + renamed_there(vault, 'd/readme', 'd/README'))[1]],
+	'a new file, and then its rename': [lambda vault: (vault.write({'d/new': 'n'}), [('create', 'd/new')] + renamed_there(vault, 'd/new', 'd/New'))[1]],
+	'a write in a folder that is renamed then': [lambda vault: (vault.write({'Raw/1': 'written', 'Raw/s/new': 'n'}), [('modify', 'Raw/1'), ('create', 'Raw/s/new')] + renamed_there(vault, 'Raw/', 'raw/'))[1]],
+	'a folder, and then what is in it': [lambda vault: renamed_there(vault, 'Raw/', 'raw/') + renamed_there(vault, 'raw/s/', 'raw/S/') + renamed_there(vault, 'raw/S/a', 'raw/S/A')],
+	'there and back': [lambda vault: renamed_there(vault, 'd/readme', 'd/README', 'd/readme') + renamed_there(vault, 'Raw/', 'raw/', 'Raw/') + [('modify', 'k')]],
+	'there, and back in a batch of its own': [lambda vault: renamed_there(vault, 'd/readme', 'd/README') + renamed_there(vault, 'Raw/', 'raw/'), lambda vault: renamed_there(vault, 'd/README', 'd/readme') + renamed_there(vault, 'raw/', 'Raw/')],
+	'told as a delete and a create': [lambda vault: (renamed_there(vault, 'd/readme', 'd/README'), renamed_there(vault, 'Raw/', 'raw/'), [('delete', 'd/readme'), ('create', 'd/README'), ('delete', 'Raw/'), ('create', 'raw/')])[2]],
+	'by way of another name': [lambda vault: renamed_there(vault, 'd/readme', 'd/tmp', 'd/README') + renamed_there(vault, 'Raw/', 'aside/', 'raw/')],
+}
+
+
+@pytest.mark.parametrize('both', [False, True], ids=['the vault tells them apart', 'the vault takes them for one too'])
+@pytest.mark.parametrize('happens', IN_THE_MONITORED_FOLDER)
+def test_a_rename_in_case_leaves_no_old_name_where_the_monitored_folder_takes_the_two_for_one(job, monkeypatch, mode, happens, both):
+	# FAILS on 0.56.7 where the vault tells the two apart: the comparison after the replay found the entry by the name it had, so the version held it under both names, as did each one after it until the next start. The newest
+	# version holds what the folder lists, no more (Vault.judged()), and a start's comparison then finds nothing to do
+	tree = {'d/readme': 'r', 'd/\u00e9\u00e0': 'e', 'd/2019': 'n', 'Raw/1': '1', 'Raw/s/a': 'a', 'k': 'k'}
+	vault = Vault(job, monkeypatch, mode, tree, whole=both or 'monitored')
+	for batch in IN_THE_MONITORED_FOLDER[happens]:
+		vault.backup(*batch(vault))
+	made = vault.versions()
+	vault.folding.later()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def test_a_name_that_its_folder_lists_beside_its_like_is_one_of_its_own(job, monkeypatch):
+	# a monitored folder that tells the cases apart lists both, so each is compared by its own name. The old name is made anew between the replay and the comparison after it, beside the new one
+	vault = Vault(job, monkeypatch, 'casefold', {'d/readme': 'r', 'k': 'k'}, one_name=lambda name: name)
+	# the name with one letter turned is the other one, so the folder is listed
+	events = renamed_there(vault, 'd/readme', 'd/Readme')
+	compare = rv.compare_scopes
+	def late(*args, **kwargs):
+		vault.write({'d/readme': 'another'})
+		return compare(*args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_scopes', late)
+	vault.backup(*events)
+	assert {'d/readme': 'another', 'd/Readme': 'r'}.items() <= vault.newest().items()
+
+
+def test_an_ordinary_batch_asks_nothing_of_the_names_alike(job, monkeypatch):
+	# no look at another spelling, and no listing for it, on whatever filesystem, but for a name that an event took away and that is there again, as a program saves a file by a new one in its place: that takes one look where the
+	# folder tells the cases apart
+	vault = Vault(job, monkeypatch, 'casefold', {'d/readme': 'r', 'd/x': 'x', 'd/saved': 's', 'k': 'k'}, one_name=lambda name: name)
+	asked, named = [], rv.renamed_in_case
+	def asking(top, rel, is_dir, listings):
+		found = named(top, rel, is_dir, listings)
+		asked.append((rel, found, dict(listings)))
+		return found
+	monkeypatch.setattr(rv, 'renamed_in_case', asking)
+	vault.write({'d/x': 'written', 'd/new': 'n'})
+	vault.remove('k')
+	vault.backup(('modify', 'd/x'), ('create', 'd/new'), ('delete', 'k'), *renamed_there(vault, 'd/readme', 'd/other'))
+	assert asked == []
+	events = renamed_there(vault, 'd/saved', 'd/saved~')
+	vault.write({'d/saved': 'anew'})
+	vault.backup(*events, ('create', 'd/saved'))
+	assert asked and all(answer == ('d/saved', None, {}) for answer in asked)
+
+
+# ---- a monitored folder that lists a name otherwise than the events give it: FAT mounted shortname=lower, a share that does not preserve case
+
+def removed_and_written_anew(vault):
+	vault.remove('d/readme')
+	vault.write({'d/readme': 'new'})
+	return [('delete', 'd/README'), ('create', 'd/README')]
+
+
+def moved_aside_and_written_anew(vault):
+	vault.move('d/readme', 'd/readme~')
+	vault.write({'d/readme': 'new'})
+	return [('move', 'd/readme~', 'd/README'), ('create', 'd/README')]
+
+
+def a_folder_removed_and_made_again(vault):
+	for name in ('raw/1', 'raw/old'):
+		vault.remove(name)
+	vault.remove('raw/')
+	vault.write({'raw/1': 'new', 'raw/added': 'added'})
+	return [('delete', 'Raw/1'), ('delete', 'Raw/old'), ('delete', 'Raw/'), ('create', 'Raw/'), ('create', 'Raw/1'), ('create', 'Raw/added')]
+
+
+@pytest.mark.parametrize('both', [False, True], ids=['the vault tells them apart', 'the vault takes them for one too'])
+@pytest.mark.parametrize('happens', [removed_and_written_anew, moved_aside_and_written_anew, a_folder_removed_and_made_again])
+def test_what_is_made_again_under_another_spelling_than_its_folder_lists_is_in_the_new_version(job, monkeypatch, mode, happens, both):
+	# the folder lists readme and raw for what a program makes and removes as README and Raw. FAILS where the name that an event took away, found again, is only passed over:
+	# the entry that the folder lists is in no scope, so the version keeps what it held until the next start
+	vault = Vault(job, monkeypatch, mode, {'d/readme': 'old', 'raw/1': '1', 'raw/old': 'o', 'k': 'k'}, whole=both or 'monitored')
+	vault.backup(*happens(vault))
+	made = vault.versions()
+	vault.folding.later()
+	vault.backup()
+	assert vault.versions() == made
+
+
+def listing_the_monitored(monkeypatch, job, during) -> None:
+	'''during(folder) is run around each listing of a folder below the monitored one that a comparison makes: it gets the folder, and the listing as a function.'''
+	compare, armed = rv.compare_scopes, []
+	def comparing(*args, **kwargs):
+		armed.append(True)
+		try:
+			return compare(*args, **kwargs)
+		finally:
+			armed.pop()
+	monkeypatch.setattr(rv, 'compare_scopes', comparing)
+	def listed(name, shape):
+		real = getattr(os, name)
+		def listing(path='.'):
+			folder = None if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+			if not armed or folder is None or not folder.startswith(job.monitor):
+				return real(path)
+			return during(folder, lambda: shape(real(path)))
+		monkeypatch.setattr(os, name, listing)
+	listed('listdir', list)
+	@contextlib.contextmanager
+	def scanned(found):
+		yield iter(found)
+	def scan(listing):
+		with listing as entries:
+			return list(entries)
+	real_scandir = os.scandir
+	def scandir(path='.'):
+		folder = None if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+		if not armed or folder is None or not folder.startswith(job.monitor):
+			return real_scandir(path)
+		return scanned(during(folder, lambda: scan(real_scandir(path))))
+	monkeypatch.setattr(os, 'scandir', scandir)
+
+
+@pytest.mark.parametrize('listed', ['as_the_events_name_it', 'otherwise'])
+def test_a_name_made_again_after_its_folder_was_listed_is_not_taken_for_renamed(job, monkeypatch, mode, listed):
+	# b is between the two steps of a save (moved aside, not yet written) as the folder is listed for a, and is written again by the time it is looked at. FAILS where the listing kept from before judges it: the version records b,
+	# which is there, as deleted; or, where the folder lists b otherwise than the events name it, where that listing is not made anew, the version keeps b as it was beside B
+	named = str.upper if listed == 'otherwise' else str
+	vault = Vault(job, monkeypatch, mode, {'d/a': 'a', 'd/b': 'b', 'k': 'k'}, whole='monitored')
+	events = []
+	for name in ('a', 'b'):
+		vault.move(f'd/{name}', f'd/{name}~')
+		vault.write({f'd/{name}': f'{name} anew'})
+		events += [('move', f'd/{name}~', f'd/{named(name)}'), ('create', f'd/{named(name)}')]
+	gap = []
+	def during(folder, listing):
+		if folder != os.path.join(job.monitor, 'd') or gap:
+			return listing()
+		gap.append(True)
+		b = os.path.join(folder, 'b')
+		os.rename(b, b + '.tmp')
+		try:
+			return listing()
+		finally:
+			os.rename(b + '.tmp', b)
+	listing_the_monitored(monkeypatch, job, during)
+	vault.backup(*events)
+	assert gap and vault.newest() == {'d/a': 'a anew', 'd/a~': 'a', 'd/b': 'b anew', 'd/b~': 'b', 'k': 'k'}
+
+
+def ascii_alone(name: str) -> str:
+	'''What two names must share to be one on vfat mounted utf8, as it folds ASCII letters alone.'''
+	return ''.join(letter.lower() if letter.isascii() else letter for letter in name)
+
+
+@pytest.mark.parametrize('old, new, rule', [('d/\u00dcber.txt', 'd/\u00dcber.TXT', ascii_alone), ('d/\u00dcber uns', 'd/\u00dcber UNS', ascii_alone), ('d/\u041e\u0442.txt', 'd/\u041e\u0442.TXT', ascii_alone),
+	('\u00c9t\u00e9s/', '\u00c9t\u00e9S/', ascii_alone), ('d/\u0131a', 'd/\u0131A', by_case), ('d/\u0131\u00e9', 'd/\u0131\u00c9', by_case)],
+	ids=['a_name_that_starts_with_an_accent', 'a_second_word', 'a_name_that_is_not_latin', 'a_folder', 'a_dotless_i', 'a_dotless_i_with_no_ascii'])
+def test_a_rename_that_turns_the_case_of_what_the_folder_folds_is_told(job, monkeypatch, mode, old, new, rule):
+	# vfat mounted utf8 folds ASCII letters alone, and a folder with casefold does not take the dotless i for an I. FAILS where the one letter looked for in the other case is one that the folder does not fold: the version holds both names
+	path = old + 'x' if old.endswith('/') else old
+	vault = Vault(job, monkeypatch, mode, {path: 'r', 'k': 'k'}, whole='monitored', one_name=rule)
+	vault.backup(*renamed_there(vault, old, new))
+	assert vault.newest() == {(new + 'x' if new.endswith('/') else new): 'r', 'k': 'k'}
+
+
+def test_a_folder_made_again_under_its_name_is_not_looked_for_by_another_spelling(job, monkeypatch, mode):
+	# a Linux CIFS client gives up the server's file numbers for the whole mount over a look at a folder by another spelling than the one it holds: a folder's parent is listed
+	vault = Vault(job, monkeypatch, mode, {'d/dist/a': 'a', 'k': 'k'}, whole='monitored')
+	vault.remove('d/dist/')
+	vault.write({'d/dist/a': 'anew'})
+	looked, lstat = [], os.lstat
+	def look(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fsdecode(path).startswith(job.monitor) and os.path.basename(os.fsdecode(path).rstrip('/')).casefold() == 'dist':
+			looked.append(os.path.basename(os.fsdecode(path).rstrip('/')))
+		return lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', look)
+	vault.backup(('delete', 'd/dist/a'), ('delete', 'd/dist/'), ('create', 'd/dist/'), ('create', 'd/dist/a'))
+	assert looked and set(looked) == {'dist'}, sorted(set(looked))
+
+
+@pytest.mark.parametrize('what', ['removed', 'saved_anew', 'renamed_in_case'])
+def test_a_folder_with_many_names_that_went_is_listed_once(job, monkeypatch, mode, what):
+	# rm -r of 10,000 names, or a save of them all, lists their folder once at most, not once a name: 30 names tell the two apart
+	names = [f'f{n:02}' for n in range(30)]
+	vault = Vault(job, monkeypatch, mode, {**{f'd/{name}': name for name in names}, 'k': 'k'}, whole='monitored')
+	events = []
+	for name in names:
+		if what == 'removed':
+			vault.remove(f'd/{name}')
+			events.append(('delete', f'd/{name}'))
+		elif what == 'saved_anew':
+			vault.move(f'd/{name}', f'd/{name}~')
+			vault.write({f'd/{name}': name + ' anew'})
+			events += [('move', f'd/{name}~', f'd/{name}'), ('create', f'd/{name}')]
+		else:
+			events += renamed_there(vault, f'd/{name}', f'd/{name.upper()}')
+	listed = []
+	def during(folder, listing):
+		listed.append(folder)
+		return listing()
+	listing_the_monitored(monkeypatch, job, during)
+	vault.backup(*events)
+	assert listed.count(os.path.join(job.monitor, 'd')) <= (0 if what == 'removed' else 1), len(listed)
+
+
+def test_a_file_renamed_in_case_under_a_pattern_for_folders(job, monkeypatch, mode):
+	# the pattern leaves out the subtree of the old name, so the old name is looked at alone, as a path. FAILS where it is found there and compared under the name it had
+	vault = Vault(job, monkeypatch, mode, {'d/readme': 'r', 'k': 'k'}, whole='monitored', skip_list=rv.SkipList(job.monitor, ['readme/']))
+	vault.backup(*renamed_there(vault, 'd/readme', 'd/README'))
+	assert vault.newest() == {'d/README': 'r', 'k': 'k'}
+
+
+@pytest.mark.parametrize('old, new', [('d/caf\u00e9', 'd/cafe\u0301'), ('d/cafe\u0301', 'd/caf\u00e9'), ('caf\u00e9/', 'cafe\u0301/'), ('cafe\u0301/', 'caf\u00e9/')],
+	ids=['a_file_to_two_characters', 'a_file_to_one_character', 'a_folder_to_two_characters', 'a_folder_to_one_character'])
+def test_a_rename_in_how_an_accent_is_written_alone_is_told(job, monkeypatch, mode, old, new):
+	# a monitored folder that takes the two ways to write an accent for one too (ext4 with casefold, HFS+). FAILS where the name that went, or the names listed, are taken by their lower case alone, which keeps how an accent
+	# is written: the version holds both names until the next start
+	path = old + 'x' if old.endswith('/') else old
+	vault = Vault(job, monkeypatch, mode, {path: 'r', 'k': 'k'}, whole='monitored', one_name=by_case_and_accents)
+	vault.backup(*renamed_there(vault, old, new))
+	assert vault.newest() == {(new + 'x' if new.endswith('/') else new): 'r', 'k': 'k'}
+
+
+def test_a_name_made_anew_under_a_pattern_for_folders_is_compared_by_the_name_listed(job, monkeypatch, mode):
+	# the folder lists readme for what is removed and written anew as README, and the pattern readme/ leaves out the subtree of the listed name. FAILS where that name is not compared alone as well: the version keeps the old contents
+	vault = Vault(job, monkeypatch, mode, {'d/readme': 'r', 'k': 'k'}, whole='monitored', skip_list=rv.SkipList(job.monitor, ['readme/']))
+	vault.remove('d/readme')
+	vault.write({'d/readme': 'anew'})
+	vault.backup(('delete', 'd/README'), ('create', 'd/README'))
+	assert vault.newest() == {'d/readme': 'anew', 'k': 'k'}
+
+
+def test_a_listing_kept_for_one_name_does_not_judge_another_by_its_like(tmp_path):
+	# Makefile and makefile, where the cases are told apart, and the folder listed for build while makefile is between the two steps of a save. FAILS where that listing is kept for makefile too: it is taken for renamed
+	folder, listings = str(tmp_path), {}
+	os.mkdir(os.path.join(folder, 'build'))
+	open(os.path.join(folder, 'Makefile'), 'w').close()
+	assert rv.renamed_in_case(folder, 'build', True, listings) is None
+	open(os.path.join(folder, 'makefile'), 'w').close()
+	assert rv.renamed_in_case(folder, 'makefile', False, listings) is None
+
+
+def test_the_names_alike_are_put_together_only_for_a_name_that_is_not_listed(tmp_path):
+	# a folder made again costs a listing of its parent, which can hold 100,000 names. FAILS where the names alike are put together for each of them all the same, though no name is looked up in them
+	folder, listings = str(tmp_path), {}
+	for name in ('build', 'Sub'):
+		os.mkdir(os.path.join(folder, name))
+	assert rv.renamed_in_case(folder, 'build', True, listings) is None and listings[folder][1] == {}
+	assert rv.renamed_in_case(folder, 'sub', True, listings) == 'Sub' and listings[folder][1]
+
+
+class Held(list):
+	'''The raw events of a batch taken while the watcher held a move-out, as a ChangeEventQueue's pending_move_outs has it.'''
+	pending_move_outs = frozenset()
+
+
+def test_a_name_held_moved_out_and_renamed_in_case_is_not_kept_beside_its_new_name(job, monkeypatch, mode):
+	# the batch is taken between the two halves of the rename: d/readme is held as moved out, and the folder finds d/README by it. FAILS where a held move-out is not taken for a name that
+	# went: it is compared under the name it had, and the version holds no d/README
+	vault = Vault(job, monkeypatch, mode, {'d/readme': 'r', 'k': 'k'}, whole='monitored')
+	renamed_there(vault, 'd/readme', 'd/README')
+	vault.write({'k': 'written'})
+	raw = Held(crash_batches.raw_events(job.monitor, [(False, 'modify', 'k', None)]))
+	raw.pending_move_outs = {os.path.join(job.monitor, 'd', 'readme')}
+	_, manifest, committed = rv.do_backup(rv.change_events_to_backup_entries(collections.deque(raw), job.monitor), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+		touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns(), **{**crash_batches.OPTIONS, 'keep_n_versions': 0, 'only_sync_attributes': False})
+	manifest.close()
+	assert committed is True
+	vault.judged(None, ())
+	assert vault.newest() == {'d/README': 'r', 'k': 'written'}
+
+
+def test_a_name_that_a_pool_leaves_out_beside_its_like_is_not_compared_without_end(job, fake_pool, monkeypatch):
+	# FAILS with RecursionError: the pool does not list foo beside Foo, so foo, made again, is held to be renamed; a disk holds it and the pool shows it by name, and the comparison by that name holds it renamed again
+	pool = Disks(fake_pool, job.monitor, monkeypatch, 'd1', 'd2')
+	pool.put('d1', {'d/Foo': 'F', 'd/foo': 'f'})
+	run_backup(job)
+	folder = os.path.join(job.monitor, 'd')
+	def without_foo(path, listing):
+		return [entry for entry in listing() if getattr(entry, 'name', entry) != 'foo'] if path == folder else listing()
+	listing_the_monitored(monkeypatch, job, without_foo)
+	crash_batches.backup_events(job, [(False, 'delete', 'd/foo', None), (False, 'create', 'd/foo', None)])
+	newest = committed_versions(job)[-1]
+	assert [_read(newest, f'd/{name}') for name in ('Foo', 'foo')] == ['F', 'f']

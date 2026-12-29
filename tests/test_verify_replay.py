@@ -350,9 +350,9 @@ def test_touched_scopes(job):
 		rv.ChangeEvent(21.0, False, 'modify', os.path.join(job.root, 'outside.txt'), None),
 		rv.ChangeEvent(22.0, True, 'full_scan', job.monitor, None), rv.ChangeEvent(23.0, True, 'self_destruct', job.monitor, None)]
 	# each touched name in both its forms, as a file and as a folder
-	# with the time of the first event, from which the extended attributes of what changed are compared; the root's attrib sets root (spec 8)
+	# with the time of the first event, from which the extended attributes of what changed are compared; the root's attrib sets root (spec 8). left has what a delete or a move took away, but not a place outside the monitored folder
 	assert rv.touched_scopes(events, job.monitor) == rv.TouchedScopes(['A/g.txt/', 'M/', 'N/', 'S/', 'a.txt/', 'b.txt/', 'in/'],
-		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], 0.0, folders=('N',), root=True)
+		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], 0.0, folders=('N',), root=True, left={'N/sub', 'S', 'a.txt'})
 	assert rv.touched_scopes([], job.monitor) == rv.TouchedScopes([], [])
 	# the folders whose times the events moved, where the folder moves after them leave them (round 18)
 	assert rv.touched_scopes(raw_events(job, [('create', 'd/e/f', None, False), ('delete', 'd/x', None, False), ('move', 'D', 'd', True),

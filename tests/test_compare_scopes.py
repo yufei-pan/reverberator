@@ -302,6 +302,23 @@ def test_stopping_during_the_paths_reports_no_deletions(job, monkeypatch):
 	assert 'delete' not in found.values()
 
 
+def test_a_stop_ends_the_looks_at_the_names_that_went(job, monkeypatch):
+	# FAILS where the first pass over the names that events took away does not ask for a stop: on a share each look is a round trip, and a removal of a large folder makes many
+	names = ['a.txt', 'b.txt', 'c.txt']
+	_, manifest = backed_up(job, {name: name for name in names})
+	asked = []
+
+	def looking(monitor_path, rel, *args):
+		asked.append(rel)
+		rv.GREEN_LIGHT.clear()
+	monkeypatch.setattr(rv, 'renamed_in_case', looking)
+	try:
+		compare(job, manifest, rv.TouchedScopes([], names, left=frozenset(names)))
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert asked == ['a.txt']
+
+
 def test_a_root_gone_during_the_pass_raises_before_any_deletion(job, monkeypatch):
 	v0, manifest = backed_up(job, {'A/x.txt': 'x', 'B/y.txt': 'y', 'c.txt': 'c'})
 	real = rv.iter_scope_entries
