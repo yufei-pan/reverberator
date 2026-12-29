@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -73,6 +74,12 @@ def write_tree(root: str, tree: dict) -> None:
 			os.makedirs(parent, exist_ok=True)
 		with open(dest, 'w', encoding='utf-8') as f:
 			f.write(content)
+
+
+def access_list(owner, user, group, mask, other):
+	'''The value of system.posix_acl_access for these rights, user's those of uid 1234.'''
+	entries = ((1, owner, 2 ** 32 - 1), (2, user, 1234), (4, group, 2 ** 32 - 1), (16, mask, 2 ** 32 - 1), (32, other, 2 ** 32 - 1))
+	return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
 
 
 def probe_link(folder: str, length: int):

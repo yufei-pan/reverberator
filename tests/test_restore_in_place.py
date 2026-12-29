@@ -1260,13 +1260,13 @@ def test_a_vault_folder_holding_the_daemons_own_names_gives_them_only_as_a_monit
 	dest.mkdir()
 	os.setxattr(source, 'user.k', b'1')
 	os.setxattr(source, 'trusted.reverberator.other', b'x')
-	record = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.getegid(), 0o700, 5, 6, {'user.r': b'2', 'trusted.reverberator.root': b'no'}))
+	record = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.getegid(), 0o700, 5, 6, {'user.r': b'2'}))
 	os.setxattr(source, rv.ROOT_META_XATTR, record)
 	os.chmod(source, 0o755)
 	assert rv.restore_folder_meta(str(source), str(dest)) is None
 	assert xattrs(dest) == {'user.k': b'1', 'trusted.reverberator.other': b'x', rv.ROOT_META_XATTR: record}
 	assert stat.S_IMODE(os.lstat(dest).st_mode) == 0o755
-	# the top folder of a whole job: the record's metadata, the record's names but the daemon's
+	# the top folder of a whole job: the record's metadata, its names among it, which are never the daemon's (root_meta_now())
 	dest2 = tmp_path / 'made2'
 	dest2.mkdir()
 	assert rv.restore_folder_meta(str(source), str(dest2), top=True) is None

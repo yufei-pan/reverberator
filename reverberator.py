@@ -1717,15 +1717,13 @@ COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve au
 	'setting attribute', 'getting attribute', 'listing attributes', 'extended attributes', 'security context')
 # the disk written to is full, or a quota used up: of a backup (out_of_room()), and of a restore's copy or folder, which is made once more (restore_entry())
 NO_ROOM = (errno.ENOSPC, errno.EDQUOT)
-# what cp says when the source changed under the copy, which a later event covers
-COPY_SOURCE_REPLACED = 'replaced while being copied'
 
 DEBUG = False
 
 SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
 # The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID, else the label, of the disk that holds the monitoring path (of a share what its mount names; of a mergerfs pool its fsname=, or mergerfs where it has none)	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The same of the disk that holds the vault	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
-# need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity. 1 keeps two, as the last one is never removed before the next is made	Maybe inaccurate on CoW File systems. Use 0 for infinity, a % is of the size of the disk that holds the job's folder in the vault, use leading i to represent inodes. On ZFS give a size, not a %, and on XFS and ZFS no i%, as both move with the other data there	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
+# need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity. 1 keeps two, as the last one is never removed before the next is made	Maybe inaccurate on CoW File systems. Use 0 for infinity, a % is of the size of the disk that holds the job's folder in the vault, use leading i to represent inodes. On ZFS give a size, not a %, and on an XFS or ZFS that other data can nearly fill no i%, as both move with the other data there	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -23863,7 +23861,7 @@ def path_history(job_vault:str, versions:list, monitor_path:str, rel:str, folder
 	no look at the entry can, as a version that 0.55 converted holds every folder anew. Each list's rows are read by the path its first line names, or, where it names none, by monitor_path, today's.
 	Where the vault takes names that differ in case alone for one, each version is walked and read by the name that it lists for rel, or, where it holds none, the version below (name_held()), and the rows below a folder
 	by the version below's name as well; a move of the path to itself written another way, where the version holds nothing by that name, is a delete. With say, the newest version that lists another name than rel is told, as it is met (say_held_as()).
-	unread, when given, gets the line that says so for each version where what the path is cannot be read, or whose change list cannot: history's.
+	unread, when given, gets the line that says so for each version where what the path is cannot be read, or whose change list cannot: history's. An empty list gets none, as the daemon's own refusal has a person make one.
 	'''
 	if not versions:
 		return
@@ -25300,9 +25298,10 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
 	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
-	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list that is not taken is told, and the mode is then narrowed for it (mode_without_list()), but with reached, a mergerfs pool's own call once dest's parts on its disks were given it all: no mode is then given. With top, dest is a whole job's top folder and source
+	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list is given after the mode, which is narrowed for it first (mode_without_list()): where it is taken it sets the mode anew, and where it is not the narrower mode stays, and that is told. With reached, a mergerfs pool's own call once dest's parts on its disks were given it all, no mode is given where there is a list: each part has its own by then, and one given
+	through the pool goes to every disk. A part that was not reached beside one that was (its folder closed to a user other than root, a disk that joined meanwhile) then has the list's mode, without a setgid bit, where its disk takes the list, and else stays as the restore made it, 0700. Where the mode has the sticky bit too that call gives no list either, and such a part stays 0700 whatever its disk takes. Where no part was reached (a container that has the pool but not its disks) reached is not set. With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
-	trusted.reverberator.* names; source's own when it holds no record, its mode, which is the daemon's, cut to 0700: whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
+	trusted.reverberator.* names, which no record holds (root_meta_now()); where it holds no record, source's owner and times alone, and mode 0700: source's own mode and attributes are the daemon's, and whether the monitored folder was open to others nothing tells. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
 	that decodes (version_root_record()); where no place gives one, why is told to warn(why), once, before that fallback; a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
 	wrote of a root on ntfs3 holds ntfs3's own names and reads back with none of them), so that is what the top folder gets from it. Any other
@@ -25348,27 +25347,29 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 		# the record by its name, on a pool from each disk's place: ntfs-3g leaves it out of the listing, and a pool can show a part without it
 		meta = version_root_record(source, warn) if top else None
 		if meta is None:
-			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, None)
+			# a version folder's own attributes, its access list among them, are the vault's, not the monitored folder's
+			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, {} if top else None)
+		mode, access = meta.mode, None
 		for name in names if meta.xattrs is None else meta.xattrs:
-			if top and name.startswith(ROOT_META_PREFIX):
-				continue
 			try:
 				value = os.getxattr(source, name, follow_symlinks=False) if meta.xattrs is None else meta.xattrs[name]
 			except OSError as e:
 				if e.errno not in passed:
 					return str(e)
 				continue
+			if name == ACCESS_LIST:
+				# after the mode: a disk that takes it has the mode by it, and one that does not keeps the narrower one
+				mode, access = mode_without_list(mode, value), value
+				continue
 			try:
 				os.setxattr(fd, name, value)
 			except FileNotFoundError:
 				raise
 			except OSError as e:
-				if (e.errno not in passed or name == ACCESS_LIST) and first is None:
+				if e.errno not in passed and first is None:
 					first = e
-				if name == ACCESS_LIST:
-					# each part has its own mode, narrowed where its disk took no list. one given here would go to them all, and cuts the mask of those that did (xattr=nosys refuses it through the pool)
-					meta = meta._replace(mode=None if reached else mode_without_list(meta.mode, value))
-		for step in (lambda: meta.mode is None or os.chmod(fd, meta.mode), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
+		# with reached, each part has its own mode by now: one given here would go to them all. where the mode has the sticky bit, no list either: a part that was not reached stays closed
+		for step in (lambda: reached and access is not None or os.chmod(fd, mode), lambda: access is None or reached and mode & stat.S_ISVTX or os.setxattr(fd, ACCESS_LIST, access), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):
 			try:
 				step()
 			except FileNotFoundError:
@@ -25822,7 +25823,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	Make target, the folder a restore fills, private (0700) for the run holding it open as lock (claim_restore_target()), and give its place on each disk
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
 	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed: on a
-	pool the parts' alone, as its own chmod can reach every disk, and the pool is told, as the kernel keeps the answer of that chmod for a while and would shut other users out meanwhile.
+	pool the parts' alone, as its own chmod can reach every disk (through it where no part could be opened), and the pool is told, as the kernel keeps the answer of that chmod for a while and would shut other users out meanwhile.
 	Asked first, of target and of every part, before the claim touches it (open_restore_disks() has opened it already):
 	refused is one a FUSE mount of another user holds (other_users_mounts()).
 	Asked, each part opened itself, not followed: refused is a part that is no folder (a link too: mergerfs takes the name there as its folder and writes
@@ -25928,8 +25929,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again'
 					f'{kept() if wrong.startswith("belongs") else ""}', EXIT_COMMAND_FAILED)
 			parts.append(part)
-		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
-		changed = [(fd, st.st_mode) for fd, _, st, _ in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
+		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk; off one, and where no part could be opened, the folder itself
+		changed = [(fd, st.st_mode) for fd, _, st, _ in opened] or [(lock, os.fstat(lock).st_mode)]
 		for fd, part, _, branch in opened:
 			try:
 				os.fchmod(fd, 0o700)

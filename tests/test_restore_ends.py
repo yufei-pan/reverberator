@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -16,7 +15,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, shm_held, write_rule
+from tests.harness import access_list, run_backup, seed_monitor, shm_held, write_rule
 from tests.test_pool_short_listing import vault  # noqa: F401 (a fixture)
 from tests.test_restore import another_users, backup, destination, restore, tree, version_path, versions, write
 from tests.test_restore_in_place import asides, mark, twenty_files
@@ -985,6 +984,23 @@ def test_a_top_folder_that_nothing_tells_of_is_closed_and_said(tmp_path):
 		assert said == (["its version has no record of the monitored folder that this user can read; it gets the version folder's own owner and times, and is closed to other users (mode 0700), "
 			'which chown and chmod change'] if top else [])
 		dest.rmdir()
+
+
+def test_a_top_folder_that_nothing_tells_of_gets_none_of_the_version_folders_attributes(tmp_path):
+	# FAILS: it got them all, the access list too. They are the vault's own, and nothing tells which the monitored folder had. In a folder below the top nothing changes
+	source, dest = str(tmp_path / 'held'), str(tmp_path / 'made')
+	os.mkdir(source)
+	try:
+		os.setxattr(source, rv.ACCESS_LIST, access_list(7, 5, 5, 5, 5))
+	except OSError:
+		pytest.skip('no access lists here')
+	os.setxattr(source, 'user.of', b'the vault')
+	for top, mode in ((True, 0o700), (False, 0o755)):
+		os.mkdir(dest)
+		own = os.listxattr(dest)
+		assert rv.restore_folder_meta(source, dest, top=top, warn=lambda why: None) is None
+		assert (sorted(os.listxattr(dest)), stat.S_IMODE(os.lstat(dest).st_mode)) == (sorted(own if top else os.listxattr(source)), mode)
+		os.rmdir(dest)
 
 
 # ---- a restore in place, and what stands at its place

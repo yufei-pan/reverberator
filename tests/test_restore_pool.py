@@ -2,6 +2,7 @@
 Round 9, Task 6: restore and history warn on stderr, and exit 1, while a disk of the vault's pool is missing. Round 0.56 removed the 0.54
 prune whose temporaries a restore of a folder passed over, and its five tests: these three run on a design R vault made by do_backup().
 '''
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -17,8 +18,8 @@ from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import create_job, event_entry, fstab_escape, recording_renames, run_backup, seed_monitor, write_fstab, write_rule, write_tree
-from tests.test_restore import tree
+from tests.harness import access_list, create_job, event_entry, fstab_escape, recording_renames, run_backup, seed_monitor, write_fstab, write_rule, write_tree
+from tests.test_restore import Terminal, tree
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
@@ -1981,15 +1982,17 @@ def test_the_command_that_removes_an_unreadable_record_is_quoted(tmp_path, monke
 # restore's time, exit 0 and no word (run in the test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs). An unfinished restore whose part of its folder
 # on a disk that takes no change now holds something is refused before anything is copied, as what is there could be neither replaced nor handed over
 
-def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS):
+def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS, no_lists=None):
 	'''
 	What FakePool, with no union, does not show of a restore's folders: from now on each folder made or changed through the pool at the folder at is made or
 	changed on its disks as mergerfs 2.42.0 does it (read from its source), the files staying in the pool's view alone:
 	- a mkdir makes the folder on each disk lands(its path below the pool) gives (None: on all, a create policy of all), but on a disk that is read-only by its
 	  mount or its mode, and first each folder above it that the disk lacks, with the mode the pool shows (clone(disk, path), its clonepath());
 	- a change of a folder's mode, times, owner or attributes reaches the parts its function's policy (func.<name>) takes: under all or epall every one, else
-	  the last listed alone, never one that is read-only by its mount or its mode (EROFS where that leaves none); the pool then shows the first listed part;
-	- such a change made on a part itself runs, or fails with refuse where the part's disk is read-only by its mount.
+	  the last listed alone, never one that is read-only by its mount or its mode (EROFS where that leaves none); the pool then answers as the first listed of them did,
+	  and shows the first listed part;
+	- such a change made on a part itself runs, or fails with refuse where the part's disk is read-only by its mount;
+	- the disk no_lists takes no access lists (ENOTSUP).
 	Returns (owners, {part: (uid, gid)} as each was given last, as a test's user can give a folder to no other; clone).
 	'''
 	pool, owners = os.path.realpath(at), {}
@@ -2022,13 +2025,13 @@ def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS)
 		held, place = parts(rel), os.path.normpath(os.path.join(pool, rel))
 		if held and os.path.isdir(place):
 			st = os.lstat(held[0])
-			if name in ('fchmod', 'chmod'):
-				real['chmod'](place, stat.S_IMODE(st.st_mode))
-			elif name == 'utime':
-				real['utime'](place, ns=(st.st_atime_ns, st.st_mtime_ns))
-			elif name == 'setxattr':
+			if name == 'setxattr':
 				for attribute in os.listxattr(held[0]):
 					real['setxattr'](place, attribute, os.getxattr(held[0], attribute))
+			if name == 'utime':
+				real['utime'](place, ns=(st.st_atime_ns, st.st_mtime_ns))
+			elif name != 'chown':
+				real['chmod'](place, stat.S_IMODE(st.st_mode))
 	def changing(name):
 		call = real['chmod' if name == 'fchmod' else name]
 		policy = 'func.' + {'fchmod': 'chmod', 'utime': 'utimens'}.get(name, name)
@@ -2037,6 +2040,8 @@ def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS)
 				owners[part] = args
 				if args[0] != os.geteuid():
 					return
+			if no_lists is not None and name == 'setxattr' and args[0] == rv.ACCESS_LIST and (part + '/').startswith(os.path.realpath(no_lists) + '/'):
+				raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
 			call(where, *args, **kwargs)
 		def change(where, *args, **kwargs):
 			path = os.path.realpath(f'/proc/self/fd/{where}' if isinstance(where, int) else where)
@@ -2050,8 +2055,14 @@ def union_of_folders(monkeypatch, fake_pool, at, lands=None, refuse=errno.EROFS)
 				reached = [part for part in parts(rel) if takes(part)]
 				if not reached:
 					raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+				answers = []
 				for part in reached if fake_pool.option_answer(pool, policy) in ('all', 'epall') else reached[-1:]:
-					give(part, part, *args, **kwargs)
+					try:
+						answers.append(give(part, part, *args, **kwargs))
+					except OSError as e:
+						answers.append(e)
+				if answers[0] is not None:
+					raise answers[0]
 			else:
 				return call(where, *args, **kwargs)
 			show(name, rel)
@@ -2204,6 +2215,105 @@ def test_a_tree_with_parts_on_some_disks_only_is_handed_over_where_it_is(job, tm
 	assert (code, err) == (0, ''), (code, out, err)
 	assert holds() == made
 	assert assert_handed_over(job, pool, target, owners) == [['.', 'on_c', 'on_c/deep'], ['.', 'on_a', 'on_c', 'on_c/deep'], ['.', 'on_b', 'on_c', 'on_c/deep', 'on_c/deep/er']]
+
+
+# the mode a restored folder ends with on disk a and on disk b of its pool, by what is restored, the access list on the version's folder and the disk that takes no lists: where every part was given its own, where a's was
+# not reached (that disk joined the pool meanwhile, or this user may not open its place), where b's was not, and where neither was, so the pool's own calls are all there is. The list gives the group r-x under a mask of rwx, so a part that has it shows 770, one whose disk does not
+# take it gets 750, and one that was not reached, where another was, and whose disk does not take it either stays as the restore made it, 700. The top folder of a whole job whose version keeps no record is closed, and gets no list.
+# A folder with the sticky bit (1770) and the list: where some part was reached, one that was not stays closed, whatever its disk takes
+MODES_ON_THE_DISKS = {
+	('a_folder', 'no_list', 'both_take_lists'): ('755 755', '755 755', '755 755', '755 755'),
+	('a_folder', 'no_list', 'a_takes_none'): ('755 755', '755 755', '755 755', '755 755'),
+	('a_folder', 'no_list', 'b_takes_none'): ('755 755', '755 755', '755 755', '755 755'),
+	('a_folder', 'a_list', 'both_take_lists'): ('770 770', '770 770', '770 770', '770 770'),
+	('a_folder', 'a_list', 'a_takes_none'): ('750 770', '700 770', '750 770', '750 770'),
+	('a_folder', 'a_list', 'b_takes_none'): ('770 750', '770 750', '770 700', '770 750'),
+	('a_sticky_folder', 'a_list', 'both_take_lists'): ('1770 1770', '700 1770', '1770 700', '1770 1770'),
+	('a_sticky_folder', 'a_list', 'a_takes_none'): ('1750 1770', '700 1770', '1750 700', '1750 1770'),
+	('a_sticky_folder', 'a_list', 'b_takes_none'): ('1770 1750', '700 1750', '1770 700', '1770 1750'),
+	('the_whole_job', 'no_list', 'both_take_lists'): ('700 700', '700 700', '700 700', '700 700'),
+	('the_whole_job', 'no_list', 'a_takes_none'): ('700 700', '700 700', '700 700', '700 700'),
+	('the_whole_job', 'no_list', 'b_takes_none'): ('700 700', '700 700', '700 700', '700 700'),
+	('the_whole_job', 'a_list', 'both_take_lists'): ('700 700', '700 700', '700 700', '700 700'),
+	('the_whole_job', 'a_list', 'a_takes_none'): ('700 700', '700 700', '700 700', '700 700'),
+	('the_whole_job', 'a_list', 'b_takes_none'): ('700 700', '700 700', '700 700', '700 700'),
+}
+REACHED = ('every_part_reached', 'a_not_reached', 'b_not_reached', 'no_part_reached')
+
+
+def restored_modes(job, target, pool, disks):
+	'''The mode of the folder restored at target on each of disks, as MODES_ON_THE_DISKS has them; the pool shows it as the first one.'''
+	found = modes(target, *(os.path.normpath(os.path.join(disk, os.path.relpath(target, pool.pool))) for disk in disks))
+	assert found[0] == found[1], found
+	return ' '.join(f'{mode:o}' for mode in found[1:])
+
+
+@pytest.mark.parametrize('reached', REACHED)
+@pytest.mark.parametrize('what, listed, takes_none', MODES_ON_THE_DISKS, ids=['-'.join(state) for state in MODES_ON_THE_DISKS])
+def test_a_restored_folder_has_its_own_mode_on_each_disk_of_its_pool(what, listed, takes_none, reached, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: [a_folder-a_list-b_takes_none] b has 770, the list's mask, as the pool's own call after the parts' goes to every disk; [the_whole_job-a_list] each disk that takes lists has the version folder's;
+	# [a_folder-a_list-a_takes_none-no_part_reached] both have 750, the list's mask cut on b, and [b_takes_none] both 770, as the pool's call narrows for what its first disk answers;
+	# [a_sticky_folder-*_not_reached] the part not reached, where its disk takes lists, has the list and 770, without the sticky bit
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	disks, none = {'a': a, 'b': b}, None if takes_none == 'both_take_lists' else takes_none[0]
+	[v0] = rv.list_versions(job.job_vault)
+	held = v0.path if what == 'the_whole_job' else os.path.join(v0.path, 'proj')
+	with contextlib.suppress(OSError):
+		# root's backup keeps a record of the monitored folder on the version folder
+		os.removexattr(v0.path, rv.ROOT_META_XATTR)
+	os.chmod(held, 0o755)
+	if listed == 'a_list':
+		try:
+			os.setxattr(held, rv.ACCESS_LIST, access_list(7, 5, 5, 5, 5) if what == 'the_whole_job' else access_list(7, 7, 5, 7, 0))
+		except OSError:
+			pytest.skip('no access lists here')
+	if what == 'a_sticky_folder':
+		os.chmod(held, 0o1770)
+	argv, target = form_on(job, pool, (a, b), what if what == 'the_whole_job' else 'a_destination')
+	union_of_folders(monkeypatch, fake_pool, job.monitor, no_lists=disks.get(none))
+	if reached != 'every_part_reached':
+		hand_over_folders = rv.hand_over_folders
+		def handing(folders, report, check_stop=None, parts=()):
+			if reached == 'no_part_reached':
+				# the parts are named all the same, at places where nothing is
+				assert parts
+				return hand_over_folders(folders, report, check_stop, [os.path.join(part, 'gone') for part in parts])
+			left = os.path.realpath(disks[reached[0]])
+			return hand_over_folders(folders, report, check_stop, [part for part in parts if not (os.path.realpath(part) + '/').startswith(left + '/')])
+		monkeypatch.setattr(rv, 'hand_over_folders', handing)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert restored_modes(job, target, pool, (a, b)) == MODES_ON_THE_DISKS[what, listed, takes_none][REACHED.index(reached)]
+	# told where a disk was asked for the folder's own list and did not take it; with no part reached the pool alone is asked, and it answers as its first listed disk did
+	given = what != 'the_whole_job' and listed == 'a_list'
+	told = given and (none == 'a' if reached == 'no_part_reached' else none not in (None, reached[0]))
+	assert ('restored without all of its metadata: ' in err, 'closed to other users (mode 0700)' in err) == (told, what == 'the_whole_job'), err
+	for name, disk in disks.items():
+		part = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool.pool)))
+		closed = what == 'a_sticky_folder' and reached == f'{name}_not_reached'
+		assert (rv.ACCESS_LIST in os.listxattr(part)) == (given and name != none and not closed), name
+
+
+@pytest.mark.parametrize('takes_none, given', [('a', '750 770'), ('b', '770 750')], ids=['a_takes_none', 'b_takes_none'])
+@pytest.mark.parametrize('what', ['a_whole_job_by_its_record', 'a_setgid_folder'])
+def test_a_list_that_a_record_holds_and_a_setgid_bit_go_to_each_disk_of_the_pool(what, takes_none, given, job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# FAILS [b_takes_none]: b has the list's mask, 770 and 2770
+	value = access_list(7, 7, 5, 7, 0)
+	try:
+		os.setxattr(job.monitor, rv.ACCESS_LIST, value)
+	except OSError:
+		pytest.skip('no access lists here')
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	os.removexattr(job.monitor, rv.ACCESS_LIST)
+	os.chmod(job.monitor, 0o755)
+	[v0] = rv.list_versions(job.job_vault)
+	os.setxattr(os.path.join(v0.path, 'proj'), rv.ACCESS_LIST, value)
+	os.chmod(os.path.join(v0.path, 'proj'), 0o2770)
+	argv, target = form_on(job, pool, (a, b), 'a_destination' if what == 'a_setgid_folder' else 'the_whole_job')
+	union_of_folders(monkeypatch, fake_pool, job.monitor, no_lists={'a': a, 'b': b}[takes_none])
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0 and 'restored without all of its metadata: ' in err, (code, out, err)
+	assert restored_modes(job, target, pool, (a, b)) == (' '.join(f'2{mode}' for mode in given.split()) if what == 'a_setgid_folder' else given)
 
 
 @pytest.mark.parametrize('setgid', [False, True], ids=['plain', 'setgid_folder'])
@@ -3926,18 +4036,32 @@ def test_a_refusal_never_opens_a_private_part_that_holds_something(tmp_path, mon
 	assert not [now for between in seen for now, then in zip(between, before) if now & 0o077 & ~then], seen
 
 
-def test_a_refusal_after_the_claims_change_off_a_pool_gives_the_folder_its_mode_back(tmp_path):
-	# FAILS where nothing is noted to give back off a pool: the whole job's root, not empty once claimed, stays 0700
-	target = str(tmp_path / 'root')
+@pytest.mark.parametrize('where', ['off_a_pool', 'on_a_pool_none_of_whose_disks_could_be_opened'])
+def test_a_refusal_after_the_claims_change_gives_the_folder_its_mode_back(where, tmp_path, monkeypatch):
+	# FAILS on a pool: nothing was noted to give back where no disk's part could be opened, so the whole job's root, not empty once claimed, stays 0700. The pool is told once it has its mode back
+	target, part = str(tmp_path / 'root'), str(tmp_path / 'disk')
 	os.makedirs(os.path.join(target, 'planted'))
+	# the folder of the user that stands in for this process's below: as root it would be root's, which that user may not give a mode to
+	if not os.geteuid():
+		os.chown(target, 65534, -1)
 	os.chmod(target, 0o775)
-	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+	os.mkdir(part)
+	held = [] if where == 'off_a_pool' else [(part, part)]
+	lock, opening, told = os.open(target, os.O_RDONLY | os.O_DIRECTORY), os.open, []
+	def refused_a_look(path, *args, **kwargs):
+		if path == part:
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return opening(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', refused_a_look)
+	# a user other than root, as root is not refused such a look
+	monkeypatch.setattr(os, 'geteuid', lambda: 65534)
+	monkeypatch.setattr(rv, 'forget_pool_cache', lambda path: told.extend(modes(path)))
 	try:
 		with pytest.raises(rv.CommandError, match='is not empty'):
-			rv.claim_parts(target, lock, SimpleNamespace(held=[], pool=None), False, SimpleNamespace(disks=None), first=True)
+			rv.claim_parts(target, lock, SimpleNamespace(held=held, pool=target if held else None), False, SimpleNamespace(disks=None), first=True)
 	finally:
 		os.close(lock)
-	assert modes(target) == [0o775]
+	assert modes(target) == [0o775] and told == ([0o775] if held else [])
 
 
 @pytest.mark.parametrize('owner, mounted', [(1234, False), (0, False), (0, True)], ids=['anothers', 'roots', 'another_users_mount_that_says_roots'])
