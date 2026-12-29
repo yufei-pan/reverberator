@@ -5504,7 +5504,7 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 	mergerfs lists a folder that one disk cannot list by the others alone, with no error, and answers a look at what that disk holds as at nothing (2.42.0, run on a disk with
 	a block that does not read, with each func.readdir). So what the pool does not show is gone only where every disk says so: a disk that answers as for a name its filesystem cannot store
 	(HELD_NAME_ERRORS) tells nothing where the folder above does not list the name (folder_gone()). Nor does one that refuses this process (EACCES) where another user serves the pool, as for
-	a command that a user runs: mergerfs reads its disks as the user that serves it (its source, 2.42.0), so the pool can list what the refused one cannot. Nothing for a folder on no pool.
+	a command that a user runs, and the pool lists as that user (lists_as_its_server(), asked at such a refusal alone): it can list what the refused one cannot. Nothing for a folder on no pool.
 	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
 	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
 	PoolGuard.tell is this with both given.
@@ -5522,7 +5522,7 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		except OSError as e:
-			if e.errno == errno.EACCES and mount_fingerprint(mount_table, folder)[5:6] not in ((), (b'%d' % os.geteuid(),)):
+			if e.errno == errno.EACCES and mount_fingerprint(mount_table, folder)[5:6] not in ((), (b'%d' % os.geteuid(),)) and lists_as_its_server(mergerfs_mount(mount_table, folder)):
 				continue
 			if not (e.errno in HELD_NAME_ERRORS and folder_gone(place if name is None else path)):
 				yield None, e
@@ -5844,6 +5844,17 @@ def read_only_branches(mount_point:str) -> 'tuple | None':
 	'''
 	value = read_pool_option(mount_point, 'branches')
 	return None if value is None else tuple(real_path(branch) for branch in parse_branch_modes(value))
+
+def lists_as_its_server(pool:str) -> bool:
+	'''
+	Whether the mergerfs pool mounted at pool lists a folder as the user that serves it, whoever asks, as it does from 2.42.0. Up to 2.41.1 it asks its disks as the one that asks the pool (its source,
+	fuse_readdir_seq.cpp), so what a disk refuses that one is left out of the listing, with no error. By the version that its control file gives; one that cannot be read, or is no number, counts as an older one.
+	'''
+	try:
+		version = re.match(r'v?(\d+)\.(\d+)', read_pool_option(pool, 'version') or '')
+	except OSError:
+		return False
+	return version is not None and (int(version[1]), int(version[2])) >= (2, 42)
 
 # mergerfs's documented create policies that keep no path: under them a rename or a link takes the source's disk, making the folders it
 # needs there, and its docs apply link-exdev and rename-exdev only "if using path preservation", the msp policies counting. Any other value

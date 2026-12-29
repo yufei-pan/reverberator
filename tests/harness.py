@@ -716,8 +716,9 @@ class FakePool:
 	# policy pfrd, ignorepponrename false, every action policy epall). The job vault's wait reads category.create, ignorepponrename where the
 	# create policy may keep paths, and category.action (round 0.56.1); the exdev options are answered for the tests that set a symlink mode,
 	# whose pins show the wait never reads them. A restore of a folder reads the policy of single action functions (func.<name>, round 0.56.3)
+	# version is what the control file gives of itself, asked where a disk refuses the user that asks (lists_as_its_server(), round 0.56.8)
 	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false',
-		'category.action': 'epall'}
+		'category.action': 'epall', 'version': '2.42.0'}
 	OPTION_PREFIX = 'user.mergerfs.'
 	# func.<name> for each function of mergerfs's action category
 	ACTION_FUNCTIONS = tuple(f'func.{name}' for name in ('chmod', 'chown', 'link', 'removexattr', 'rename', 'rmdir', 'setxattr', 'truncate', 'unlink', 'utimens'))

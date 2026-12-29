@@ -217,6 +217,46 @@ def test_what_a_disk_refuses_the_user_that_serves_the_pool_stays(job, disks, fak
 	assert said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER), errno.EACCES)]
 
 
+def served_by_root(fake_pool, version):
+	'''Each pool is mounted by root, which the user that runs the tests is not, with a mergerfs of this version (or whose control file answers this errno for it).'''
+	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=0,group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
+	fake_pool.write()
+	for pool in fake_pool.pools:
+		fake_pool.set_option(pool, 'version', version)
+
+
+OLDER = ['2.41.1', 'v2.40.2-3-gabcdef', 'unknown', errno.ENODATA, errno.EIO]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='a pool of root is the daemon\'s own')
+@pytest.mark.parametrize('version', OLDER)
+def test_what_a_disk_refuses_a_daemon_that_is_not_root_stays(job, disks, fake_pool, capsys, version):
+	# FAILS on 0.56.7: V1 records a1 to a3 as deleted, with no line. Up to 2.41.1 mergerfs asks its disks as the one that asks the pool, so what d1 refuses the daemon is left out of the pool's listing. A version that cannot be told
+	# counts as such a one
+	served_by_root(fake_pool, version)
+	run_backup(job)
+	disks.fail('d1', FOLDER, errno.EACCES)
+	disks.put('d2', {'other/new': 'new'})
+	capsys.readouterr()
+	run_backup(job)
+	assert rows(committed_versions(job)[-1], 'delete') == []
+	assert said(capsys) == [cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER), errno.EACCES)]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='a pool of root is the daemon\'s own')
+@pytest.mark.parametrize('version', ['2.42.0', 'v2.42.1-dirty', '2.100', '3.0.0'])
+def test_a_deletion_beside_a_disk_that_refuses_the_daemon_is_recorded_on_a_pool_that_lists_as_root(job, disks, fake_pool, capsys, version):
+	# pin: from 2.42.0 the pool lists for everyone what d1 refuses the daemon, so a1, which it does not show, is gone, and the pool's version is asked for no healthy disk
+	served_by_root(fake_pool, version)
+	run_backup(job)
+	assert 'version' not in [option for _, option in fake_pool.option_reads]
+	disks.take('d1', f'{FOLDER}/a1')
+	disks.failing[disks.at('d1', FOLDER)] = errno.EACCES, False, False
+	capsys.readouterr()
+	run_backup(job)
+	assert rows(committed_versions(job)[-1], 'delete') == [('delete', f'{FOLDER}/a1')] and said(capsys) == []
+
+
 def test_a_disk_whose_every_read_fails_loses_nothing(job, disks, capsys):
 	# FAILS: only_here and what is in it, and a1 to a3, are deleted in V1. The disk stays mounted, and its root answers a look; the folder the
 	# topmost missing name was in is the monitored folder itself for the one, photos/2019 for the others
@@ -1218,9 +1258,8 @@ def test_a_restore_of_a_folder_whose_name_a_disk_of_the_vaults_pool_cannot_store
 @pytest.mark.parametrize('closed', ['the_jobs_folder_on_one_disk', 'the_jobs_folder_on_both', 'a_versions_folder_on_both'])
 def test_a_disk_closed_to_the_user_of_a_command_says_nothing_of_the_pool(job, vault, fake_pool, tmp_path, capsys, closed):
 	# FAILS: history gives a path that was never backed up a row in each version, and a restore that brought everything back fails, exit 1. Root serves the pool, so
-	# it lists its disks as root, and the user the disks' own folders are closed to sees all of it
-	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=0,group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
-	fake_pool.write()
+	# it lists its disks as root (from mergerfs 2.42.0), and the user the disks' own folders are closed to sees all of it
+	served_by_root(fake_pool, '2.42.0')
 	places = [vault.at(disk, vault.rel if closed.startswith('a_version') else job.job_name) for disk in ('v1', 'v2')[:1 if closed.endswith('one_disk') else 2]]
 	for place in places:
 		os.chmod(place, 0)
@@ -1236,10 +1275,19 @@ def test_a_disk_closed_to_the_user_of_a_command_says_nothing_of_the_pool(job, va
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='no folder is closed to root')
+def test_what_a_disk_refuses_the_user_of_a_restore_on_an_older_pool_is_said(job, vault, fake_pool, tmp_path, capsys):
+	# FAILS on 0.56.7: exit 0 with b1 to b3 alone and no word. Up to 2.41.1 the pool shows such a user its listing without what v1 refuses them
+	served_by_root(fake_pool, '2.41.1')
+	vault.fail('v1', vault.rel, errno.EACCES)
+	code, back, lines = restore(job, tmp_path, capsys, FOLDER)
+	assert code == 1 and back == ['2019/' + rv.RESTORE_MARKER_NAME] + [f'2019/{name}' for name in B]
+	assert {line for line in lines if line.startswith('FAILED')} == {f"FAILED {FOLDER}: unreadable in the vault: [Errno 13] Permission denied: {vault.at('v1', vault.rel)!r}"}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='no folder is closed to root')
 def test_a_disk_that_fails_beside_one_closed_to_the_user_of_a_command_is_said(job, vault, fake_pool):
 	# FAILS where the closed disk ends the question: no warning, though the other may hold a version that the pool did not show
-	fake_pool.lines = [(point, line.replace(' pool rw', ' pool rw,user_id=0,group_id=0,allow_other'), *ids) for point, line, *ids in fake_pool.lines]
-	fake_pool.write()
+	served_by_root(fake_pool, '2.42.0')
 	vault.fail('v2', job.job_name)
 	os.chmod(vault.at('v1', job.job_name), 0)
 	try:
