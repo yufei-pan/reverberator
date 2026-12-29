@@ -1242,8 +1242,8 @@ def test_a_walk_inside_a_folder_whose_subfolders_go_lists_it_once_for_the_wave(t
 	real_open = os.open
 	def opening(name, flags, *args, **kwargs):
 		# the deletion, one folder ahead of the walk's open of it
-		if deleting and flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(name))) == parent:
-			shutil.rmtree(name, ignore_errors=True)
+		if deleting and flags & os.O_DIRECTORY and os.path.dirname(opened_path(name, kwargs.get('dir_fd'))) == parent:
+			shutil.rmtree(opened_path(name, kwargs.get('dir_fd')), ignore_errors=True)
 		return real_open(name, flags, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', opening)
 	listings = _listings_of(monkeypatch, parent)
@@ -1386,10 +1386,10 @@ def test_a_deletion_in_another_order_than_the_walks_lists_the_parent_no_more_tha
 	gone_at_open = set()
 	real_open = os.open
 	def opening(name, flags, *args, **kwargs):
-		if flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(name))) == parent:
+		if flags & os.O_DIRECTORY and os.path.dirname(opened_path(name, kwargs.get('dir_fd'))) == parent:
 			for _ in range(len(pending) if order == 'every_other' else min(1, len(pending))):
 				os.rmdir(pending.pop())
-			if not os.path.lexists(name):
+			if not os.path.lexists(opened_path(name, kwargs.get('dir_fd'))):
 				gone_at_open.add(os.path.basename(name))
 		return real_open(name, flags, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', opening)

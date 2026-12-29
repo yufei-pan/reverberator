@@ -34,6 +34,18 @@ pytestmark = [
 ]
 
 
+def test_a_mount_in_a_tree_is_walked_into(tmp_path):
+	# what is mounted over a folder is not the number that the listing above gave for it: it is opened a second time, through real folders
+	root = str(tmp_path / 'tree')
+	os.makedirs(os.path.join(root, 'm'))
+	subprocess.check_call(['mount', '-t', 'tmpfs', 'tmpfs', os.path.join(root, 'm')])
+	try:
+		write_tree(os.path.join(root, 'm'), {'d/e/f': 'x'})
+		assert sorted(rel for _, rel, _ in rv.iter_tree_entries(root)) == ['m/', 'm/d/', 'm/d/e/', 'm/d/e/f']
+	finally:
+		subprocess.check_call(['umount', os.path.join(root, 'm')])
+
+
 def test_unmount_self_destruct_does_not_delete_vault(job, poll_fast, tmp_path):
 	# Spec: bind-mount onto monitor, or mount a tmpfs. Bind-umount does not
 	# emit IN_UNMOUNT on this kernel; tmpfs umount does.

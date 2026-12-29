@@ -4689,17 +4689,23 @@ def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:
 	return remove_watches(inotify_obj,wdDic,irm,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
 		and wd_path.rstrip('/') != folder_norm and skips_folder_or_parent(skip_list.skips,skip_list.folder_rel(wd_path))],forget)
 
-def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None):
+def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None, below:str = None):
 	'''
 	Walk path depth first, yielding (entry_path, rel_path, is_dir) with each folder right before its contents.
 	Folder paths end with /. Symlinks to folders are not followed and come out as files.
 	Nothing is listed up front, so walking a tree of 500k entries holds only the open folders of one branch: a stack of
 	them, not a call a level, so Python's limit of 1,000 frames sets no depth. A folder is opened when the caller asks
 	for what comes after it, so a watch added for it at its yield comes before its listing.
-	Each folder is opened by its path without following a link at its name (O_NOFOLLOW) and listed through that handle, so
-	one replaced by a link after its parent listed it (mv d d.old; ln -s /srv/other d) is never listed through the link. The
+	Each folder is opened by its path, not following a link at its name (O_NOFOLLOW), and listed through that handle, so one replaced by a
+	link after its parent listed it (mv d d.old; ln -s /srv/other d) is never listed through the link. It is taken where it has the number
+	that the listing gave it, on that folder's device. Where it does not (a folder on the way was moved away, or removed and made again,
+	a link or a mount stands in a place, or the filesystem's listings number nothing as stat does), it is opened by its path through real
+	folders alone (Opened), so the walk takes what stands there now, or finds it gone. A link left at a moved folder's old name, to that same
+	folder, passes: what it leads to is what was listed, and the walk goes on under the old name (the move's events tell of it). The
 	walk root is opened following a link when follow_root, as a configured path may be given through one, and like the
-	others when not: a walk from a folder the tree just made, or a scope whose lstat just found a folder.
+	others when not: a walk from a folder the tree just made, or a scope whose lstat just found a folder. Such a one in the monitored
+	tree is reached through real folders alone, from the monitored folder, which below names (Opened). Without below, a way back into a
+	walk whose root is not followed begins at the folder that holds that root.
 	With list_folders_first, each folder is read in full before its entries are yielded, so the caller can replace
 	entries as it goes: renaming into a folder still being read can make the listing skip an entry (through mergerfs
 	the entry can move to another branch).
@@ -4744,17 +4750,32 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 		>>> import shutil; shutil.rmtree(root)
 	'''
 	# the folders the walk is in, the deepest last, each [its path, its rel, its listing, the entries left of it, its handle, the
-	# folders set aside in it, its names]: the listing is None until the folder is opened, which is when the caller asks for what
+	# folders set aside in it, its names, its number in the listing above, its device]: the listing is None until the folder is opened, which is when the caller asks for what
 	# comes after its yield. the handle stays open until the listing is closed, as each entry stats through it (DirEntry.is_dir()
 	# where the filesystem gives no type). the folders set aside are None, or a list of (path, rel, error) while some wait for
 	# their judgement; its names are None until the first judgement lists it, then the names that listing found
 	# ( judge_set_aside() )
-	root = [path, rel_prefix, None, None, None, None, None]
+	root = [path, rel_prefix, None, None, None, None, None, None, None]
 	stack = [root]
 	# a name with a trailing / makes the kernel follow a link there whatever the flags: the root's is opened without it
 	root_name = path.rstrip('/') or path[:1]
 	no_link = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 	root_flags = no_link & ~os.O_NOFOLLOW if follow_root else no_link
+	def open_below(above:list, folder_path:str, number:int) -> int:
+		# by its path, one open and one fstat. it is what the folder above listed where it has the number that the listing gave, on that folder's device (asked once for each folder above)
+		fd = os.open(folder_path, no_link)
+		try:
+			if above[8] is None:
+				above[8] = os.fstat(above[4]).st_dev
+			st = os.fstat(fd)
+			if st.st_ino == number and st.st_dev == above[8]:
+				return fd
+		except OSError:
+			# the folder above is not to be asked (removed and made again on a share): as where the numbers differ
+			pass
+		os.close(fd)
+		# as the walk of what stands there now, through real folders: from the monitored folder, from the walk's root, or for a root that is not followed from the folder that holds it, not through its own name, which can be a link by then
+		return os.open(Opened(folder_path, below or (root_name if follow_root else os.path.dirname(root_name))), no_link & ~os.O_NOFOLLOW)
 	def close(frame):
 		listing, fd = frame[2], frame[4]
 		frame[2] = frame[4] = None
@@ -4790,16 +4811,21 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	try:
 		while stack:
 			frame = stack[-1]
-			folder_path, rel, listing, entries, fd, _, _ = frame
+			folder_path, rel, listing, entries, fd, _, _, _, _ = frame
 			# the folder's open and listing are in a try of their own; the entries' reads below are in another, which marks the body
 			# (skip(), the yields) so that what it raises goes on up with its traceback
 			error = None
 			if entries is None:
 				try:
-					fd = frame[4] = os.open(folder_path, no_link) if frame is not root else os.open(root_name, root_flags)
+					if frame is not root:
+						fd = frame[4] = open_below(stack[-2], folder_path, frame[7])
+					else:
+						# the link in /proc to a folder that is opened is followed to it, whatever its name leads to by now
+						fd = frame[4] = os.open(root_name, root_flags) if below is None else os.open(Opened(root_name, below), no_link & ~os.O_NOFOLLOW)
 					listing = frame[2] = os.scandir(fd)
 					entries = frame[3] = iter(list(listing) if list_folders_first else listing if tell is None else whole_listing(listing, folder_path, tell))
 				except OSError as e:
+					e.filename = root_name if frame is root else folder_path
 					error = e
 				else:
 					# a folder whose open works ends its parent's run of failed opens: they are judged now
@@ -4823,7 +4849,7 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 									continue
 								entry_path = prefix + entry.name
 								yield entry_path + '/', rel_path + '/', True
-								stack.append([entry_path, rel_path + '/', None, None, None, None, None])
+								stack.append([entry_path, rel_path + '/', None, None, None, None, None, entry.inode(), None])
 								break
 							if skip is not None and skip(rel_path):
 								continue
@@ -13522,6 +13548,57 @@ def kind_at(path:str, follow:bool = False) -> 'str | None':
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
+class Opened:
+	'''
+	An entry as it was opened: what is at path, itself, never followed, below root, a folder that path begins with, reached through real folders alone, each opened in the one before it: a link in a folder's place
+	is no way (ENOTDIR). root itself is opened by its path, as a configured one may be given through a link. Opening reads nothing: no FIFO is waited for, no device's driver is asked, no lease is broken (O_PATH).
+	st is its fstat, name its path. os.fspath() is the path by which the kernel gives this very entry, whatever is at its name by now, to a call that
+	follows links. Closed as its last reference goes. Raises OSError.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as root:
+		...     os.makedirs(os.path.join(root, 'd')); os.symlink('d', os.path.join(root, 'link')); os.symlink('x', os.path.join(root, 'd', 'l'))
+		...     with open(os.path.join(root, 'd', 'f'), 'w') as f: _ = f.write('one')
+		...     opened, link = Opened(os.path.join(root, 'd', 'f'), root), Opened(os.path.join(root, 'd', 'l'), root)
+		...     os.rename(os.path.join(root, 'd', 'f'), os.path.join(root, 'moved'))
+		...     with open(opened) as f: (f.read(), opened.st.st_size, os.path.basename(opened.name), stat.S_ISLNK(link.st.st_mode), os.readlink('', dir_fd=link.fd), repr(opened) == repr(opened.name))
+		...     try: Opened(os.path.join(root, 'link', 'l'), root)
+		...     except NotADirectoryError: 'no way'
+		('one', 3, 'f', True, 'x', True)
+		'no way'
+	'''
+	__slots__ = ('fd', 'name', 'st')
+
+	def __init__(self, path:str, root:str):
+		self.fd = None
+		self.name = path.rstrip('/')
+		if len(os.fsencode(self.name)) > PATH_LIMIT:
+			# name by name the kernel would take it, but no look by its path
+			raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), self.name)
+		# a configured folder can be written with a .. in it, which the paths of its events have not
+		*folders, name = (self.name[len(root):] if self.name.startswith(root) else os.path.relpath(self.name, root)).strip('/').split('/')
+		at = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+		try:
+			for part in folders:
+				below = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+				os.close(at)
+				at = below
+			self.fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+		finally:
+			os.close(at)
+		self.st = os.fstat(self.fd)
+
+	def __del__(self):
+		if self.fd is not None:
+			os.close(self.fd)
+
+	def __fspath__(self) -> str:
+		return f'/proc/self/fd/{self.fd}'
+
+	def __repr__(self) -> str:
+		# an OSError about it shows its path, not this object's address
+		return repr(self.name)
+
 def monitored_stat(path:str) -> 'os.stat_result | bool':
 	'''
 	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
@@ -13707,6 +13784,9 @@ class ShownEntry:
 
 	def is_file(self, follow_symlinks:bool = False) -> bool:
 		return stat.S_ISREG(self.found.st_mode)
+
+	def inode(self) -> int:
+		return self.found.st_ino
 
 def job_vault_tell(tell):
 	'''tell (PoolGuard.vault_tell) for the job's own folder in the vault: the names a scan goes by (a version folder's and what is named after one, a private folder's) and every disk that cannot list it.'''
@@ -13905,9 +13985,9 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	'''
 	if not is_entry_rel(rel):
 		return False
+	parts = rel.strip('/').split('/')[:-1]
 	strict = strict or make
 	path = version_path
-	parts = rel.strip('/').split('/')[:-1]
 	for depth, part in enumerate(parts, 1):
 		path = os.path.join(path, part)
 		try:
@@ -21333,7 +21413,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# a folder that could not be made: nothing is copied under it
 			unmade = None
 			# from a folder made in the tree, not a configured path: a link that took its place since is not followed
-			for subRealPath, subRelativePath, subIsDir in iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False):
+			for subRealPath, subRelativePath, subIsDir in iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False,below=monitor_path):
 				# a folder's create queues a copy of everything below it: a part at a time, and none after a stop, as nothing of the batch is committed
 				poll_pools()
 				if settle_a_part(mcae) and not real_folders_to(backup_folder,subRelativePath,missing_ok=True,strict=True):
@@ -21534,7 +21614,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		wait_for_async_commands(mcae)
 		copied = None
 		walk_errors = []
-		for sub_real_path,sub_rel,sub_is_dir in iter_tree_entries(os.path.join(monitor_path,folder_rel),folder_rel,skip=skip_list.skips,errors=walk_errors,follow_root=False):
+		for sub_real_path,sub_rel,sub_is_dir in iter_tree_entries(os.path.join(monitor_path,folder_rel),folder_rel,skip=skip_list.skips,errors=walk_errors,follow_root=False,below=monitor_path):
 			settle_a_part(mcae)
 			if not GREEN_LIGHT.is_set():
 				break

@@ -104,7 +104,7 @@ def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypa
 			return [FakeEvent(42, rv.inotify_simple.flags.UNMOUNT)]
 
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *a, **k: 42)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)
 	result = rv.watchFolder(

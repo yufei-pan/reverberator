@@ -187,7 +187,7 @@ def test_watch_folder_stops_with_its_job(monkeypatch, poll_fast, tmp_path):
 			time.sleep(timeout / 1000)
 			return []
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *a, **k: 42)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	control = rv.JobControl('j')
 	control.start_attempt()
 	result = []
@@ -936,7 +936,7 @@ def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast, tm
 			pass
 	logged = []
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)
@@ -967,7 +967,7 @@ def _fake_inotify_with(events_first, monkeypatch):
 		def rm_watch(self, wd):
 			pass
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	return FakeINotify
 
 
@@ -1116,7 +1116,7 @@ def test_unmount_of_an_already_removed_watch_logs_only_in_debug(monkeypatch, pol
 	logged = []
 	monkeypatch.setattr(rv, 'DEBUG', debug)
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)

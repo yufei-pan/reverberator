@@ -6114,7 +6114,7 @@ def test_already_restored_compares_the_mtime_at_100_ns(tmp_path, dest):
 
 @pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
 @pytest.mark.parametrize('side', ['vault', 'monitored'])
-def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, root_records, monkeypatch, side, osa):
+def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, root_records, monkeypatch, capsys, side, osa):
 	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison and at the chmod's batch, and copies n/a.
 	# Spec section 7's test 6, with Only Sync Attributes on and off, on a stand-in of ntfs3's own names (ntfs3_names()): [vault] listed on a vault the
 	# mount table types ntfs3, its copies cut to 100 ns (cut_to_100_ns()): the deferred entry's outcomes (1), (3) and (4); [monitored] listed on the
@@ -6142,7 +6142,8 @@ def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, r
 	versions = watched(job, ('delete', at(job, 'a')), ('create', at(job, 'n') + '/'), only_sync_attributes=osa)
 	assert len(versions) == 3 and reads_the_file_before(versions[-1], 'n/a', 'a') and writes == []
 	assert run_backup(job, only_sync_attributes=osa) == versions
-	assert calls['list']
+	# nor is a driver's name one that a copy lacks
+	assert calls['list'] and 'without its extended attributes' not in ''.join(capsys.readouterr())
 
 
 @pytest.mark.parametrize('kind', ['character_device', 'fifo', 'regular_file'])

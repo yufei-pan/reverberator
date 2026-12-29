@@ -1729,7 +1729,7 @@ def test_a_changed_file_of_a_vault_that_folds_costs_no_listing_of_the_version(jo
 	vault.write({f'd/new{n}': 'x' for n in range(20)})
 	listed, scandir, looked, forced, kind, there_now = [], os.scandir, Counter(), Counter(), rv.kind_in_version, rv.there_now
 	with monkeypatch.context() as patched:
-		patched.setattr(os, 'scandir', lambda path='.': listed.append(os.fspath(path)) or scandir(path))
+		patched.setattr(os, 'scandir', lambda path='.': listed.append(listed_folder(path)) or scandir(path))
 		patched.setattr(rv, 'kind_in_version', lambda path, *args, **kwargs: looked.update(re.findall('/V2--[^/]*/d/(new.*)', path)) or kind(path, *args, **kwargs))
 		patched.setattr(rv, 'there_now', lambda path, *args: forced.update(re.findall('/V[12]--[^/]*/d/(new.*)', path)) or there_now(path, *args))
 		assert vault.attempt(*(('create', f'd/new{n}') for n in range(20))) is True

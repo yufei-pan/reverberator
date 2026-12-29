@@ -174,19 +174,29 @@ def put_long(root: str, rel: str, text: str) -> None:
 		os.close(fd)
 
 
+def opened_path(name, dir_fd: int = None) -> str:
+	'''The path that os.open(name, ..., dir_fd=dir_fd) opens: name in the folder of that handle, by the link in /proc to an entry that is open, or name as it is.'''
+	name = os.fsdecode(name)
+	if dir_fd is not None:
+		return os.path.join(os.readlink(f'/proc/self/fd/{dir_fd}'), name)
+	return os.path.abspath(os.readlink(name) if name.startswith('/proc/self/fd/') else name)
+
+
 def on_folder_open(monkeypatch, path: str, action, *, by_path: bool = True) -> None:
 	'''
 	Run action() before each open of the folder at path for a listing, then the real call: action may change the tree (a removal, a
-	link or a file swapped in), or raise what that open is to answer. An open for a listing is os.open() with O_DIRECTORY in its flags
-	(a walk opens each folder so, by its path, and lists the handle) or os.scandir() given a path, not a handle (a listing by path,
+	link or a file swapped in), or raise what that open is to answer. An open for a listing is os.open() with O_DIRECTORY and without
+	O_PATH in its flags (a walk opens each folder so, by its name in the one before or by the link in /proc to it, and lists the handle)
+	or os.scandir() given a path, not a handle (a listing by path,
 	as folder_gone() takes one, and as the walks did before round 0.55.6, so a test of the walk's open fails there for its own
 	reason). With by_path False only the first fires: the walk's own open, not a listing of the path that is not the walk's. The name
-	is compared as os.path.abspath(name).rstrip('/'), path likewise.
+	is compared as os.path.abspath(name).rstrip('/'), path likewise, or as a handle gives it (opened_path()), whose folders are no links.
 	'''
 	target = os.path.abspath(path).rstrip('/')
+	targets = target, os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
 	real_open, real_scandir = os.open, os.scandir
 	def opening(name, flags, *args, **kwargs):
-		if flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.abspath(os.fsdecode(name)).rstrip('/') == target:
+		if flags & os.O_DIRECTORY and not flags & os.O_PATH and opened_path(name, kwargs.get('dir_fd')) in targets:
 			action()
 		return real_open(name, flags, *args, **kwargs)
 	def scandir(name='.'):

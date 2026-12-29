@@ -44,7 +44,7 @@ class Listing:
 			raise StopIteration
 		name, change, folder = self.again.pop(0)
 		change()
-		return SimpleNamespace(name=name, is_dir=lambda follow_symlinks=True: folder)
+		return SimpleNamespace(name=name, is_dir=lambda follow_symlinks=True: folder, inode=lambda: 0)
 
 	def __enter__(self):
 		return self

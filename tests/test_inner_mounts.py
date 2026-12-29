@@ -2648,7 +2648,7 @@ def _refuses_looks(monkeypatch, point, error=errno.EACCES, calls=('lstat',)):
 	'''
 	for name in calls:
 		def failing(path='.', *args, real=getattr(os, name), **kwargs):
-			if not isinstance(path, int) and (os.fsdecode(path) + '/').startswith(point + '/'):
+			if not isinstance(path, int) and (opened_path(path, kwargs.get('dir_fd')) + '/').startswith(point + '/'):
 				raise OSError(error, os.strerror(error), path)
 			return real(path, *args, **kwargs)
 		monkeypatch.setattr(os, name, failing)
