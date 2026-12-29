@@ -780,14 +780,14 @@ def test_a_list_that_cannot_get_its_name_commits_nothing(job, root_records, monk
 
 def test_a_change_list_whose_header_cannot_be_written_is_never_made(job, root_records, monkeypatch):
 	# FAILS on the base: with strict=False tsvz logs the failed header write and returns, so prepare_change_list() returns the path of a 0-byte
-	# file, which fsync_path() passes, and a first backup on a full disk commits with no rows (DID NOT RAISE). A stand-in on
-	# TSVZ.openFileAsCompressed (asserted reached) opens the real file for the header ('wb') and answers ENOSPC to its write: with strict=True
+	# file, which fsync_path() passes, and a first backup on a full disk commits with no rows (DID NOT RAISE). A stand-in for
+	# tsvz's open() (asserted reached and written to) opens the real file for the header and answers ENOSPC to its write: with strict=True
 	# tsvz raises FileNotFoundError, so prepare_change_list() raises, no private folder is left and no file has a list's name; the next backup
 	# makes V0 again, exact
 	seed_monitor(job, {'a.txt': 'a', 'D/b.txt': 'b'})
 	expected = {0: snapshot_tree(job.monitor)}
-	reached = []
-	real_open = TSVZ.openFileAsCompressed
+	reached, asked = [], []
+	real_open = open
 	class NoSpace:
 		'''The file tsvz opened for the header, every write answered with ENOSPC, as a full disk answers once the open has made the file.'''
 		def __init__(self, file):
@@ -798,18 +798,21 @@ def test_a_change_list_whose_header_cannot_be_written_is_never_made(job, root_re
 			self.file.close()
 			return False
 		def write(self, data):
+			asked.append(len(data))
 			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-	def opening(fileName, mode='rb', *args, **kwargs):
+		def __getattr__(self, name):
+			return getattr(self.file, name)
+	def opening(fileName, mode='r', *args, **kwargs):
 		file = real_open(fileName, mode, *args, **kwargs)
-		if mode == 'wb' and rv.CHANGE_LIST_FOLDER_PREFIX in os.fspath(fileName):
+		if mode in ('wb', 'xb') and rv.CHANGE_LIST_FOLDER_PREFIX in os.fspath(fileName):
 			reached.append(fileName)
 			return NoSpace(file)
 		return file
 	with monkeypatch.context() as full:
-		full.setattr(TSVZ, 'openFileAsCompressed', opening)
+		full.setattr(TSVZ, 'open', opening, raising=False)
 		with pytest.raises(FileNotFoundError):
 			run_backup(job)
-	assert reached
+	assert reached and asked
 	assert private_folders(job) == [] and not [name for name in os.listdir(job.job_vault) if name.endswith(rv.CONTENT_FILE_EXTENSION_NAME)]
 	run_backup(job)
 	assert check_vault(job.job_vault, expected, set()) == []

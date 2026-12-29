@@ -104,8 +104,9 @@ def test_a_change_list_in_parts_is_the_one_written_whole(tmp_path, count):
 
 
 def test_a_look_at_the_list_that_fails_between_two_parts_fails_the_attempt(job, root_records, monkeypatch):
-	# FAILS: tsvz takes a failed look for "not there" and, told it may, makes the list anew, so the version commits the last 70 of the 120 rows.
-	# The look before the second part fails once (EIO): nothing is committed, the private folder goes, and the next attempt lists every file
+	# The look before the second part fails once (EIO): either nothing is committed, the private folder goes and the next attempt lists every file
+	# (tsvz 3.39, which takes such a look for "not there" and may not make the file for a later part), or the version commits with every row
+	# (tsvz 5.34, which takes the file for there). Never a list without the parts before
 	seed_monitor(job, {'d/first': 'f'})
 	run_backup(job)
 	names = [f'd/f{i:03d}' for i in range(120)]
@@ -118,11 +119,16 @@ def test_a_look_at_the_list_that_fails_between_two_parts_fails_the_attempt(job, 
 		return real_stat(path, *args, **kwargs)
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'stat', stat)
-		with pytest.raises(FileNotFoundError):
-			run_backup(job, OrderedDict(event_entry(job, name, 'create') for name in names))
-	assert failed and len(committed_versions(job)) == 1
+		try:
+			versions = run_backup(job, OrderedDict(event_entry(job, name, 'create') for name in names))
+		except FileNotFoundError:
+			versions = None
+	assert failed
 	assert not [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
-	listed = {os.path.relpath(row.path, job.monitor) for row in rv.iter_change_list(change_list_of(run_backup(job)[-1]))}
+	if versions is None:
+		assert len(committed_versions(job)) == 1
+		versions = run_backup(job)
+	listed = {os.path.relpath(row.path, job.monitor) for row in rv.iter_change_list(change_list_of(versions[-1]))}
 	assert listed >= set(names)
 
 
