@@ -31,6 +31,7 @@ pytestmark = pytest.mark.unit
 # the job's path as its first versions were made, and the one its row was edited to, both below the top folder these tests work in
 CHANGES = {'down': ('', 'data'), 'up': ('data', ''), 'down_three_levels': ('', 'data/x/y'), 'up_three_levels': ('data/x/y', ''), 'beside': ('data', 'other')}
 UNTOLD = 'what changed, if anything, cannot be told: its change list names the files under another path'
+UNTOLD_EMPTY = 'what changed, if anything, cannot be told: its change list is empty, or cannot be read'
 
 
 @pytest.fixture(autouse=True)
@@ -813,8 +814,9 @@ def test_a_damaged_header_stops_no_command(damage, job, tmp_path, capsys):
 	assert paths_named(job) == [[old.monitor], {'named': [old.monitor], 'older': [], 'neither': None}[gives], [new.monitor], [new.monitor]]
 	code, out, err = history(tmp_path, capsys, f'{new.monitor}/sub', '--files')
 	assert (code, err) == (0, '')
-	changed = {'told': ('0 created, 1 modified, 0 deleted' + f'  (as {old.monitor}/sub)', ['modify a']), 'untold': (UNTOLD, [])}
-	assert told(out).get(1) == (changed['told' if gives == 'named' else 'untold'] if rows else None)
+	changed = {'told': ('0 created, 1 modified, 0 deleted' + f'  (as {old.monitor}/sub)', ['modify a']), 'untold': (UNTOLD, []), 'empty': (UNTOLD_EMPTY, [])}
+	# one that ends within its first line has no rows, and one of no bytes at all tells nothing
+	assert told(out).get(1) == (changed['told' if gives == 'named' else 'untold'] if rows else changed.get(damage))
 	mine = destination(tmp_path)
 	code, out, err = restore(tmp_path, capsys, f'{new.monitor}/sub', mine, '--version', '1')
 	said = {'named': whose_files(1, old, new), 'older': f"V1 was made while the job went by another path: what is restored for {new.monitor}/sub may be another folder's\n" if rows else '', 'neither': unsaid(1, f'{new.monitor}/sub')}[gives]

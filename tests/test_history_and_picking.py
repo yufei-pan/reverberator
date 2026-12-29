@@ -724,9 +724,38 @@ def test_a_change_list_that_cannot_be_read_says_nothing_and_stops_nothing(error,
 	assert [line.split('  ', 2)[::2] for line in out.splitlines()[1:]] == [['V7', 'modified  8 B'], ['V5', 'changed  8 B'], ['V3', 'oldest kept copy  8 B']]
 	assert (code, err) == (1, f"Warning: the change list of V5 cannot be read, so a move in it shows as a delete and a create: {why}: '{five.change_list}'\n")
 	code, out, err = command(capsys, tmp_path, 'history', job.monitor)
-	assert (code, [line.split('  ', 2)[2] for line in out.splitlines() if line.startswith('V5')]) == (1, ['what changed, if anything, cannot be told: its change list cannot be read'])
+	assert (code, [line.split('  ', 2)[2] for line in out.splitlines() if line.startswith('V5')]) == (1, ['what changed, if anything, cannot be told: its change list is empty, or cannot be read'])
 	found, err = picked(capsys, tmp_path, monkeypatch, path, '5\n')
 	assert found == 'as in V5' and '\n  V5  ' in err
+
+
+def test_a_version_whose_change_list_is_empty_is_offered_when_a_folder_is_restored(job, tmp_path, capsys, monkeypatch):
+	# FAILS: neither V1 nor a word of it, and V0, "The one version that differs", was taken with no question, though V1 added d/b. A person makes that empty file, as the refusal of a lost
+	# list says, so history stays quiet, exit 0
+	seed_monitor(job, {'d/a': 'a', 'tick': '0'})
+	run_backup(job)
+	write(job, 'd/b', 'b')
+	backup(job, ('d/b', 'create'))
+	write(job, 'tick', '2')
+	backup(job, ('tick', 'modify'))
+	write_rule(job)
+	open(versions(job)[1].change_list, 'w').close()
+	untold = 'what changed, if anything, cannot be told: its change list is empty, or cannot be read'
+	lines = lambda out: [line.split('  ', 2)[::2] for line in out.splitlines()[1:]]
+	code, out, err = command(capsys, tmp_path, 'history', f'{job.monitor}/d', '--files')
+	assert (code, err, lines(out)) == (0, '', [['V1', untold], ['V0', 'oldest kept copy']])
+	code, out, err = command(capsys, tmp_path, 'history', job.monitor)
+	assert (code, err, lines(out)) == (0, '', [['V2', '0 created, 1 modified, 0 deleted'], ['V1', untold], ['V0', 'oldest kept copy']])
+	# a file is told by what the versions hold, as before
+	code, out, err = command(capsys, tmp_path, 'history', f'{job.monitor}/d/b')
+	assert (code, err, lines(out)) == (0, '', [['V1', 'created  1 B']])
+	found, err = picked(capsys, tmp_path, monkeypatch, f'{job.monitor}/d/b', '')
+	assert found == 'b' and err.splitlines()[0].startswith('The one version that differs: V1  ') and err.splitlines()[0].endswith('  created  1 B'), err
+	out = tmp_path / 'back'
+	out.mkdir()
+	monkeypatch.setattr(sys, 'stdin', Terminal('1\n'))
+	code, _, err = command(capsys, tmp_path, 'restore', f'{job.monitor}/d', str(out))
+	assert (code, sorted(os.listdir(out / 'd'))) == (0, ['a', 'b']) and 'Restore which version? [V0 to V1, q to cancel] ' in err, err
 
 
 def test_the_warning_says_how_many_more_could_not_be_read(job, tmp_path, capsys, monkeypatch):

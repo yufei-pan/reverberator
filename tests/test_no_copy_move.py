@@ -2289,7 +2289,8 @@ def test_one_unrelated_delete_costs_no_look_a_changed_file(job, tmp_path, monkey
 				events += [(False, 'delete', 'x/dir/f', None), (True, 'delete', gone, None)]
 			seen, real = [], os.lstat
 			def lstat(path, *args, **kwargs):
-				if sys._getframe(1).f_code.co_filename == rv.__file__:
+				# this job's paths alone: a thread that another test left can look at others meanwhile
+				if sys._getframe(1).f_code.co_filename == rv.__file__ and os.fsdecode(path).startswith(one.root + '/'):
 					seen.append(path)
 				return real(path, *args, **kwargs)
 			with monkeypatch.context() as patch:
@@ -2297,7 +2298,7 @@ def test_one_unrelated_delete_costs_no_look_a_changed_file(job, tmp_path, monkey
 				assert attempt_events(one, events, **BATCH)
 			looks.append(len(seen))
 		extra.append(looks[0] - looks[1])
-	assert extra[0] == extra[1], extra
+	assert extra[0] == extra[1] > 0, extra
 
 
 def test_a_file_under_a_folder_of_the_deleted_name_links_its_own_old_copy(job):

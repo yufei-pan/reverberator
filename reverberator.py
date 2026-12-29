@@ -23728,7 +23728,8 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	(event, path below the folder) in the list's order, folders keeping their trailing '/' (files; None unless
 	list_files, and where the counts have 'elsewhere', below). The folder's own row is not counted below it; a move out of the folder counts as a delete, listed as
 	('moved_away', the path it left). For a folder, counts has one key more, 'elsewhere', where rows of the list lie outside
-	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told.
+	monitor_path, the job's: the list was made while that was another one, so what it says of the folder cannot be told. Of a list of no bytes, counts is {'unread': 1} alone, as
+	path_history() has it for a list that cannot be read, and files None: it does not say that nothing in the folder changed.
 	older: None, or where the vault takes names that differ in case alone for one, path as the version below holds it. What lies below the folder is then told under either name, in any case: a batch
 	that renames the folder in case, or in how an accent is written, names entries by both, and a row can name it by a third spelling.
 
@@ -23752,6 +23753,9 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 	counts = dict.fromkeys(CHANGE_EVENTS, 0) if folder else None
 	files = [] if folder and list_files else None
 	made_above = False
+	if folder and not os.path.getsize(change_list):
+		# without even its header, so no whole list: a person made it in the place of a lost one, or an older release left it where it could not write the header. it tells no more of the folder than one that cannot be read
+		counts, files = {'unread': 1}, None
 	for row in iter_change_list(change_list):
 		its_own = row.path.rstrip('/') == own
 		if row.event == 'delete' and deleted_at is None and its_own:
@@ -23960,7 +23964,7 @@ def folder_history(job_vault:str, versions:list, monitor_path:str, rel:str, list
 	'''
 	The HistoryRows of the folder at rel ('' for the monitored path), newest first: a version is listed when its change
 	list has rows below the folder (counted by event, and each with its path below the folder in files unless
-	list_files is False), or names files outside the path it is read by (the counts' 'elsewhere', path_changes(): no paths then), or a row for
+	list_files is False), or names files outside the path it is read by, or is empty or cannot be read (the counts' 'elsewhere' and 'unread', path_changes(): no paths then), or a row for
 	the folder itself, or when the folder appears or goes in it (as its own row or a move of a folder above it says, else create or delete), or a folder above it was made anew or moved into its place; the oldest kept version
 	holding it is listed as 'oldest'. Which lists are opened: path_history().
 	'''
@@ -23992,9 +23996,11 @@ def counts_phrase(counts:dict) -> str:
 	'2 created, 0 modified, 3 deleted, 1 attributes changed'
 	>>> counts_phrase({'create': 0, 'modify': 0, 'attrib': 0, 'move': 0, 'delete': 0, 'elsewhere': 2})
 	'what changed, if anything, cannot be told: its change list names the files under another path'
+	>>> counts_phrase({'unread': 1})
+	'what changed, if anything, cannot be told: its change list is empty, or cannot be read'
 	'''
 	if 'unread' in counts:
-		return 'what changed, if anything, cannot be told: its change list cannot be read'
+		return 'what changed, if anything, cannot be told: its change list is empty, or cannot be read'
 	if 'elsewhere' in counts:
 		return 'what changed, if anything, cannot be told: its change list names the files under another path'
 	phrase = f'{counts["create"]} created, {counts["modify"]} modified, {counts["delete"]} deleted'

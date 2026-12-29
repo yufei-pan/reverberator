@@ -1296,6 +1296,17 @@ def test_a_disk_that_fails_beside_one_closed_to_the_user_of_a_command_is_said(jo
 		os.chmod(vault.at('v1', job.job_name), 0o755)
 
 
+@pytest.mark.parametrize('served', ['by_this_user', 'by_nobody_the_table_names'])
+def test_a_disk_that_refuses_the_user_who_serves_the_pool_is_said(job, vault, fake_pool, served):
+	# pin: that disk refuses the pool too, which then lists the job's folder by the others alone, with no error
+	if served == 'by_this_user':
+		fake_pool.lines = [(point, line.replace(' pool rw', f' pool rw,user_id={os.geteuid()},group_id=0'), *ids) for point, line, *ids in fake_pool.lines]
+		fake_pool.write()
+	vault.fail('v1', job.job_name, errno.EACCES)
+	place = vault.at('v1', job.job_name)
+	assert rv.vault_pool_warning(job.job_vault) == f"a disk of its pool cannot list it: [Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: '{place}'"
+
+
 def test_an_accepted_restore_says_that_what_could_not_be_read_alone_keeps_what_it_was_given(job, vault, tmp_path, capsys):
 	# FAILS: "the folders under it keep what the restore gave them", though those that the pool lists were handed over; 0.56.6 says it in a warning, exit 0
 	assert restore(job, tmp_path, capsys, 'photos')[0] == 0
