@@ -77,6 +77,16 @@ def test_start_creates_v0(job, run_reverberator):
 	assert os.path.isfile(os.path.join(versions[0], 'a.txt'))
 
 
+def test_a_first_version_is_made_where_the_locale_cannot_encode_an_accent(job, run_reverberator, process_env):
+	# a daemon started under a Latin-1 or a KOI8-R locale, here an ASCII one, names with the second accent question a file that it cannot encode. FAILS: no version, and a traceback for each attempt
+	process_env.update(LC_ALL='POSIX', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0')
+	seed_monitor(job, {'a.txt': 'a'})
+	write_rule(job)
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=30)
+	assert 'UnicodeEncodeError' not in ''.join(proc._out_buf + proc._err_buf)
+
+
 def test_a_link_of_ones_own_turned_to_another_folder_is_followed_at_the_next_start(job, run_reverberator, process_env, tmp_path, capsys):
 	# FAILS on 0.56.5: the first start wrote the old folder over the link's path in the row, and the second went on over it, with no version and no word
 	seed_monitor(job, {'a.txt': 'a photo', 'b.txt': 'another'})

@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from collections import Counter, OrderedDict
 from types import SimpleNamespace
 
@@ -23,7 +24,8 @@ import reverberator as rv
 from tests import crash_batches, crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
-from tests.folding import MODES, SHARES, by_case, by_case_and_accents, by_lower_case, Folding
+from tests.folding import MODES, SHARES, by_accents, by_case, by_case_and_accents, by_lower_case, Folding
+from tests.harness import listed_folder, ended_copies, seed_monitor
 from tests.test_inner_mounts import _fake_disk, _real_table
 from tests.test_job_path_changed import release_0564
 from tests.test_long_links import refuse_copies
@@ -32,7 +34,7 @@ from tests.vaults import version_name
 pytestmark = pytest.mark.unit
 
 # the line of a name left out: its path, the name, and the one the vault holds in its place
-LEFT_OUT = re.compile("NOT BACKED UP: (.*): the vault's filesystem takes two names for one: (.*) beside (.*); the vault keeps what it holds of it, and this version adds nothing of it; "
+LEFT_OUT = re.compile("NOT BACKED UP: (.*): the vault's filesystem takes two names for one: (.*) beside (.*?)(?: \\(they differ in how an accent is written\\))?; the vault keeps what it holds of it, and this version adds nothing of it; "
 	"renamed, or on a vault whose filesystem tells the two apart, it is backed up at its next change or the next full comparison")
 
 
@@ -130,6 +132,8 @@ class Vault:
 		for line in self.said:
 			path, name, held = LEFT_OUT.fullmatch(line).groups()
 			assert name not in found and path == os.path.join(self.job.monitor, name)
+			# two names that a screen shows alike are said to differ in an accent's writing
+			assert ('how an accent is written)' in line) is (unicodedata.normalize('NFC', name) == unicodedata.normalize('NFC', held)), line
 			found[name] = held
 		return found
 
@@ -142,7 +146,7 @@ class Vault:
 		opened, was, self.foreign = rv.VaultManifest._open, self.two, release is not None
 		def blind(manifest):
 			opened(manifest)
-			manifest.folds = False
+			manifest._folds = False
 		with self.monkeypatch.context() as patched:
 			if release is None:
 				patched.setattr(rv.VaultManifest, '_open', blind)
@@ -1084,15 +1088,16 @@ def test_once_one_of_two_names_is_renamed_the_next_backup_holds_both(job, monkey
 	vault.backup(('move', target, source), out={})
 
 
-@pytest.mark.parametrize('names', [('Name', 'name'), ('caf\u00e9', 'cafe\u0301')], ids=['case', 'an_accent'])
+@pytest.mark.parametrize('names, one_name', [(('Name', 'name'), by_case_and_accents), (('caf\u00e9', 'cafe\u0301'), by_case_and_accents), (('caf\u00e9', 'cafe\u0301'), by_accents)],
+	ids=['case', 'an_accent', 'an_accent_where_the_cases_are_told_apart'])
 @pytest.mark.parametrize('at', ['the_first_version', 'a_start', 'a_batch'])
 @pytest.mark.parametrize('pair', PAIRS)
-def test_of_two_new_names_one_is_held_and_the_other_told_until_it_goes(job, monkeypatch, mode, pair, at, names):
+def test_of_two_new_names_one_is_held_and_the_other_told_until_it_goes(job, monkeypatch, mode, pair, at, names, one_name):
 	# FAILS: a folder beside a file or a link of its name, or its own link in lower case (ln -s Photos photos), made a version at each start, and Keep N Versions dropped a real one for each
 	kinds = kinds_of(pair, names)
 	(first, one), (second, other) = planted(names[0], kinds[0]), planted(names[1], kinds[1])
 	seed, both, out = {'k': '1', 'in/deep/x': 'x'}, {**first, **second}, one_of(names)
-	vault = Vault(job, monkeypatch, mode, {**seed, **(both if at == 'the_first_version' else {})}, one_name=by_case_and_accents, out=out if at == 'the_first_version' else {}, keep_n_versions=3)
+	vault = Vault(job, monkeypatch, mode, {**seed, **(both if at == 'the_first_version' else {})}, one_name=one_name, out=out if at == 'the_first_version' else {}, keep_n_versions=3)
 	if at != 'the_first_version':
 		vault.write(both)
 		vault.backup(*((('create', one), ('create', other)) if at == 'a_batch' else ()), out=out)
@@ -1845,7 +1850,7 @@ def test_a_copy_whose_folder_became_a_link_has_nothing_looked_at_or_removed_behi
 	monkeypatch.setattr(rv, 'listed_name', lambda *args: asked.append(args) or listed_name(*args))
 	Folding(monkeypatch, os.path.realpath(job.root), 'casefold')
 	manifest = rv.VaultManifest(job.job_vault)
-	manifest.folds = True
+	manifest._folds = True
 	manifest.begin()
 	manifest.add('D/E/a', dirty=True)
 	writer = rv.TreeWriter(version)
@@ -2262,6 +2267,191 @@ def test_a_share_says_that_nothing_is_where_a_queued_rm_removed_and_refuses_the_
 	with pytest.raises(FileExistsError):
 		os.mkdir(tmp_path / 'Sub')
 	assert os.path.lexists(tmp_path / 'Sub')
+
+
+# ---- a vault that takes two ways to write an accent for one, and tells the cases apart ------------------------------------------
+
+def test_a_vault_that_folds_accents_alone_tells_the_cases_apart(job, monkeypatch):
+	# FAILS where such a vault is not asked: the second way to write the accent is read under the first one's name, with no line. What differs in case alone is two entries throughout, in a folder's name too, and by the rows
+	# as they are held against the version at a start
+	accent, other = 'caf\u00e9', 'cafe\u0301'
+	vault = Vault(job, monkeypatch, 'renames', {'README': 'R', 'readme': 'r', 'Sub/f': 'F', 'sub/f': 'f', accent: 'c', 'k': 'k'}, one_name=by_accents)
+	vault.write({'README': 'R2', 'readme': 'r2'})
+	vault.backup(('modify', 'README'), ('modify', 'readme'))
+	vault.move('README', 'ReadMe')
+	vault.backup(('move', 'ReadMe', 'README'))
+	vault.write({other: 'd'})
+	vault.backup(('create', other), out={other: accent}, told=[other])
+	vault.move('sub', 'suB')
+	vault.backup(('move', 'suB/', 'sub/'))
+	vault.backup()
+	manifest = rv.VaultManifest(job.job_vault)
+	manifest.begin()
+	manifest.conn.execute("DELETE FROM entries WHERE path = 'readme'")
+	manifest.commit()
+	manifest.close()
+	made = vault.versions()
+	vault.backup()
+	assert len(vault.versions()) <= len(made) + 1 and vault.newest() == {'ReadMe': 'R2', 'readme': 'r2', 'Sub/f': 'F', 'suB/f': 'f', accent: 'c', 'k': 'k'}
+	vault.remove(accent)
+	vault.backup(('delete', accent), out={})
+	# the commands take no name in other letters for the one asked: they read by the name typed, and the filesystem finds the accent
+	reading = rv.vault_reading(job.job_vault)
+	assert [rv.read_walked(job.job_vault, vault.versions()[-1], rel, reading).kind for rel in ('ReadMe', 'README', 'SUB/f', other, accent)] == ['file', 'missing', 'missing', 'file', 'file']
+
+
+def test_a_vault_is_asked_about_accents_by_one_file_that_leaves_no_trace(tmp_path, monkeypatch):
+	# FAILS where nothing asks (none of these calls). Three calls at the first need of an opening, none by the opening itself, where the vault tells the two ways apart, as most do, and none about a vault that takes the cases for one; what a cut left of the file goes. A vault that
+	# refuses the name is taken for one that tells them apart. One that cannot be asked yet, with no staging folder or no room for the file, is asked again at the next need
+	probe, calls, real = '.reverberator_caf\u00e9', [], {name: getattr(os, name) for name in ('open', 'lstat', 'unlink')}
+	refused = []
+	def noted(name):
+		def call(path, *args, **kwargs):
+			if isinstance(path, str) and unicodedata.normalize('NFC', os.path.basename(path)) == probe:
+				calls.append(name)
+				if name == 'open' and refused:
+					raise OSError(refused[0], os.strerror(refused[0]), path)
+			return real[name](path, *args, **kwargs)
+		return call
+	for name in real:
+		monkeypatch.setattr(os, name, noted(name))
+	def opened(folder):
+		# as a daemon started again, which keeps no answer
+		rv.ACCENT_ANSWERS.clear()
+		calls.clear()
+		manifest = rv.VaultManifest(str(folder))
+		assert not calls
+		first, second = manifest.folds, manifest.folds
+		manifest.close()
+		assert first == second
+		assert not [name for _, _, names in os.walk(folder) for name in names if 'sqlite' not in name]
+		return first, list(calls)
+	plain, folding = tmp_path / 'plain', tmp_path / 'folding'
+	for folder in (plain, folding):
+		folder.mkdir()
+		# a new job's vault has no staging yet: nothing is told, and each need asks again, as its first version does once it made staging
+		assert opened(folder) == (False, ['open', 'open'])
+		os.mkdir(rv.staging_path(str(folder)))
+	assert opened(plain) == (False, ['open', 'lstat', 'unlink'])
+	(plain / '.reverberator_staging' / probe).touch()
+	assert opened(plain) == (False, ['open', 'lstat', 'unlink'])
+	for error, made in ((errno.EILSEQ, ['open']), (errno.EINVAL, ['open']), (errno.ENOSPC, ['open', 'open']), (errno.EDQUOT, ['open', 'open'])):
+		refused[:] = [error]
+		assert opened(plain) == (False, made), error
+	# any other error says nothing of the vault, and the step that asks fails, as at the question of the cases
+	for error in (errno.EIO, errno.EACCES):
+		refused[:] = [error]
+		with pytest.raises(rv.VersionLookError, match=re.escape(os.strerror(error))):
+			opened(plain)
+	# the answer comes once it can be asked: the second need of one opening, after the room came
+	refused[:] = [errno.ENOSPC]
+	rv.ACCENT_ANSWERS.clear()
+	manifest = rv.VaultManifest(str(plain))
+	assert manifest.folds is False
+	refused.clear()
+	calls.clear()
+	assert (manifest.folds, manifest.folds, calls) == (False, False, ['open', 'lstat', 'unlink'])
+	manifest.close()
+	for folder, mode, rule in ((folding, 'renames', by_accents), (plain, 'casefold', by_case)):
+		with monkeypatch.context() as patched:
+			Folding(patched, os.path.realpath(folder), mode, rule)
+			folds, made = opened(folder)
+		assert folds and bool(made) == (rule is by_accents)
+
+
+def test_an_answer_about_accents_is_kept_for_the_daemons_life_by_the_vault_and_its_filesystem(tmp_path, monkeypatch):
+	# FAILS where each opening of the database asks again, which writes to the vault's disk at every batch of every job (tests/test_long_paths.py: a pool's failed attempts write nothing)
+	asked, takes, opening = [], rv.takes_accents_for_one, rv.VaultManifest._open
+	monkeypatch.setattr(rv, 'takes_accents_for_one', lambda job_vault: asked.append(job_vault) or takes(job_vault))
+	def opened():
+		manifest = rv.VaultManifest(str(tmp_path))
+		assert manifest.folds is False
+		manifest.close()
+	# no staging folder: nothing is told, and nothing kept
+	opened(); opened()
+	assert len(asked) == 2
+	os.mkdir(rv.staging_path(str(tmp_path)))
+	opened(); opened()
+	assert len(asked) == 3
+	# another filesystem at the same place, as a disk put in another's place
+	def elsewhere(manifest):
+		opening(manifest)
+		manifest.disk += 1
+	monkeypatch.setattr(rv.VaultManifest, '_open', elsewhere)
+	opened()
+	assert len(asked) == 4
+
+
+def probe_fails(monkeypatch, error: int, times: int = 1, full = lambda: True) -> list:
+	'''The accent question's file cannot be made, with this errno, the first times it is asked for, while full() says so; the list of the calls that failed. Asked as by a daemon started again, which keeps no answer.'''
+	rv.ACCENT_ANSWERS.clear()
+	probe, real, failed = '.reverberator_caf\u00e9', os.open, []
+	def opening(path, *args, **kwargs):
+		if isinstance(path, str) and unicodedata.normalize('NFC', os.path.basename(path)) == probe and len(failed) < times and full():
+			failed.append(path)
+			raise OSError(error, os.strerror(error), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	return failed
+
+
+def test_an_accent_question_that_fails_once_writes_no_name_over_the_held_one(job, monkeypatch):
+	# FAILS where an error is taken for "tells the two apart" for as long as the database is open: the second way to write the name is copied over the first one's entry, with no line. The attempt fails, and the next one leaves the second out with its line
+	held, other = 'caf\u00e9', 'cafe\u0301'
+	vault = Vault(job, monkeypatch, 'renames', {held: 'one', 'k': 'k'}, one_name=by_accents)
+	vault.write({other: 'two'})
+	with monkeypatch.context() as patched:
+		probe_fails(patched, errno.EIO)
+		with pytest.raises(rv.VersionLookError, match='Input/output error'):
+			vault.attempt(('create', other))
+	assert vault.newest() == {held: 'one', 'k': 'k'}
+	vault.backup(('create', other), out={other: held}, told=[other])
+
+
+def test_a_vault_with_no_room_for_the_accent_question_is_backed_up_and_pruned(job, monkeypatch):
+	# a raise there would fail the first batch after a restart before its prunes, which make the room
+	# a vault that tells the cases apart, as one that does not is never asked about accents
+	vault = Vault(job, monkeypatch, 'renames', {'a': '1', 'k': 'k'}, one_name=lambda name: name, keep_n_versions=2)
+	for text in '234':
+		vault.write({'a': text})
+		with monkeypatch.context() as patched:
+			failed = probe_fails(patched, errno.ENOSPC, times=10)
+			vault.backup(('modify', 'a'))
+		assert failed
+	assert len(vault.versions()) == 2
+
+
+def test_a_vault_that_is_full_until_its_prunes_is_asked_about_accents_again_once_there_is_room(job, monkeypatch):
+	# FAILS where the batch keeps the answer that it had before the prunes made room: the second way to write a folder's name is copied over the first one's entry, with no line
+	held, other = 'caf\u00e9', 'cafe\u0301'
+	vault = Vault(job, monkeypatch, 'renames', {held + '/f': 'one', 'k': 'k'}, one_name=by_accents, keep_n_versions=2)
+	vault.write({'k': '2'})
+	vault.backup(('modify', 'k'))
+	vault.write({other + '/f': 'two'})
+	pruned, prune = [], rv.prune_oldest
+	def pruning(*args, **kwargs):
+		pruned.append(True)
+		return prune(*args, **kwargs)
+	monkeypatch.setattr(rv, 'prune_oldest', pruning)
+	failed = probe_fails(monkeypatch, errno.ENOSPC, times=1000, full=lambda: not pruned)
+	vault.backup(('create', other + '/'), ('create', other + '/f'), out={other: held}, told=[other])
+	assert failed and pruned
+
+
+def test_a_vault_with_no_staging_folder_is_asked_about_accents_before_a_later_version(job, monkeypatch):
+	# FAILS where the question is asked with no staging folder there to ask in: no answer, so two ways to write a name are two, and the second is written over the held folder's entry, with no line
+	held, other = 'caf\u00e9', 'cafe\u0301'
+	vault = Vault(job, monkeypatch, 'renames', {held + '/f': 'one', 'k': 'k'}, one_name=by_accents)
+	vault.write({'k': '2'})
+	vault.backup(('modify', 'k'))
+	# removed by hand, or left out when the vault was copied, and a daemon started again, which keeps no answer
+	os.rmdir(rv.staging_path(job.job_vault))
+	rv.ACCENT_ANSWERS.clear()
+	vault.write({other + '/f': 'two'})
+	vault.backup(('create', other + '/'), ('create', other + '/f'), out={other: held}, told=[other])
+	assert vault.newest() == {held + '/f': 'one', 'k': '2'}
+
+
 def test_a_file_linked_in_place_of_a_copy_goes_over_its_own_entry_listed_in_other_letters(job, monkeypatch, mode):
 	# FAILS where the link is taken for another name's copy, as nothing was asked of what stood at its place: the version keeps the old contents, the row goes, and README is said to be left out beside readme
 	vault = Vault(job, monkeypatch, mode, {'README': 'R', 'old': 'the new text', 'k': 'k'})

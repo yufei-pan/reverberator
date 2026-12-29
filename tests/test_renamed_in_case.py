@@ -833,6 +833,15 @@ def test_a_rename_in_how_an_accent_is_written_alone_is_told(job, monkeypatch, mo
 	assert vault.newest() == {(new + 'x' if new.endswith('/') else new): 'r', 'k': 'k'}
 
 
+@pytest.mark.parametrize('old, new, rule', [('d/caf\u00e9', 'd/cafe\u0301', by_accents), ('d/cafe\u0301', 'd/caf\u00e9', by_accents), ('d/\u30c7\u30fc\u30bf', 'd/\u30c6\u3099\u30fc\u30bf', by_case_and_accents),
+	('d/\u30c6\u3099\u30fc\u30bf', 'd/\u30c7\u30fc\u30bf', by_case_and_accents)], ids=['accents_alone_to_two', 'accents_alone_to_one', 'no_letter_with_a_case_to_two', 'no_letter_with_a_case_to_one'])
+def test_a_file_renamed_in_how_its_accent_is_written_alone_leaves_no_old_name(job, monkeypatch, mode, old, new, rule):
+	# the folder takes the two ways to write an accent for one, and the turned letter finds nothing: it tells the cases apart (ZFS with normalization), or the name has no letter with a case. FAILS where the other way to write the name is not looked for
+	vault = Vault(job, monkeypatch, mode, {old: 'r', 'k': 'k'}, whole='monitored', one_name=rule)
+	vault.backup(*renamed_there(vault, old, new))
+	assert vault.newest() == {new: 'r', 'k': 'k'}
+
+
 def test_a_name_made_anew_under_a_pattern_for_folders_is_compared_by_the_name_listed(job, monkeypatch, mode):
 	# the folder lists readme for what is removed and written anew as README, and the pattern readme/ leaves out the subtree of the listed name. FAILS where that name is not compared alone as well: the version keeps the old contents
 	vault = Vault(job, monkeypatch, mode, {'d/readme': 'r', 'k': 'k'}, whole='monitored', skip_list=rv.SkipList(job.monitor, ['readme/']))

@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import stat
 import time
+import types
 import tracemalloc
 from collections import OrderedDict
 
@@ -211,8 +212,7 @@ def test_what_a_copy_replaces_is_looked_at_only_where_two_names_can_be_one(job, 
 	write_tree(job.monitor, {'x': 'x2'})
 	version = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
 	write_tree(version, {'x': 'x'})
-	names = rv.VaultNames(job.job_vault, False)
-	names.folds = folds
+	names = rv.VaultNames(job.job_vault, False, monitor_path=job.monitor, manifest=types.SimpleNamespace(folds=folds))
 	made = looks_at(monkeypatch, os.path.join(version, 'x'))
 	copy = queued(job, 'x', names)
 	assert made == ['lstat'] * folds

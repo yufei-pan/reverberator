@@ -14089,6 +14089,34 @@ def letters(name:str) -> str:
 	'''name without what upper and lower case, or the way an accent is written, tell: what two names that a filesystem takes for one share, but for characters that show nothing.'''
 	return unicodedata.normalize('NFD', name.casefold())
 
+# the name takes_accents_for_one() makes in staging, with an accent written as one character
+ACCENT_PROBE = '.reverberator_caf\u00e9'
+# its answers, {(the job vault, the number of its filesystem): the answer}, kept for the daemon's life: a filesystem keeps its rule, and the question writes to the vault's disk, at every batch of every job without this
+ACCENT_ANSWERS = {}
+
+def takes_accents_for_one(job_vault:str) -> 'bool | None':
+	'''
+	Whether the vault's filesystem takes two ways to write an accent for one, as ZFS with normalization does, which tells upper case from lower. None of the vault's own names has an accent, so an empty file is made in the
+	job vault's staging folder, looked for by the other way to write its name, and removed. None where it cannot be asked yet, so that it is asked again (VaultManifest.folds): there is no staging folder, as before a new job's first version
+	makes it, or no room for the file, on a full disk or a quota, where a raise would keep a restart from the prunes that free room. A vault that refuses the name itself (EINVAL, EILSEQ) stores no accent: False, as does the locale's
+	encoding where it has not the characters of the name (Latin-1, KOI8-R). Any other error is a VersionLookError: taken for "tells the two apart", it would write one of two such names over the other with no line.
+	'''
+	path = os.path.join(staging_path(job_vault), ACCENT_PROBE)
+	try:
+		os.close(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+		try:
+			return kind_at(os.path.join(staging_path(job_vault), unicodedata.normalize('NFD', ACCENT_PROBE))) is not None
+		finally:
+			os.unlink(path)
+	except UnicodeEncodeError:
+		return False
+	except OSError as e:
+		if e.errno in (errno.ENOENT, errno.ENOSPC, errno.EDQUOT):
+			return None
+		if e.errno in NAME_UNSTORED_ERRORS:
+			return False
+		raise VersionLookError(path, e) from e
+
 def names_in(folder:str) -> tuple:
 	'''
 	What folder lists: {name: inode number}, and {a name in lower case: the name}, by which a vault that takes names that differ in case alone for one is asked for another spelling with no look. Raises OSError.
@@ -15248,14 +15276,13 @@ class VaultNames:
 	(report_vault_cannot_keep()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
 	constructions, none of which reaches a door that logs: the doctests below that give a table read slashes and devices alone, and a test's
 	gives no table, so devices is None, or asks the size estimate alone, which logs nothing).
-	folds: whether the vault takes two names that differ in case alone for one, as the manifest told at its open (VaultManifest.folds; False with no manifest, the doctests'
+	folds: whether the vault takes two names that differ in case, or in how an accent is written, alone for one, as the manifest tells at each need (VaultManifest.folds, which keeps what it learned; False with no manifest, the doctests'
 	and the tests' constructions). There refused() first asks second_name(), which reads the manifest's rows and looks into version, the folder of the version they describe: the newest one's, and
 	from the hand-over on the one being written (TreeWriter sets it). second: the names refused so in the batch, for their lines at its end (say_second()).
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None, job_name:str = None,
 			reported:'set | None' = None, manifest:'VaultManifest | None' = None, monitor_path:str = None):
 		self.manifest, self.monitor_path, self.version, self.second = manifest, monitor_path, None, set()
-		self.folds = manifest is not None and manifest.folds
 		# what the batch deletes or moves away, set while its size is estimated alone ( get_backup_size_inode() ): a holder there holds no name against a new one by the time the replay writes it
 		self.going = frozenset()
 		self.job_vault = job_vault
@@ -15290,6 +15317,10 @@ class VaultNames:
 			# reports: a name past 255 bytes is asked
 			self.threshold = NAME_BYTES_WITHIN_UNITS
 		self.answers = {}
+
+	@property
+	def folds(self) -> bool:
+		return self.manifest is not None and self.manifest.folds
 
 	def refused(self, rel:str, held = None, itself:bool = False) -> 'str | None':
 		'''
@@ -15516,7 +15547,9 @@ class VaultNames:
 			return None
 		name, other = '/'.join(parts[:at + 1]), '/'.join(others[:at + 1])
 		self.second.add(name)
-		return f'{NAME_TAKEN}{name} beside {other}'
+		# a screen shows such a pair alike, and the line would name one name twice
+		alike = ' (they differ in how an accent is written)' if unicodedata.normalize('NFC', name) == unicodedata.normalize('NFC', other) else ''
+		return f'{NAME_TAKEN}{name} beside {other}{alike}'
 
 	def say_second(self) -> None:
 		'''
@@ -16945,7 +16978,8 @@ class VaultManifest:
 			# whether the vault takes two names that differ in case alone for one: this file is found under its name in upper case. Never asked of a folder, which a share's client can number anew
 			# under a second spelling
 			# by a look that raises: one that failed, taken for "tells the two apart", would ask nothing until the database is opened anew
-			self.folds = kind_at(os.path.join(os.path.dirname(self.path), MANIFEST_FILE_NAME.upper())) is not None
+			# the answer of folds: True where this finds it, else None until folds is asked about accents
+			self._folds = True if kind_at(os.path.join(os.path.dirname(self.path), MANIFEST_FILE_NAME.upper())) is not None else None
 			# the journal's name on every disk of the vault before any transaction: sqlite's own sync of the folder after it makes
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
@@ -16981,6 +17015,19 @@ class VaultManifest:
 		except BaseException:
 			self.conn.close()
 			raise
+
+	@property
+	def folds(self) -> bool:
+		'''
+		Whether the vault takes two names for one, which differ in case, or in how an accent is written, alone. The second is asked at the first need of an opening, as a vault that is refused is left as it is, and at
+		each need after one that could not ask it (takes_accents_for_one()), False until then. An answer is kept for the daemon's life by the job vault and its filesystem (ACCENT_ANSWERS), so a later opening asks nothing.
+		'''
+		if self._folds is None:
+			asked = os.path.dirname(self.path), self.disk
+			self._folds = ACCENT_ANSWERS.get(asked)
+			if self._folds is None and (answer := takes_accents_for_one(asked[0])) is not None:
+				self._folds = ACCENT_ANSWERS[asked] = answer
+		return bool(self._folds)
 
 	def close(self):
 		if self.conn is not None:
@@ -23018,7 +23065,8 @@ def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultR
 	'''
 	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_command_layout() reads
 	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
-	Whether the vault takes names that differ in case alone for one is asked here too, as VaultManifest.folds is: by one lstat of the first name of the vault's own that it lists, in upper case. That is the
+	Whether the vault takes names that differ in case alone for one is asked here too, as VaultManifest.folds is: by one lstat of the first name of the vault's own that it lists, in upper case (not whether it takes two ways to write an
+	accent for one while it tells the cases apart: as_listed() takes a name in other letters with no look, and would answer for readme with README there). That is the
 	database's, else, as a vault can have lost it or be a copy without its dot files, a version's change list's.
 	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
 	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk

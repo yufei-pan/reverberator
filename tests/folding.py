@@ -51,6 +51,11 @@ def by_case_and_accents(name: str) -> str:
 	return unicodedata.normalize('NFD', name).casefold().replace('\ufe0f', '')
 
 
+def by_accents(name: str) -> str:
+	'''The rule of ZFS with normalization (read in its manual, not run): the ways to write an accent are one name, and the cases are told apart.'''
+	return unicodedata.normalize('NFD', name)
+
+
 class Folding:
 	'''
 	The stand-in, from its making to the end of the test (monkeypatch), for everything below root, which must be a real path. reached holds each name found under another spelling than it was given;
@@ -214,8 +219,15 @@ class Folding:
 	def by_path(self, name: str):
 		call = self.real[name]
 		def of_one(path='.', *args, **kwargs):
-			if kwargs.get('dir_fd') is not None or isinstance(path, int):
+			if isinstance(path, int):
 				return call(path, *args, **kwargs)
+			if kwargs.get('dir_fd') is not None:
+				# a name in an open folder, as the copies open every entry: asked as the folder's path and that name, as a client is asked (an empty name is the handle's own entry)
+				folder = self.real['readlink'](f'/proc/self/fd/{kwargs["dir_fd"]}')
+				if not path or not (folder + '/').startswith(self.root + '/'):
+					return call(path, *args, **kwargs)
+				kwargs = {key: value for key, value in kwargs.items() if key != 'dir_fd'}
+				path = os.path.join(folder, os.fsdecode(path))
 			asked = os.fsdecode(path)
 			makes = name == 'open' and args and args[0] & os.O_CREAT
 			exclusive = makes and args[0] & os.O_EXCL

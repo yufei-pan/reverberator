@@ -177,7 +177,7 @@ def reset_module_state() -> None:
 		remembered.clear()
 	# what 0.55.9's reverberator.py also remembers (the suite runs on it for the VM gate, as tests/conftest.py's isolated_runtime() says): the
 	# parent's copy would stay in a forked child, and its two locks could be held at the fork (final review, t1-1)
-	for name in ('VERSION_MOVES', 'VERSION_MOVES_WARNED', 'PRUNE_ABORTED', 'PRUNE_SALT_MISSING', 'REAL_VAULT_FOLDERS'):
+	for name in ('VERSION_MOVES', 'VERSION_MOVES_WARNED', 'PRUNE_ABORTED', 'PRUNE_SALT_MISSING', 'REAL_VAULT_FOLDERS', 'ACCENT_ANSWERS'):
 		if hasattr(rv, name):
 			getattr(rv, name).clear()
 	for name in ('REAL_VAULT_FOLDERS_LOCK', 'VERSION_MOVES_LOCK'):
