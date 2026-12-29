@@ -20334,35 +20334,40 @@ def given_link_text(text:str) -> str:
 	'''
 	return text[2:] if text.startswith('./') and stored_link_text(text) != text else text
 
-def give_link_text(path:str, form) -> None:
+def give_link_text(path:str, form, at:str = None) -> list:
 	'''
 	The link at path made anew with form() of its text where that is another, its owner and times kept, under a name of its own first (partial_copy_path()), which goes where it cannot take path's place. Nothing for an entry that is no link.
-	Raises OSError.
+	With at, a name where nothing is, it is made there, and path stays as it is. Raises OSError. What the filesystem refused of the owner and times, as text, [] where nothing was.
 	'''
+	refused = []
 	try:
 		text = os.readlink(path)
 	except OSError as e:
 		if e.errno == errno.EINVAL:
-			return
+			return refused
 		raise
 	if form(text) != text:
 		st = os.lstat(path)
-		made = partial_copy_path(path)
+		made = at or partial_copy_path(path)
 		os.symlink(form(text), made)
 		# its owner and times are all a link keeps here, set on the link itself; one that is refused (a vault that takes no owners, EPERM) is said and passed over
 		try:
 			os.lchown(made, st.st_uid, st.st_gid)
 		except OSError as e:
+			refused.append(f'its owner: {e.strerror or e}')
 			backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy the owner of {path} onto {made}: {e}')
 		try:
 			os.utime(made, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 		except OSError as e:
+			refused.append(f'its times: {e.strerror or e}')
 			backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy the times of {path} onto {made}: {e}')
-		try:
-			os.replace(made, path)
-		except OSError:
-			os.unlink(made)
-			raise
+		if at is None:
+			try:
+				os.replace(made, path)
+			except OSError:
+				os.unlink(made)
+				raise
+	return refused
 
 def forwards_to_version(path:str, rel:str, number:int) -> bool:
 	'''
@@ -25097,7 +25102,7 @@ LINK_SLASHED_ON_RESTORE = "not restored: the target's filesystem reads a backsla
 
 def link_read_back_slashed(source:str, temp:str) -> bool:
 	r'''
-	Whether the target's filesystem reads back temp, a restore's copy of the vault's symlink source, with each backslash of the source's text
+	Whether the target's filesystem reads back temp, a restore's copy of the vault's symlink source, with each backslash of the source's text (of that text without the ./ that the vault holds too, as a link made again has it)
 	a slash, as ntfs3 does with and without windows_names (V-R1, the test VM's read-back; round 0.56.2, spec section 6): one readlink of
 	source, and where its text holds a backslash one of temp, as copy_link() reads a backup's copy back. False where source's readlink
 	says it is gone or no link (ENOENT, ENOTDIR, EINVAL: a source whose first look failed is copied as a possible link, cp_af_copy_path()),
@@ -25125,7 +25130,7 @@ def link_read_back_slashed(source:str, temp:str) -> bool:
 		if e.errno == errno.EINVAL:
 			return False
 		raise
-	return back == text.replace('\\', '/')
+	return back in (text.replace('\\', '/'), given_link_text(text).replace('\\', '/'))
 
 def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled:bool) -> None:
 	'''
@@ -25148,13 +25153,12 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 	entry with the path it failed on and its error, a run again offered; a copy that reads as no link (EINVAL: the source changed
 	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
 	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
-	cp_af_copy_path()), one more where its text holds a backslash, and one more of the copy to take the ./ off (give_link_text()); nothing for a file or a folder that was looked at.
+	cp_af_copy_path()), one more where its text holds a backslash, and one more of the copy to take the ./ off (give_link_text()); nothing for a file or a folder that was looked at. A link that cp was refused for its length is made without that ./, where it is one that holds it, and then what stops it is told as of any copy.
 	'''
 	done = 0
 	try:
 		for copy in pending:
 			rel = report.entry_rel(copy.dest_path)
-			copy = by_the_pool(copy)
 			lines = [line.strip() for line in copy.task.stderr if line.strip()]
 			error = '; '.join(lines)
 			succeeded = copy.task.returncode == 0
@@ -25165,6 +25169,23 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 				report.warn(rel, f'copied without all of its metadata: {error}')
 				narrow_a_copy(copy.source_path, copy.temp_path)
 				succeeded = True
+			# whether the link was made without the ./ below, so that nothing is left to take off it
+			remade = False
+			if not succeeded and link_too_long(copy.source_path, copy.temp_path, lines):
+				# the ./ that the vault holds before the form of its own links can be all that the text is too long by: made without it
+				refused = []
+				try:
+					refused = give_link_text(copy.source_path, given_link_text, copy.temp_path)
+				except OSError as e:
+					if e.errno != errno.ENAMETOOLONG:
+						# what stopped it, not a text too long: told as of any copy, with a run again that may not meet it
+						error, raised, lines = str(e), e, []
+				succeeded = remade = os.path.lexists(copy.temp_path)
+				if remade:
+					# cp's refusal tells nothing of the link made: what follows tells of itself
+					lines = []
+					if refused:
+						report.warn(rel, f'copied without all of its metadata: {"; ".join(refused)}')
 			if succeeded and copy.link:
 				# read back before it is placed (putting it in place takes the temporary copy away): neither failure below sets
 				# succeeded, which would fail the same copy again as cp's exit 0 in the last branch, so each skips the placement and goes on
@@ -25183,7 +25204,7 @@ def finish_restore_copies(pending:list, report:RestoreReport, again:bool, pooled
 					continue
 			if succeeded:
 				try:
-					if copy.link:
+					if copy.link and not remade:
 						# the ./ that the vault holds before the form of its own links goes
 						give_link_text(copy.temp_path, given_link_text)
 					try:

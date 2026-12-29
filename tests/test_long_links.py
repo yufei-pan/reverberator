@@ -284,6 +284,132 @@ def test_real_a_restore_to_a_filesystem_that_refuses_the_link_finishes(shm, tmp_
 	check_file_restore(job, capsys, str(files), 'proj/sub/l')
 
 
+def vaults_form(length):
+	'''A link text of length bytes that has the form of the vault's own links, which a version holds with ./ before it.'''
+	text = ('../V2--2021-01-01_00-00-00_-0800/' + 'x/' * length)[:length - 1] + 'y'
+	assert len(text) == length and rv.stored_link_text(text) == './' + text
+	return text
+
+
+@pytest.mark.parametrize('typed', ['proj', 'proj/sub/l'], ids=['in a folder', 'alone'])
+def test_a_link_of_the_vaults_own_form_is_made_without_what_the_vault_holds_before_it(job, tmp_path, capsys, monkeypatch, typed):
+	# FAILS on 0.56.7: "the target's filesystem cannot hold a link that long", exit 1, for a text that the filesystem takes and that the vault holds with two bytes more. cp is refused the longer one; the link is made by the text it had,
+	# with its owner and times. A refused link of another text stays refused
+	text = vaults_form(200)
+	backed_up_project(job, text)
+	held = os.path.join(rv.list_versions(job.job_vault)[0].path, 'proj/sub/l')
+	os.utime(held, ns=(5, 7), follow_symlinks=False)
+	refuse(monkeypatch)
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, stdout, err = restore(job, capsys, f'{job.monitor}/{typed}', str(out), '--version', '0')
+	link = os.path.join(str(out), 'l' if typed != 'proj' else 'proj/sub/l')
+	assert (code, os.readlink(link), os.lstat(link).st_mtime_ns) == (0, text, 7), (stdout, err)
+	assert not [name for name in os.listdir(os.path.dirname(link)) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+
+
+@pytest.mark.parametrize('length', [1021, 1022, 1023, 1024])
+def test_real_a_link_of_the_vaults_own_form_comes_back_at_each_length_that_the_target_takes(shm, tmp_path, capsys, length):
+	# FAILS on 0.56.7 at 1,022 and 1,023 bytes, onto XFS
+	taken = probe_link(str(tmp_path), length) is not None
+	job, text = create_job(shm), vaults_form(length)
+	backed_up_project(job, text)
+	out = tmp_path / 'out'
+	out.mkdir()
+	if taken:
+		code, stdout, err = restore(job, capsys, f'{job.monitor}/proj', str(out), '--version', '0')
+		assert (code, os.readlink(os.path.join(str(out), 'proj/sub/l'))) == (0, text), (stdout, err)
+	else:
+		check_folder_restore(job, capsys, str(out), 'proj/sub/l')
+
+
+@pytest.mark.parametrize('typed', ['proj', 'proj/sub/l'], ids=['in a folder', 'alone'])
+def test_a_link_that_begins_with_a_dot_slash_of_its_own_keeps_it(job, tmp_path, capsys, monkeypatch, typed):
+	# the vault holds ./ before the link's own ./ and vault form. cp is refused the longer one, and the link is made without the vault's ./. FAILS where that link is then taken for the vault's copy and has a second
+	# ./ taken off: it comes back two bytes short
+	text = './' + vaults_form(200)
+	assert rv.stored_link_text(text) == './' + text
+	backed_up_project(job, text)
+	refuse(monkeypatch)
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, stdout, err = restore(job, capsys, f'{job.monitor}/{typed}', str(out), '--version', '0')
+	link = os.path.join(str(out), 'l' if typed != 'proj' else 'proj/sub/l')
+	assert (code, os.readlink(link)) == (0, text), (stdout, err)
+
+
+@pytest.mark.parametrize('typed', ['proj', 'proj/sub/l'], ids=['in a folder', 'alone'])
+def test_a_link_made_again_on_a_target_that_slashes_a_backslash_fails_that_entry(job, tmp_path, capsys, monkeypatch, typed):
+	# FAILS where the link made without the ./ is compared with the vault's text, which still has it: the changed link is put in place and counted as restored, with no line
+	text = vaults_form(200)[:-2] + '\\y'
+	assert rv.stored_link_text(text) == './' + text
+	backed_up_project(job, text)
+	refuse(monkeypatch)
+	target_reads(monkeypatch, job, slashed_by_the_target)
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, stdout, err = restore(job, capsys, f'{job.monitor}/{typed}', str(out), '--version', '0')
+	line = f'FAILED proj/sub/l: {rv.LINK_SLASHED_ON_RESTORE}'
+	assert code == rv.EXIT_COMMAND_FAILED and line in stdout.splitlines() and line in err.splitlines(), (stdout, err)
+	assert not os.path.lexists(os.path.join(str(out), 'l' if typed != 'proj' else 'proj/sub/l'))
+
+
+@pytest.mark.parametrize('typed', ['proj', 'proj/sub/l'], ids=['in a folder', 'alone'])
+def test_a_link_made_again_that_cannot_have_its_owner_is_warned_of(job, tmp_path, capsys, monkeypatch, typed):
+	# FAILS where the refused owner goes only to the daemon's log, which a command silences: the link counts as restored with no word
+	backed_up_project(job, vaults_form(200))
+	refuse(monkeypatch)
+	lchown = os.lchown
+	def refused_owner(path, *args):
+		if os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			raise OSError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return lchown(path, *args)
+	monkeypatch.setattr(os, 'lchown', refused_owner)
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, stdout, err = restore(job, capsys, f'{job.monitor}/{typed}', str(out), '--version', '0')
+	assert code == 0 and 'WARNING proj/sub/l: copied without all of its metadata: ' in err, (stdout, err)
+
+
+@pytest.mark.parametrize('what', ['the_second_try_finds_no_room', 'the_second_try_fails', 'put_in_place_finds_no_room', 'a_name_is_taken_meanwhile'])
+@pytest.mark.parametrize('typed', ['proj', 'proj/sub/l'], ids=['in a folder', 'alone'])
+def test_what_stops_a_link_made_again_is_what_is_told(job, tmp_path, capsys, monkeypatch, typed, what):
+	# FAILS where cp's refusal of the longer text still speaks for the link made again: "cannot hold a link that long", with no run again offered and, in a folder, the marker gone
+	backed_up_project(job, vaults_form(200))
+	refuse(monkeypatch)
+	out = tmp_path / 'out'
+	out.mkdir()
+	told = {'the_second_try_finds_no_room': os.strerror(errno.ENOSPC), 'the_second_try_fails': os.strerror(errno.EIO), 'put_in_place_finds_no_room': os.strerror(errno.ENOSPC),
+		'a_name_is_taken_meanwhile': 'appeared while restoring'}[what]
+	symlink, place = os.symlink, rv.place_new_entry
+	def making(source, path, *args, **kwargs):
+		# the second try's own call: cp makes no link here
+		if os.fsdecode(path).startswith(str(out)) and os.fsdecode(path).endswith(rv.PARTIAL_COPY_SUFFIX):
+			raise OSError(errno.ENOSPC if 'no_room' in what else errno.EIO, os.strerror(errno.ENOSPC if 'no_room' in what else errno.EIO), path)
+		return symlink(source, path, *args, **kwargs)
+	def placing(temp, dest, *args):
+		if os.path.basename(dest) == 'l':
+			if what == 'a_name_is_taken_meanwhile':
+				raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest)
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest)
+		return place(temp, dest, *args)
+	with monkeypatch.context() as patched:
+		if what.startswith('the_second_try'):
+			patched.setattr(os, 'symlink', making)
+		else:
+			patched.setattr(rv, 'place_new_entry', placing)
+		code, stdout, err = restore(job, capsys, f'{job.monitor}/{typed}', str(out), '--version', '0')
+	link = os.path.join(str(out), 'l' if typed != 'proj' else 'proj/sub/l')
+	failed = failed_lines(stdout) + failed_lines(err)
+	assert code == rv.EXIT_COMMAND_FAILED and failed and all(told in line and 'cannot hold' not in line for line in failed), (stdout, err)
+	assert not os.path.lexists(link) and not [name for name in os.listdir(os.path.dirname(link)) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	# a name taken inside the folder restored is one that a run again would put the link over, and is restored alone
+	if typed == 'proj' and what != 'a_name_is_taken_meanwhile':
+		assert os.path.lexists(os.path.join(str(out), 'proj', rv.RESTORE_MARKER_NAME)) and 'run the same restore again' in stdout, stdout
+		code, stdout, err = restore(job, capsys, f'{job.monitor}/proj', str(out), '--version', '0')
+		assert (code, os.readlink(link)) == (0, vaults_form(200)), (stdout, err)
+
+
 # ---- F4: a full comparison whose only difference is a link the vault refuses for its text commits no version. The check probes
 # the text with a link of its own in staging, once every other entry dropped out, unless the newest version holds an entry at
 # the link's place (leaving the link out then removes that entry, test_the_previous_version_keeps_its_own_link_of_that_name)
