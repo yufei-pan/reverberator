@@ -445,8 +445,37 @@ def test_parse_rules_never_rewrites_a_row_whose_name_collides(job, monkeypatch):
 def test_rewrite_rule_rows_keeps_other_lines_byte_for_byte(tmp_path):
 	path = tmp_path / 'rule.tsv'
 	path.write_bytes(b'head\tx\r\n# comment\t\r\nA\t1\r\n\r\nB\t2\r\nA\t3\r\nlast\t9')
-	rv.rewrite_rule_rows(str(path), {'A': {1: '7'}})
+	rv.rewrite_rule_rows(str(path), {'A': {1: '7'}}, path.read_bytes())
 	assert path.read_bytes() == b'head\tx\r\n# comment\t\r\nA\t1\r\n\r\nB\t2\r\nA\t7\r\nlast\t9'
+
+
+@pytest.mark.parametrize('edited', ['the cell that is filled in', 'another cell of the row', 'the row taken out', 'a second row of its name', 'a line above it', "another job's row"])
+def test_a_row_edited_while_its_disk_is_asked_is_left_as_it_is(edited, job, monkeypatch):
+	# FAILS on 0.56.7 at the cell that is filled in: the UUID was written over the word just typed there. A row that no longer reads as it was read is the operator's, whichever cell was edited; an edit of another line
+	# keeps nothing from being filled in, as before
+	other = rule_row(job._replace(job_name='other'), vault_fs_signature='N/A')
+	write_rule(job, mon_fs_signature='auto', extra_rows=[other])
+	head, row, last = open(job.rule_path, encoding='utf-8').read().splitlines()
+	def with_cell(line, column, cell):
+		cells = line.split('\t')
+		cells[column] = cell
+		return '\t'.join(cells)
+	mine = with_cell(row, 3, 'fake-uuid')
+	after, kept = {
+		'the cell that is filled in': ([head, with_cell(row, 3, 'its-label'), last], [head, with_cell(row, 3, 'its-label'), last]),
+		'another cell of the row': ([head, with_cell(row, 8, '7'), last], [head, with_cell(row, 8, '7'), last]),
+		'the row taken out': ([head, last], [head, last]),
+		'a second row of its name': ([head, row, last, with_cell(row, 8, '7')], [head, row, last, with_cell(row, 8, '7')]),
+		'a line above it': ([head, '# mine', row, last], [head, '# mine', mine, last]),
+		"another job's row": ([head, row, with_cell(last, 8, '7')], [head, mine, with_cell(last, 8, '7')]),
+	}[edited]
+	def asked(path):
+		with open(job.rule_path, 'w', encoding='utf-8') as f:
+			f.write('\n'.join(after) + '\n')
+		return ['fake-uuid']
+	monkeypatch.setattr(rv, 'get_fs_signatures', asked)
+	assert rv.parse_rules(job.rule_path)[0].mon_fs_signature == 'fake-uuid'
+	assert open(job.rule_path, encoding='utf-8').read().splitlines() == kept
 
 
 def test_parse_rules_missing_file_leaves_a_marker_line(tmp_path, capsys):
@@ -928,6 +957,22 @@ def test_a_relative_path_is_written_from_the_root_with_its_links_as_they_are(spe
 	assert [rule.mon_path for rule in rv.parse_rules(job.rule_path, read_only=True)] == [read]
 
 
+@pytest.mark.parametrize('spelt, goes_by', [('later', 'later'), ('./later/', 'later'), ('../later', 'monitor/../later'), ('link', 'link')], ids=['plain', 'with_dots_and_slashes', 'with_two_dots', 'through_a_link'])
+def test_a_relative_path_that_is_not_there_yet_is_written_from_the_root_too(spelt, goes_by, job, monkeypatch, capsys):
+	# FAILS on 0.56.7: the row kept it as it was written, so the next start, in another folder, backed up that one's. The link is one's own, to a folder that is not there: the row gets the link's path, and the job goes by where it leads
+	monkeypatch.chdir(job.monitor)
+	os.symlink('mounted-later', os.path.join(job.monitor, 'link'))
+	write_rule(job._replace(monitor=spelt))
+	real = os.getcwd()
+	first = rv.parse_rules(job.rule_path)[0].mon_path
+	assert (_row(job)[1], first) == (f'{real}/{spelt}', f"{os.path.dirname(real)}/{goes_by}" if '..' in spelt else f"{real}/{'mounted-later' if spelt == 'link' else goes_by}")
+	assert f'Warning: Rule job has a relative Path Monitoring. Changing to {real}/{spelt}\n' in capsys.readouterr().out
+	monkeypatch.chdir('/')
+	for read_only in (False, True):
+		assert [rule.mon_path for rule in rv.parse_rules(job.rule_path, read_only=read_only)] == [first]
+	assert _row(job)[1] == f'{real}/{spelt}'
+
+
 @pytest.mark.parametrize('read_only', [True, False], ids=['read_only', 'the_daemons'])
 @pytest.mark.parametrize('spelt, goes_by', [('later', 'later'), ('.//later/', 'later'), ('later/.', 'later'), ('not-mounted-yet/../later', 'not-mounted-yet/../later')])
 def test_a_path_that_is_not_there_stays_in_the_row_as_it_is_written(spelt, goes_by, read_only, job, monkeypatch):
@@ -1059,3 +1104,33 @@ def test_a_link_to_another_folder_under_the_vault_path_is_followed_as_before(lea
 	write_rule(job)
 	rule, = rv.parse_rules(job.rule_path)
 	assert (rule.mon_path, _row(job)[1]) == (folder, job.monitor)
+
+
+@pytest.mark.parametrize('cell', ['the path it gave', 'another of its cells'])
+def test_a_defaults_row_edited_while_a_disk_is_asked_gives_no_row_what_it_gave(cell, job, monkeypatch):
+	# FAILS where the relative path of the defaults row, not there yet, is written into the job's row as the old defaults row had it: the job no longer follows the row that was saved
+	monkeypatch.chdir(job.root)
+	# a job's row that takes its paths from the defaults row
+	def write(default, keep='7', row=(job.job_name, '', '', '', '60')):
+		_rule_file(job, HEADER_12, ['#_defaults_#', default, job.vault, 'N/A', *[''] * 4, keep, '', 'auto'], list(row))
+	write('later')
+	def asked(path):
+		write('other', row=_row(job, 2)) if cell == 'the path it gave' else write('later', '30', _row(job, 2))
+		return ['fake-uuid']
+	monkeypatch.setattr(rv, 'get_fs_signatures', asked)
+	rv.parse_rules(job.rule_path)
+	assert _row(job, 2) == [job.job_name, '', '', '', '60']
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['fake-uuid'])
+	rule, = rv.parse_rules(job.rule_path)
+	assert rule.mon_path == os.path.join(job.root, 'other' if cell == 'the path it gave' else 'later')
+
+
+@pytest.mark.parametrize('cell, link, told', [('/dev/sdb1', False, True), ('/dev/md127', False, True), ('/dev/mapper/data', True, False), ('/dev/vg0/data', True, False), ('/dev/zvol/tank/v', True, False),
+	('/dev/disk/by-id/ata-x', True, False), ('/dev/disk/by-uuid/0f0f', False, False)])
+def test_a_device_path_is_warned_of_only_where_it_is_the_kernels_own_name(cell, link, told, job, capsys, monkeypatch):
+	# FAILS for a link outside /dev/disk/: the line said that the job runs on whatever disk has the name, but a mount records the device that the link leads to, so the job waits (LVM's and md's names; a /dev/mapper name is a link too)
+	islink = os.path.islink
+	monkeypatch.setattr(os.path, 'islink', lambda path: link if path == cell else islink(path))
+	_rule_file(job, HEADER_12, [job.job_name, job.monitor, job.vault, cell, '', 'auto', '', 'none', '', '', 'N/A'])
+	rv.parse_rules(job.rule_path)
+	assert ('a device path' in capsys.readouterr().out) is told

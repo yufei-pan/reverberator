@@ -116,3 +116,33 @@ def test_a_pool_whose_disks_paths_hold_a_blank_is_filled_in_as_mergerfs(job, dis
 	assert rv.get_fs_signatures(job.vault) == ['mergerfs', '/mnt/my']
 	# a row an older release filled with that first word matches while it stands
 	assert rv.check_fs_signature(job.vault, '/mnt/my') and rv.check_fs_signature(job.vault, 'mergerfs')
+
+
+@pytest.mark.parametrize('source', ['none', 'NONE', 'n/a'])
+def test_a_source_whose_name_the_cell_reads_as_no_signature_is_not_written(job, disk, source):
+	# FAILS on 0.56.7: the row got the name, which the next start read as N/A, so another filesystem mounted there was backed up with no word. The running job goes by it all the same
+	disk.source, disk.line = source, None
+	write_rule(job, mon_fs_signature='auto', vault_fs_signature='')
+	for _ in range(2):
+		rule, = rv.parse_rules(job.rule_path)
+		assert (rule.mon_fs_signature, _cells(job)) == (source, ('auto', ''))
+		assert rv.check_fs_signature(job.monitor, rule.mon_fs_signature)
+	disk.source = 'other'
+	assert not rv.check_fs_signature(job.monitor, rule.mon_fs_signature)
+
+
+@pytest.mark.parametrize('column, cells', [('Monitoring File System Signature', {'mon_fs_signature': '/dev/sdb1', 'vault_fs_signature': '4b1c-aa'}),
+	('Vault File System Signature', {'mon_fs_signature': 'backup', 'vault_fs_signature': '/dev/sdb1'})], ids=['the monitored folder', 'the vault'])
+def test_a_cell_that_holds_a_device_path_is_said_at_each_start(job, disk, monkeypatch, column, cells):
+	# FAILS on 0.56.7 (no line): the job runs on whatever disk has that name by then. Each start says it once for each such cell; a command, which reads the rules with nothing to say of them, does not
+	write_rule(job, **cells)
+	said = []
+	monkeypatch.setattr(rv.tl, 'teelog', lambda text, level='info', **kwargs: said.append((level, text)))
+	for _ in range(2):
+		rule, = rv.parse_rules(job.rule_path)
+		assert [line for line in said if '/dev/sdb1' in line[1]] == [('warning', f'Warning: Rule job has {column} /dev/sdb1, a device path, which another disk can have after a restart: the job runs on whatever disk has it. '
+			'Write auto into that cell and restart reverberator')]
+		assert _cells(job) == (cells['mon_fs_signature'], cells['vault_fs_signature'])
+		said.clear()
+	rv.parse_rules(job.rule_path, read_only=True)
+	assert not [line for line in said if '/dev/sdb1' in line[1]]

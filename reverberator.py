@@ -2802,18 +2802,20 @@ def discard_change_list(list_path:str) -> None:
 	with contextlib.suppress(OSError):
 		os.rmdir(os.path.dirname(list_path))
 
-def rewrite_rule_rows(rule_file:str, rows:dict) -> bool:
+def rewrite_rule_rows(rule_file:str, rows:dict, content:bytes) -> bool:
 	'''
 	Write cells into rule rows in place. rows maps the job name cell as written in the file to the row's new cells by their column.
 	For each key the last line whose first cell, right-stripped as TSVZ keys it, equals it gets them; a line too short for one is
 	padded with empty cells up to it, and every other cell stays exactly as the line has it, blank or absent included. Earlier
 	lines with that key are kept (TSVZ ignores them; parse_rules warns of them). A new job name cell that another line
 	already carries, or a key on more than one line, is not written (the row keeps the name it has), as the lines would be
-	rows of one job on the next read. Every other line is kept byte for byte, line endings included.
+	rows of one job on the next read. A line that no longer reads as it was read is left as it is: it was edited meanwhile, as
+	asking a disk what it is takes its time, and the next start goes by it. Every other line is kept byte for byte, line endings included.
 
 	Args:
 		rule_file (str): The rule file
 		rows (dict): Written job name cell -> {column from 0: the new cell}
+		content (bytes): The file as it was read. A #_defaults_# row that reads otherwise since is an edit of every row that it fills, and nothing is written
 
 	Returns:
 		changed (bool): Whether the file was written
@@ -2822,10 +2824,14 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> bool:
 		return False
 	rule_file = real_path(rule_file)
 	with open(rule_file, 'r', newline='', encoding='utf-8') as f:
-		read = f.read()
-	lines = read.split('\n')
+		before = f.read()
+	defaults = lambda text: [line.rstrip() for line in text.split(b'\n') if line.startswith(TSVZ.DEFAULTS_INDICATOR_KEY.encode())]
+	if defaults(before.encode()) != defaults(content):
+		return False
+	read, now = rule_lines(content), rule_lines(before.encode())
+	lines = before.split('\n')
 	keys = [line.split('\t', 1)[0].rstrip() for line in lines]
-	last_index = {key: i for i, key in enumerate(keys) if key in rows and not key.startswith('#')}
+	last_index = {key: now[key][-1][0] - 1 for key in rows if key in now and key in read and now[key][-1][1] == read[key][-1][1]}
 	taken = set(keys)
 	result = []
 	for i, line in enumerate(lines):
@@ -2843,7 +2849,7 @@ def rewrite_rule_rows(rule_file:str, rows:dict) -> bool:
 			result.append(line)
 	text = '\n'.join(result)
 	# a rewrite that changes nothing (a repeated name that stays dirty) leaves the file, its inode and mtime as they are
-	if text == read:
+	if text == before:
 		return False
 	replace_file_text(rule_file, text)
 	return True
@@ -3094,6 +3100,10 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			tl.teelog(log_text(f'Warning: Rule {ruleName} has dirty Job Name. Changing to {cleanedJobName}'),level='warning')
 			inRule['job_name'] = written['job_name'] = cleanedJobName
 		# mon_path
+		if looks and not os.path.isabs(inRule['mon_path']):
+			# another start, or a command, would take it from another folder, once it is there too. its links stay as they are written
+			inRule['mon_path'] = written['mon_path'] = os.path.join(os.getcwd(), inRule['mon_path'])
+			tl.teelog(log_text(f'Warning: Rule {ruleName} has a relative Path Monitoring. Changing to {written["mon_path"]}'),level='warning')
 		# a path that leads into the job's own vault, or to a folder that holds it, is as one that is not there: the job waits, and nothing read there goes into the row
 		leads = own_vault_problem(inRule['mon_path'], os.path.join(inRule['vault_path'], inRule['job_name'])) if looks else None
 		mon_path_exists = looks and leads is None and os.path.exists(inRule['mon_path'])
@@ -3114,10 +3124,6 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 				inRule['mon_path'] = newSourcePath
 		elif newSourcePath != inRule['mon_path']:
 			# the row keeps the path as it is written, and each start follows its links as they are then
-			if not os.path.isabs(inRule['mon_path']):
-				# but a relative one, which another start, or a command, would take from another folder
-				written['mon_path'] = os.path.join(os.getcwd(), inRule['mon_path'])
-				tl.teelog(log_text(f'Warning: Rule {ruleName} has a relative Path Monitoring. Changing to {written["mon_path"]}'),level='warning')
 			inRule['mon_path'] = newSourcePath
 		# vault_path
 		if ruleName in lines and not ''.join(lines[ruleName][-1][1][2:3]):
@@ -3125,12 +3131,17 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			written['vault_path'] = inRule['vault_path']
 		for key, words in RULE_CELL_WORDS.items():
 			inRule[key] = words.get(inRule[key].strip().lower(), inRule[key])
-		# the two signatures, each with the path it is of
+		# the two signatures, each with the path it is of. what a cell says for: no filesystem is asked for
+		unnamed = ('n/a', 'na', 'none')
 		for column, path_column in ((3, 1), (10, 2)):
 			key, name, path = REVERB_RULE_HEADER[column], REVERB_RULE_TSV_HEADER[column], inRule[REVERB_RULE_HEADER[path_column]]
 			word = inRule[key].strip().lower()
-			if word in ('n/a', 'na', 'none'):
+			if word in unnamed:
 				inRule[key] = 'N/A'
+			# a name that is a link (all under /dev/disk/, LVM's /dev/<group>/<volume>, md's /dev/md/<name>) is what no mount records, the device's own name in its place: such a cell names no disk, and the job waits for it, which its own
+			# words say. A /dev/mapper name is a link too, and keeps its disk. Only a kernel's own name (sdb1, md127), a device file itself, can be another disk's after a restart
+			elif word.startswith('/dev/') and not word.startswith('/dev/disk/') and not read_only and not os.path.islink(inRule[key].strip()):
+				tl.teelog(log_text(f'Warning: Rule {ruleName} has {name} {inRule[key]}, a device path, which another disk can have after a restart: the job runs on whatever disk has it. Write auto into that cell and restart reverberator'),level='warning')
 			if word not in ('', 'auto') and column == 10 and 'vault_path' in written and not ''.join(lines[ruleName][-1][1][column:column + 1]):
 				# the disk of the path that goes into the row, or that none is asked for: it goes with it, but not over a word the row has there
 				written[key] = inRule[key]
@@ -3145,9 +3156,9 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			signatures = get_fs_signatures(path)
 			if signatures and signatures[0]:
 				inRule[key] = signatures[0]
-				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; and what was read behind a link that another user can turn. behind a link of one's own it is written,
-				# so that a disk not there yet, or another disk that the link is turned to, is waited for and said
-				if not (signatures[0].startswith('/dev/') or column == 3 and linked):
+				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; a source whose name the cell would read as N/A; and what was read behind a link that another user can turn. behind a
+				# link of one's own it is written, so that a disk not there yet, or another disk that the link is turned to, is waited for and said
+				if not (signatures[0].startswith('/dev/') or signatures[0].strip().lower() in unnamed or column == 3 and linked):
 					written[key] = signatures[0]
 				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 			else:
@@ -3163,9 +3174,9 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 		and not any(re.search(r'[\t\n]|\s$|</?(sep|LF)/?>', cell) for cell in changes.values())}
 	if rulesToUpdate and not read_only:
 		try:
-			# an edit saved since the read is kept by the write-back, which reads the file anew: the read's stamp stays then, and status says that the file was changed
+			# an edit saved since the read is kept by the write-back, which reads the file anew and leaves an edited row alone: the read's stamp stays then, and status says that the file was changed
 			unchanged = rule_file_stamp(rule_file) == stamp
-			if rewrite_rule_rows(rule_file,rulesToUpdate) and unchanged:
+			if rewrite_rule_rows(rule_file,rulesToUpdate,content) and unchanged:
 				stamp = rule_file_stamp(rule_file)
 		except (OSError, ValueError) as e:
 			# ValueError: a compressed or non UTF-8 rule file; the rules in memory are still right
