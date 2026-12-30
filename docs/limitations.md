@@ -165,7 +165,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   With a failing disk in a pool, move, rename or swap nothing before the disk is out.
 - **Why:** such a backup compares in place of following the changes, and a comparison knows no moves: what was moved is remembered only by the two names, and a comparison of the whole tree meanwhile drops them. At the next change in a folder that was made at a
   file's name, the disks are not asked about the file.
-- **Revisit when:** the release after 0.56.8.
+- **Revisit when:** the release after 0.56.9.
 
 ### Two pools out at once are reported one after the other
 
@@ -267,7 +267,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   cannot be read (run in the test VM on a disk with a bad file, a rename every second for a minute; 0.56.7 alike). So it is with what cannot be read on a disk that is mounted again, where a folder above its mount point is renamed before the backup that follows (run on the stand-ins), and, reasoned, with a folder that is renamed while a backup's walk is in it. On a mergerfs pool where a disk
   cannot look at one folder, so it is with a folder above it that is renamed, where a start or a whole comparison finds the rename (run on a stand-in pool; 0.56.7 alike). Way out: let a backup come between the moves, or between the mount and the rename.
 - **Why:** such a move cannot be made in the version, so the folder is copied anew, and a copy looks for the last copy of a file that it cannot read under the new name alone.
-- **Revisit when:** the release after 0.56.8: a file that cannot be read keeps the copy it had under its old name.
+- **Revisit when:** the release after 0.56.9: a file that cannot be read keeps the copy it had under its old name.
 
 ### A move out of a folder that just left the tree is copied
 
@@ -412,7 +412,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   more of what is in it: the changes are in no version until the next full comparison or start, with no line (seen in the test VM on both kinds, by dropping the caches; that a machine short of memory does the same is reasoned, not seen). Way out: give
   the job a Full Comparison Interval (column 13 of its rule).
 - **Why:** the file numbers are the mount's to give, and the kernel does not say whether a watch still tells.
-- **Revisit when:** the release after 0.56.8: a WARNING where the mount of a monitored folder is or becomes such a one, which names the way out.
+- **Revisit when:** the release after 0.56.9: a WARNING where the mount of a monitored folder is or becomes such a one, which names the way out.
 
 ### A file that is removed on a monitored NFS mount while a program has it open stays in the versions
 
@@ -421,7 +421,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   own name, and the `.nfs` name comes in beside it, with no line, until the next full comparison or start (run in the test VM on NFS 4.2 and 3). A batch of changes that holds such a file open finds it gone when it compares what it touched (run); a first version or a comparison of the whole tree does not, and keeps it in the same way (reasoned). Way out: give the job a Full Comparison Interval (column 13 of its rule); the
   Skip List line `.nfs*` keeps those names out of the versions, at every level.
 - **Why:** no event names the file that went.
-- **Revisit when:** the release after 0.56.8: an event of such a name has its folder compared.
+- **Revisit when:** the release after 0.56.9: an event of such a name has its folder compared.
 
 ### A folder shown at two places by a bind mount is watched under one name
 
@@ -447,7 +447,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a second folder of that spelling in the versions, as in the releases before (run on the stand-ins); way out: mount it by the name that is listed. And a disk inside the monitored folder whose folder above its mount point is renamed while the disk is unmounted (`mv box box2`), or while it is mounted and then unmounted before the next backup: what the disk held leaves the new versions, with no line, also where /etc/fstab names it, as in the releases before (the first case run on the stand-ins, the second reasoned); way out: rename the folder with the disk mounted, and unmount the disk after the next backup.
 - **Why:** the watcher holds each mount at the path that the last mount table gave it, or that a rename read since gave its folder. Of a move into a folder made right before only the move out is told, so no new path is
   known for the mount, and no table is read before the monitor's next one, within a minute. A mount that comes and goes between two tables is in none of them, though a walk can have gone through it.
-- **Revisit when:** the release after 0.56.8: what a walk went through is set against the mount table at its end; a mount point is taken by the names that its folders list.
+- **Revisit when:** the release after 0.56.9: what a walk went through is set against the mount table at its end; a mount point is taken by the names that its folders list.
 
 ### A copy made where the vault refused a hard link
 
@@ -3498,7 +3498,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a folder is moved in, the inner pool's disks are not asked for the folders that the pool did not show: changes in one of those wait for the next start. Until this is mended, list the disks
   themselves as the outer pool's branches.
 - **Why:** to wait for such a disk as for one of the outer pool's would stop, for good, each job that is backed up today from a pool over a pool of folders without mergerfs's branch marker (reference line 77).
-- **Revisit when:** the release after 0.56.8: a pool's state takes in the pools below it, and the release says who has to set the marker first.
+- **Revisit when:** the release after 0.56.9: a pool's state takes in the pools below it, and the release says who has to set the marker first.
 
 ### history and restore --at while a disk of the vault's pool cannot list a folder
 
@@ -3518,7 +3518,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   cannot read as an empty one, and the mapped device can stay when the stick under it is gone, so nothing says that it is: what the stick held is recorded as deleted, and Keep N Versions or a size limit can later remove
   its last copies. The same for a FAT disk on any device where there is no /sys/dev/block, as in a container without it, and for an SD card pulled out of a card reader that stays plugged in, as the reader keeps its device's entry (reasoned, not run). Until this is mended, unmount such a disk before pulling it.
 - **Why:** a disk is taken for gone once /sys/dev/block has no entry for its device, and a mapped or loop device has its own entry, which the pull can leave (reckoned from how these devices behave; not run).
-- **Revisit when:** the release after 0.56.8.
+- **Revisit when:** the release after 0.56.9.
 
 ### What one disk of a mergerfs pool does not list at the moment something is new waits for the next comparison
 
@@ -3612,7 +3612,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   2026-12-25: with a write each 0.3 s another file's change was in no version for the 30 s of the run, and 1.2 s after the last write it was there.) Way out: have the program open its file anew (a signal, or a restart of it), or leave that
   file's name out by the skip list, as such a file holds nothing back.
 - **Why:** the kernel can leave such events out (`IN_EXCL_UNLINK`), but then hides the changes of a file that is still there under another name as well (run). Idea: a write to a path that is no longer there counts as nothing.
-- **Revisit when:** the release after 0.56.8.
+- **Revisit when:** the release after 0.56.9.
 
 ### A disk of the monitored pool that fails while a first version copies its files
 
@@ -3622,7 +3622,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder is renamed in the batch in whose middle the disk fails, after the disks were asked: that version can lack it under either name, with no line naming it (run on a stand-in pool). The versions before keep it. Once the disk can be read, the next
   full comparison, or a start, backs the file up.
 - **Why:** whether a file is gone is asked of the pool, not of each of its disks, once a copy failed, and the disks are asked for a folder's place once, before the batch.
-- **Revisit when:** the release after 0.56.8: one question, asked in one place, of the path and on a pool of each disk.
+- **Revisit when:** the release after 0.56.9: one question, asked in one place, of the path and on a pool of each disk.
 
 ### While a disk of the monitored pool cannot be read, a file that changed to another of the same size, time and end can keep its old contents in the versions, and one whose extended attributes alone changed its old ones
 
@@ -3632,7 +3632,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and the whole tree where something went missing at the top of the pool), and the whole tree at each backup while the failing disk cannot look at a folder that it alone holds right in the monitored folder (run on a stand-in pool). So can one that differs in its extended attributes alone: they keep the old ones (run on a stand-in pool). It stays so once the disk is
   back, until the file changes again. Way out: change the file; `touch` does it.
 - **Why:** such a backup compares what it touched with the newest version instead of following the changes, and a comparison takes a file of the same size, time and last 64 KiB for the same.
-- **Revisit when:** the release after 0.56.8, whose comparison reads a file's change time and birth time.
+- **Revisit when:** the release after 0.56.9, whose comparison reads a file's change time and birth time.
 
 ### A folder renamed on a pool while a disk of it fails whose folders the kernel still remembers
 
@@ -3641,14 +3641,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   what only the failing disk holds in it is in the new versions under neither name, with an `UNREADABLE ...; left out of this version` line for the old one; the versions before keep it (run in the test
   VM on ext4; so in the releases before). Once the disk can be read it is backed up again, but not by itself: by the next start or whole comparison, or once it changes (run on a stand-in pool). Way out: rename no folder on such a pool until the disk is out or replaced; `restore` from a version made before.
 - **Why:** the disk answers the look at the folder's place, so the rename is followed, and a file that the failing disk alone holds there cannot be copied under either name.
-- **Revisit when:** the release after 0.56.8: a file that cannot be read keeps what the version before held under its name.
+- **Revisit when:** the release after 0.56.9: a file that cannot be read keeps what the version before held under its name.
 
 ### A first version on a distant Samba vault takes longer than up to 0.56.7
 
 - **Kind:** deferred.
 - **What the operator sees:** with the vault on a Samba share some milliseconds away, a first version of many small files takes about a third longer than in 0.56.7 (2,000 files, 5 ms away: 172 s where it took 132, in the test VM). With the vault there, changed files do not, nor does an NFS vault (test VM); for a monitored folder on such a share see reference line 81.
 - **Why:** a copy is made in staging and renamed into the version, and the share's client asks for both folders anew at each rename (reasoned, not measured).
-- **Revisit when:** the release after 0.56.8: the rename by the staging folder's own handle, once the client's counters have shown that it saves the requests.
+- **Revisit when:** the release after 0.56.9: the rename by the staging folder's own handle, once the client's counters have shown that it saves the requests.
 
 ### Two disks of a pool, each with a disk mounted at the same place below it, and one of the two is unmounted
 
@@ -3657,7 +3657,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is unmounted, that folder still counts as mounted: at the next comparison the files of the missing one are recorded as deleted, with no line, and Keep N Versions or a size limit can later remove their last copies (run on a stand-in pool; so in
   the releases before). The same happens, with no line, to a disk mounted at the monitored folder's own place on a pool's disk, or above it, that is pulled while it stays mounted, and to a disk mounted below a disk of a pool that is itself mounted inside the monitored folder, pulled or unmounted (run on stand-ins; so in the releases before). Way out: stop reverberator before such a disk is unmounted or pulled and start it once the disk is back; two disks at one place can instead be listed as branches of the pool themselves; `restore` brings the files back from a version made before.
 - **Why:** the pool shows one folder for both, and the folder is asked, not each place below it.
-- **Revisit when:** the release after 0.56.8: each such mount is then remembered by its own place, and what one that is out held stays.
+- **Revisit when:** the release after 0.56.9: each such mount is then remembered by its own place, and what one that is out held stays.
 
 ### A disk hidden under a disk that was mounted later
 
@@ -3669,7 +3669,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   held is recorded as deleted unless the later disk has an empty `usb/` there. The versions made before keep it (`restore`). Where the first disk is well, what it held is recorded as deleted as soon as the later one is mounted over it, whatever that
   one has there, with no line, as in every release (run on stand-ins). Way out: mount them in the order of their paths.
 - **Why:** the mount table names a hidden mount like any other, and it is asked by its path.
-- **Revisit when:** the release after 0.56.8: the path itself is asked which mount it shows.
+- **Revisit when:** the release after 0.56.9: the path itself is asked which mount it shows.
 
 ### A device path as a File System Signature
 
@@ -3702,4 +3702,4 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   contents right (run in the test VM).
 - **Why:** an event tells the name that was typed. The folder's listing is asked about a name that a delete or a move took away (the comparison after it), not about the one a move gave, and a write in place names nothing that was taken away: asking about each written file would cost a look at
   every one. A delete by another spelling leaves no name to look up at all: the version's rows would have to be asked by their letters.
-- **Revisit when:** the release after 0.56.8.
+- **Revisit when:** the release after 0.56.9.
