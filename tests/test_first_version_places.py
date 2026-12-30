@@ -5,7 +5,6 @@ and a later version's walk passes over what is left of a folder whose place a co
 import os
 import shutil
 import stat
-import time
 import traceback
 import unicodedata
 from collections import OrderedDict
@@ -101,14 +100,14 @@ def first_version(job, monkeypatch, mode: str, order: list, again=(), size: int 
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
 	said, log = [], rv.job_log
 	monkeypatch.setattr(rv, 'job_log', lambda name, text: said.append(text.partition('; the vault keeps')[0]) or log(name, text))
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	return said
 
 
 def later_right(job, out: str = '') -> None:
 	'''The next start puts the newest version right, but for the name left out.'''
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	held = {rel: value for rel, value in holds(job.monitor).items() if not out or not (rel + '/').startswith(out + '/')}
 	assert holds(newest(job)) == held
 
@@ -229,7 +228,7 @@ def test_a_link_at_a_folders_place_is_given_no_mode(job, monkeypatch):
 		os.symlink(os.path.join(outside, 'there'), path)
 		return copied
 	monkeypatch.setattr(rv, 'finish_copies', then_replaced)
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	assert seen(outside) == before
 
 
@@ -242,7 +241,7 @@ def test_a_folder_that_cannot_be_made_fails_the_first_version(job, monkeypatch):
 		return mkdir(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'mkdir', full)
 	with pytest.raises(rv.JobFailure, match='making the folder .*/a in the version failed') as failed:
-		run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns())
+		run_do_backup(job, OrderedDict(), {})
 	assert failed.value.__cause__.errno == 28
 
 
@@ -263,7 +262,7 @@ def test_a_folder_is_never_made_through_a_link_that_stands_at_its_place(job, mon
 	scandir = os.scandir
 	monkeypatch.setattr(os, 'scandir', lambda path='.': Listing(scandir(path), [link, folder], ()) if isinstance(path, int) else scandir(path))
 	monkeypatch.setattr(rv, 'MANIFEST_BATCH_SIZE', size)
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	assert seen(outside) == before
 	if size == 2:
 		# the link's copy goes, and its row with it (before the bound the link's row stays beside the folder's)
@@ -288,7 +287,7 @@ def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind, un
 	put(os.path.join(outside, 'zz'), 'theirs')
 	mon = job.monitor
 	put(f'{mon}/k', 'k')
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	name = f'{mon}/d/a'
 	put(f'{mon}/d/b0', 'b')
 	def folder():

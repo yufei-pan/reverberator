@@ -586,7 +586,7 @@ def first_batch(job, info):
 	manifest = opened_manifest(job)
 	try:
 		_, _, done = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
-			manifest=manifest, matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+			manifest=manifest, **{**OPTIONS, **KEPT})
 	finally:
 		manifest.close()
 	assert done is True
@@ -1874,7 +1874,7 @@ def test_a_first_backup_killed_from_its_lists_rename_to_its_commit_keeps_v0_and_
 	# FAILS on the base (Task 4): V0 removed and backed up again (with no current_version and a database naming no version, the scan takes V0
 	# for a first backup's cut), where this expects it placed. Spec Q105 (a), §1 test 11 (pin 5 of the write's design check): a first backup
 	# killed (Killed; no clean up: discard_change_list() a no-op, as a SIGKILL runs none) at four of the calls from its list's rename to its
-	# commit point (the setters between the pool check and the commit, record_matched(), set_previous_list(), set_rule_count() and
+	# commit point (the setters between the pool check and the commit, set_previous_list(), set_rule_count() and
 	# set_layout(), only fill the manifest's open transaction, which a kill there leaves uncommitted as one inside the commit does, and are
 	# not killed apart): right after the rename to the list's name in its private folder, right after that folder's flush, right after the pool check
 	# that follows the list, and inside VaultManifest.commit before the real commit; its journal then left hot (hot_journal()) or rolled back

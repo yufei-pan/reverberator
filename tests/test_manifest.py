@@ -139,7 +139,7 @@ def test_a_comparison_storing_no_checked_file_record_makes_no_sync(job, monkeypa
 	assert calls == []
 	# a batch's own new copy, which its commit flushes, is recorded checked
 	seed_monitor(job, {'b.txt': 'b'})
-	run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]), touched=rv.TouchedScopes(['b.txt/'], ['b.txt'], None, None))
+	run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]), touched=rv.TouchedScopes(['b.txt/'], ['b.txt']))
 	# the commit's flush alone
 	assert calls == [job.job_vault]
 	assert unchecked_flags(job)['b.txt'] == 0

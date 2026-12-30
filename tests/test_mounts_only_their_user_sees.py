@@ -4,11 +4,10 @@ and what it covers is a folder that cannot be read: its rows stay, it is said, i
 '''
 import errno
 import os
-import time
 import pytest
 import reverberator as rv
 from tests.harness import committed_versions, run_backup, seed_monitor
-from tests.test_inner_mounts import _AnInnerPoolsWatcher, _lines, _mount_line, _read, _recorded, _refuses_looks, fake_mount_table
+from tests.test_inner_mounts import _AnInnerPoolsWatcher, _lines, _mount_line, _read, tracked_inner_mounts, _refuses_looks, fake_mount_table
 from tests.test_io_errors import _Batches
 from tests.test_pool_pause import _told
 from tests.test_pool_short_listing import Disks, rows
@@ -77,7 +76,7 @@ def test_a_users_mount_that_an_earlier_version_remembered_is_paused_until_its_fo
 	# a mount that was one of the job's disks, so that it is remembered
 	fake_mount_table.write(_mount_line(60, folder))
 	run_backup(job)
-	assert _recorded(job)[1] == ['ann/remote/']
+	assert tracked_inner_mounts(job) == ['ann/remote/']
 	unmount = theirs(fake_mount_table, folder)
 	lines = _lines(monkeypatch)
 	def paused(text):
@@ -87,35 +86,34 @@ def test_a_users_mount_that_an_earlier_version_remembered_is_paused_until_its_fo
 		run_backup(job)
 		return [line for line in lines if line.startswith('Inner mounts not mounted')], _unreadable(capsys)
 	said = ['Inner mounts not mounted, keeping their last backed-up contents: ann/remote/']
-	assert paused('1') == (said, []) and _recorded(job)[1] == ['ann/remote/']
+	assert paused('1') == (said, []) and tracked_inner_mounts(job) == ['ann/remote/']
 	unmount()
-	assert paused('2') == (said, []) and _recorded(job)[1] == ['ann/remote/']
+	assert paused('2') == (said, []) and tracked_inner_mounts(job) == ['ann/remote/']
 	if ended == 'its folder removed':
 		os.rmdir(folder)
 	else:
 		seed_monitor(job, {'ann/remote/own.txt': 'o'})
-	assert paused('3') == ([], []) and _recorded(job)[1] == []
+	assert paused('3') == ([], []) and tracked_inner_mounts(job) == []
 
 
 @pytest.mark.parametrize('kind', ['sshfs', 'mergerfs'])
 def test_a_users_mount_is_not_remembered_as_a_disk_of_the_job(job, fake_mount_table, theirs, capsys, monkeypatch, poll_fast, kind):
-	# fails on 0.56.6 (ann/remote/ is remembered; once it is unmounted, its empty folder is paused in each backup from then on, with its line, and the matched time stays held for good):
+	# fails on 0.56.6 (ann/remote/ is remembered; once it is unmounted, its empty folder is paused in each backup from then on, with its line, for good):
 	# ann has a folder of another machine at ann/remote while V1 is made. V1 has everybody's changes, and one UNREADABLE line says the folder. Unmounted, it is a folder as others are
 	seed_monitor(job, {'bob.txt': 'b', 'ann/notes.txt': 'n', 'ann/remote/': None})
-	run_backup(job, matched_since=time.time_ns())
+	run_backup(job)
 	unmount = theirs(fake_mount_table, os.path.join(job.monitor, 'ann', 'remote'), kind)
 	seed_monitor(job, {'bob.txt': 'changed', 'ann/notes.txt': 'changed'})
 	capsys.readouterr()
-	v1 = run_backup(job, matched_since=time.time_ns())[1]
+	v1 = run_backup(job)[1]
 	assert _read(os.path.join(v1, 'bob.txt')) == 'changed' and _read(os.path.join(v1, 'ann', 'notes.txt')) == 'changed' and os.path.isdir(os.path.join(v1, 'ann', 'remote'))
 	assert rows(v1, 'delete') == [] and [line.split(': ')[1] for line in _unreadable(capsys)] == [os.path.join(job.monitor, 'ann', 'remote')]
-	assert _recorded(job)[1] == [], 'the mount is remembered as a disk of the job'
+	assert tracked_inner_mounts(job) == [], 'the mount is remembered as a disk of the job'
 	unmount()
 	seed_monitor(job, {'bob.txt': 'again', 'ann/remote/own.txt': 'o'})
-	lines, now = _lines(monkeypatch), time.time_ns()
-	v2 = run_backup(job, matched_since=now)[2]
+	lines = _lines(monkeypatch)
+	v2 = run_backup(job)[2]
 	assert _read(os.path.join(v2, 'ann', 'remote', 'own.txt')) == 'o' and not [line for line in lines if line.startswith('Inner mounts not mounted')]
-	assert _recorded(job)[0] == (os.path.basename(v2), now)
 
 
 def test_what_a_users_mount_covers_stays_and_is_backed_up_once_it_is_gone(job, fake_mount_table, theirs, capsys, poll_fast):
@@ -163,7 +161,7 @@ def test_a_users_mount_on_a_pool_pauses_no_folder_that_others_work_in(job, fake_
 		assert _read(os.path.join(v1, 'shared', 'bob.txt')) == 'b' and rows(v1, 'delete') == [] and os.path.lexists(os.path.join(v1, 'other', 'x.txt.new'))
 	finally:
 		refusal.undo()
-	assert _recorded(job)[1] == [], 'the mount is remembered as a disk of the job'
+	assert tracked_inner_mounts(job) == [], 'the mount is remembered as a disk of the job'
 	fake_pool.lines = [line for line in fake_pool.lines if line[0] != point]
 	fake_pool.write()
 	disks.show('d1')

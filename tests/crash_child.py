@@ -365,7 +365,7 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 	'''Batch 3, as the backuper runs a fresh batch, killed before its kill_at-th mutating call; uncut when None. options go over OPTIONS.'''
 	def work():
 		entries, touched = batch3_of(job)
-		return run_do_backup(job, entries, options, touched=touched, matched_since=time.time_ns())
+		return run_do_backup(job, entries, options, touched=touched)
 	return in_child(job, kill_at, work, fault, before_kill, flush_at, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 
 
@@ -377,5 +377,5 @@ def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
 	'''
 	def work():
 		scanned = rv.get_vault_info(job.job_vault)
-		return run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns(), vaultInfo=scanned, manifest=rv.VaultManifest(job.job_vault))
+		return run_do_backup(job, OrderedDict(), options, vaultInfo=scanned, manifest=rv.VaultManifest(job.job_vault))
 	return in_child(job, kill_at, work, fault, points=points, kind='retry', deadline=CHILD_ANSWER_SECONDS)

@@ -17,6 +17,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
+from tests.conftest import REAL_LOOK_SETTLED_SECONDS
 from tests.harness import (JobPaths, a_mode_other_than, create_job, is_a_copy, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
 	reads_the_file_before, write_rule, write_tree)
 from tests.scratch_images import attach_loop, flush_scratch, LoopImage, missing, MKFS, MOUNT_OPTIONS, needs_mount, PulledDisk, SambaShare, SCRATCH, ScratchTmpfs
@@ -805,7 +806,7 @@ def test_a_backslash_name_on_a_real_pool_with_an_ntfs3_disk_is_left_out_naming_i
 
 @pytest.mark.parametrize('windows', ['windows_names', 'no_option'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
-def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driver, windows):
+def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, monkeypatch, capsys, driver, windows):
 	# FAILS: [ntfs3-*] 0.56 keeps l reading x/y (V-R1, measured), and so makes a version at each full comparison (reasoned from the row the
 	# slashed text gives, not run).
 	# pin: [ntfs-3g-*] passes on 0.56: ntfs-3g keeps a link's text with and without windows_names (V-R1).
@@ -815,13 +816,12 @@ def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driv
 	# left out with LINK_READ_BACK_LINE, and a full comparison then makes no version (the drop-out probe reads its probe link back), l's line
 	# again; on ntfs-3g V0's l reads x\y, no line (no full comparison asserted there: without -o permissions it makes a version by Q97 (a)'s
 	# limitation, "On ntfs-3g mounted without permissions, a mode or an owner is not kept"). Every [ERROR] line of a step is a NOT BACKED UP
-	# line. Each step prints a Q60 line. The full comparison runs at the daemon's margin of 10 s (round 0.56.2, spec section 7: the margin 0 this
-	# test once set had no reason but ntfs3's own names), so it compares the extended attributes of the monitored ok, which the seed made
-	# just before the matched time (full_comparison() takes that time before the backup that makes V0, so V0's copy of ok is newer than the
-	# window; compare_entry() tests the monitored entry's ctime against it): it now also pins that ntfs3's own names ($LXUID, $LXGID, $LXMOD) make no version there; its [ntfs3-*] cases fail on
+	# line. Each step prints a Q60 line. The full comparison finds ok changed less than a minute ago
+	# (LOOK_SETTLED_SECONDS as the daemon has it), so it compares ok's extended attributes: it also pins that ntfs3's own names ($LXUID, $LXGID, $LXMOD) make no version there; its [ntfs3-*] cases fail on
 	# 0.56.1 at the full comparison's assertion, a version of attribute rows for ok (V-LX: 0.56.1 compared those names as the entry's own)
 	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[driver]
 	label = f'{driver} {windows}, a link whose text holds a backslash'
+	monkeypatch.setattr(rv, 'LOOK_SETTLED_SECONDS', REAL_LOOK_SETTLED_SECONDS)
 	lacking = q60_lacking(driver)
 	if lacking:
 		q60(label, f'not run: the VM has no {", ".join(lacking)}')
@@ -913,13 +913,11 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 # compared with a vault time at the vault's time unit, by the type of the vault's mount (100 ns on ntfs3, and on fuseblk, as ntfs-3g on a loop
 # device shows), so a vault on NTFS makes no version at a full comparison that finds nothing. The VM gate's (round 0.56.1's Task 19 step 6),
 # not run in the container; V-N1's eight cases ran again in the test VM, 2026-12-20, passing on 0.56.1 and on the branch (c94a676's code, reverted after by 345fe8f, and
-# tests), there 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5). Each step prints a T9 line, which the gate's log keeps, before it is asserted. Full comparisons run at margin 0
-# (VERIFY_CTIME_MARGIN_SECONDS 0, each one's matched time recorded), as V-N1 is specified, so no extended attribute is compared by a ctime the
-# test's own chown or utime gave. ntfs3's own attributes ($LXUID, $LXGID and $LXMOD: the three the 2026-12-17 run listed, an entry's owner, group
+# tests), there 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5). Each step prints a T9 line, which the gate's log keeps, before it is asserted. ntfs3's own attributes ($LXUID, $LXGID and $LXMOD: the three the 2026-12-17 run listed, an entry's owner, group
 # and mode) are compared by no release from round 0.56.2 on (spec section 7: a name without a kernel namespace is a driver's own): the steps
 # that showed what 0.56.1 made of them, which printed and asserted only their premise then, now assert what they find (V-N1's listing of the
-# attribute names, a pin of its premise; the move into a new folder, linked; the full comparison after a batch in its two cases, no version), and
-# the move and the full comparison's matched_time_carried case fail on 0.56.1. The ntfs-3g case of the pre-1970 test prints what it finds and
+# attribute names, a pin of its premise; the move into a new folder, linked), and
+# the move fails on 0.56.1. The ntfs-3g case of the pre-1970 test prints what it finds and
 # asserts one version for each full comparison (the known limitation, Q109 (a): each comparison makes a version, as on 0.56.1), so a pass
 # of it says that the limitation holds and no more, and it does not fail on 0.56 either
 
@@ -970,15 +968,14 @@ def t9_made(label) -> tuple:
 
 def full_comparison(job, **options) -> list:
 	"""
-	One full comparison, or a first version (run_backup() with no entries, its matched time recorded): the committed versions. The margin is the
-	test's: the daemon's VERIFY_CTIME_MARGIN_SECONDS (10 s) unless the test sets it (the round 0.56.1 tests below set 0).
+	One full comparison, or a first version (run_backup() with no entries): the committed versions.
 	"""
-	return shown_failure(run_backup, job, matched_since=time.time_ns(), **options)
+	return shown_failure(run_backup, job, **options)
 
 
 @pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
 @pytest.mark.parametrize('vault', list(T9_VAULTS))
-def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_path, capsys, monkeypatch, vault, osa):
+def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_path, capsys, vault, osa):
 	# FAILS: [ntfs3-*] [ntfs3_windows_names-*] [ntfs-3g_permissions-*] 0.56 makes a version at each full comparison, every file modified (L1,
 	# measured in the test VM on 2026-12-14 on both drivers, 0.55.9 the same: the copy's time cut to 100 ns). pin: [ext4-osa] [ext4-no_osa] the
 	# control, which keeps ns: no version on 0.56 either.
@@ -988,9 +985,8 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 	# BACKED UP line. The attribute names V0's a and d list, the monitored entry's and the copy's, are printed too, before the time's and the
 	# owner's premise asserts, so a premise that fails still records the names, and asserted after them as the premise spec section 7 measures
 	# (a pin, round 0.56.2: ntfs3's copy lists its three own names, $LXGID, $LXMOD and $LXUID, the monitored entry none; ntfs-3g with permissions
-	# and ext4 none). No batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch that records no
-	# matched time before a full comparison would compare on 0.56.1, are test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version's
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	# and ext4 none). This pins the time; ntfs3's own attributes are
+	# test_ntfs3s_own_names_make_no_version_while_an_entry_is_young's
 	with t9_vault(tmp_path, vault, 'vn1') as job:
 		l1_tree(job)
 		os.chown(os.path.join(job.monitor, 'b'), NOBODY, NOBODY)
@@ -1016,9 +1012,9 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
 		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and
-		# a and d list none else (asserted for a and d only: b and d/c are not listed here). A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
-		# (l1_tree's utime and the test's own chown of b), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
-		# version; test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version is the test that does
+		# a and d list none else (asserted for a and d only: b and d/c are not listed here). A listing premise alone: every monitored entry shows what it did as V0 was made,
+		# so the five full comparisons below compare no attribute, and show nothing of what these names do to a
+		# version; test_ntfs3s_own_names_make_no_version_while_an_entry_is_young is the test that does
 		assert names == {rel: [[], ['$LXGID', '$LXMOD', '$LXUID'] if vault.startswith('ntfs3') else []] for rel in ('a', 'd')}, names
 		for n in range(1, 6):
 			now = full_comparison(job, only_sync_attributes=osa)
@@ -1029,7 +1025,7 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 
 
 @pytest.mark.parametrize('vault', ['ntfs3', pytest.param('ntfs-3g_permissions', id='ntfs-3g_permissions_a_version_each_time')])
-def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsys, monkeypatch, vault):
+def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsys, vault):
 	# FAILS: [ntfs3] 0.56 makes a version (V1) at the first full comparison after V0 (the copy's cut time; run in the test VM, 2026-12-17, where the test failed
 	# there, so a later one's is by the code). pin: [ntfs-3g_permissions_a_version_each_time] a known
 	# limitation's: each full comparison makes a version, as on 0.56.1 (passes there, by the measured run below), run in Task 19 step 8 of
@@ -1045,7 +1041,6 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 	# each of the three full comparisons makes one version (measured in the test VM, 2026-12-17, on 0.56 and on round 0.56.1's code alike:
 	# read back 0, and one version at each of three full comparisons); a known limitation (Q109 (a), chief's decision, 2026-12-17;
 	# docs/limitations.md, "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found")
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'old') as job:
 		l1_tree(job, {'old': 'o'}, mtime_ns=-123456789)
 		capsys.readouterr()
@@ -1069,12 +1064,11 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 			seen = now
 
 
-def test_a_job_vault_reached_through_a_link_onto_real_ntfs3_takes_its_unit(tmp_path, monkeypatch):
+def test_a_job_vault_reached_through_a_link_onto_real_ntfs3_takes_its_unit(tmp_path):
 	# FAILS: 0.56 makes a version at each full comparison (the copy's cut time).
 	# Review Focus 2's twin on a real ntfs3 mount: the job's Vault Path a link on the VM's own disk to a folder on the mount (/backup ->
 	# <mount>/backup, a common way to name a vault), so the unit comes from the mount holding the vault's real path: V0 of L1's shape, then three
 	# full comparisons make no version
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, 'ntfs3', 'rf2') as on_mount:
 		link = os.path.join(str(tmp_path), 'backup')
 		os.symlink(on_mount.vault, link)
@@ -1093,7 +1087,6 @@ def test_only_sync_attributes_on_real_ntfs3_keeps_the_inode_at_a_chmod(tmp_path,
 	# FAILS: 0.56 copies a, a new inode: the attrib branch's record_vouches() and same_contents() compare the copy's cut time exactly.
 	# Test 5 on a real ntfs3 vault: with Only Sync Attributes (run_backup()'s default), V0 of L1's shape, then a chmod of a, its attrib event
 	# alone: V1's a is V0's a by inode, synced and not copied, and holds the chmod's mode (printed first)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, 'ntfs3', 'chmod') as job:
 		l1_tree(job)
 		full_comparison(job)
@@ -1117,7 +1110,6 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_is_linked(tmp_path, monkeypatch,
 	# Test 6 on a real ntfs3 vault, Only Sync Attributes on and off: V0 of a (5,000 bytes, its mtime ending ...123456789), then mkdir n; mv a n/a,
 	# seen as a delete and a create (the watcher's events of a move into a folder made in the batch): V1's n/a is V0's a by inode. Printed first:
 	# whether it is, and the files copied or synced (the spy sees TreeWriter.copy() and file_meta() only, not a folder's)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, 'ntfs3', 'move') as job:
 		l1_tree(job, {'a': 'a' * 5000})
 		full_comparison(job, only_sync_attributes=osa)
@@ -1131,35 +1123,7 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_is_linked(tmp_path, monkeypatch,
 		assert linked
 
 
-@pytest.mark.parametrize('recorded', [True, False], ids=['matched_time_recorded', 'matched_time_carried'])
-def test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version(tmp_path, monkeypatch, recorded):
-	# Renamed from test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows, which printed what it found and asserted only its premise
-	# (the batch makes V1). It now pins no version in both cases (round 0.56.2, spec section 7: ntfs3's own names, without a kernel namespace, are
-	# never compared): [matched_time_carried] 0.56.1 made one, of attribute rows for a, its one row an attrib of a (run in the test VM,
-	# 2026-12-17); [matched_time_recorded] none on 0.56.1 either (the same run), a pin. A full comparison compares the extended attributes of an
-	# entry whose ctime is at or after the recorded matched time less VERIFY_CTIME_MARGIN_SECONDS (0 here, 10 s in the daemon), and ntfs3 lists
-	# attributes of its own that the monitored file lacks. V-N1 has no batch between its full comparisons and so cannot show it.
-	# [matched_time_recorded] the batch passes matched_since, the wall time after its write, as the backuper passes the read time of a batch that
-	# read all it watches: a's ctime is before the matched time, so the full comparison compares none of a's attributes (reasoned from
-	# compare_entry(), not run); [matched_time_carried] the batch passes none, as one that records none does (a path it could not read, a folder
-	# not watched, a paused inner mount; watched()'s default), so V0's matched time is carried over and a's ctime is after it.
-	# V0 of L1's shape, then one batch changing a (a modify, V1), then a full comparison at margin 0: the versions it made and their change list's
-	# rows are printed, then asserted none
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	with t9_vault(tmp_path, 'ntfs3', 'after') as job:
-		l1_tree(job)
-		full_comparison(job)
-		a = os.path.join(job.monitor, 'a')
-		write(a, 'a, changed')
-		after_batch = shown_failure(watched, job, ('modify', a), **({'matched_since': time.time_ns()} if recorded else {}))
-		assert len(after_batch) == 2
-		now = full_comparison(job)
-		t9('ntfs3', 'matched time', 'recorded' if recorded else 'carried', 'by the batch that changed a: the full comparison after it made',
-			len(now) - len(after_batch), 'versions', changes(now[-1]) if len(now) > len(after_batch) else [])
-		assert now == after_batch
-
-
-def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing(tmp_path, capsys, monkeypatch):
+def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing(tmp_path, capsys):
 	# FAILS: 0.56 lists every file as modified at each full comparison (the 100-ns cut, L1), same among them.
 	# pin: the rest, Q97 (a)'s limitation (the user's answer of 2026-12-15, "README line, no code (Recommended)"; docs/limitations.md, "On ntfs-3g
 	# mounted without permissions, a mode or an owner is not kept"): a later fix of it (Q97 (b) or (c)) changes this test, rightly.
@@ -1168,7 +1132,6 @@ def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_no
 	# none, and a time that is a multiple of 100 ns would not be cut, so the FAILS note holds every run): V0, then three full comparisons, each
 	# committing a version whose change list holds other alone, as an attrib; other reads 0777 root:root in every version; no line of the run
 	# names a mode, an owner or permissions (nothing warns, Q97 (a)'s text), and no line is a traceback or an [ERROR] line
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, 'ntfs-3g', 'q97') as job:
 		write_tree(job.monitor, {'same': 's', 'other': 'o'})
 		for name, owner, mode in (('same', 0, 0o777), ('other', NOBODY, 0o640)):
@@ -1289,69 +1252,50 @@ def remount(tmp_path, name, label):
 		check=True)
 
 
-def test_ntfs3s_own_names_make_no_version_at_the_daemons_margin(tmp_path):
-	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison of each trial but age11-delay0's (its file changed 11 s before the
-	# batch's read time, outside the margin: a pin), at each of the chain's three and at each of the two batches (V-LX step 11, run on 0.56.1's code
+def test_ntfs3s_own_names_make_no_version_while_an_entry_is_young(tmp_path, monkeypatch):
+	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison after the batch, and at each of the two batches of attributes (V-LX step 11, run on 0.56.1's code
 	# in the test VM, 2026-12-17).
-	# V1, V-LX's step 11 on the branch: a job (t9_vault()) whose vault is on ntfs3, the monitored folder on the VM's own disk, at the daemon's
-	# VERIFY_CTIME_MARGIN_SECONDS (10 s), Only Sync Attributes on: V0 of L1's shape and t0 to t7 by a full comparison. Five trials, 12 s apart, each
-	# a file changed, age seconds later a batch of it that records its read time (it makes a version, the premise), then one full comparison
-	# delay seconds after that time: age0-delay0, age0-delay5, age0-delay11, age5-delay0 and age11-delay0. The chain: t5 changed and its batch,
-	# then full comparisons at once, 5 s and 11 s after its read time. Then a chmod of t6 to its own mode and a chown of t7 to its own owner, 12 s
-	# apart, each with its batch. No full comparison makes a version, and neither of the two batches does
-	t9('ntfs3', 'V1', 'the margin', rv.VERIFY_CTIME_MARGIN_SECONDS)
-	assert rv.VERIFY_CTIME_MARGIN_SECONDS == 10
+	# V1, V-LX's step 11 on the branch: a job (t9_vault()) whose vault is on ntfs3, the monitored folder on the VM's own disk, Only Sync Attributes on, with the daemon's own
+	# LOOK_SETTLED_SECONDS: every entry changed less than a minute ago, so each comparison compares the extended attributes of all of them with their copies': V0 of L1's shape
+	# and t5 to t7 by a full comparison, then a second one; t5 changed and its batch (it makes a version, the premise), then two full comparisons. Then a chmod of t6 to its own
+	# mode and a chown of t7 to its own owner, each with its batch. No full comparison makes a version, and neither of the two batches does
+	monkeypatch.setattr(rv, 'LOOK_SETTLED_SECONDS', REAL_LOOK_SETTLED_SECONDS)
 	with t9_vault(tmp_path, 'ntfs3', 'v1') as job:
-		l1_tree(job, {'a': 'a', 'b': 'b', 'd/c': 'c', **{f't{n}': f't{n}' for n in range(8)}})
+		l1_tree(job, {'a': 'a', 'b': 'b', 'd/c': 'c', **{f't{n}': f't{n}' for n in (5, 6, 7)}})
 		versions = full_comparison(job)
-		for label, name, age, delay in (('age0-delay0', 't0', 0, 0), ('age0-delay5', 't1', 0, 5), ('age0-delay11', 't2', 0, 11),
-				('age5-delay0', 't3', 5, 0), ('age11-delay0', 't4', 11, 0)):
-			time.sleep(12)
-			path = os.path.join(job.monitor, name)
-			write(path, f'{name} changed {label}')
-			time.sleep(age)
-			read_time = time.time_ns()
-			after_batch = shown_failure(watched, job, ('modify', path), matched_since=read_time)
-			time.sleep(max(0, delay - (time.time_ns() - read_time) / 1e9))
+		def comes_to_nothing(when):
 			now = full_comparison(job)
-			t9('ntfs3', 'V1', label, 'the batch made', len(after_batch) - len(versions), 'versions, the full comparison', len(now) - len(after_batch),
-				changes(now[-1]) if now != after_batch else [])
-			assert len(after_batch) == len(versions) + 1 and now == after_batch
-			versions = now
-		time.sleep(12)
+			t9('ntfs3', 'V1', f'a full comparison {when}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
+			assert now == versions
+		comes_to_nothing('after V0')
 		path = os.path.join(job.monitor, 't5')
-		write(path, 't5 changed chain')
-		read_time = time.time_ns()
-		after_batch = shown_failure(watched, job, ('modify', path), matched_since=read_time)
-		t9('ntfs3', 'V1', 'chain, t5 changed: the batch made', len(after_batch) - len(versions), 'versions')
+		write(path, 't5 changed')
+		after_batch = shown_failure(watched, job, ('modify', path))
+		t9('ntfs3', 'V1', 't5 changed: the batch made', len(after_batch) - len(versions), 'versions')
 		assert len(after_batch) == len(versions) + 1
-		for delay in (0, 5, 11):
-			time.sleep(max(0, delay - (time.time_ns() - read_time) / 1e9))
-			now = full_comparison(job)
-			t9('ntfs3', 'V1', f'the chain, a full comparison {delay} s after the batch:', len(now) - len(after_batch), 'versions',
-				changes(now[-1]) if now != after_batch else [])
-			assert now == after_batch
 		versions = after_batch
+		comes_to_nothing('after the batch')
+		comes_to_nothing('after that one')
 		for name, what, change in (('t6', 'mode', lambda path, st: os.chmod(path, st.st_mode & 0o7777)),
 				('t7', 'owner', lambda path, st: os.chown(path, st.st_uid, st.st_gid))):
-			time.sleep(12)
 			path = os.path.join(job.monitor, name)
 			change(path, os.lstat(path))
-			now = shown_failure(watched, job, ('attrib', path), matched_since=time.time_ns())
+			now = shown_failure(watched, job, ('attrib', path))
 			t9('ntfs3', 'V1', f'{name} given its own {what}, and its batch:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
 			assert now == versions
 
 
-def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_path):
+def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_path, monkeypatch):
 	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison, and copies n/a (spec section 7's outcome (5), reasoned from the code
 	# and V-LX steps 8 and 9: the monitored entries list ntfs3's own names, which the ext4 copies refuse, cp -a and copystat() silently). Run on
 	# 0.56.1 in the test VM, 2026-12-20: it fails at the full comparison's assertion, now == after_batch (the batch's own count holds, 2 == 1 + 1;
 	# the full comparison after it made one version more, of attribute rows), so the copy of n/a
 	# is not reached there and stays reasoned; on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5).
-	# V3: a job whose monitored folder is on an ntfs3 image and whose vault is on an ext4 one (t9_disks()), at the daemon's margin (10 s), Only Sync
-	# Attributes on: V0 of L1's shape and a of 5,000 bytes by a full comparison, the premise printed and asserted (the monitored a lists ntfs3's
-	# three names, its copy none); b changed and its batch, which records its read time, then a full comparison at once: no version; mkdir n;
+	# V3: a job whose monitored folder is on an ntfs3 image and whose vault is on an ext4 one (t9_disks()), with the daemon's own LOOK_SETTLED_SECONDS
+	# (every entry changed less than a minute ago, so its attributes are compared), Only Sync Attributes on: V0 of L1's shape and a of 5,000 bytes by a full comparison, the premise printed and asserted (the monitored a lists ntfs3's
+	# three names, its copy none); b changed and its batch, then a full comparison at once: no version; mkdir n;
 	# mv a n/a, seen as a delete and a create, and its batch: its n/a is the version before's a by inode
+	monkeypatch.setattr(rv, 'LOOK_SETTLED_SECONDS', REAL_LOOK_SETTLED_SECONDS)
 	with t9_disks(tmp_path, monitored='ntfs3', vault='ext4') as disks:
 		job = e1_job(disks['monitored'], disks['vault'], 'v3')
 		l1_tree(job, {'a': 'a' * 5000, 'b': 'b', 'd/c': 'c'})
@@ -1361,13 +1305,7 @@ def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_p
 		t9('ntfs3', 'V3: a lists, monitored then copy:', names)
 		assert names == [['$LXGID', '$LXMOD', '$LXUID'], []]
 		write(at('b'), 'b, changed')
-		# the premise of 0.56.1's failure: a's ctime (set by l1_tree, before V0) inside the margin of the batch's matched time, as the full comparison
-		# after it compares an entry's attributes only then; with the margin passed, 0.56.1 would make no version here and this test would pass on it
-		read_time = time.time_ns()
-		age = read_time - os.lstat(at('a')).st_ctime_ns
-		t9('ntfs3', 'V3: a changed, ns before the batch read it:', age, 'margin', rv.VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9)
-		assert age < rv.VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9
-		after_batch = shown_failure(watched, job, ('modify', at('b')), matched_since=read_time)
+		after_batch = shown_failure(watched, job, ('modify', at('b')))
 		now = full_comparison(job)
 		t9('ntfs3', 'V3: the batch made', len(after_batch) - len(versions), 'versions, the full comparison after it', len(now) - len(after_batch),
 			changes(now[-1]) if now != after_batch else [])
@@ -1464,14 +1402,12 @@ def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsy
 			assert [name for name in os.listdir(disks['target']) if name not in ('lost+found', '$RECYCLE.BIN', 'System Volume Information')] == []
 
 
-def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upgrade(tmp_path, monkeypatch):
+def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upgrade(tmp_path):
 	# pin: passes on 0.56.1 too, whose record of the root and reading of it both hold ntfs3's names, as on the branch, which reads both without them.
 	# V5, spec section 7's point (a): a job whose monitored folder is a folder on an ntfs3 image (chowned 1000:1000, 0750, so ntfs3 lists its three
 	# names on it, V-LX's extra (a): printed and asserted, the premise) and whose vault is on an ext4 one (t9_disks()): V0, then its record of the
 	# root written again as 0.56.1 writes it (root_meta_now()'s fields, every name the root lists but the daemon's own), then a full comparison:
-	# no version. Full comparisons at margin 0, as the round 0.56.1 tests', so that the root's record alone is compared (at the daemon's 10 s
-	# 0.56.1 would also compare a.txt's names against its ext4 copy, outcome (5), which V3 runs)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	# no version.
 	with t9_disks(tmp_path, monitored='ntfs3', vault='ext4') as disks:
 		job = e1_job(disks['monitored'], disks['vault'], 'v5')
 		seed_monitor(job, {'a.txt': 'a'})
@@ -2004,8 +1940,7 @@ def test_a_mergerfs_root_keeps_its_device_and_inode_across_tables(tmp_path, poll
 
 
 # ---- round 0.56, spec section 17 (the tests file's section 17, VM): an extended attribute the vault refuses, on real filesystems. Not run in
-# the container: the VM gate's (Task 24), each run on 0.55.9 first. Nothing in the harness sets VERIFY_CTIME_MARGIN_SECONDS (10), so each test
-# sets it to 0 itself: at the default margin a full comparison within 10 s of the change reads the entry's attributes again. A batch is the
+# the container: the VM gate's (Task 24), each run on 0.55.9 first. A batch is the
 # backup of its entry's event, as the container tests of section 17 run one. The big attribute is 6,000 bytes of user.big, which ext4 holds
 # only with ea_inode: on ext4 without it a set raises ENOSPC, which copystat() lets out (Step 0 of round 0.56's Task 17, the test VM,
 # 2026-12-13)
@@ -2041,53 +1976,49 @@ def logged(capsys) -> str:
 	return out.out + out.err
 
 
-def test_a_created_file_with_a_big_xattr_has_one_warning_and_no_retry(tmp_path, poll_fast, monkeypatch, capsys):
-	# Margin 0. On a vault on ext4 without ea_inode, a file created with a 6,000-byte user.big and
+def test_a_created_file_with_a_big_xattr_has_one_warning_and_no_retry(tmp_path, poll_fast, capsys):
+	# On a vault on ext4 without ea_inode, a file created with a 6,000-byte user.big and
 	# backed up by its create's batch: the daemon's cp -a copies it whole, prints nothing and exits 0, as coreutils' manual says of -a (it
 	# keeps extended attributes "but ignore any failure to do that and print no corresponding diagnostic"), and the daemon names the attribute: the copy in the version without
-	# user.big, one WARNING, no ERROR line, no mark, the batch's own time recorded; the full comparison after it makes no version
-	from tests.test_io_errors import _marked_rows, _matched
+	# user.big, one WARNING, no ERROR line, no mark; the full comparison after it makes no version
+	from tests.test_io_errors import _marked_rows
 	skip_lacking('mkfs.ext4')
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	rv.REFUSED_ATTRIBUTES_SAID.clear()
 	with refusing_vault(tmp_path, EXT4_WITHOUT_EA_INODE, 'ext4') as job:
 		seed_monitor(job, {'a.txt': 'a'})
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 		new = os.path.join(job.monitor, 'n.txt')
 		seed_monitor(job, {'n.txt': 'n'})
 		os.setxattr(new, 'user.big', BIG_XATTR)
 		capsys.readouterr()
-		since = time.time_ns()
-		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since)[-1]
+		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]))[-1]
 		text = logged(capsys)
 		assert 'without all of its metadata' not in text and 'Failed to copy metadata ' not in text, text
 		assert text.count(f'Copied {new} without its extended attributes user.big, which the vault does not take (No space left on device)') == 1, text
 		assert read(os.path.join(v1, 'n.txt')) == 'n' and 'user.big' not in os.listxattr(os.path.join(v1, 'n.txt'))
-		assert _marked_rows(job) == [] and _matched(job) == (os.path.basename(v1), since)
-		assert run_backup(job, matched_since=time.time_ns())[-1] == v1, 'the full comparison after the batch made a version'
+		assert _marked_rows(job) == []
+		assert run_backup(job)[-1] == v1, 'the full comparison after the batch made a version'
 		assert 'Failed to copy metadata ' not in logged(capsys)
 
 
 @pytest.mark.parametrize('kind', ['folder', 'file'])
-def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path, poll_fast, monkeypatch, capsys, kind):
-	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
-	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
-	# mark's and the time's, fails first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
+def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path, poll_fast, capsys, kind):
+	# FAILS: on 0.55.9 a version per full comparison: the mode-and-time assert, which comes before the
+	# mark's, fails first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
 	# small-1 ran it in the test VM with the pin beside it (-k big_xattr matched three tests: these two cases and the pin
 	# test_a_created_file_with_a_big_xattr_has_one_warning_and_no_retry, quiet then): 3 passed on 70e0d66 under umask 022 and 027, and with 0a4281d's reverberator.py
-	# (0.55.9's) the [folder] and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18). For the file the mark's comes
-	# before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
-	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
+	# (0.55.9's) the [folder] and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18).
+	# 0.55.9 marks no file row, so each full comparison reads the entry's
+	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. On a vault on
 	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d
 	# with it; (file) setfattr on a.txt and the batch of its attrib, Only Sync Attributes on. An ERROR line; the version's entry with the
-	# entry's mode and mtime and without user.big, its row marked, the batch's time recorded; the first full comparison makes one version,
+	# entry's mode and mtime and without user.big, its row marked; the first full comparison makes one version,
 	# its ERROR line again (the mark's one retry), the row then the entry's own; the second makes none, with no ERROR line
-	from tests.test_io_errors import _marked_rows, _matched, _row
+	from tests.test_io_errors import _marked_rows, _row
 	skip_lacking('mkfs.ext4')
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with refusing_vault(tmp_path, EXT4_WITHOUT_EA_INODE, 'ext4') as job:
 		seed_monitor(job, {'a.txt': 'a'})
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 		rel, event = ('d', 'create') if kind == 'folder' else ('a.txt', 'attrib')
 		row = rel + '/' if kind == 'folder' else rel
 		entry = os.path.join(job.monitor, rel)
@@ -2099,40 +2030,37 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 		# umask's own under 027, and the chmod then changes nothing: the wave's re-review, t14 F2)
 		os.chmod(entry, a_mode_other_than(entry))
 		capsys.readouterr()
-		since = time.time_ns()
-		v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]), matched_since=since)[-1]
+		v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]))[-1]
 		assert logged(capsys).count('Failed to copy metadata ') == 1
 		copy, source = os.lstat(os.path.join(v1, rel)), os.lstat(entry)
 		assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns)
 		assert 'user.big' not in os.listxattr(os.path.join(v1, rel))
 		assert _marked_rows(job) == [row]
-		assert _matched(job) == (os.path.basename(v1), since)
-		v2 = run_backup(job, matched_since=time.time_ns())[-1]
+		v2 = run_backup(job)[-1]
 		assert v2 != v1, 'the full comparison after the failing version made no version'
 		assert logged(capsys).count('Failed to copy metadata ') == 1
 		assert _row(job, row).mode == source.st_mode
-		assert run_backup(job, matched_since=time.time_ns())[-1] == v2, 'a refusal every time was tried more than once more'
+		assert run_backup(job)[-1] == v2, 'a refusal every time was tried more than once more'
 		assert 'Failed to copy metadata ' not in logged(capsys)
 
 
-def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
+def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, capsys):
 	# FAILS: on 0.55.9 a version per full comparison: cp's line is a phrase COPY_METADATA_FAILURES lists, a WARNING and an accepted copy that
-	# holds the matched time back and marks no file row (the first assert to fail there: the mark's), so each full comparison reads the file's
+	# marks no file row (the first assert to fail there: the mark's), so each full comparison reads the file's
 	# extended attributes again, finds its ACL (system.posix_acl_access) missing from the copy and copies it again, with the same line, for
-	# good. Margin 0; Only Sync Attributes off (the cp route of the tests file's item 8, whose container test prints this line). The vault on
+	# good. Only Sync Attributes off (the cp route of the tests file's item 8, whose container test prints this line). The vault on
 	# f2fs mounted noacl; a file created with an ACL (setfacl -m u:nobody:rwx) and backed up by its create's batch: the daemon's cp copies it
 	# whole and prints Step 0's line verbatim, naming its partial file; a WARNING with that line alone, the copy in place with the file's mode
-	# and mtime and no ACL, the row marked, the batch's time recorded. The line's fault is the ACL's alone (run in Task 24's VM session,
+	# and mtime and no ACL, the row marked. The line's fault is the ACL's alone (run in Task 24's VM session,
 	# 2026-12-14: PASS on the branch, so cp leaves the copy at the source's mode when the ACL is refused, as expected; FAIL on 0.55.9 at the mark
 	# assert), which leaves nothing the row compares, so the mark's retry is the last: the first full comparison makes one version
 	# (a whole copy by cp, the same line), the second none
-	from tests.test_io_errors import _marked_rows, _matched, _row
+	from tests.test_io_errors import _marked_rows, _row
 	skip_lacking('mkfs.ext4', 'mkfs.f2fs', 'setfacl')
 	try:
 		pwd.getpwnam('nobody')
 	except KeyError:
 		pytest.skip('needs the user nobody (setfacl -m u:nobody)')
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 
 	def warned() -> int:
 		# each WARNING's cp lines are Step 0's line alone, naming a copy in the vault's staging
@@ -2144,25 +2072,23 @@ def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
 		return len(errors)
 	with refusing_vault(tmp_path, ['mkfs.f2fs', '-q', '-f'], 'f2fs', 'noacl') as job:
 		seed_monitor(job, {'a.txt': 'a'})
-		run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
+		run_backup(job, only_sync_attributes=False)
 		new = os.path.join(job.monitor, 'n.txt')
 		seed_monitor(job, {'n.txt': 'n'})
 		subprocess.run(['setfacl', '-m', 'u:nobody:rwx', new], check=True)
 		assert 'system.posix_acl_access' in os.listxattr(new)
 		capsys.readouterr()
-		since = time.time_ns()
-		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since, only_sync_attributes=False)[-1]
+		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), only_sync_attributes=False)[-1]
 		assert warned() == 1
 		copy, source = os.lstat(os.path.join(v1, 'n.txt')), os.lstat(new)
 		assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns), 'the line left more than the ACL unlike the file'
 		assert 'system.posix_acl_access' not in os.listxattr(os.path.join(v1, 'n.txt'))
 		assert _marked_rows(job) == ['n.txt']
-		assert _matched(job) == (os.path.basename(v1), since)
-		v2 = run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1]
+		v2 = run_backup(job, only_sync_attributes=False)[-1]
 		assert v2 != v1, 'the full comparison after the batch made no version: no retry'
 		assert warned() == 1
 		assert _row(job, 'n.txt').mode == source.st_mode
-		assert run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1] == v2, 'the retry was not the last'
+		assert run_backup(job, only_sync_attributes=False)[-1] == v2, 'the retry was not the last'
 		assert warned() == 0
 
 

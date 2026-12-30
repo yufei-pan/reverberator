@@ -306,7 +306,7 @@ def _back_up_batch(job, to_process, lock, flag, skip_list):
 	if scans:
 		root_mount = rv.mount_fingerprint(rv.current_mount_table(), os.path.realpath(job.monitor))
 		rv.compare_scanned_folders(entries, scans, job.job_name, job.monitor, job.vault, skip_list=skip_list, root_mount=root_mount)[1].close()
-	run_backup(job, entries, skip_list=skip_list, touched=scopes if scopes.subtrees or scopes.paths else None, matched_since=batch.read_wall_ns)
+	run_backup(job, entries, skip_list=skip_list, touched=scopes if scopes.subtrees or scopes.paths else None)
 
 
 @pytest.mark.parametrize('data_read_first', [False, True])
@@ -631,12 +631,9 @@ def test_a_skipped_file_that_is_written_all_the_time_holds_no_backup_back(job, p
 		time.sleep(0.3)
 		with open(os.path.join(job.monitor, 'doc'), 'w') as f:
 			f.write('d')
-		saved = time.time_ns()
 		assert flag.wait(8), 'no backup signalled within 8 s'
 		with lock:
 			assert {event.path for event in to_process} == {os.path.join(job.monitor, 'doc')}
-			# the time its batch vouches for moved on past the save, though every read since then brought events
-			assert to_process.read_wall_ns > saved
 	finally:
 		stop.set()
 		_stop(thread)

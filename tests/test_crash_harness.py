@@ -237,18 +237,18 @@ def test_free_file_meta_loosens_the_newest_listed_version_while_a_tree_is_cut(tm
 	put_text(job.monitor, 'f', 'one', STAMP)
 	put_text(job.monitor, 'g', 'g0', STAMP)
 	expected = {0: snapshot_tree(job.monitor)}
-	run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns())
+	run_do_backup(job, OrderedDict(), options)
 	put_text(job.monitor, 'f', 'two', STAMP + 1)
 	expected[1] = snapshot_tree(job.monitor)
 	raw = raw_events(job.monitor, [(False, 'modify', 'f', None)])
-	run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+	run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 	template = str(tmp_path / 'template')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
 	os.chmod(os.path.join(job.monitor, 'f'), 0o600)
 	put_text(job.monitor, 'g', 'g1', STAMP + 2)
 	raw = raw_events(job.monitor, [(False, 'attrib', 'f', None), (False, 'modify', 'g', None)])
 	def work():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 	seen = 0
 	for point in range(1, 100):
 		shutil.rmtree(job.vault)
@@ -302,7 +302,7 @@ def test_a_device_replaced_by_another_is_damage(tmp_path):
 	device = os.path.join(job.monitor, 'dev1')
 	os.mknod(device, 0o600 | stat.S_IFCHR, os.makedev(1, 3))
 	expected = {0: snapshot_tree(job.monitor)}
-	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, matched_since=time.time_ns(), **OPTIONS)
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **OPTIONS)
 	manifest.close()
 	assert committed is True
 	path = os.path.join(job.job_vault, folder_of(job.job_vault, 0), 'dev1')
@@ -787,7 +787,7 @@ def test_a_roll_forward_always_commits(tmp_path):
 	base = build_base(job)
 	name = cut_tree_of(job)
 	# nothing differs: a batch would make no version, and this one must
-	assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict()) is True
 	assert os.readlink(os.path.join(job.job_vault, 'current_version')) == name
 	assert check_vault(job.job_vault, {1: base[1], 2: base[2], 3: base[2]}, set()) == []
 	assert view_truth.wrong_lists(job.job_vault) == []
@@ -797,7 +797,7 @@ def test_a_roll_forward_never_prunes_the_previous_version(tmp_path):
 	job = create_job(str(tmp_path))
 	base = build_base(job)
 	cut_tree_of(job)
-	assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 1}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 1}) is True
 	numbers = sorted(number for number in map(version_number, os.listdir(job.job_vault)) if number is not None)
 	assert numbers[-2:] == [2, 3]
 	assert check_vault(job.job_vault, {2: base[2], 3: base[2]}, set()) == []
@@ -1023,13 +1023,13 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 	job = create_job(str(tmp_path))
 	canonical_monitor(job.monitor)
 	before = snapshot_tree(job.monitor)
-	run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
+	run_do_backup(job, OrderedDict())
 	template = str(tmp_path / 'template')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
 	raw = None
 	def work():
 		entries = rv.change_events_to_backup_entries(deque(raw), job.monitor)
-		return run_do_backup(job, entries, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+		return run_do_backup(job, entries, touched=rv.touched_scopes(raw, job.monitor))
 	wrong = []
 	rolled = 0
 	for point in range(1, 200):
@@ -1048,14 +1048,12 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 		if info.tree is None:
 			continue
 		after(job.monitor)
-		again = in_child(job, None, lambda: run_do_backup(job, OrderedDict(), matched_since=time.time_ns()), deadline=CHILD_ANSWER_SECONDS)
+		again = in_child(job, None, lambda: run_do_backup(job, OrderedDict()), deadline=CHILD_ANSWER_SECONDS)
 		rolled += 1
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, again))
 			continue
 		expected = snapshot_tree(job.monitor)
-		if scenario in WATCHER_ONLY and 'big.bin' not in info.recorded:
-			expected['big.bin'] = before['big.bin']
 		problems = check_vault(job.job_vault, {0: before, 1: expected}, set()) + view_truth.wrong_lists(job.job_vault) + unlisted_changes(job.job_vault, job.monitor, {0: before, 1: expected})
 		if problems:
 			wrong.append((point, problems[:4]))
@@ -1117,7 +1115,7 @@ def test_a_normal_stop_mid_batch_is_finished_at_the_next_start(plain_r_vault, mo
 	monkeypatch.setattr(rv.TreeWriter, 'copy', stopping)
 	entries, touched = batch3_of(job)
 	try:
-		assert run_do_backup(job, entries, vault.options, touched=touched, matched_since=time.time_ns()) is False
+		assert run_do_backup(job, entries, vault.options, touched=touched) is False
 	finally:
 		rv.GREEN_LIGHT.set()
 		monkeypatch.setattr(rv.TreeWriter, 'copy', real_copy)
@@ -1128,7 +1126,7 @@ def test_a_normal_stop_mid_batch_is_finished_at_the_next_start(plain_r_vault, mo
 		assert read_view(job_vault, folder_of(job_vault, number)) == vault.base[number]
 	assert not any(rv.change_list_names(name, tree) for name in os.listdir(job_vault))
 	# the next start
-	assert run_do_backup(job, OrderedDict(), vault.options, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), vault.options) is True
 	assert folder_of(job_vault, 3) == tree
 	assert wrong_after_retry(vault) == []
 
@@ -1143,7 +1141,7 @@ def test_a_forward_link_whose_tree_entry_is_gone_goes_in_a_roll_forward(tmp_path
 	real_log = rv.backuperTeeLogToTl
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
 	previous = os.path.join(job.job_vault, folder_of(job.job_vault, 2))
-	assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict()) is True
 	# that version read as holding nothing there since the hand removed it: the view plugin saw it as a dangling link gone
 	assert not os.path.lexists(os.path.join(previous, 'e0.txt'))
 	assert any('forwards to' in line and 'removing the link' in line for line in lines)
@@ -1341,14 +1339,14 @@ def test_a_backup_killed_in_a_large_copy_is_exact_after_the_next_start(tmp_path,
 	if backup == 'later':
 		change('before')
 		expected[0] = snapshot_tree(job.monitor)
-		assert run_do_backup(job, OrderedDict(), matched_since=time.time_ns()) is True
+		assert run_do_backup(job, OrderedDict()) is True
 	template = str(tmp_path / 'template')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
 	change('after')
 	expected[len(expected)] = snapshot_tree(job.monitor)
 	raw = raw_events(job.monitor, [(False, 'modify', 'large.bin', None), (False, 'modify', 'd/f', None)] if backup == 'later' else [])
 	def work():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor) if raw else None, matched_since=time.time_ns())
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor) if raw else None)
 	for written in (1, LARGE // 4, LARGE // 2):
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
@@ -1403,7 +1401,7 @@ def test_a_first_backup_cut_at_each_step_is_whole_after_the_next_start(tmp_path)
 	os.remove(os.path.join(job.monitor, f'w/x{UNREADABLE}'))
 	expected = {0: snapshot_tree(job.monitor)}
 	def work():
-		return run_do_backup(job, OrderedDict(), matched_since=time.time_ns())
+		return run_do_backup(job, OrderedDict())
 	def fresh():
 		shutil.rmtree(job.vault)
 		os.makedirs(job.job_vault)
@@ -1470,7 +1468,7 @@ def growth_vault(root):
 	put_text(job.monitor, 'a.txt', 'a0')
 	rel = deep_file(job, 4095)
 	expected = {0: snapshot_tree(job.monitor)}
-	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS, matched_since=time.time_ns())
+	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS)
 	for number in range(1, 9):
 		put_text(job.monitor, 'a.txt', f'a{number}')
 		expected[number] = snapshot_tree(job.monitor)
@@ -1495,8 +1493,7 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 		ROOTS.append(root)
 	job, rel, template, raw, expected = growth_vault(root)
 	def work():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
-			matched_since=time.time_ns())
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor))
 	def restore_vault():
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
@@ -1547,7 +1544,7 @@ def renamed_longer_vault(root):
 	folder = os.path.dirname(rel)
 	put_text(job.monitor, os.path.join(folder, 'g'), 'g0')
 	expected = {0: snapshot_tree(job.monitor)}
-	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS, matched_since=time.time_ns())
+	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS)
 	template = os.path.join(root, 'tmpl')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
 	target = folder + 'x'
@@ -1569,8 +1566,7 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 		ROOTS.append(root)
 	job, rels, template, raw, expected = renamed_longer_vault(root)
 	def work():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
-			matched_since=time.time_ns())
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor))
 	def restore_vault():
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)

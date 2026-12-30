@@ -6,7 +6,6 @@ import contextlib
 import errno
 import os
 import subprocess
-import time
 from collections import Counter
 
 import pytest
@@ -884,7 +883,7 @@ def test_a_name_held_moved_out_and_renamed_in_case_is_not_kept_beside_its_new_na
 	raw = Held(crash_batches.raw_events(job.monitor, [(False, 'modify', 'k', None)]))
 	raw.pending_move_outs = {os.path.join(job.monitor, 'd', 'readme')}
 	_, manifest, committed = rv.do_backup(rv.change_events_to_backup_entries(collections.deque(raw), job.monitor), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-		touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns(), **{**crash_batches.OPTIONS, 'keep_n_versions': 0, 'only_sync_attributes': False})
+		touched=rv.touched_scopes(raw, job.monitor), **{**crash_batches.OPTIONS, 'keep_n_versions': 0, 'only_sync_attributes': False})
 	manifest.close()
 	assert committed is True
 	vault.judged(None, ())

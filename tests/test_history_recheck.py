@@ -12,7 +12,6 @@ import select
 import shutil
 import tempfile
 import threading
-import time
 
 import pytest
 
@@ -76,7 +75,7 @@ class Lockstep:
 		def work():
 			try:
 				entries, touched = batch3_of(self.job)
-				return run_do_backup(self.job, entries, touched=touched, matched_since=time.time_ns(), options={'only_sync_attributes': False})
+				return run_do_backup(self.job, entries, touched=touched, options={'only_sync_attributes': False})
 			finally:
 				os.write(self.stop_write, b'e')
 		self.outcome = in_child(self.job, None, work, self.stop_at_each_change)

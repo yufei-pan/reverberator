@@ -814,15 +814,6 @@ FAKE_DISK = (b'9999', b'0:99', b'/', b'/dev/fakedisk', b'xfs')
 FIRST_WALK_LINE = "Inner mounts unmounted during the first version's walk, which left out what it had not reached under them: disk/"
 
 
-def _recorded(job):
-	'''(matched, inner_mounts) the job vault's manifest records.'''
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		return manifest.matched, manifest.inner_mounts
-	finally:
-		manifest.close()
-
-
 def _read(path):
 	with open(path, encoding='utf-8') as f:
 		return f.read()
@@ -830,11 +821,10 @@ def _read(path):
 
 @pytest.mark.privileged
 @needs_root
-def test_a_first_version_walk_meeting_an_inner_disk_unmounted_midway_holds_the_matched_time(job, poll_fast, monkeypatch):
-	# fails on main by its line (no line there); the matched time is held on main too in this variant, unlike the Docker one below (the Opus
-	# review of Task 10 says so; it needs root, and was not run here): disk/ is an inner tmpfs (bound from one kept
+def test_a_first_version_walk_meeting_an_inner_disk_unmounted_midway_pauses_it(job, poll_fast, monkeypatch):
+	# fails on main by its line (no line there): disk/ is an inner tmpfs (bound from one kept
 	# aside, so it comes back with what it held), unmounted lazily by a hook in the first version's walk at disk/sub, a folder under it.
-	# One line; the matched time is not recorded; the mount is remembered and paused at the next batch; once mounted again, the next
+	# One line; the mount is remembered and paused at the next batch; once mounted again, the next
 	# full comparison copies what the walk left out
 	store, disk = os.path.join(job.root, 'store'), os.path.join(job.monitor, 'disk')
 	os.makedirs(store)
@@ -855,22 +845,22 @@ def test_a_first_version_walk_meeting_an_inner_disk_unmounted_midway_holds_the_m
 				subprocess.check_call(['umount', '-l', disk])
 		with monkeypatch.context() as walking:
 			on_folder_open(walking, os.path.join(disk, 'sub'), unmount)
-			run_backup(job, matched_since=time.time_ns())
+			run_backup(job)
 		assert gone, 'the walk never opened disk/sub'
 		assert lines.count(FIRST_WALK_LINE) == 1
-		assert _recorded(job) == (None, ['disk/'])
+		assert tracked_inner_mounts(job) == ['disk/']
 		v0 = committed_versions(job)[0]
 		assert not os.path.lexists(os.path.join(v0, 'disk', 'sub', 'g.txt'))
 		# the next batch, the disk still away: paused, and the version keeps what the first one holds of it
 		with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
 			f.write('changed')
 		del lines[:]
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 		assert 'Inner mounts not mounted, keeping their last backed-up contents: disk/' in lines
 		assert _read(os.path.join(committed_versions(job)[1], 'a.txt')) == 'changed'
 		# mounted again: the next full comparison copies what the first version's walk left out
 		subprocess.check_call(['mount', '--bind', store, disk])
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 		latest = committed_versions(job)[-1]
 		assert _read(os.path.join(latest, 'disk', 'f.txt')) == 'f'
 		assert _read(os.path.join(latest, 'disk', 'sub', 'g.txt')) == 'g'
@@ -936,9 +926,9 @@ def test_a_batch_the_look_after_the_locks_leaves_with_nothing_to_back_up_commits
 
 @pytest.mark.unit
 def test_a_first_version_walk_with_its_inner_mount_gone_from_the_table_pauses_it(job, poll_fast, monkeypatch):
-	# fails on main (no line, the matched time recorded): the Docker variant of the test above, the mount table stood in for. disk/,
+	# fails on main (no line): the Docker variant of the test above, the mount table stood in for. disk/,
 	# an inner mount, is unmounted as the first version's walk opens it: it leaves the table, and its folder is the empty mount point
-	# (what it held moved aside). One line; the matched time is not recorded; the mount is remembered and paused at the next
+	# (what it held moved aside). One line; the mount is remembered and paused at the next
 	# batch; once mounted again, the next full comparison copies what the walk left out
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'disk/sub/g.txt': 'g'})
 	disk, aside = os.path.join(job.monitor, 'disk'), os.path.join(job.root, 'aside')
@@ -953,24 +943,24 @@ def test_a_first_version_walk_with_its_inner_mount_gone_from_the_table_pauses_it
 	lines = _lines(monkeypatch)
 	with monkeypatch.context() as walking:
 		on_folder_open(walking, disk, unmount)
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 	assert tables['now'] is real_table, 'the walk never opened disk/'
 	assert lines.count(FIRST_WALK_LINE) == 1
-	assert _recorded(job) == (None, ['disk/'])
+	assert tracked_inner_mounts(job) == ['disk/']
 	v0 = committed_versions(job)[0]
 	assert os.path.isdir(os.path.join(v0, 'disk')) and os.listdir(os.path.join(v0, 'disk')) == []
 	# the next batch, the disk still away: paused
 	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
 		f.write('changed')
 	del lines[:]
-	run_backup(job, matched_since=time.time_ns())
+	run_backup(job)
 	assert 'Inner mounts not mounted, keeping their last backed-up contents: disk/' in lines
 	assert _read(os.path.join(committed_versions(job)[1], 'a.txt')) == 'changed'
 	# mounted again: the next full comparison copies what the walk left out
 	os.rmdir(disk)
 	os.rename(aside, disk)
 	tables['now'] = mounted
-	run_backup(job, matched_since=time.time_ns())
+	run_backup(job)
 	latest = committed_versions(job)[-1]
 	assert _read(os.path.join(latest, 'disk', 'f.txt')) == 'f'
 	assert _read(os.path.join(latest, 'disk', 'sub', 'g.txt')) == 'g'
@@ -1020,7 +1010,7 @@ def _a_batch_held_at_the_locks(job, monkeypatch, entries, meanwhile, **options):
 	restore = Held('restore')
 	try:
 		# the vault known already, as it is to every batch after a job's start: one with none takes its locks first
-		backup = Backup(job, entries, vaultInfo=rv.get_vault_info(job.job_vault), matched_since=time.time_ns(), **options)
+		backup = Backup(job, entries, vaultInfo=rv.get_vault_info(job.job_vault), **options)
 		wait_until(lambda: WAITING in lines, message='the batch never waited for its locks')
 		meanwhile()
 	finally:
@@ -1039,7 +1029,7 @@ def test_a_batch_whose_monitored_disk_goes_while_it_waits_for_its_locks_commits_
 	try:
 		seed_monitor(job, {'a.txt': 'a'})
 		root_mount = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(job.monitor))
-		versions = run_backup(job, root_mount=root_mount, matched_since=time.time_ns())
+		versions = run_backup(job, root_mount=root_mount)
 		seed_monitor(job, {'a.txt': 'changed', 'b.txt': 'b'})
 		entries = OrderedDict([event_entry(job, 'a.txt', 'modify'), event_entry(job, 'b.txt', 'create')])
 		backup, _ = _a_batch_held_at_the_locks(job, monkeypatch, entries, disk.unmount, root_mount=root_mount)
@@ -1055,7 +1045,7 @@ def _a_monitored_tree_with_an_inner_disk(job, monkeypatch, venue, tree):
 	disk = _Disk(monkeypatch, venue, os.path.join(job.monitor, 'disk'), os.path.join(job.root, 'aside'))
 	try:
 		seed_monitor(job, tree)
-		run_backup(job, matched_since=time.time_ns())
+		run_backup(job)
 	except BaseException:
 		disk.close()
 		raise
@@ -1064,13 +1054,12 @@ def _a_monitored_tree_with_an_inner_disk(job, monkeypatch, venue, tree):
 
 @pytest.mark.parametrize('venue', VENUES)
 def test_an_inner_mount_gone_during_the_wait_for_the_locks_is_paused(job, poll_fast, monkeypatch, venue):
-	# fails on main (no line, disk/old.txt deleted from the version, the matched time moved): a batch of a.txt changed and, on
+	# fails on main (no line, disk/old.txt deleted from the version): a batch of a.txt changed and, on
 	# disk/, an inner mount, f.txt changed and old.txt deleted, waits for its locks behind a restore while the disk is unmounted.
 	# The look after the locks pauses it: one line; the version holds the new a.txt and keeps the disk's last copies, with no
-	# row of its own under disk/; the matched time stays the first version's; the mount is remembered
+	# row of its own under disk/; the mount is remembered
 	disk = _a_monitored_tree_with_an_inner_disk(job, monkeypatch, venue, {'a.txt': 'a', 'disk/f.txt': 'f', 'disk/old.txt': 'o'})
 	try:
-		(_, since), _ = _recorded(job)
 		seed_monitor(job, {'a.txt': 'changed', 'disk/f.txt': 'changed'})
 		os.remove(os.path.join(job.monitor, 'disk', 'old.txt'))
 		entries = OrderedDict([event_entry(job, 'a.txt', 'modify'), event_entry(job, 'disk/f.txt', 'modify'), event_entry(job, 'disk/old.txt', 'delete')])
@@ -1082,7 +1071,7 @@ def test_an_inner_mount_gone_during_the_wait_for_the_locks_is_paused(job, poll_f
 		assert _read(os.path.join(v1, 'a.txt')) == 'changed'
 		assert _read(os.path.join(v1, 'disk', 'f.txt')) == 'f' and _read(os.path.join(v1, 'disk', 'old.txt')) == 'o'
 		assert os.path.join(job.monitor, 'disk') not in _read(change_list_of(v1))
-		assert _recorded(job) == ((os.path.basename(v1), since), ['disk/'])
+		assert tracked_inner_mounts(job) == ['disk/']
 	finally:
 		disk.close()
 
@@ -1102,7 +1091,7 @@ def test_a_batch_emptied_by_the_look_after_the_locks_makes_no_version_and_releas
 		assert committed_versions(job) == versions
 		assert 'No differences after delta; skipping new version' in lines
 		assert _free('restore') and _free('backup')
-		assert _recorded(job)[1] == ['disk/']
+		assert tracked_inner_mounts(job) == ['disk/']
 	finally:
 		disk.close()
 
@@ -1373,8 +1362,7 @@ def test_a_mount_only_the_set_holds_is_remembered_where_its_folder_is_empty_and_
 	# fails on eebe41e (no JobControl.note_inner_mounts): the job's set holds disk/ and stick/, which the monitor's tables showed during the
 	# batch, and neither table the batch reads (its look's, its commit's) nor the vault database. disk/'s files are gone by the look (its disk
 	# went, its mount point empty), and the version holds rows under it (a walk or a copy met its files while it was mounted): the commit
-	# remembers it. Not stick/, under which it holds none (no walk met it: a stick in and out during a wait), so stick/ is not paused for good
-	# with the matched time held. stick/'s empty folder, which the batch's look pauses for the batch (the look after the walk; in the version
+	# remembers it. Not stick/, under which it holds none (no walk met it: a stick in and out during a wait), so stick/ is not paused for good. stick/'s empty folder, which the batch's look pauses for the batch (the look after the walk; in the version
 	# case, which has no walk, the look after the wait for the locks), does not keep it either. The job vault's file holds what the vault
 	# database does
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'stick/': None})
@@ -1432,7 +1420,7 @@ def test_a_mount_only_the_set_holds_over_a_folder_that_holds_entries_at_the_comm
 	# plain folder with a file, and the monitor's tables showed a mount at sub/ during a batch (made and undone over the folder within the
 	# batch, in neither table it reads), so the job's set holds sub/. Its folder holds entries at the commit: no disk is gone from it, so the
 	# commit does not remember it, whether the batch changed a file under it or not. Then sub/x.txt is deleted: the next batch takes it as
-	# deleted (8746d84 paused sub/ for good, the newest version keeping x.txt with the matched time held and an info line alone)
+	# deleted (8746d84 paused sub/ for good, the newest version keeping x.txt with an info line alone)
 	seed_monitor(job, {'a.txt': 'a', 'sub/x.txt': 'x0'})
 	run_backup(job)
 	control = rv.JobControl(job.job_name)
@@ -1606,7 +1594,6 @@ class _AJobsTwoThreads:
 		done = self.done
 		self.flag.idle.clear()
 		with self.lock:
-			self.queue.read_wall_ns = time.time_ns()
 			for event in events or [rv.ChangeEvent(time.monotonic(), False, 'full_scan', self.job.monitor, None)]:
 				self.queue.append(event)
 		self.flag.set()
@@ -2048,7 +2035,7 @@ def test_an_inner_mount_whose_walk_cannot_start_as_it_appears_is_left_unwatched_
 	# FAILS [its stat answers EIO after the look] (final review, t7's -1 route): a disk mounted inside the monitored folder after the start, which
 	# answers the look that finds it a folder (os.path.isdir()) and then fails the walk's first stat (EIO, as a dying disk may; the same call
 	# twice, so a stand-in answers the first and fails the rest): follow_inner_mounts() ignored the walk's -1, so the folder was no watch and not in
-	# unwatched either: retry_unwatched() never tried it, and later changes under it went unseen while the batch's matched time passed them. Now
+	# unwatched either: retry_unwatched() never tried it, and later changes under it went unseen. Now
 	# the folder is in unwatched (a top that reads, which retry_unwatched() walks at a take), the walk's line is said once, and the scan is
 	# queued all the same, as for a pool's relist (test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanned_anyway)
 	# pin: [its own watch is refused] passes without the fix: the watch's own failure puts the folder in unwatched, with its 'Failed to add watch' line
@@ -2086,7 +2073,7 @@ def test_an_unmounted_inner_mount_whose_path_now_holds_a_file_or_a_link_is_not_l
 	# link (the folder removed and a file made there, say): the walk follow_inner_mounts() makes of the path adds no watch (ENOTDIR, which
 	# tests/test_inotify.py's test_a_folder_whose_watch_fails_is_left_unwatched_unless_it_is_gone pins as gone for the watcher: a stand-in
 	# add_watch answers it) and returns -1, and the path, which its parent still lists, was taken for a folder left unwatched: an ERROR 'Could not
-	# walk' line, and the path in unwatched, which holds the batch's matched time back until a take's retry_unwatched() finds it is no folder.
+	# walk' line, and the path in unwatched until a take's retry_unwatched() finds it is no folder.
 	# Now nothing is logged at error level and unwatched stays empty, the scan queued all the same
 	monitor = os.path.realpath(tmp_path / 'm')
 	os.makedirs(monitor)
@@ -3109,10 +3096,10 @@ def test_an_inner_disk_first_remembered_by_a_placed_version_and_unmounted_is_pau
 
 
 @pytest.mark.unit
-def test_a_placement_whose_set_matches_the_database_writes_the_voided_time_alone(job, root_records, monkeypatch):  # test 5 (c)
+def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_records, monkeypatch):  # test 5 (c)
 	# pin: the cost (probe S5), on Task 1's commit too, whose placement writes no set: an inner disk at d2/ from V0 on, so the job vault's file holds
 	# V3's set ['d2/'], the one the database holds, V2's; V3 cut once its list has its name and placed through a vault database the test
-	# opened: its Connection.total_changes is one more after the scan than before it, the matched time's void (round 0.56.7: tests/test_matched_time.py), as the companion's set writes nothing where
+	# opened: its Connection.total_changes is the same after the scan as before it, as the companion's set writes nothing where
 	# it is the database's (_set_meta()), the set still ['d2/']
 	vault = job.job_vault
 	_cut_with_inner_disks(job, monkeypatch, ['d2/'])
@@ -3121,7 +3108,7 @@ def test_a_placement_whose_set_matches_the_database_writes_the_voided_time_alone
 	try:
 		before = manifest.conn.total_changes
 		_placed(job, rv.get_vault_info(vault, manifest))
-		assert manifest.conn.total_changes == before + 1 and manifest.inner_mounts == ['d2/'] and manifest.matched[1] == 0
+		assert manifest.conn.total_changes == before and manifest.inner_mounts == ['d2/']
 	finally:
 		manifest.close()
 

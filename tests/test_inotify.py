@@ -59,26 +59,6 @@ def _start_watch(job, to_process, to_process_flag, min_snapshot_delay_seconds=0,
 	return thread, lock
 
 
-def test_a_read_time_past_a_change_means_its_event_is_queued(job, poll_fast):
-	to_process = rv.ChangeEventQueue(job.monitor)
-	flag = threading.Event()
-	thread, lock = _start_watch(job, to_process, flag)
-	try:
-		_wait_watch_ready(job, to_process, lock)
-		path = os.path.join(job.monitor, 'f.txt')
-		open(path, 'w').write('a')
-		done = time.time_ns()
-		def published():
-			with lock:
-				return (to_process.read_wall_ns or 0) > done, [e for e in to_process if e.path == path and e.event == 'create']
-		wait_until(lambda: published()[0], message='no read time past the change')
-		assert published()[1]
-	finally:
-		rv.GREEN_LIGHT.clear()
-		thread.join(timeout=2)
-		rv.GREEN_LIGHT.set()
-
-
 def test_file_create_modify_delete_attrib(job, poll_fast):
 	to_process = rv.ChangeEventQueue()
 	flag = threading.Event()
@@ -883,17 +863,17 @@ def test_a_walk_tells_again_what_under_its_folder_is_unwatched(tmp_path, monkeyp
 		assert unwatched == {k}
 
 
-def test_read_times_publish_again_once_an_unreadable_folder_is_made_again_and_walked(job, poll_fast, monkeypatch):
+def test_no_folder_is_unwatched_once_an_unreadable_one_is_made_again_and_walked(job, poll_fast, monkeypatch):
 	bad = os.path.join(job.monitor, 'bad')
 	os.makedirs(os.path.join(bad, 'sub'))
 	stop = _fail_open(monkeypatch, bad)
 	to_process = rv.ChangeEventQueue(job.monitor)
 	flag = threading.Event()
+	unwatched = _unwatched(monkeypatch)
 	thread, lock = _start_watch(job, to_process, flag, min_snapshot_delay_seconds=0.2)
 	try:
 		_wait_watch_ready(job, to_process, lock)
-		with lock:
-			assert to_process.read_wall_ns is None
+		assert unwatched()
 		stop()
 		shutil.rmtree(bad)
 		os.makedirs(os.path.join(bad, 'sub'))
@@ -902,10 +882,7 @@ def test_read_times_publish_again_once_an_unreadable_folder_is_made_again_and_wa
 		x = os.path.join(bad, 'sub', 'x.txt')
 		open(x, 'w').write('x')
 		wait_until(lambda: _has_create(to_process, lock, x), message='bad/sub not watched after it was made again')
-		def published():
-			with lock:
-				return to_process.read_wall_ns is not None
-		wait_until(published, timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 	finally:
 		rv.GREEN_LIGHT.clear()
 		thread.join(timeout=2)
@@ -1042,19 +1019,27 @@ def test_a_folder_renamed_while_the_walk_is_inside_it_is_watched_in_full(job, po
 			message=f'not every subfolder is watched: {[path for path in late if not _has_create(to_process, lock, path)]}')
 
 
-def _published(to_process, lock):
-	with lock:
-		return to_process.read_wall_ns is not None
+def _unwatched(monkeypatch):
+	'''A function that says whether the watcher started after this call holds a folder that it should watch and does not (watchFolder()'s own set, as its walks are given it).'''
+	held = [set()]
+	real = rv.initializeFolderWatchers
+	def walk(*args, unwatched=None, **kwargs):
+		if unwatched is not None:
+			held[0] = unwatched
+		return real(*args, unwatched=unwatched, **kwargs)
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', walk)
+	return lambda: bool(held[0])
 
 
 @pytest.mark.parametrize('gone', ['deleted', 'moved out', 'moved to a skipped name', 'its parent moved'])
-def test_read_times_publish_again_once_an_unwatched_folder_is_gone(job, tmp_path, poll_fast, monkeypatch, gone):
+def test_no_folder_is_unwatched_once_the_one_that_was_is_gone(job, tmp_path, poll_fast, monkeypatch, gone):
 	P = os.path.join(job.monitor, 'P')
 	bad = os.path.join(P, 'bad')
 	os.makedirs(os.path.join(bad, 'sub'))
 	stop = _fail_open(monkeypatch, bad)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job, skip_list=rv.SkipList(job.monitor, ['old_*/'])) as (to_process, lock, flag):
-		assert not _published(to_process, lock)
+		assert unwatched()
 		stop()
 		if gone == 'deleted':
 			shutil.rmtree(bad)
@@ -1065,25 +1050,26 @@ def test_read_times_publish_again_once_an_unwatched_folder_is_gone(job, tmp_path
 		else:
 			os.rename(P, os.path.join(job.monitor, 'Q'))
 		# nothing is left that the watcher should watch and does not
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 
 
 @pytest.mark.parametrize('gone', ['deleted', 'moved out'])
-def test_read_times_publish_again_once_an_unwatched_folder_in_a_new_folder_is_gone(job, tmp_path, poll_fast, monkeypatch, gone):
+def test_no_folder_is_unwatched_once_the_one_that_was_in_a_new_folder_is_gone(job, tmp_path, poll_fast, monkeypatch, gone):
 	N = os.path.join(job.monitor, 'N')
 	bad = os.path.join(N, 'bad')
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# N is made after the first take, so its events are not recorded until the next take: bad's delete or move-out too
 		stop = _fail_open(monkeypatch, bad)
 		os.makedirs(os.path.join(bad, 'sub'))
 		wait_until(lambda: _has_create(to_process, lock, N), message='no create of N')
-		wait_until(lambda: not _published(to_process, lock), message='bad is not unwatched')
+		wait_until(lambda: unwatched(), message='bad is not unwatched')
 		stop()
 		if gone == 'deleted':
 			shutil.rmtree(bad)
 		else:
 			os.rename(bad, str(tmp_path / 'bad'))
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 
 
 def test_a_rewalk_that_cannot_read_a_held_folder_keeps_its_watch(job, poll_fast, monkeypatch):
@@ -1112,11 +1098,9 @@ def test_a_rewalk_that_cannot_read_a_held_folder_keeps_its_watch(job, poll_fast,
 
 def test_a_folder_its_parent_lists_and_its_open_cannot_find_is_counted_unwatched(job, poll_fast, monkeypatch):
 	# spec section 2, test 7 (D13, the watcher's half): d, which its parent lists, cannot be opened, ENOENT every time (name trouble
-	# on a FUSE, CIFS or sshfs mount): it gets no watch and no event reports a change in it, so the watcher counts it unwatched and
-	# publishes no read time for a batch to claim; and the next full comparison, which cannot read it either, keeps the matched
-	# time. Fails on 249ee52: its error is an ENOENT, which the watcher took for a folder gone, so it was not counted unwatched
+	# on a FUSE, CIFS or sshfs mount): it gets no watch and no event reports a change in it, so the watcher counts it unwatched. Fails on 249ee52: its error is an ENOENT, which the watcher took for a folder gone, so it was not counted unwatched
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
-	v0 = run_backup(job, matched_since=100)[-1]
+	run_backup(job)
 	d = os.path.join(job.monitor, 'd')
 	_fail_open(monkeypatch, d, errno.ENOENT)
 	irm = rv.inotify_resource_manager()
@@ -1125,15 +1109,9 @@ def test_a_folder_its_parent_lists_and_its_open_cannot_find_is_counted_unwatched
 		assert rv.initializeFolderWatchers(inotify_obj, job.monitor, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [job.monitor.rstrip('/')]
 	assert unwatched == {d}
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
-		assert not _published(to_process, lock)
-	# the watcher's probes made a file: a version, which keeps V0's matched time
-	newest = run_backup(job, matched_since=200)[-1]
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.matched == (os.path.basename(newest), 100) and newest != v0
-	finally:
-		manifest.close()
+		assert unwatched()
 
 
 def test_a_watcher_whose_walk_raises_fails_its_job_with_the_traceback(job, poll_fast, monkeypatch, capsys):
@@ -1467,8 +1445,8 @@ def _takes(job, to_process, lock, flag, count):
 def test_a_folder_unreadable_at_the_start_is_watched_once_a_batch_finds_it_readable(job, poll_fast, monkeypatch):
 	# FAILS: p4w, the backuper running: d, made mode 000 by its owner, cannot be read at the watcher's walk or at the start's comparison. A
 	# chmod makes it readable: the batch of its attrib compares it (the backup's half), and at that batch's take the watcher looks at d again,
-	# walks it and queues its scan; a later write in d raises its create, and the read time publishes. 0.55.8 never looks again: no scan of d,
-	# no create of the later write, and the read time stays None
+	# walks it and queues its scan; a later write in d raises its create, and no folder is unwatched. 0.55.8 never looks again: no scan of d,
+	# no create of the later write
 	from tests.test_io_errors import _as_root_finds_the_vault, _searchable_in_the_tree
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
@@ -1477,10 +1455,10 @@ def test_a_folder_unreadable_at_the_start_is_watched_once_a_batch_finds_it_reada
 	os.chmod(d, 0)
 	_as_root_finds_the_vault(monkeypatch)
 	appended = _appended(monkeypatch)
-	queue = rv.ChangeEventQueue(job.monitor)
 	try:
-		with _a_running_job(job, monkeypatch, queue=queue):
-			assert queue.read_wall_ns is None
+		unwatched = _unwatched(monkeypatch)
+		with _a_running_job(job, monkeypatch):
+			assert unwatched()
 			_searchable_in_the_tree(job, 'd')
 			os.chmod(d, 0o755)
 			wait_until(_in_a_version(job, 'd/s/g.txt'), message="the chmod's batch did not compare d")
@@ -1490,7 +1468,7 @@ def test_a_folder_unreadable_at_the_start_is_watched_once_a_batch_finds_it_reada
 			with open(new, 'w') as f:
 				f.write('n')
 			wait_until(lambda: ('create', new) in appended, message='no create of a write in d: d is not watched')
-			wait_until(lambda: queue.read_wall_ns is not None, message='no read time though nothing is unwatched')
+			wait_until(lambda: not unwatched(), message='a folder is still taken for unwatched')
 			wait_until(_in_a_version(job, 'd/new.txt'), message='the write in d is in no version')
 	finally:
 		os.chmod(d, 0o755)
@@ -1511,10 +1489,10 @@ def test_a_folder_only_the_watchers_walk_could_not_list_is_watched_at_a_later_ta
 			raise OSError(errno.EIO, os.strerror(errno.EIO), d)
 	on_folder_open(monkeypatch, d, fail)
 	appended = _appended(monkeypatch)
-	queue = rv.ChangeEventQueue(job.monitor)
-	with _a_running_job(job, monkeypatch, queue=queue):
+	unwatched = _unwatched(monkeypatch)
+	with _a_running_job(job, monkeypatch):
 		assert failing['count'], 'the stand-in was never reached'
-		assert queue.read_wall_ns is None
+		assert unwatched()
 		new = os.path.join(d, 'new.txt')
 		with open(new, 'w') as f:
 			f.write('n')
@@ -1523,7 +1501,7 @@ def test_a_folder_only_the_watchers_walk_could_not_list_is_watched_at_a_later_ta
 			f.write('a1')
 		wait_until(_in_a_version(job, 'd/new.txt'), message='new.txt, written in d while it was unwatched, is in no version')
 		assert ('scan', d) in appended
-		wait_until(lambda: queue.read_wall_ns is not None, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), message='a folder is still taken for unwatched')
 
 
 def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, poll_fast, monkeypatch):
@@ -1531,7 +1509,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 	# its 'Failed to add watch' line. At each of three takes the watcher tries a alone, sorted first: its look, then one add_watch, refused
 	# quietly (no line, no 'Adding watch for' line), and the take's tries end there, so b is never tried. Once the stand-in lets a, the next
 	# take watches a and queues its scan, then tries b, still refused, quietly; once it lets b, the take after watches b and queues its scan,
-	# and the read time publishes. 0.55.8 never tries either again (no add_watch at a take)
+	# and no folder is unwatched. 0.55.8 never tries either again (no add_watch at a take)
 	seed_monitor(job, {'a.txt': 'a', 'a/x.txt': 'x', 'b/y.txt': 'y'})
 	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
 	refused, tries = {a, b}, []
@@ -1548,6 +1526,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 	def said(start, folder):
 		# the lines that begin with start and name folder, with or without its trailing /
 		return [message for message, _ in lines if message.startswith(start) and message[len(start):].split(': ')[0].rstrip('/') == folder]
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried each once; the ready wait's take (the first) tried a
 		_wait_watch_ready(job, to_process, lock)
@@ -1557,7 +1536,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 			assert tries[3 + take:] == [a], tries
 		assert len(said('Failed to add watch for ', a)) == len(said('Failed to add watch for ', b)) == 1
 		assert said('Adding watch for ', a) == said('Adding watch for ', b) == []
-		assert not _published(to_process, lock)
+		assert unwatched()
 		refused.discard(a)
 		_takes(job, to_process, lock, flag, 1)
 		assert tries[6:] == [a, b], tries
@@ -1569,7 +1548,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 		assert [e.path for e in _events(to_process, lock) if e.event == 'scan'] == [b]
 		assert len(said('Adding watch for ', b)) == 1
 		assert len(said('Failed to add watch for ', a)) == len(said('Failed to add watch for ', b)) == 1
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 		late = [os.path.join(folder, 'late.txt') for folder in (a, b)]
 		for path in late:
 			with open(path, 'w') as f:
@@ -1581,7 +1560,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 	# FAILS: t and t/b, whose add_watch a stand-in fails with ENOSPC (the watch limit), and t/u and t.x, whose listings fail (a stand-in, EIO),
 	# are left unwatched by the start's walk, each with its lines. A take starts at the kept top t and tries it, refused, quietly (t.x, still
 	# failing, comes after the wrap). Once the stand-in lets t alone (the limit lifted in part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay
-	# unwatched with no line again, and the read time stays unpublished; once it lets t/b, a later take watches t/b. On 8296162 t's refused
+	# unwatched with no line again; once it lets t/b, a later take watches t/b. On 8296162 t's refused
 	# try forgot t/b and t/u from unwatched before its own watch failed, so t's walk logs t/b's 'Failed to add watch' and t/u's 'Error
 	# scanning' and 'Not watching unreadable folder' again. t.x sorts between t and t/b in a plain sort: a grouping by sorted() alone, not
 	# with a / after each path, makes t/b and t/u tops of their own, out of t's walk's quiet, and t's walk logs their lines again
@@ -1608,6 +1587,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 		for start, folder in (('Failed to add watch for ', t), ('Failed to add watch for ', b), ('Error scanning ', u), ('Not watching unreadable folder ', u),
 				('Error scanning ', tx), ('Not watching unreadable folder ', tx)):
 			assert len(said(start, folder)) == 1, (start, folder, lines)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried t, then b in it; the ready wait's take tried t alone
 		_wait_watch_ready(job, to_process, lock)
@@ -1621,7 +1601,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 		assert [e.path for e in _events(to_process, lock) if e.event == 'scan'] == [t]
 		assert len(said('Adding watch for ', t)) == 1
 		each_said_once()
-		assert not _published(to_process, lock)
+		assert unwatched()
 		refused.discard(b)
 		_takes(job, to_process, lock, flag, 1)
 		assert tries[6:] == [b], tries
@@ -1632,7 +1612,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 			f.write('a later change')
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='t/b is not watched')
 		# t/u still cannot be listed
-		assert not _published(to_process, lock)
+		assert unwatched()
 
 
 # ---- round 0.56, spec §14 (Task 13): a refused folder no longer hides the folders after it. A take goes through the tops of unwatched in sorted
@@ -1693,6 +1673,7 @@ def test_a_folder_refused_for_good_does_not_hide_the_folders_after_it(job, poll_
 	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
 	refusals = {a: errno.EACCES, b: errno.EACCES}
 	tries = _refusing(monkeypatch, refusals, {a, b})
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried each once; the ready wait's take (take 1) tried a and ended there
 		_wait_watch_ready(job, to_process, lock)
@@ -1707,7 +1688,7 @@ def test_a_folder_refused_for_good_does_not_hide_the_folders_after_it(job, poll_
 			f.write('a later change')
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='b is not watched')
 		# a is still unwatched
-		assert not _published(to_process, lock)
+		assert unwatched()
 
 
 def test_two_tops_refused_for_good_are_each_tried_every_second_take(job, poll_fast, monkeypatch):
@@ -1741,6 +1722,7 @@ def test_enospc_starts_the_next_take_at_the_same_top(job, poll_fast, monkeypatch
 	refusals = {b: errno.ENOSPC, c: errno.EACCES}
 	tries = _refusing(monkeypatch, refusals, {a, b, c})
 	looks, _ = _looks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried each once (a's watch added, then given back as its listing failed); take 1 tried b alone
 		_wait_watch_ready(job, to_process, lock)
@@ -1758,7 +1740,7 @@ def test_enospc_starts_the_next_take_at_the_same_top(job, poll_fast, monkeypatch
 		readable()
 		assert _one_take(job, to_process, lock, flag, tries) == [a]
 		assert _scanned(to_process, lock) == [a]
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 
 
 @pytest.mark.parametrize('code', [errno.ENOSPC, errno.ENOMEM], ids=['ENOSPC', 'ENOMEM'])
@@ -1800,6 +1782,7 @@ def test_a_retried_folder_whose_listing_fails_after_its_look_ends_the_take_and_t
 	on_folder_open(monkeypatch, a, fail, by_path=False)
 	refusals = {b: errno.EACCES}
 	tries = _refusing(monkeypatch, refusals, {a, b})
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried each once (a's watch worked, its listing did not); take 1 looked at a, which read, and walked it: its watch
 		# worked again and its listing failed
@@ -1816,7 +1799,7 @@ def test_a_retried_folder_whose_listing_fails_after_its_look_ends_the_take_and_t
 			f.write('a later change')
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='b is not watched')
 		# a still cannot be listed
-		assert not _published(to_process, lock)
+		assert unwatched()
 
 
 class _FailsAfterAFolder:
@@ -1914,6 +1897,7 @@ def test_a_watch_refused_for_lack_of_kernel_memory_ends_the_take(job, poll_fast,
 	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
 	refusals = {a: errno.ENOMEM, b: errno.ENOMEM}
 	tries = _refusing(monkeypatch, refusals, {a, b})
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
 		assert sorted(tries[:2]) == [a, b] and tries[2:] == [a], tries
@@ -1926,7 +1910,7 @@ def test_a_watch_refused_for_lack_of_kernel_memory_ends_the_take(job, poll_fast,
 		del refusals[b]
 		assert _one_take(job, to_process, lock, flag, tries) == [b]
 		assert _scanned(to_process, lock) == [b]
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 
 
 def test_the_next_take_starts_after_a_refused_top_that_went(job, poll_fast, monkeypatch):
@@ -2009,9 +1993,9 @@ def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkey
 
 def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a_later_take(job, tmp_path, poll_fast, monkeypatch):
 	# FAILS: the monitored folder, given through a link, whose first walk alone cannot list it (a stand-in, EIO): it keeps its watch, nothing in
-	# it is watched, and no read time publishes; a take while it still fails looks at it (following the link) and walks nothing. Once it lists,
+	# it is watched, and the folder is unwatched; a take while it still fails looks at it (following the link) and walks nothing. Once it lists,
 	# at a later take it is walked following the link, its folders watched (a write in s raises its create, at s's path through the link), and
-	# a full comparison of it is queued; the read time publishes. 0.55.8 never walks it again. The take's walk finds the root's watch held, kept
+	# a full comparison of it is queued; no folder is unwatched. 0.55.8 never walks it again. The take's walk finds the root's watch held, kept
 	# from the first walk, and logs no 'Adding watch for' line: the start's is the only one (0194c36 logged a second, nothing added)
 	from tests.test_io_errors import _listing_fails
 	seed_monitor(job, {'a.txt': 'a', 's/x.txt': 'x'})
@@ -2020,6 +2004,7 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 	listing = _listing_fails(monkeypatch, link)
 	lines = _watcher_lines(monkeypatch)
 	to_process, lock, flag = rv.ChangeEventQueue(link), threading.Lock(), threading.Event()
+	unwatched = _unwatched(monkeypatch)
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=link, to_process=to_process, to_process_lock=lock,
 		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2), daemon=True)
 	thread.start()
@@ -2033,7 +2018,7 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 			return _has_create(to_process, lock, probes[-1])
 		wait_until(ready, message='the root is not watched')
 		probe = probes[-1]
-		assert listing['count'] == 1 and not _published(to_process, lock)
+		assert listing['count'] == 1 and unwatched()
 		taken(to_process, lock, flag)
 		# a read after the take: the watcher has met it
 		with open(probe, 'w') as f:
@@ -2052,7 +2037,7 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 		with open(late, 'w') as f:
 			f.write('a later change')
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='s is not watched')
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 		assert [message for message, _ in lines if message.startswith('Adding watch for ')] == [f'Adding watch for {link}']
 	finally:
 		rv.GREEN_LIGHT.clear()
@@ -2078,10 +2063,11 @@ def test_a_folder_whose_entries_types_fail_to_read_logs_nothing_at_a_take(job, p
 	monkeypatch.setattr(os, 'scandir', scandir)
 	lines = _watcher_lines(monkeypatch)
 	walks = _walks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_takes(job, to_process, lock, flag, 3)
 		assert reached, 'the stand-in was never reached'
-		assert not _published(to_process, lock)
+		assert unwatched()
 	assert d not in walks
 	# the start's lines alone
 	assert [message.split(': ')[0] for message, _ in lines if d in message] == [f'Error scanning {d}', f'Not watching unreadable folder {d}']
@@ -2089,15 +2075,16 @@ def test_a_folder_whose_entries_types_fail_to_read_logs_nothing_at_a_take(job, p
 
 def test_an_unwatched_folder_replaced_by_a_file_leaves_unwatched_with_no_walk(job, poll_fast, monkeypatch):
 	# pin: d, left unwatched by the start's walk (its listing fails, a stand-in), is replaced by a file in the read in which the watcher meets a
-	# take: its look finds a file, and d leaves unwatched with no walk of it; the read time publishes. Passes on 0.55.8, where the delete event
+	# take: its look finds a file, and d leaves unwatched with no walk of it. Passes on 0.55.8, where the delete event
 	# of d, in the same read, forgets it; fails on a retry that walks what it does not look at first
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
 	d = os.path.join(job.monitor, 'd')
 	stop = _fail_open(monkeypatch, d)
 	walks = _walks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
-		assert not _published(to_process, lock)
+		assert unwatched()
 		def replace_and_take():
 			stop()
 			shutil.rmtree(d)
@@ -2106,7 +2093,7 @@ def test_an_unwatched_folder_replaced_by_a_file_leaves_unwatched_with_no_walk(jo
 			with lock:
 				to_process.take()
 		_in_one_read(monkeypatch, replace_and_take)
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 	assert d not in walks
 
 
@@ -2114,7 +2101,7 @@ def test_an_unwatched_folder_whose_parent_became_a_link_is_not_walked_through_it
 	# FAILS: d/u, left unwatched by the start's walk (its listing fails, a stand-in), and d, moved out of the tree and replaced by a link to a
 	# folder outside it that holds a readable u, in the read in which the watcher meets a take: d/u's look reads through the link, quietly,
 	# and the link check after it (through_link()) finds the link, so d/u is forgotten with no walk and no scan, and nothing of the outside
-	# folder is watched or compared; the read time publishes. On 8296162 the walk goes through the link too: the outside u is watched at d/u's
+	# folder is watched or compared. On 8296162 the walk goes through the link too: the outside u is watched at d/u's
 	# path, and a scan of d/u queued
 	seed_monitor(job, {'a.txt': 'a', 'd/u/x.txt': 'x'})
 	d = os.path.join(job.monitor, 'd')
@@ -2132,10 +2119,11 @@ def test_an_unwatched_folder_whose_parent_became_a_link_is_not_walked_through_it
 	monkeypatch.setattr(rv, 'quiet_look', quiet_look)
 	walks = _walks(monkeypatch)
 	appended = _appended(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
 		# the stand-in was reached: d/u is unwatched, and the ready wait's take looked at it
-		assert not _published(to_process, lock) and looks == [u]
+		assert unwatched() and looks == [u]
 		def swap_and_take():
 			stop()
 			os.rename(d, str(tmp_path / 'aside'))
@@ -2143,7 +2131,7 @@ def test_an_unwatched_folder_whose_parent_became_a_link_is_not_walked_through_it
 			with lock:
 				to_process.take()
 		_in_one_read(monkeypatch, swap_and_take)
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 	assert u not in walks
 	assert [(event, path) for event, path in appended if event in ('scan', 'full_scan')] == []
 
@@ -2176,11 +2164,12 @@ def test_an_unwatched_folder_whose_parent_becomes_a_link_during_an_earlier_ones_
 	walks = _walks(monkeypatch)
 	appended = _appended(monkeypatch)
 	lines = _watcher_lines(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
 		# the stand-ins were reached: a and b are unwatched, each with one line of the start's walk; b's shows b unwatched, so that b is not
 		# walked below is the link check's doing
-		assert not _published(to_process, lock)
+		assert unwatched()
 		unreadable = 'Not watching unreadable folder '
 		said = sorted(message.split(': ')[0].rstrip('/') for message, _ in lines if message.startswith(unreadable))
 		assert said == [unreadable + a, unreadable + b], lines
@@ -2188,7 +2177,7 @@ def test_an_unwatched_folder_whose_parent_becomes_a_link_during_an_earlier_ones_
 			stop()
 		_takes(job, to_process, lock, flag, 1)
 		assert swapped, 'the take did not walk a'
-		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 	assert a in walks and b not in walks
 	assert [(event, path) for event, path in appended if event in ('scan', 'full_scan')] == [('scan', a)]
 
@@ -2199,9 +2188,10 @@ def test_with_nothing_unwatched_a_take_looks_at_nothing(job, poll_fast, monkeypa
 	looks = []
 	monkeypatch.setattr(rv, 'quiet_look', lambda *args, **kwargs: looks.append(args), raising=False)
 	walks = _walks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_takes(job, to_process, lock, flag, 3)
-		assert _published(to_process, lock)
+		assert not unwatched()
 	assert looks == [] and walks == [job.monitor.rstrip('/')]
 
 
@@ -2535,379 +2525,30 @@ def test_a_root_removed_and_made_again_takes_the_lost_roots_way_once(job, poll_f
 		assert run.attempts == [1]
 
 
-# ---- round 0.55.9, spec section 14 (Task 10, C-n and C-q2): after a lost root, the backuper's next batch stores the matched time 0 (the void)
-# before it compares anything, so each comparison reads every entry's extended attributes, with no matched-time cutoff, until a full
-# comparison with nothing held commits its own time; stored, so a restart keeps it
-
-def _full_comparisons_ended(monkeypatch):
-	'''Whether each full comparison's do_backup() call (no entries, no touched scopes) committed, from now on, in the order they returned.'''
-	ended = []
-	real = rv.do_backup
-	def do_backup(entries, *args, **kwargs):
-		full = not entries and kwargs.get('touched') is None
-		committed = False
-		try:
-			result = real(entries, *args, **kwargs)
-			committed = result[2]
-			return result
-		finally:
-			if full:
-				ended.append(committed)
-	monkeypatch.setattr(rv, 'do_backup', do_backup)
-	return ended
-
-
-def _xattrs_read(monkeypatch):
-	'''The monitored entries, with no trailing /, whose extended attributes a comparison reads from now on (rv.xattrs_differ()'s first argument).'''
-	read = set()
-	real = rv.xattrs_differ
-	def xattrs_differ(monitor_entry, vault_entry):
-		read.add(monitor_entry.rstrip('/'))
-		return real(monitor_entry, vault_entry)
-	monkeypatch.setattr(rv, 'xattrs_differ', xattrs_differ)
-	return read
-
-
-def _a_full_comparison(run, monitor, ended):
-	'''Queue a full comparison of monitor, as the Full Comparison Interval does, and wait until it has returned.'''
-	to_process, lock, flag = run.queue
-	count = len(ended)
-	with lock:
-		to_process.append(rv.ChangeEvent(time.monotonic(), False, 'full_scan', monitor, None))
-	flag.set()
-	wait_until(lambda: len(ended) > count, message='the full comparison queued did not end')
-
-
-def _mount_check_fails_once(monkeypatch):
-	'''
-	From now on, the first rv.check_monitored_mount() call fails as another disk's fingerprint fails it: the real check, given a fingerprint
-	no mount has. Its path goes in the list returned.
-	'''
-	checks = []
-	real = rv.check_monitored_mount
-	def check_monitored_mount(monitor_path, mount_table, root_mount):
-		if not checks:
-			checks.append(monitor_path)
-			return real(monitor_path, mount_table, ('another disk',))
-		return real(monitor_path, mount_table, root_mount)
-	monkeypatch.setattr(rv, 'check_monitored_mount', check_monitored_mount)
-	return checks
-
-
-def _attribute(path, name='user.k'):
-	try:
-		return os.getxattr(path, name, follow_symlinks=False)
-	except OSError as e:
-		if e.errno == errno.ENODATA:
-			return None
-		raise
-
-
-def _matched(job):
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		return manifest.matched
-	finally:
-		manifest.close()
-
-
-@pytest.mark.parametrize('then', ['plain', 'mount_check_fails_once', pytest.param('matched_time_held', marks=needs_unreadable)])
-def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp_path, poll_fast, monkeypatch, then):
-	# FAILS: C-n. The monitored path is a link to folder A (the job's folder); B is A's copy but for one user.* attribute of its x, set before
-	# the link is pointed at B; a change in A is backed up after that and before the pass (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), so the
-	# vault's matched time is past every ctime in B. plain: the comparison after the pass reads every entry's extended attributes, and its
-	# version holds B/x's attribute; its commit recorded its own time over the void, so a full comparison after it reads none.
-	# mount_check_fails_once (a stand-in check_monitored_mount() failing that comparison once, as another disk's fingerprint fails it): the next
-	# attempt's start comparison holds it, and its commit records its own time the same way. matched_time_held (a file in B that cannot be
-	# read, so the commit holds the matched time): the void, carried onto its version, stays, and the next full comparison reads every entry's
-	# attributes again. 0.55.8 (and 1ef4a0b) reads the extended attributes only of entries whose ctime is past the matched time: the version
-	# lacks x's attribute
+def test_another_tree_at_the_path_has_its_attributes_in_the_next_version(job, tmp_path, poll_fast, monkeypatch):
+	# the monitored path is a link to folder A (the job's folder); B is A's copy, alike in size, time and mode, but for one user.* attribute of its x, set before a change in A is backed up. The link
+	# is pointed at B, then a monitor pass: the comparison that the watcher queues finds B's entries by their own numbers, and the version holds x's attribute
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	link = str(tmp_path / 'monitor-link')
 	os.symlink(job.monitor, link)
 	b = str(tmp_path / 'b')
 	# copy2 keeps each file's size, mtime and mode, so B's x compares as A's but for its attribute
 	shutil.copytree(job.monitor, b)
-	entries = {os.path.join(link, 'x'), os.path.join(link, 'd'), os.path.join(link, 'd', 'x.txt')}
+	os.setxattr(os.path.join(b, 'x'), 'user.k', b'b')
 	with _a_supervised_job(job, monkeypatch, monitor=link) as run:
-		os.setxattr(os.path.join(b, 'x'), 'user.k', b'b')
-		if then == 'matched_time_held':
-			locked = os.path.join(b, 'locked.txt')
-			with open(locked, 'w') as f:
-				f.write('cannot be read')
-			os.chmod(locked, 0)
 		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
 			f.write('a change in A')
 		wait_until(_in_a_version(job, 'late.txt'), message='the change in A is in no version')
-		before = _matched(job)
-		# the premise: the matched time is past B's x's ctime, so only C-n's mark has its attribute read
-		assert before is not None and before[1] > os.lstat(os.path.join(b, 'x')).st_ctime_ns
-		ended = _full_comparisons_ended(monkeypatch)
-		read = _xattrs_read(monkeypatch)
-		checks = _mount_check_fails_once(monkeypatch) if then == 'mount_check_fails_once' else []
 		# pointed at B in one step, as ln -sfn does, then a monitor pass
 		os.symlink(b, link + '.new')
 		os.rename(link + '.new', link)
 		rv.FS_SIGNATURE_MONITOR.wake()
-		wait_until(lambda: ended and ended[-1], message='no full comparison of B committed')
+		wait_until(lambda: not _in_a_version(job, 'late.txt')(), message='no comparison of B made a version')
 		version = committed_versions(job)[-1]
-		assert not os.path.lexists(os.path.join(version, 'late.txt'))
-		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: its comparison did not read it"
-		assert entries <= read
-		if then == 'mount_check_fails_once':
-			assert checks == [link] and ended == [False, True] and run.attempts == [1, 2]
-		else:
-			assert ended == [True] and run.attempts == [1]
-		read.clear()
-		if then == 'matched_time_held':
-			# the commit carried the void onto its version
-			assert _matched(job) == (os.path.basename(version), 0)
-			_a_full_comparison(run, link, ended)
-			assert entries <= read, "a full comparison with the void in force (checked above) did not read every entry's extended attributes"
-		else:
-			# the commit recorded its own time over the void, and a full comparison after it reads none
-			assert _matched(job)[1] > before[1]
-			_a_full_comparison(run, link, ended)
-			assert not entries & read, 'a comparison after a commit with nothing held still read every entry'
-
-
-def test_a_folder_the_lost_roots_comparison_could_not_read_has_every_entrys_extended_attributes_read_once_it_reads(job, tmp_path, poll_fast, monkeypatch):
-	# FAILS: C-n at a scan (Task 10's fix round 1). The monitored path is a link to folder A (the job's folder), pointed at B, A's copy but for one
-	# user.* attribute of its f/y, set before a change in A is backed up (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). B's folder f cannot be
-	# listed (its open answers EIO, as a failing disk or a FUSE folder does) when the comparison after the lost root runs: that comparison
-	# keeps f's tracked entries and holds the matched time, the void its batch stored. Once f reads, a batch's retry of it (spec 11) compares
-	# it with no matched-time cutoff, and the version holds f/y's attribute; that batch is no full comparison, and carries the void on.
-	# 26e1b43 carries the time before onto f's commit and stores no void, so it fails at the premise (the stored 0), before the scan (reasoned
-	# from 26e1b43's code, not run there: its commit passes None to record_matched() for an unreadable folder): its scan compares a scanned
-	# folder's extended attributes only of entries changed since the matched time, which is past f/y's ctime, so no version would get the
-	# attribute
-	from tests.test_moves_then_changes import user_xattrs_or_skip
-	user_xattrs_or_skip(job.monitor)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'f/y': 'y'})
-	link = str(tmp_path / 'monitor-link')
-	os.symlink(job.monitor, link)
-	b = str(tmp_path / 'b')
-	shutil.copytree(job.monitor, b)
-	with _a_supervised_job(job, monkeypatch, monitor=link) as run:
-		os.setxattr(os.path.join(b, 'f', 'y'), 'user.k', b'b')
-		# a scan's cutoff is the earlier of the matched time and the time of the version before the newest, which the vault names to the
-		# second: f/y's ctime goes over a second before the version of the change in A, so the cutoff is past it either way
-		time.sleep(1.1)
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('a change in A')
-		wait_until(_in_a_version(job, 'late.txt'), message='the change in A is in no version')
-		before = _matched(job)
-		assert before is not None and before[1] > os.lstat(os.path.join(b, 'f', 'y')).st_ctime_ns
-		ended = _full_comparisons_ended(monkeypatch)
-		unlistable = {'on': True}
-		def eio():
-			if unlistable['on']:
-				raise OSError(errno.EIO, os.strerror(errno.EIO))
-		# the walks open f through the link; a look by its real path fails the same
-		for folder in (os.path.join(link, 'f'), os.path.join(b, 'f')):
-			on_folder_open(monkeypatch, folder, eio)
-		os.symlink(b, link + '.new')
-		os.rename(link + '.new', link)
-		rv.FS_SIGNATURE_MONITOR.wake()
-		wait_until(lambda: ended and ended[-1], message='no full comparison of B committed')
-		version = committed_versions(job)[-1]
-		# the premise: f could not be listed, so its commit held the matched time and carried the void's 0 onto its version (26e1b43 carried the
-		# time before), and f/y is A's still
-		assert _matched(job) == (os.path.basename(version), 0)
-		assert _attribute(os.path.join(version, 'f', 'y')) is None
-		unlistable['on'] = False
-		with open(os.path.join(b, 'new.txt'), 'w') as f:
-			f.write('a change in B')
-		wait_until(_in_a_version(job, 'new.txt'), message='the change in B is in no version')
-		assert _attribute(os.path.join(committed_versions(job)[-1], 'f', 'y')) == b'b', "the version lacks B's f/y's attribute: the scan of f cut it off at the matched time"
-		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0)
-
-
-def test_a_mount_change_a_batch_meets_first_has_the_next_attempts_comparison_read_every_entrys_extended_attributes(job, poll_fast, monkeypatch):
-	# FAILS: C-n's mark from a batch's mount check (Task 10's fix round 1). A batch's check_monitored_mount() fails the attempt as another disk's
-	# fingerprint fails it, with no difference the watcher sees (a disk the batch's check meets before the watcher's look at its table, or a
-	# remount whose stat matches the watcher's record): the next attempt's first batch stores the void, so its start comparison reads every
-	# entry's extended attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), and its commit records its own time. 26e1b43 counts a lost root
-	# only where the watcher meets one: that comparison reads the attributes only of entries changed since the matched time, none of these
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
-	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
-	with _a_supervised_job(job, monkeypatch) as run:
-		before = _matched(job)
-		assert before is not None and before[1] > max(os.lstat(path).st_ctime_ns for path in entries)
-		ended = _full_comparisons_ended(monkeypatch)
-		read = _xattrs_read(monkeypatch)
-		checks = _mount_check_fails_once(monkeypatch)
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('the batch whose mount check fails')
-		wait_until(lambda: ended and ended[-1], message="the next attempt's start comparison did not commit")
-		assert checks == [job.monitor] and run.attempts == [1, 2] and ended == [True]
-		assert not [line for line, _ in run.watcher_lines if 'is no longer the folder its watch was set on' in line or line.startswith('Watch root disappeared')]
-		assert entries <= read, "the next attempt's comparison cut the extended attributes off at the matched time"
-		assert _in_a_version(job, 'late.txt')()
-		assert _matched(job)[1] > before[1]
-
-
-def test_a_batch_while_a_lost_root_is_counted_keeps_the_matched_time(job, poll_fast, monkeypatch):
-	# FAILS: C-n at a batch that is no full comparison (Task 10's fix rounds 1 and 2). A lost root noted (as the watcher notes one before the
-	# full comparison it queues), a batch of events stores the void before it compares anything and commits its version with the void carried
-	# over, not its own read time, so a restart reads every entry's attributes too; the full comparison after it reads every entry's extended
-	# attributes and records its own time. 26e1b43 records the batch's read time as the matched time
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
-	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
-	with _a_supervised_job(job, monkeypatch) as run:
-		before = _matched(job)
-		ended = _full_comparisons_ended(monkeypatch)
-		read = _xattrs_read(monkeypatch)
-		run.control.note_lost_root()
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('a batch while a lost root is counted')
-		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
-		assert not ended
-		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0), 'the batch did not store the 0 (the void) while a lost root was noted'
-		_a_full_comparison(run, job.monitor, ended)
-		assert ended == [True] and entries <= read
-		assert _matched(job)[1] > before[1]
-
-
-def test_a_restart_after_a_lost_roots_void_reads_every_entrys_extended_attributes_at_its_start(job, poll_fast, monkeypatch):
-	# FAILS: C-n across a restart (Task 10's fix round 2, C-q2). A lost root noted, a batch of events stores the void and carries it onto its
-	# version; the job stopped there, a fresh supervised job on the same vault (a restart) has its start comparison read every entry's extended
-	# attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), and its commit records its own time. 682ebb3 keeps the mark in memory and the
-	# batch carries the old matched time, so it fails at the check of the stored 0 between the two jobs (no void is written there), before the
-	# restart's read (reasoned from 682ebb3's code, not run there: its record_matched() is given only a time, None or a read time, never 0):
-	# that read would take the attributes only of entries changed since, none of these
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
-	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
-	with _a_supervised_job(job, monkeypatch) as run:
-		before = _matched(job)
-		assert before is not None and before[1] > max(os.lstat(path).st_ctime_ns for path in entries)
-		run.control.note_lost_root()
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('a batch while a lost root is noted')
-		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
-	# the 0 is in the vault between the two jobs, whose restart reads it (682ebb3 carries the time before)
-	assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0)
-	read = _xattrs_read(monkeypatch)
-	with _a_supervised_job(job, monkeypatch):
-		assert entries <= read, "the restart's start comparison cut the extended attributes off at the matched time"
-		assert _matched(job)[1] > before[1]
-
-
-def test_an_overflow_after_a_link_pointed_elsewhere_has_the_next_comparison_read_every_entrys_extended_attributes(job, tmp_path, poll_fast, monkeypatch):
-	# FAILS: C-n at an overflow (Task 10's fix round 2). The monitored path is a link to folder A (the job's folder), pointed at B on the same
-	# filesystem (so no batch's mount check fails), B A's copy but for one user.* attribute of its x, set before a change in A is backed up
-	# (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). The link is pointed at B inside the watcher's read, and that read ends with an overflow,
-	# with no monitor pass between: the watch after the overflow records B, another folder than A, which the watch before recorded, so it
-	# notes a lost root, and the comparison it queues reads every entry's extended attributes: the version holds B/x's attribute. 682ebb3
-	# notes nothing at an overflow: its comparisons cut the attributes off at the matched time, and no version gets it
-	from tests.test_moves_then_changes import user_xattrs_or_skip
-	user_xattrs_or_skip(job.monitor)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
-	link = str(tmp_path / 'monitor-link')
-	os.symlink(job.monitor, link)
-	b = str(tmp_path / 'b')
-	shutil.copytree(job.monitor, b)
-	entries = {os.path.join(link, 'x'), os.path.join(link, 'd'), os.path.join(link, 'd', 'x.txt')}
-	with _a_supervised_job(job, monkeypatch, monitor=link) as run:
-		os.setxattr(os.path.join(b, 'x'), 'user.k', b'b')
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('a change in A')
-		wait_until(_in_a_version(job, 'late.txt'), message='the change in A is in no version')
-		before = _matched(job)
-		assert before is not None and before[1] > os.lstat(os.path.join(b, 'x')).st_ctime_ns
-		ended = _full_comparisons_ended(monkeypatch)
-		read = _xattrs_read(monkeypatch)
-		watcher_thread = f'{job.job_name} watcher'
-		# no monitor pass between, made so: a table the watcher takes after the read that points the link (any mount table change on the
-		# machine, as other tests' mounts in a VM running the suite at once) meets B first and takes the lost root's way, not the
-		# overflow's. From here no table reaches the watcher, and the link is pointed in its second read from now: its first takes any
-		# table handed over before
-		monkeypatch.setattr(rv.FS_SIGNATURE_MONITOR, 'notify', lambda mount_table: None)
-		real_read = rv.inotify_simple.INotify.read
-		reads = []
-		armed = [True]
-		def read_then_overflow(inotify, *args, **kwargs):
-			events = real_read(inotify, *args, **kwargs)
-			if not armed[0] or threading.current_thread().name != watcher_thread:
-				return events
-			reads.append(None)
-			if len(reads) < 2:
-				return events
-			armed[0] = False
-			# pointed at B in one step, as ln -sfn does
-			os.symlink(b, link + '.new')
-			os.rename(link + '.new', link)
-			return list(events) + [rv.inotify_simple.Event(-1, rv.inotify_simple.flags.Q_OVERFLOW, 0, '')]
-		monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read_then_overflow)
-		wait_until(lambda: ended and ended[-1], message='no full comparison after the overflow committed')
-		assert not armed[0] and run.watcher_said('Watching the tree again after the overflow')
-		# the first comparison to end can be the overflow's own full_scan, taken before the new watch's note, which cuts the attributes off:
-		# the one the note brings reads them, so what is waited for is the version that holds B's x's attribute, as the assert below needs
-		wait_until(lambda: _attribute(os.path.join(committed_versions(job)[-1], 'x')) == b'b', message="the version lacks B's x's attribute")
-		version = committed_versions(job)[-1]
-		assert not os.path.lexists(os.path.join(version, 'late.txt'))
-		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: the comparison after the overflow cut it off"
-		assert entries <= read and run.attempts == [1]
-
-
-def _pool_check_fails_once(monkeypatch, job, monitored):
-	'''
-	From now on, the first rv.PoolGuard.require() call on the job's backuper thread (a poll() of the batch's guard too) fails the step as a
-	pool's problem does, and rv.monitored_pool_problem(), the backuper's look at the monitored folder's own pool after it, answers one when
-	monitored (the monitored folder on the pool that failed) and none else (the vault's pool alone). The reason raised goes in the list
-	returned.
-	'''
-	raised = []
-	real = rv.PoolGuard.require
-	backuper_thread = f'{job.job_name} backuper'
-	def require(guard):
-		if not raised and threading.current_thread().name == backuper_thread:
-			raised.append(f'pool {job.monitor} was mounted again during this step')
-			raise rv.PoolNotReady(raised[0])
-		return real(guard)
-	monkeypatch.setattr(rv.PoolGuard, 'require', require)
-	# the guard holds the monitored folder's state as the batch began; off a pool here, so the look's answer stands in
-	monkeypatch.setattr(rv, 'monitored_pool_problem', lambda guard, monitor_path: raised[0] if monitored and guard is not None else None, raising=False)
-	return raised
-
-
-@pytest.mark.parametrize('pool', ["the monitored folder's", "the vault's"])
-def test_a_pool_problem_of_the_monitored_folder_has_the_next_attempts_comparison_read_every_entrys_extended_attributes(job, poll_fast, monkeypatch, pool):
-	# FAILS (the monitored folder's variant alone; the vault's passes on 682ebb3 as a control): C-n at the pool guard (Task 10's fix round 2;
-	# t10f1-review A 1). A batch fails on a pool's problem its guard meets first (a remount or a lazy unmount of a pool at the monitored folder,
-	# met by its poll() before the watcher's look). the monitored folder's: the backuper's look at the monitored folder's own pool finds the
-	# problem, so the next attempt's first batch stores the void and its start comparison reads every entry's extended attributes
-	# (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). the vault's: the monitored folder's pool has none, and that comparison reads the
-	# attributes only of entries changed since the matched time, none of these. Each commit records its own time. 682ebb3 notes no lost root
-	# at a pool's problem: the monitored folder's variant's comparison reads none of the attributes
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
-	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
-	with _a_supervised_job(job, monkeypatch) as run:
-		before = _matched(job)
-		assert before is not None and before[1] > max(os.lstat(path).st_ctime_ns for path in entries)
-		ended = _full_comparisons_ended(monkeypatch)
-		read = _xattrs_read(monkeypatch)
-		raised = _pool_check_fails_once(monkeypatch, job, pool == "the monitored folder's")
-		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
-			f.write('the batch whose pool check fails')
-		wait_until(lambda: ended and ended[-1], message="the next attempt's start comparison did not commit")
-		assert len(raised) == 1 and run.attempts == [1, 2] and ended == [True]
-		assert _in_a_version(job, 'late.txt')()
-		if pool == "the vault's":
-			assert not entries & read, "a problem of the vault's pool alone was taken for a lost root"
-		else:
-			assert entries <= read, "the next attempt's comparison cut the extended attributes off at the matched time"
-		assert _matched(job)[1] > before[1]
-
+		assert os.listxattr(os.path.join(version, 'x')) == ['user.k'] and os.getxattr(os.path.join(version, 'x'), 'user.k') == b'b', "the version lacks B's x's attribute"
+		assert run.attempts == [1]
 
 
 # ---- round 0.56, spec §9 (Task 7): a disk listed again in a mergerfs pool mounted inside the monitored folder. The job's two threads, as

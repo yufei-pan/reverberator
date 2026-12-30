@@ -1669,8 +1669,8 @@ class SteppedClock:
 
 
 def test_an_xattr_changed_5_s_before_its_batchs_first_event_is_compared(job, logged):
-	# chrony steps the clock forward by a second or two right after boot: an entry the batch changed can have a ctime up
-	# to VERIFY_CTIME_MARGIN_SECONDS (10 s) before its batch's first event, and its xattrs are still compared
+	# chrony steps the clock forward by a second or two right after boot: an entry the batch changed can have a ctime before
+	# its batch's first event, and its xattrs are still compared
 	seed_monitor(job, {'D/a': 'a', 'keep': 'k'})
 	m = job.monitor
 	user_xattrs_or_skip(f'{m}/D/a')
@@ -1683,37 +1683,9 @@ def test_an_xattr_changed_5_s_before_its_batchs_first_event_is_compared(job, log
 	assert_moved_cleanly(logged)
 
 
-def test_the_queue_stamps_the_wall_clock_time_of_a_batchs_first_event():
-	queue = rv.ChangeEventQueue('/m')
-	assert queue.first_wall_ns is None
-	before = time.time_ns()
-	queue.append(rv.ChangeEvent(1.0, False, 'modify', '/m/a', None))
-	stamp = queue.first_wall_ns
-	assert before <= stamp <= time.time_ns()
-	queue.append(rv.ChangeEvent(2.0, False, 'modify', '/m/b', None))
-	assert queue.first_wall_ns == stamp
-	taken = queue.take()
-	assert taken.first_wall_ns == stamp and queue.first_wall_ns is None
-	assert rv.touched_scopes(taken, '/m').changed_since_wall == stamp
-
-
-def test_the_ctime_bound_is_the_earlier_of_the_two_clocks(monkeypatch):
-	margin = rv.VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9
-	now = time.time_ns()
-	# a wall clock that stepped forward a minute after the first event: the first event's wall time is the earlier
-	monkeypatch.setattr(rv, 'time', SteppedClock(60))
-	assert abs(rv.ctime_bound(time.monotonic(), now) - (now - margin)) < 10 ** 8
-	# one that stepped back a minute: now less the time since the first event is the earlier
-	monkeypatch.setattr(rv, 'time', SteppedClock(-60))
-	assert abs(rv.ctime_bound(time.monotonic(), now) - (now - 60 * 10 ** 9 - margin)) < 10 ** 8
-	# a full comparison's bound is a wall time alone
-	assert rv.ctime_bound(None, now) == now - margin
-	assert rv.ctime_bound(None) is None
-
-
 def test_an_xattr_changed_before_a_forward_clock_step_is_compared(job, logged, monkeypatch):
-	# the wall clock steps forward a minute between the batch's first event and its verification: the bound is the first
-	# event's wall time, so the xattr the batch lost is still synced
+	# the wall clock steps forward a minute between the batch's first event and its verification: the xattr the batch
+	# lost is still synced
 	seed_monitor(job, {'D/a': 'a', 'keep': 'k'})
 	m = job.monitor
 	user_xattrs_or_skip(f'{m}/D/a')
@@ -1732,7 +1704,7 @@ def test_an_xattr_changed_before_a_forward_clock_step_is_compared(job, logged, m
 @pytest.mark.parametrize('only_sync_attributes', [True, False])
 def test_a_full_comparison_syncs_an_xattr_set_while_nothing_watched(job, logged, only_sync_attributes):
 	# setfattr right after the daemon starts, before its watches are in place ( race_xattr.py ): the comparison at the
-	# start reads the xattrs of the entries changed since the version before the latest, by their ctime
+	# start reads the xattrs of the entries changed since they were backed up
 	seed_monitor(job, {'x': 'x', 'y': 'y'})
 	m = job.monitor
 	user_xattrs_or_skip(f'{m}/x')
@@ -1772,12 +1744,10 @@ def test_a_killed_commit_then_a_restart_drops_an_xattr_the_user_removed(job, log
 
 
 def test_a_full_comparison_reads_the_xattrs_of_recently_changed_entries_only(job, monkeypatch):
-	# entries whose ctime is before the bound cost one compare of numbers each, and no xattr read
+	# entries whose change time is still their row's cost one compare of numbers each, and no xattr read
 	seed_monitor(job, {f'f{i}': str(i) for i in range(20)})
 	m = job.monitor
 	user_xattrs_or_skip(f'{m}/f0')
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0.25)
-	time.sleep(1.5)
 	run_backup(job)
 	os.setxattr(f'{m}/f3', 'user.k', b'v')
 	compared = []

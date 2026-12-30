@@ -1275,7 +1275,7 @@ def recording_reads_and_copies(monkeypatch):
 
 def roll_forward(job, **options):
 	'''The next attempt: the scan finds the cut batch's tree, and its first batch, the start's full comparison, rolls it forward.'''
-	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, matched_since=time.time_ns(),
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 		only_sync_attributes=options.get('only_sync_attributes', False), keep_n_versions=0, backup_size_limit='0')
 	manifest.close()
 	assert committed is True
@@ -1283,7 +1283,7 @@ def roll_forward(job, **options):
 
 def first_batch(job, info):
 	'''The daemon's first batch after its start: it reuses the start's scan (do_backup() with a vaultInfo).'''
-	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, matched_since=time.time_ns(),
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 		only_sync_attributes=False, keep_n_versions=0, backup_size_limit='0', vaultInfo=info)
 	manifest.close()
 	return committed

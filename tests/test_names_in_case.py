@@ -13,7 +13,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import time
 import unicodedata
 from collections import Counter, OrderedDict
 from types import SimpleNamespace
@@ -94,7 +93,7 @@ class Vault:
 	def attempt(self, *events) -> bool:
 		'''A batch of events, each (event, rel, the rel moved from where it is a move), a folder's rel ending with /; with none, the full comparison of a start.'''
 		if not events:
-			return run_do_backup(self.job, OrderedDict(), self.options, matched_since=time.time_ns())
+			return run_do_backup(self.job, OrderedDict(), self.options)
 		return attempt_events(self.job, [(rel.endswith('/'), event, rel.rstrip('/'), source[0].rstrip('/') if source else None) for event, rel, *source in events], **self.options)
 
 	def backup(self, *events, out=None, told=None) -> None:
@@ -2015,7 +2014,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 			f.write(text)
 	for rel in ('Makefile', 'Sub/file', 'sub/file'):
 		put(rel, rel)
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	put('makefile', 'mm')
 	os.rename(at('Makefile'), at('MAKEFILE'))
 	os.chmod(at('Sub'), 0o700)
@@ -2031,7 +2030,7 @@ def test_a_vault_that_tells_the_cases_apart_is_asked_nothing_but_once_an_open(jo
 	assert attempt_events(job, [(False, 'move', 'dir/moved', 'dir/unseen'), (True, 'move', 'Dir2', 'dir')]) is True
 	# one over another, whose old copy is linked in with no look at its place
 	os.replace(at('Sub/file'), at('sub/file'))
-	assert run_do_backup(job, OrderedDict(), {}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {}) is True
 	assert not askers & {'old_copy', 'old_place'}
 	assert len(asked) == len(opened) == 5
 	newest = max(filter(rv.is_version_folder_name, os.listdir(job.job_vault)), key=rv.vault_version_number)

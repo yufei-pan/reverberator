@@ -1032,7 +1032,7 @@ class MixedBatch(Shape):
 
 	def work(self, job, points: CutPoints) -> bool:
 		entries, touched = batch3_of(job)
-		committed = run_do_backup(job, entries, self.options, touched=touched, matched_since=time.time_ns())
+		committed = run_do_backup(job, entries, self.options, touched=touched)
 		points.finished()
 		return committed
 
@@ -2943,13 +2943,12 @@ def test_a_whole_newest_version_with_a_part_on_each_disk_of_a_pool_is_no_loss(mo
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_cut_backups_folder_on_a_disk_out_at_the_first_look_is_copied_again(monkeypatch, capsys):
+def test_a_cut_backups_folder_on_a_disk_out_at_the_first_look_is_copied_again(capsys):
 	# FAILS on the base: no line tells the loss, and V3 and V4 lack b/, b/y.txt and c.txt. The state of
 	# tests/test_r_scan.py::test_of_two_folders_a_cut_backups_hidden_on_a_pool_with_its_database_shown on a real mergerfs pool of two f2fs disks: V0 to V2,
 	# and V3 cut as its list is written, with b out of the pool's list, so all is on a; V3's folder copied to b and removed from a, the pool mounted again
 	# over both, and b taken out of its list (a daemon's first look: no record holds b). One WARNING, and V3 and V4, made meanwhile, are the tree; b listed
 	# again: the two folders numbered 3 are refused with the step that keeps the cut one, which done leaves V0 to V2 whole, and the next backup is the tree
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with real_pool() as root:
 		job = create_job(root)
 		vault = job.job_vault
@@ -3001,13 +3000,12 @@ def test_a_cut_backups_folder_on_a_disk_out_at_the_first_look_is_copied_again(mo
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_files_of_a_sound_version_on_a_disk_out_at_the_first_look_are_copied_again(monkeypatch, capsys):
+def test_files_of_a_sound_version_on_a_disk_out_at_the_first_look_are_copied_again(capsys):
 	# FAILS on the base: no line, and V3 and V4 lack big/1, big/2 and c/. The state of tests/test_r_scan.py::test_files_of_a_whole_version_on_a_disk_out_are_copied_again
 	# on a real mergerfs pool of two f2fs disks: V0 to V2 made with b out of the pool's list, so all is on a; a part of V2's folder, with big/1, big/2 and c/ in
 	# it, moved to b by hand; the pool mounted again over both, and a start, which finds V2 whole; then mounted again and b taken out
 	# of its list (a daemon's first look: no record holds b). One WARNING, and V3 and V4, made meanwhile, are the tree; b listed again: V0 to V2 read
 	# what they held, and the next backup is the tree
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with real_pool() as root:
 		job = create_job(root)
 		vault = job.job_vault
@@ -3069,7 +3067,6 @@ def test_a_running_job_on_a_real_pool_looks_again_once_a_disk_went_or_is_another
 	# pool's list, b/y.txt of it then moved to b by hand; the job started, and once its first comparison is committed the pool mounted again without b, or b unmounted and a copy of
 	# it, which lacks b/y.txt, mounted at its place. The next batch, one of events, tells the loss and V1 is the tree, read while the copy is mounted, as the pool puts what
 	# that batch writes on either disk
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with exdev_pool() as pool, LoopImage(os.path.join(pool.root, 'c'), 256) as third:
 		job = create_job(pool.root)
 		vault, (a, b) = job.job_vault, map(os.path.realpath, pool.branches)

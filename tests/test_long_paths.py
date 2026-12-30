@@ -224,15 +224,6 @@ def probe_folders_left(vault) -> list:
 	return [name for name in (os.listdir(staging) if os.path.isdir(staging) else []) if name.startswith(PROBE_PREFIX)]
 
 
-def matched(job):
-	'''The vault's matched time: (the version it is recorded for, ns), or None.'''
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		return manifest.matched
-	finally:
-		manifest.close()
-
-
 def tracked(job, rel):
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
@@ -766,33 +757,6 @@ def test_on_a_pool_the_longest_branchs_path_counts_in_the_length_of_the_version(
 
 
 # ---- cleanup 2 (Task 9's minors, rulings R20 and R21's list)
-
-
-def test_a_full_comparison_meeting_only_an_entry_left_out_moves_the_matched_time(job):
-	# fails on 2c0159d: the left-out entry's key in `reported` was its plain path, as an unreadable file's is, which holds the matched time:
-	# an entry that stays in the tree then held it at every full comparison, and widened the next one's extended-attribute window for good
-	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4041)
-	run_backup(job, matched_since=1)
-	assert matched(job)[1] == 1
-	times = os.stat(folder)
-	write(os.path.join(folder, 'f'), 'f')
-	os.utime(folder, ns=(times.st_atime_ns, times.st_mtime_ns))
-	versions = committed_versions(job)
-	assert run_backup(job, matched_since=2) == versions
-	assert matched(job) == (os.path.basename(versions[-1]), 2)
-
-
-def test_a_committed_batch_beside_an_entry_left_out_moves_the_matched_time(job):
-	# fails on 2c0159d: as above, at the commit
-	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4041)
-	run_backup(job, matched_since=1)
-	file = os.path.join(folder, 'f')
-	write(file, 'f')
-	write(os.path.join(job.monitor, 'a'), 'a2')
-	versions = backup(job, ('a', 'modify'), (rel_of(job, file), 'create'), matched_since=2)
-	assert len(versions) == 2 and matched(job) == (os.path.basename(versions[-1]), 2)
 
 
 def test_a_move_from_a_source_the_version_never_held_to_a_path_that_fits_has_no_line_for_the_source(job, capsys):
@@ -2645,7 +2609,7 @@ def test_a_batch_killed_at_any_step_goes_on_beside_an_entry_past_the_limit(job, 
 	options = dict(only_sync_attributes=True, keep_n_versions=0)
 	raw = [rv.ChangeEvent(time.monotonic(), False, 'modify', a, None)]
 	def change_elsewhere():
-		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 	def newest_size():
 		newest = rv.list_versions(job.job_vault)[-1]
 		return newest.size, newest.inodes
@@ -3257,10 +3221,10 @@ def test_a_batch_whose_only_change_is_a_long_named_file(job, name_limited_vault,
 def test_a_long_named_file_beside_a_sibling_change(job, name_limited_vault, monkeypatch, capsys, setup):
 	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
 	# In 'limit' the sibling alone is backed up and the long file has its line, the estimate charging nothing for it; in 'probe' both are
-	# backed up and charged, with no line. The version records the batch's own matched time: the name's line is no plain path in reported
+	# backed up and charged, with no line
 	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
-	run_backup(job, matched_since=1)
+	run_backup(job)
 	long_file = os.path.join(job.monitor, 'f' * size)
 	with open(long_file, 'wb') as f:
 		f.write(b'f' * (1 << 20))
@@ -3273,9 +3237,9 @@ def test_a_long_named_file_beside_a_sibling_change(job, name_limited_vault, monk
 	real = rv.get_backup_size_inode
 	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda *args, **kwargs: estimates.append(real(*args, **kwargs)) or estimates[-1])
 	capsys.readouterr()
-	versions = watched(job, ('modify', sibling), ('create', long_file), matched_since=2)
+	versions = watched(job, ('modify', sibling), ('create', long_file))
 	assert len(versions) == 2 and version_names(job, 1) == sorted(rel_of(job, path) for path in charged) and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
-	assert estimates == [expected] and matched(job) == (os.path.basename(versions[-1]), 2)
+	assert estimates == [expected]
 	assert name_lines(capsys, name_limited_vault) == (lines_of(long_file) if setup == 'limit' else {})
 	assert probes(name_limited_vault) == ['f' * size]
 
@@ -3471,25 +3435,22 @@ def test_the_name_rule_counts_bytes_not_characters(job, name_limited_vault, caps
 def test_a_full_comparison_meeting_a_long_name(job, name_limited_vault, capsys, setup):
 	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
 	# The comparison finds the name untracked: in 'limit' the check drops it with one line and no version is made, in 'probe' it is backed
-	# up, with no line; either way the matched time moves to the comparison's own: the check's line writer put no plain path in reported
+	# up, with no line
 	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
-	versions = run_backup(job, matched_since=1)
+	versions = run_backup(job)
 	long_file = os.path.join(job.monitor, 'f' * size)
 	# the root's times kept, so the file is the only difference the comparison finds
 	times = os.stat(job.monitor)
 	write(long_file, 'f')
 	os.utime(job.monitor, ns=(times.st_atime_ns, times.st_mtime_ns))
 	capsys.readouterr()
-	mark = time.time_ns()
 	if setup == 'limit':
-		assert run_backup(job, matched_since=time.time_ns()) == versions
+		assert run_backup(job) == versions
 		assert name_lines(capsys, name_limited_vault) == lines_of(long_file)
 	else:
-		versions = run_backup(job, matched_since=time.time_ns())
+		versions = run_backup(job)
 		assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'f' * size] and name_lines(capsys, name_limited_vault) == {}
-	found = matched(job)
-	assert found[0] == os.path.basename(versions[-1]) and found[1] >= mark
 	assert probes(name_limited_vault) == ['f' * size]
 
 
@@ -5257,8 +5218,8 @@ def test_held_name_line_is_total(job, monkeypatch, capsys, case):
 	# pass on 0.55.9, and fail on a build whose rule can raise, as backuper()'s handler would then raise in place of failing the job. Each error raised by a batch
 	# (do_backup() stood in), through backuper()'s handlers: an OSError with no filename; a JobFailure of VaultNames.probe() from its mkdir's
 	# EINVAL on a bytes, relative filename (.name-probe-...); an ENAMETOOLONG of a 300-byte name while os.pathconf() of the job vault raises; a
-	# PoolNotReady from an ENOENT on a held name's path; a MonitoredMountChanged from an EIO: each keeps its raw line, the exception's type and
-	# the handler's flow (the mount changed still notes the lost root, the pool's problem off a pool none). An EINVAL whose path holds a:b on a
+	# PoolNotReady from an ENOENT on a held name's path; a JobFailure of check_monitored_mount() from an EIO: each keeps its raw line, the exception's type and
+	# the handler's flow. An EINVAL whose path holds a:b on a
 	# vault the handler does not know the type of (the test sets none: the host's filesystem, where only a program error gives EINVAL) gets the
 	# line, its strerror kept
 	os.makedirs(job.job_vault, exist_ok=True)
@@ -5299,8 +5260,8 @@ def test_held_name_line_is_total(job, monkeypatch, capsys, case):
 			try:
 				raise OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(version, HELD_FILE))
 			except OSError as e:
-				raise rv.MonitoredMountChanged(f'the monitored filesystem changed under {job.monitor}') from e
-		except rv.MonitoredMountChanged as e:
+				raise rv.JobFailure(f'the monitored filesystem changed under {job.monitor}') from e
+		except rv.JobFailure as e:
 			error = e
 	else:
 		error = OSError(errno.EINVAL, os.strerror(errno.EINVAL), os.path.join(version, 'd', 'a:b'))
@@ -5308,10 +5269,9 @@ def test_held_name_line_is_total(job, monkeypatch, capsys, case):
 	if case == 'a:b on ext4':
 		the_line(attempt, 'd/a:b')
 		return
-	reason, out, control = attempt
+	reason, out, _ = attempt
 	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'
 	assert reason == rv.shown(raw) and ('Traceback' in out) != isinstance(error, rv.JobFailure)
-	assert control.lost_roots() == (1 if case == 'the monitored mount changed' else 0)
 	if case == 'pathconf raising' and hasattr(rv, 'held_name_line'):
 		assert asked
 
@@ -6125,9 +6085,11 @@ def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, r
 	# Spec section 7's test 6, with Only Sync Attributes on and off, on a stand-in of ntfs3's own names (ntfs3_names()): [vault] listed on a vault the
 	# mount table types ntfs3, its copies cut to 100 ns (cut_to_100_ns()): the deferred entry's outcomes (1), (3) and (4); [monitored] listed on the
 	# monitored tree, the vault untyped (outcome (5): an ext4, XFS or f2fs vault refuses such a name, as the stand-in does off its root). V0 of a
-	# (5,000 bytes), b and d/c; b changed and its batch, which records its read time, then a full comparison at once, inside the daemon's 10-s
-	# margin: no version; a chmod of b to its own mode and its batch: no version (the attrib drops out); mkdir n; mv a n/a, seen as a delete and a
+	# (5,000 bytes), b and d/c; b changed and its batch, then a full comparison at once, with every entry changed less than a minute ago
+	# (LOOK_SETTLED_SECONDS as the daemon has it), so that each has its attributes compared: no version; a chmod of b to its own mode and its batch: no version (the attrib drops out); mkdir n; mv a n/a, seen as a delete and a
 	# create, and its batch: its n/a is the version before's a by inode, nothing copied or synced to it; then a full comparison: no version
+	from tests.conftest import REAL_LOOK_SETTLED_SECONDS
+	monkeypatch.setattr(rv, 'LOOK_SETTLED_SECONDS', REAL_LOOK_SETTLED_SECONDS)
 	typed = side == 'vault'
 	cut = cut_to_100_ns(monkeypatch, job.job_vault) if typed else None
 	if typed:
@@ -6137,7 +6099,7 @@ def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, r
 	versions = run_backup(job, only_sync_attributes=osa)
 	assert len(versions) == 1 and (cut or not typed)
 	write(at(job, 'b'), 'b, changed')
-	versions = watched(job, ('modify', at(job, 'b')), matched_since=time.time_ns(), only_sync_attributes=osa)
+	versions = watched(job, ('modify', at(job, 'b')), only_sync_attributes=osa)
 	assert len(versions) == 2
 	assert run_backup(job, only_sync_attributes=osa) == versions
 	os.chmod(at(job, 'b'), stat.S_IMODE(os.lstat(at(job, 'b')).st_mode))

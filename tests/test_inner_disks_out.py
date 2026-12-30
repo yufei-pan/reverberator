@@ -6,7 +6,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import change_list_of, committed_versions, on_folder_open, run_backup, seed_monitor, wait_until, write_fstab
-from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _real_table, _recorded, fake_mount_table,
+from tests.test_inner_mounts import (_ADiskTheMonitorSees, _AJobsTwoThreads, _fake_mounts, _lines, _modify, _mount_line, _read, _real_table, tracked_inner_mounts, fake_mount_table,
 	ONCE_VENUES)
 from tests.test_io_errors import _Batches
 from tests.test_pool_pause import _at_the_start, _pool_of_folders, _told, _write, UNMOUNTED
@@ -23,14 +23,13 @@ def _rows_under(version, folder) -> list:
 @pytest.mark.parametrize('retired', ['its line taken out of fstab', 'its folder removed'])
 def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds(job, poll_fast, monkeypatch, retired):
 	# fails on 0.56.6 (V1 lacks disk/f.txt, with no line): disk/ is a disk in /etc/fstab. It is out, and a service writes log.txt into the bare folder: V1
-	# keeps the disk's files and lacks log.txt, the mount stays remembered, the matched time is held, and one NOT BACKED UP line says how to retire it.
+	# keeps the disk's files and lacks log.txt, the mount stays remembered, and one NOT BACKED UP line says how to retire it.
 	# The disk back as it was: no row under disk/, so nothing of it is copied again. Retired as the line says: V2 has what the folder holds, or no folder
 	folder = os.path.join(os.path.realpath(job.monitor), 'disk')
 	write_fstab(folder)
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'disk/sub/g.txt': 'g'})
 	_fake_mounts(monkeypatch, job, ['disk/'])
-	run_backup(job, matched_since=time.time_ns())
-	(_, since), _ = _recorded(job)
+	run_backup(job)
 	aside = os.path.join(job.root, 'the-disk')
 	def out():
 		_fake_mounts(monkeypatch, job, [])
@@ -39,10 +38,10 @@ def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds
 	out()
 	_write(job.monitor, 'a.txt', 'changed')
 	said = _told(monkeypatch)
-	v1 = run_backup(job, matched_since=time.time_ns())[1]
+	v1 = run_backup(job)[1]
 	assert _read(os.path.join(v1, 'disk', 'f.txt')) == 'f' and _read(os.path.join(v1, 'disk', 'sub', 'g.txt')) == 'g', 'the files of a disk that is only out left the version'
 	assert _read(os.path.join(v1, 'a.txt')) == 'changed' and not os.path.lexists(os.path.join(v1, 'disk', 'log.txt'))
-	assert _recorded(job) == ((os.path.basename(v1), since), ['disk/'])
+	assert tracked_inner_mounts(job) == ['disk/']
 	assert said == [f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(job.monitor, 'disk')}: an inner disk's folder, paused while {folder} is not mounted ({rv.FSTAB_PATH} names it), "
 		'holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, '
 		f'take its line out of {rv.FSTAB_PATH} and give {folder} files of its own if it has none, or remove {folder})']
@@ -59,7 +58,7 @@ def test_an_inner_disk_that_fstab_names_is_paused_whatever_its_bare_folder_holds
 	else:
 		write_fstab()
 	newest = run_backup(job)[-1]
-	assert said == [] and _recorded(job)[1] == []
+	assert said == [] and tracked_inner_mounts(job) == []
 	if retired == 'its folder removed':
 		assert not os.path.lexists(os.path.join(newest, 'disk'))
 	else:
@@ -229,7 +228,7 @@ def test_a_disk_out_and_back_within_one_walk_loses_nothing(request, job, poll_fa
 	try:
 		disk.mount()
 		threads = _AJobsTwoThreads(job, monkeypatch)
-		assert len(committed_versions(job)) == 1 and _recorded(job)[1] == ['disk/']
+		assert len(committed_versions(job)) == 1 and tracked_inner_mounts(job) == ['disk/']
 		# after the watcher's subscription, so a table here has been handed to the job before
 		tables, went = [], []
 		rv.FS_SIGNATURE_MONITOR.subscribe(tables.append)
@@ -261,7 +260,7 @@ def test_a_disk_out_and_back_within_one_walk_loses_nothing(request, job, poll_fa
 		assert queued == [('scan', os.path.join(job.monitor, 'disk'))]
 		threads.batch(_modify(job, 'a.txt', 'again'))
 		versions = committed_versions(job)
-		assert _read(os.path.join(versions[2], 'disk', 'f.txt')) == 'changed on the disk' and _recorded(job)[1] == ['disk/']
+		assert _read(os.path.join(versions[2], 'disk', 'f.txt')) == 'changed on the disk' and tracked_inner_mounts(job) == ['disk/']
 		with threads.lock:
 			assert not list(threads.queue)
 	finally:

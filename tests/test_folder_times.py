@@ -281,14 +281,8 @@ def test_a_folder_whose_metadata_the_copy_could_not_take_gets_the_monitored_ones
 	monkeypatch.setattr(rv, 'copy_new_folder_meta', failing)
 	with open(os.path.join(job.monitor, 'keep'), 'w') as f:
 		f.write('v1')
-	v1 = run_backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]), matched_since=time.time_ns())[-1]
+	v1 = run_backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]))[-1]
 	assert meta(os.path.join(v1, 'D')) == meta(os.path.join(job.monitor, 'D'))
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		# taken from the tree, so the vault matches it again
-		assert manifest.matched is not None and manifest.matched[0] == os.path.basename(v1)
-	finally:
-		manifest.close()
 
 
 def test_written_folders_follow_the_folder_moves():

@@ -17,7 +17,7 @@ import reverberator as rv
 from tests import test_pool_short_listing as short_listing
 from tests.harness import committed_versions, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_inner_mounts import _AnInnerPoolsWatcher, _InnerWatches
-from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _in_one_read, _ready_watch, _refusing, _wait_watch_ready, _walks, _watcher_lines
+from tests.test_inotify import _a_supervised_job, _appended, _consume_batch, _in_one_read, _ready_watch, _refusing, _unwatched, _wait_watch_ready, _walks, _watcher_lines
 from tests.test_io_errors import _read
 
 LINE = 'Not watching every folder in '
@@ -101,6 +101,7 @@ def test_a_change_in_a_folder_the_walk_missed_is_in_the_next_version(job, pool, 
 	# cannot list the monitored folder at the start, and can by the batch before the changes, at whose take the watcher looks again
 	run_backup(job)
 	pool.miss('d1', '', 'only_here', once=missed == 'once')
+	unwatched = _unwatched(monkeypatch)
 	with _a_supervised_job(job, monkeypatch) as run:
 		if missed != 'once':
 			pool.well()
@@ -109,7 +110,7 @@ def test_a_change_in_a_folder_the_walk_missed_is_in_the_next_version(job, pool, 
 		write(job, 'only_here/new', 'new')
 		wait_until(lambda: (reads(job, 'only_here/deep/f'), reads(job, 'only_here/new')) == ('changed', 'new'), message='the changes in only_here are in no version')
 		assert len(run.watcher_said(LINE)) == (missed != 'once')
-		wait_until(lambda: run.queue[0].read_wall_ns is not None, message='no read time though every folder is watched')
+		wait_until(lambda: not unwatched(), message='a folder is still taken for unwatched')
 
 
 @pytest.mark.inotify
@@ -134,17 +135,18 @@ def test_a_file_moved_into_a_folder_the_walk_missed_keeps_a_copy(job, pool, monk
 
 @pytest.mark.inotify
 def test_while_the_disk_fails_the_folder_is_looked_at_and_not_walked(job, pool, monkeypatch):
-	# FAILS: nothing says that only_here has no watch, and nothing holds the matched time. d1 fails through two batches: one line, the start's;
-	# each take asks it for the monitored folder alone, and walks nothing; no read time is published. Once it lists, the next take walks the
+	# FAILS: nothing says that only_here has no watch. d1 fails through two batches: one line, the start's;
+	# each take asks it for the monitored folder alone, and walks nothing; the folder stays unwatched. Once it lists, the next take walks the
 	# folder once and has it compared once; after that a take asks nothing
 	run_backup(job)
 	pool.miss('d1', '', 'only_here')
 	walks = _walks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _a_supervised_job(job, monkeypatch) as run:
 		for text in ('one', 'two'):
 			another_version(job, text)
 		assert run.watcher_said(LINE) == [f'{LINE}{job.monitor}: [Errno 5] Input/output error: {pool.at("d1")!r}; looked at again at each backup']
-		assert walks == [job.monitor] and run.queue[0].read_wall_ns is None and run.queued('full_scan') == []
+		assert walks == [job.monitor] and unwatched() and run.queued('full_scan') == []
 		pool.well()
 		another_version(job, 'three')
 		wait_until(lambda: run.queued('full_scan') == [job.monitor], message='the tree is not walked again once the disk lists')
@@ -152,7 +154,7 @@ def test_while_the_disk_fails_the_folder_is_looked_at_and_not_walked(job, pool, 
 		pool.listed.clear()
 		another_version(job, 'four')
 		assert walks == [job.monitor] * 2 and run.queued('full_scan') == [job.monitor] and pool.listed == []
-		assert len(run.watcher_said(LINE)) == 1 and run.queue[0].read_wall_ns is not None
+		assert len(run.watcher_said(LINE)) == 1 and not unwatched()
 
 
 @pytest.mark.inotify
@@ -176,6 +178,7 @@ def test_what_a_disk_cannot_list_yet_as_it_answers_again_is_said_then(job, pool,
 	# FAILS: no line. d1 cannot list the monitored folder at the start; a take later it can, but not photos: the walk of that take asks as the start's does
 	pool.miss('d1', '', 'only_here')
 	lines, appended = _watcher_lines(monkeypatch), _appended(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		pool.well()
 		pool.failing[pool.at('d1', 'photos')] = errno.EIO, False, False
@@ -183,7 +186,7 @@ def test_what_a_disk_cannot_list_yet_as_it_answers_again_is_said_then(job, pool,
 		_consume_batch(to_process, lock, flag)
 		wait_until(lambda: ('full_scan', job.monitor) in appended, message='the walk was not made again')
 		assert [line for line, _ in lines if line.startswith(LINE)][1:] == [f'{LINE}{job.monitor}/photos: [Errno 5] Input/output error: {pool.at("d1", "photos")!r}; looked at again at each backup']
-		assert to_process.read_wall_ns is None
+		assert unwatched()
 
 
 @pytest.mark.inotify
@@ -193,8 +196,9 @@ def test_a_folder_the_pool_lists_and_cannot_open_is_said_once(job, pool, monkeyp
 		raise OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(job.monitor, 'photos'))
 	on_folder_open(monkeypatch, os.path.join(job.monitor, 'photos'), fail)
 	lines, walks = _watcher_lines(monkeypatch), _walks(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, _, _):
-		assert walks == [job.monitor] and to_process.read_wall_ns is None
+		assert walks == [job.monitor] and unwatched()
 	assert len([line for line, _ in lines if line.startswith('Not watching')]) == 1
 
 
@@ -239,8 +243,9 @@ def test_a_start_asks_the_disks_of_a_pool_inside_the_monitored_folder(job, fake_
 	pool.failing[pool.at('i1', 'x')] = errno.EIO, False, False
 	lines = _watcher_lines(monkeypatch)
 	pool.listed.clear()
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, _, _):
-		assert to_process.read_wall_ns is None
+		assert unwatched()
 	assert [line for line, _ in lines if line.startswith(LINE)] == [f'{LINE}{job.monitor}/inner/x: [Errno 5] Input/output error: {pool.at("i1", "x")!r}; looked at again at each backup']
 	assert {(place, pool.listed.count(place)) for place in pool.listed if place not in (pool.at('i1', 'x'), pool.at('i2', 'x'))} == {(pool.at('i1'), 1), (pool.at('i2'), 1)}
 
@@ -252,8 +257,9 @@ def test_a_monitored_folder_given_through_a_link_asks_the_disks_of_its_pool(job,
 	os.symlink(job.monitor, link)
 	pool.failing[pool.at('d1')] = errno.EIO, False, False
 	lines = _watcher_lines(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job._replace(monitor=link)) as (to_process, _, _):
-		assert to_process.read_wall_ns is None
+		assert unwatched()
 	assert [line for line, _ in lines if line.startswith(LINE)] == [f'{LINE}{link}: [Errno 5] Input/output error: {pool.at("d1")!r}; looked at again at each backup']
 
 
@@ -304,8 +310,9 @@ def test_what_the_pool_goes_by_is_not_missed(job, pool, fake_pool, monkeypatch, 
 					os.makedirs(os.path.join(top, 'thing', 'in'))
 		monkeypatch.setattr(rv, 'iter_tree_entries', then_made)
 	lines, walks, appended = _watcher_lines(monkeypatch), _walks(monkeypatch), _appended(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job, **kwargs) as (to_process, lock, flag):
-		wait_until(lambda: to_process.read_wall_ns is not None, message='a folder is taken for unwatched')
+		wait_until(lambda: not unwatched(), message='a folder is taken for unwatched')
 		if what not in ('a_file_of_that_name', 'made_as_the_walk_passes'):
 			assert walks == [job.monitor]
 		if what == 'made_as_the_walk_passes':
@@ -389,6 +396,7 @@ def test_a_folder_whose_watch_failed_is_watched_though_the_pool_does_not_show_al
 	_refusing(monkeypatch, refusals, [])
 	pool.short.add(os.path.join(top, 'deep'))
 	appended = _appended(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
 		refusals.clear()
@@ -398,7 +406,7 @@ def test_a_folder_whose_watch_failed_is_watched_though_the_pool_does_not_show_al
 			write(job, f'only_here/{time.monotonic_ns()}', 'late')
 			return any(event == 'create' and os.path.dirname(path) == top for event, path in appended)
 		wait_until(heard, message='only_here is not watched')
-		assert to_process.read_wall_ns is None
+		assert unwatched()
 
 
 @pytest.mark.inotify
@@ -407,13 +415,14 @@ def test_a_folder_the_skip_list_leaves_out_holds_no_folder_unwatched(job, pool, 
 	# out, keeps nothing from being walked
 	pool.miss('d1', '', 'only_here')
 	appended = _appended(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job, skip_list=rv.SkipList(job.monitor, ['only_here/'])) as (to_process, lock, flag):
 		pool.failing.clear()
 		write(job, 'other/keep', 'one')
 		_consume_batch(to_process, lock, flag)
 		wait_until(lambda: ('full_scan', job.monitor) in appended, message='the tree is not walked again')
 		write(job, 'other/keep', 'two')
-		wait_until(lambda: to_process.read_wall_ns is not None, message='a folder is still taken for unwatched')
+		wait_until(lambda: not unwatched(), message='a folder is still taken for unwatched')
 
 
 @pytest.mark.inotify
@@ -422,9 +431,10 @@ def test_a_folder_missed_once_is_asked_for_what_it_holds_too(job, pool, monkeypa
 	pool.miss('d1', '', 'only_here', once=True)
 	pool.failing[pool.at('d1', 'only_here')] = errno.EIO, False, False
 	lines = _watcher_lines(monkeypatch)
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, _, _):
 		assert [line for line, error in lines if line.startswith(LINE)] == [f'{LINE}{job.monitor}/only_here: [Errno 5] Input/output error: {pool.at("d1", "only_here")!r}; looked at again at each backup']
-		assert to_process.read_wall_ns is None
+		assert unwatched()
 
 
 @pytest.mark.inotify
@@ -508,12 +518,13 @@ def test_a_folder_that_moves_while_the_disk_fails_is_still_looked_at(job, pool, 
 
 @pytest.mark.inotify
 def test_a_folder_moved_in_whose_name_a_disk_cannot_store_is_watched(job, pool, monkeypatch, tmp_path):
-	# FAILS: a line names d2, which is well, the folder is taken for unwatched, and no read time is published while it is there
+	# FAILS: a line names d2, which is well, the folder is taken for unwatched while it is there
 	walks, lines = _walks(monkeypatch), _watcher_lines(monkeypatch)
 	name = short_listing.NAME
 	pool.cannot_store('d2', name)
 	outside = tmp_path / 'outside'
 	outside.mkdir()
+	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		os.mkdir(pool.at('d1', name))
 		os.rename(outside, os.path.join(job.monitor, name))
@@ -526,7 +537,7 @@ def test_a_folder_moved_in_whose_name_a_disk_cannot_store_is_watched(job, pool, 
 			_wait_watch_ready(job, to_process, lock)
 			_consume_batch(to_process, lock, flag)
 		_wait_watch_ready(job, to_process, lock)
-		assert walks == [] and to_process.read_wall_ns is not None
+		assert walks == [] and not unwatched()
 	assert [line for line, _ in lines if line.startswith(LINE)] == []
 
 

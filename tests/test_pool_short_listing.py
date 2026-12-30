@@ -12,7 +12,6 @@ import errno
 import os
 import re
 import shutil
-import time
 import tracemalloc
 from collections import OrderedDict
 
@@ -495,13 +494,12 @@ def test_the_comparison_by_name_compares_folder_times_when_asked(job, disks, mon
 	assert differences(job, folder_times=True) == {'only_here': 'attrib'}
 
 
-def test_the_comparison_by_name_reads_the_attributes_changed_since(job, disks, monkeypatch):
-	# pin: the extended attributes of what changed since the batch's first event
+def test_the_comparison_by_name_reads_the_attributes_of_what_changed(job, disks, monkeypatch):
+	# pin: the extended attributes of what changed since it was backed up
 	run_backup(job)
 	never_listed(monkeypatch, os.path.join(job.monitor, 'only_here'))
-	since = time.time_ns()
 	os.setxattr(os.path.join(job.monitor, 'only_here/z'), 'user.note', b'new')
-	assert differences(job, rv.TouchedScopes([''], [], changed_since_wall=since)) == {'only_here/z': 'attrib'}
+	assert differences(job) == {'only_here/z': 'attrib'}
 
 
 @pytest.mark.parametrize('failing, hidden', [('d2', 'd1'), ('d1', 'd2')], ids=['a_name_met_first', 'the_error_met_first'])
@@ -916,7 +914,7 @@ def test_the_check_after_a_batch_asks_the_disks(job, disks, capsys):
 	disks.fail('d1', FOLDER)
 	os.chmod(disks.at('d2', 'other/keep'), 0o600)
 	capsys.readouterr()
-	run_backup(job, entries, touched=rv.TouchedScopes([], [f'{FOLDER}/a1', 'other/keep'], time.time_ns()))
+	run_backup(job, entries, touched=rv.TouchedScopes([], [f'{FOLDER}/a1', 'other/keep']))
 	newest = committed_versions(job)[-1]
 	assert rows(newest, 'delete') == [] and _read(newest, f'{FOLDER}/a1') == 'the only copy of a1'
 	assert cannot_list(os.path.join(job.monitor, FOLDER), disks.at('d1', FOLDER)) in said(capsys)

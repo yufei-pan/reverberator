@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from collections import Counter, OrderedDict
 
 import pytest
@@ -376,7 +375,7 @@ def test_a_vault_that_tells_the_cases_apart_says_moved_to_of_such_a_delete(job, 
 	for rel in ('Photos/x', 'Photos/z'):
 		with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
 			f.write(rel)
-	assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+	assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}) is True
 	os.rename(os.path.join(job.monitor, 'Photos'), os.path.join(job.monitor, 'photos'))
 	os.remove(os.path.join(job.monitor, 'photos', 'x'))
 	assert attempt_events(job, [(True, 'move', 'photos', 'Photos'), (False, 'delete', 'photos/x', None)], keep_n_versions=0) is True
@@ -391,7 +390,7 @@ def test_two_folders_of_a_vault_that_tells_the_cases_apart_have_their_own_rows_a
 			os.makedirs(os.path.dirname(os.path.join(job.monitor, rel)), exist_ok=True)
 			with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
 				f.write(text)
-		assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+		assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}) is True
 	backed_up({'Photos/a': 'A', 'photos/a': 'a'})
 	backed_up({'photos/a': 'aa', 'photos/b': 'b'})
 	backed_up({'Photos/a': 'AAA'})
@@ -458,7 +457,7 @@ def test_a_history_through_a_change_of_the_jobs_path_goes_by_both(job, monkeypat
 	vault.write({'Sub/a': '22'})
 	vault.backup(('modify', 'Sub/a'))
 	new = job._replace(monitor=os.path.join(job.monitor, 'data'))
-	assert run_do_backup(new, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+	assert run_do_backup(new, OrderedDict(), {'keep_n_versions': 0}) is True
 	vault.write({'data/Sub/a': 'nnn'})
 	assert attempt_events(new, [(False, 'modify', 'Sub/a', None)], keep_n_versions=0) is True
 	write_rule(new)
@@ -476,7 +475,7 @@ def test_a_restore_whose_job_went_by_another_path_says_both(job, monkeypatch, tm
 	vault.write({'data/k': 'k2'})
 	vault.backup(('modify', 'data/k'))
 	new = job._replace(monitor=os.path.join(job.monitor, 'data'))
-	assert run_do_backup(new, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+	assert run_do_backup(new, OrderedDict(), {'keep_n_versions': 0}) is True
 	write_rule(new)
 	for number in (0, 1):
 		code, _, err = restore(tmp_path, capsys, f'{new.monitor}/sub/a', destination(tmp_path, f'out{number}'), '--version', str(number))
@@ -899,7 +898,7 @@ def planted_links(job, monkeypatch) -> None:
 		for number in range(3):
 			with open(os.path.join(job.monitor, 'k'), 'w', encoding='utf-8') as f:
 				f.write('k' * number)
-			assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}, matched_since=time.time_ns()) is True
+			assert run_do_backup(job, OrderedDict(), {'keep_n_versions': 0}) is True
 	write_rule(job)
 
 

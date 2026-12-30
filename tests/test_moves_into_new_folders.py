@@ -20,6 +20,7 @@ import pytest
 
 import reverberator as rv
 from tests.harness import get_path_size, committed_versions, latest_version, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.test_inotify import _unwatched
 from tests.test_no_copy_move import raising
 from tests.vault_oracle import paths_sharing_an_inode, read_view, snapshot_tree
 
@@ -108,7 +109,7 @@ class Session:
 				manifest.close()
 			else:
 				self.given = dict(vaultInfo=info, manifest=manifest)
-		options = dict(self.options, touched=scopes if scopes.subtrees or scopes.paths else None, matched_since=batch.read_wall_ns)
+		options = dict(self.options, touched=scopes if scopes.subtrees or scopes.paths else None)
 		if self.given is None:
 			return run_backup(self.job, entries, **options)
 		info, manifest, committed = rv.do_backup(entries, job_name=self.job.job_name, monitor_path=self.job.monitor, vault_path=self.job.vault, **options, **self.given)
@@ -951,7 +952,7 @@ def test_a_move_out_waiting_at_the_place_a_folder_is_moved_to_is_its_delete_firs
 
 
 def test_a_folder_found_moved_in_takes_its_unwatched_subfolder_off_the_old_path(session, job, monkeypatch):
-	# big/sub could not be read when it was watched, so the watcher claims no read time while that stands; moved to n/big, where it is read
+	# big/sub could not be read when it was watched, so it is unwatched; moved to n/big, where it is read
 	# and watched, it is not unwatched at the old path any more
 	state = {'fail': True}
 	bad = os.path.join(job.monitor, 'big', 'sub')
@@ -959,11 +960,13 @@ def test_a_folder_found_moved_in_takes_its_unwatched_subfolder_off_the_old_path(
 		if state['fail'] and threading.current_thread() is not threading.main_thread():
 			raise OSError(errno.EIO, os.strerror(errno.EIO), bad)
 	on_folder_open(monkeypatch, bad, fail)
+	unwatched = _unwatched(monkeypatch)
 	one = session()
 	state['fail'] = False
 	with one.unread():
 		one.run([('mkdir', 'n'), ('mv', 'big', 'n/big')], 'at_once')
-	assert one.take().read_wall_ns is not None
+	one.take()
+	assert not unwatched()
 
 
 def hold_walk(monkeypatch, folder):

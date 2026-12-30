@@ -286,15 +286,8 @@ class ChangeEventQueue:
 	when memory runs short, or would with the batch made of it, which holds each path once ( compact() ). An event counts as more than one there where its path is long
 	( _weight() ). A queued full scan absorbs every later event, as the backuper compares the whole tree for it.
 	A 'scan' event (compare that one folder with the vault) is kept like any other event.
-	first_wall_ns is the wall clock time, in ns, at which the first event came into an empty queue (None while empty),
-	which take() moves along too: with the first event's monotonic time, the batch's verification tells which entries it
-	changed even when the wall clock stepped between ( ctime_bound() ).
 	waiting_since is the monotonic time of the first event that waits (None while empty), which the maximum delay counts from
 	( watchFolder() ). A full scan that takes the events' place keeps it, so overflows that keep coming put no batch off for ever.
-	read_wall_ns is the wall clock time, in ns, at which the watcher began its latest read whose events are all queued
-	(None until the watcher sets it): every change made before it has its event in the queue or an earlier batch.
-	Only the watcher sets it, under the lock, and clear() and a full scan leave it: an older stamp is a safe claim. take()
-	copies it into the batch and keeps it here.
 	pending_move_outs is the set of absolute paths whose move-out the watcher holds and whose pair can no longer come: no
 	event of the queue says they are gone. The watcher sets it once a read's events are all queued: after a read with
 	events, the move-outs held since an earlier read (a pair can straddle one read boundary); after an empty read, every
@@ -320,27 +313,23 @@ class ChangeEventQueue:
 		>>> queue.append(ChangeEvent(5.0, False, 'modify', '/m/log', None))
 		>>> [event.event for event in queue]
 		['full_scan']
-		>>> queue.read_wall_ns = 7
-		>>> queue.take().read_wall_ns, queue.read_wall_ns
-		(7, 7)
 		>>> queue.pending_move_outs.add('/m/gone')
 		>>> queue.take().pending_move_outs, queue.pending_move_outs
 		({'/m/gone'}, {'/m/gone'})
 		>>> queue.takes
-		3
+		2
 		>>> queue.clear()
 		>>> queue.takes
-		3
+		2
 	'''
 	def __init__(self, monitor_path:str = ''):
 		self.monitor_path = monitor_path
-		self.read_wall_ns = None
 		self.pending_move_outs = set()
 		self.takes = 0
 		self.clear()
 
 	def clear(self):
-		self.first_wall_ns = self.waiting_since = None
+		self.waiting_since = None
 		# (event count, zlib compressed marshal of the events' fields), oldest first
 		self._blocks = []
 		# the newest events, not packed yet
@@ -403,8 +392,6 @@ class ChangeEventQueue:
 			self._full_scan = event
 			self._count = 1
 			return
-		if not self._count:
-			self.first_wall_ns = time.time_ns()
 		self._recent.append(event)
 		self._count += 1
 		self._load += self._weight(event)
@@ -435,8 +422,6 @@ class ChangeEventQueue:
 		taken = ChangeEventQueue(self.monitor_path)
 		taken._blocks, taken._recent, taken._count = self._blocks, self._recent, self._count
 		taken._load, taken._full_scan = self._load, self._full_scan
-		taken.first_wall_ns = self.first_wall_ns
-		taken.read_wall_ns = self.read_wall_ns
 		taken.pending_move_outs = set(self.pending_move_outs)
 		self.clear()
 		self.takes += 1
@@ -630,8 +615,8 @@ class JobStartup:
 	'''
 	Loads a job's skip list once, after its filesystems are ready, and shares it between the job's two threads.
 	The backuper loads it and sets loaded either way; the watcher waits for loaded before adding any watch, and sets
-	watching once its watches are in place. The backuper starts the start's full comparison only after both: its matched
-	time is taken before it walks, so every change made while it walks must come as an event, which needs the watches.
+	watching once its watches are in place. The backuper starts the start's full comparison only after both, so
+	every change made while it walks comes as an event.
 	'''
 	def __init__(self, job_name:str, monitor_path:str, skip_list_path:str = None, explicit_none:bool = False):
 		self.job_name = job_name
@@ -718,15 +703,6 @@ class PoolNotReady(JobFailure):
 	def __init__(self, reason:str):
 		super().__init__(reason, permanent=False)
 
-class MonitoredMountChanged(JobFailure):
-	'''
-	The monitored path no longer shows the filesystem the attempt began on ( check_monitored_mount() ): the folder now at the path may be
-	another tree, so the backuper notes a lost root as the watcher does for one it sees ( JobControl.note_lost_root(), spec 14, C-n ); when
-	both meet it, both note it, which is the same. Never permanent: the next attempt compares the tree at the path.
-	'''
-	def __init__(self, reason:str):
-		super().__init__(reason, permanent=False)
-
 class StepStopped(JobFailure):
 	'''
 	A step that gave up because the daemon is told to stop, where going on would harm what it has not done yet (TreeWriter.hard_link_tree()): no failure of the job, and the only one that the backuper says as
@@ -770,10 +746,6 @@ class JobControl:
 		self._inner_mounts_last, self._inner_mounts_left = set(), set()
 		# the paused folders that fstab named when a batch's start said that they hold entries which are not backed up, for as long as they have stayed paused
 		self.paused_told = set()
-		# the lost roots noted ( note_lost_root(): the watcher's, a batch's mount check, a problem of the monitored folder's pool ) since a
-		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
-		# until a full comparison with nothing held commits ( backuper(), spec 14, C-n ). In memory, across attempts, only until that batch
-		self._lost_roots = 0
 		# [Q129] the daemon's last refusal of the vault (a scan's, or one a batch raised), {'reason': its VaultScanError's text, as the
 		# failure reports it, 'time': the epoch seconds it was kept at}, or None: kept across attempts until a scan reads the vault (in memory
 		# only, so a daemon that starts again has none), and published as the record's vault_refusal, which history and restore repeat
@@ -903,27 +875,6 @@ class JobControl:
 		'''A copy of the set: the inner mount points every table showed since it was emptied, whether mounted still or not.'''
 		with self._lock:
 			return set(self._inner_mounts_seen)
-
-	def note_lost_root(self):
-		'''
-		Count a lost root: the watcher's monitored folder gone, or found to be another folder than the one its watch was set on ( watcher(),
-		watchFolder() ), or a batch failed by its mount check or by a problem of the monitored folder's pool ( backuper() ).
-		'''
-		with self._lock:
-			self._lost_roots += 1
-
-	def lost_roots(self) -> int:
-		'''The lost roots counted since the last clear: the backuper reads it at each batch's start, after its waits.'''
-		with self._lock:
-			return self._lost_roots
-
-	def clear_lost_roots(self):
-		'''
-		Back to 0, once the backuper has stored the void: a lost root counted after its read came before every comparison of that batch,
-		which the void covers too.
-		'''
-		with self._lock:
-			self._lost_roots = 0
 
 	def keep_vault_refusal(self, reason:'str | None'):
 		'''
@@ -3532,8 +3483,6 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 	# table) or an overflow (the root's own watch gone with a mount in it too) starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	root_lost, result = False, None
-	# the device and inode the last watch's root watch was set on: a new watch that finds another notes a lost root ( watchFolder() )
-	root_seen = [None]
 	while running():
 		# the backuper can wait for the same path (at its start, with a batch pending, or idle): the older wait alerts
 		if not wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY):
@@ -3557,7 +3506,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		if result != WATCH_RESULT_OVERFLOW:
 			# a start, or a root that is back, is compared whole: what an attempt or a folder before it left waiting puts no end to that folder's quiet time
 			to_process.waiting_since = None
-		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost,root_seen=root_seen)
+		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost)
 		if result == WATCH_RESULT_INIT_FAILED or result is False:
 			if job is None:
 				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}; requesting shutdown',error=True)
@@ -3572,19 +3521,13 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
-		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and job is not None:
-			# no time tells what the folder now at the path changed before it was watched: the backuper's next batch stores the matched
-			# time 0 before it compares anything, so the full comparison the next watch queues reads every entry's extended attributes,
-			# and so does each after it until one with nothing held commits (spec 14, C-n). Noted before that watch queues it; a folder
-			# made again, or a disk swapped for one given the same device number, can show the device and inode the last watch recorded
-			job.note_lost_root()
 		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and monitor_signature is not None:
 			# the flag stays set until the monitor sees the mount table change, which would let the wait pass at once; for a
 			# root replaced too, as the monitor hands the watcher a table before it checks the signatures, so a disk mounted at
 			# the path is checked before it is watched
 			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
-def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,root_seen:list = None):
+def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
 	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
@@ -3597,10 +3540,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
 	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
 	folder then at the path and has it compared whole (root_returned).
-	root_seen is a one-item list holding the device and inode the previous watch of watcher() recorded (None before the
-	first): a record that differs notes a lost root with job (JobControl.note_lost_root(), spec 14, C-n), as the watch after
-	an overflow does when a link was pointed elsewhere within one filesystem before any table's look met it; the record is
-	left there.
 	'''
 	global COOKIE_DICT_MAX_SIZE
 	global DEBUG
@@ -3970,7 +3909,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# busy new folder (a test run's traces) wrote hundreds of thousands of lines
 	discardLoggedWDs = set()
 	# the folders that exist and that this watcher should watch but does not (unreadable, or their watch failed): no event
-	# reports a change in them, so while it holds one it publishes no read time. each take tries them again in turn ( retry_unwatched() ),
+	# reports a change in them. each take tries them again in turn ( retry_unwatched() ),
 	# from where it starts to the first refused one
 	unwatched = set()
 	# (top, at): the top of unwatched the last take ended at, refused, and whether the next take starts at it (at the watch limit, or
@@ -4031,12 +3970,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
 			return WATCH_RESULT_INIT_FAILED
 		root_id = (st.st_dev, st.st_ino)
-		if root_seen is not None:
-			# before the root watch is set and this watch queues its full comparison (below), so that comparison's batch stores the void
-			# ( backuper() ), even where a batch took the overflow's own request before this note
-			if job is not None and root_seen[0] not in (None, root_id):
-				job.note_lost_root()
-			root_seen[0] = root_id
 		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks)
 		if mainWatchDescriptor == -1:
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
@@ -4087,8 +4020,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# is no reason to look more often, and the read returns at the first event anyway
 			waits = pendingMoveFromEvents or (to_process and not to_process_flag.is_set())
 			read_delay = max(min(POLL_WAIT_SECONDS, min_snapshot_delay_seconds), 0.00001) if waits else POLL_WAIT_SECONDS
-			# every change made before this moment is in this read or an earlier one
-			read_began = time.time_ns()
 			events =  inotify_obj.read(timeout=read_delay * 1000)
 			with to_process_lock:
 				taken = to_process.takes != seen_takes
@@ -4128,12 +4059,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					# one signalled and not taken yet, rather than a phantom at its old place until the pair timeout
 					for cookie in list(pendingMoveFromEvents):
 						expire_move_out(cookie)
-				# before the stamp below: its claim covers every change made before this read, the settle's copies too
 				settle()
-				# nothing more is pending from this read, so its time is the batch's matched time (none while a folder is
-				# unwatched), and no pair is still coming for a move-out held now
+				# nothing more is pending from this read, so no pair is still coming for a move-out held now
 				with to_process_lock:
-					to_process.read_wall_ns = None if unwatched else read_began
 					to_process.pending_move_outs = set(pendingMoveFromPaths)
 				if quiet and to_process and not to_process_flag.is_set():
 					# said once until the backuper takes: under a long backup each quiet time gives the signal anew
@@ -4386,15 +4314,11 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# a mount below the renamed folder went with it, and the table names what a mount shows of it by its new name, but nobody is told that the table changed: read here, for the next turn. In a job with no
 				# inner mount too, as one made right before the rename is at no path of the table that told of it
 				store_mount_table(renamed_table)
-			# before the stamp below: its claim covers every change made before this read, the settle's copies too
 			settle()
 			# a pair can straddle one read boundary: a move-out read in this read may still pair in the next one, so only
 			# those held since an earlier read are carried (a batch carrying one whose move then came would lose it)
 			unpaired = {path for path, cookies in pendingMoveFromPaths.items() if any(pendingMoveFromEvents[cookie].monotonic_time < monTime for cookie in cookies)}
-			# every event of this read is queued: a batch taken from now on may claim the vault matched the tree as of read_began,
-			# unless a folder is unwatched
 			with to_process_lock:
-				to_process.read_wall_ns = None if unwatched else read_began
 				to_process.pending_move_outs = unpaired
 	return WATCH_RESULT_OK
 
@@ -4733,7 +4657,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet,disks=disks) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
 			# no walk: the folder answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
 			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it, unless the watch failed as a
-			# folder gone's does, ENOENT or ENOTDIR). The folders the disk brought have no watch, and the batch's matched time must not pass them: the
+			# folder gone's does, ENOENT or ENOTDIR). The folders the disk brought have no watch, so the
 			# folder is unwatched and what was dropped is put back, so that retry_unwatched() walks it at a take, as it does a root the first walk
 			# could not list. Judged by the look the retry makes, in one call ( quiet_look() ): not for a path gone (its parent no longer lists it,
 			# asked after an ENOENT or ENOTDIR only), or a file or a link now (an inner mount unmounted whose mount point a file or a link took: its
@@ -4768,8 +4692,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			if new or watched(mount_point):
 				continue
 		if fingerprint is not None and not os.path.isdir(mount_point):
-			# a disk that does not answer, or a user's mount that no other user can look into ( private_mount() ): nothing to watch, looked at again with the next table. No event tells what is there, so it is unwatched, which holds the
-			# matched time and has retry_unwatched() look at each take, once the mount is gone too
+			# a disk that does not answer, or a user's mount that no other user can look into ( private_mount() ): nothing to watch, looked at again with the next table. No event tells what is there, so it is unwatched, which has
+			# retry_unwatched() look at each take, once the mount is gone too
 			# passed over in silence: one gone since the table was read, as a container's is, or hidden below a later mount, and a file or a link there now ( quiet_look(), as walk_again() asks )
 			if unwatched is not None and mount_point not in unwatched and quiet_look(mount_point) not in ('gone', 'other'):
 				watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} cannot be looked into, so nothing on it is backed up; the vault keeps what it holds of that folder',warning=True)
@@ -5144,7 +5068,7 @@ def feed_unread(reported:set, path:str, error:OSError):
 	'''
 	Put ('unread', path) in reported, a batch's, for a look or a listing of path that failed with error: the backuper looks at it again
 	before each batch (unread_paths(), spec 11). Not for a path the kernel refuses as too long (ENAMETOOLONG), which no look can ever
-	read: it would hold the matched time until the next full comparison and cost a failed look a batch. Each feed calls it before its
+	read: it would cost a failed look a batch. Each feed calls it before its
 	once-a-batch test, so a path another line named earlier in the batch is fed too.
 
 	Examples:
@@ -6888,16 +6812,6 @@ class PoolGuard:
 			self.next_check = now + POOL_CHECK_SECONDS
 		self.require()
 
-def monitored_pool_problem(guard:'PoolGuard | None', monitor_path:str) -> 'str | None':
-	'''
-	What is wrong now with the mergerfs pool holding monitor_path against the state guard took of it as its step began
-	(pool_problem(): the pool gone or mounted again since, a disk of it gone or mounted again): None when nothing is, when
-	monitor_path was on no pool then, or with no guard. backuper() asks it once a batch failed on a pool's problem, whichever
-	guard or check met it first, as one of the monitored folder's own pool is a lost root (spec 14, C-n).
-	'''
-	since = None if guard is None else guard.state_of(monitor_path)
-	return None if since is None else pool_problem(os.path.normpath(monitor_path), since, fstab=guard.fstab)
-
 def watched_pool(monitor_path:str, mount_table:list, last:'PoolState | None') -> 'PoolState | None':
 	'''
 	The mergerfs pool holding monitor_path as a watcher needs it, to follow the mounts under its disks (pool_inner_mounts()): its
@@ -7479,7 +7393,7 @@ def skip_paused(skip, paused:set):
 
 def check_monitored_mount(monitor_path:str, mount_table:list, root_mount) -> None:
 	'''
-	Raise MonitoredMountChanged, a JobFailure, when the mount holding monitor_path is no longer root_mount (not checked when
+	Raise JobFailure when the mount holding monitor_path is no longer root_mount (not checked when
 	None): another filesystem shown there, compared with the vault, would read as its entries deleted.
 
 	Examples:
@@ -7491,7 +7405,7 @@ def check_monitored_mount(monitor_path:str, mount_table:list, root_mount) -> Non
 		the monitored filesystem changed under /tmp/reverb_doctest/m
 	'''
 	if root_mount is not None and mount_fingerprint(mount_table, real_path(monitor_path)) != root_mount:
-		raise MonitoredMountChanged(f'the monitored filesystem changed under {monitor_path}')
+		raise JobFailure(f'the monitored filesystem changed under {monitor_path}')
 
 def scan_scopes(monitor_path:str, folders) -> list:
 	'''
@@ -8083,22 +7997,13 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes] + [path + '/' for path in alone])
 		if reported is None:
 			reported = set()
-		# extended attributes from the time of the version before the newest, or from the matched time when that is earlier: the backuper
-		# holds the matched time, carried onto each version, while a path it could not read is in its set ( spec 11 ), so an xattr-only change
-		# made under that path meanwhile (no event comes for it) is found by this comparison once the path reads, as a full comparison finds
-		# it. while nothing is held the key names the newest version from its batch's read time (a full comparison's, from its start), near the
-		# time of the version before or before it: a few more entries may have their extended attributes read, never fewer. after a lost root
-		# the key holds 0 ( the backuper's void, spec 14, C-n ), so none is cut off: a folder of the tree now at the path that the comparison
-		# after it could not read is read whole once it reads
-		vault_info_dict = vaultInfo.vault_info_dict
-		xattrs_since = min(full_comparison_since(vault_info_dict), full_comparison_since(vault_info_dict, manifest.matched))
 		# with reported, a file that fails again is fed again, as a folder is
-		for scope_rel in scopes + ([TouchedScopes([rel + '/' for rel in rels], rels, None, xattrs_since)] if rels else []):
+		for scope_rel in scopes + ([TouchedScopes([rel + '/' for rel in rels], rels)] if rels else []):
 			if not GREEN_LIGHT.is_set():
 				break
 			found = OrderedDict()
 			delta_generate_backup_entries(found,latest_version_info,monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,
-				reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard,changed_since_wall=xattrs_since)
+				reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard)
 			backup_entries.update(found)
 	except BaseException:
 		if opened_manifest:
@@ -8170,7 +8075,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	vault_fs_flag = None
 	manifest = None
 	skip_list = None
-	# the batch's pool guard, which a failure asks about the monitored folder's pool ( monitored_pool_problem() ), and the next batch about the disks of the
+	# the batch's pool guard, which the next batch asks about the disks of the
 	# vault's; before the first batch one of the job vault alone, taken before the attempt's scan
 	pool_guard = None
 	# the batch taken and not committed yet: a stop drops it, as it drops the queue, and after a failed attempt the next one
@@ -8292,8 +8197,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					job.fail(startup.failure_reason, permanent=startup.permanent)
 				return
 			skip_list = startup.skip_list
-			# the start's full comparison takes its matched time before it walks, so every change made while it walks must
-			# come as an event: it waits for the watches
+			# every change made while the start's comparison walks must come as an event: it waits for the watches
 			while running() and not startup.watching.is_set():
 				startup.watching.wait(POLL_WAIT_SECONDS)
 		if not running():
@@ -8366,21 +8270,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					to_process.take()
 				to_process_flag.clear()
 				continue
-			if job is not None and job.lost_roots():
-				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path
-				# may not be the one the matched time was recorded for, so before this batch compares anything the matched key says it matches
-				# nothing, the newest version from 0 (the void, spec 14, C-n). A full comparison's and a scan's cutoff read it
-				# ( full_comparison_since() ; a batch's touched comparison keeps its own times ), each commit that holds something, or of a batch
-				# that is no full comparison, carries it over ( matched_since below ), and a full comparison with nothing held records its own
-				# time over it; a restart keeps it. Cleared once written, so a write that fails keeps the note. With no version yet there is
-				# nothing to void: the first copies every entry whole
-				if vaultInfo is not None and vaultInfo.vault_info_dict:
-					if manifest is None:
-						manifest = VaultManifest(job_vault)
-					manifest.begin()
-					manifest.record_matched(vaultInfo.vault_info_dict[next(reversed(vaultInfo.vault_info_dict))].path, 0)
-					manifest.commit()
-				job.clear_lost_roots()
 			# whether scanned folders were walked since the waits
 			walked = False
 			# an unreadable path is reported once for the batch, by its comparison or its backup
@@ -8400,7 +8289,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					break
 				walked = not full_comparison
 				if walked and unread:
-					# what these scans compared whole leaves the set (C-w), before the matched time is read: a path no look reaches too, one at or
+					# what these scans compared whole leaves the set (C-w): a path no look reaches too, one at or
 					# under an inner mount ([Q59]) or under another path of the set. one that failed again there was fed again, and joins the set
 					# at the batch's end; one whose lstat still fails stays unless its parent no longer lists it: a name the parent still lists
 					# that answers ENOENT is passed over by the comparison as gone, feeding nothing, but no comparison has read it. a folder, or nothing, that a disk cannot tell of stays too, as the look keeps it. the files
@@ -8418,25 +8307,13 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# events collapsed to no entry
 				full_comparison = full_comparison or (not backupEntries and touched is None)
 			if backupEntries or full_comparison or touched is not None:
-				# from when the attempt sees the whole tree: a full comparison's walk sees every change made before it
-				# begins; a batch, the one taken last, holds every change made before the watcher's read time it carries, but
-				# none while a path earlier batches could not read is still in the set after its look and this batch's scans: an
-				# xattr-only change there would escape every later full comparison; and none while the matched key holds 0, the void after a
-				# lost root: a batch's events tell what changed in the folder its watch was set on, not how the folder now at the path differs
-				# from the vault, so only a full comparison with nothing held records a time over the void (spec 14, C-n). That rule is here,
-				# where a batch's kind is known (record_matched() is told only a time); a batch that is no full comparison comes after a
-				# committed one, which left the manifest open (none only where a test stands in for do_backup()). a full comparison's time is
-				# held back by what do_backup() holds back alone: a paused inner mount, an unreadable path (a copy without all of its metadata
-				# holds nothing back: a file's, folder's or 'o' row is marked for one retry, spec 17; a link's never is)
-				voided = not full_comparison and manifest is not None and (manifest.matched or (None, None))[1] == 0
-				matched_since = time.time_ns() if full_comparison else (None if unread or voided else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
 				# drops their deletes
 				batch_table = current_mount_table() if walked else table[0].mount_table
 				vaultInfo,manifest,committed = do_backup(backupEntries,job_name=job_name,monitor_path=monitor_path,vault_path=vault_path,
 					  only_sync_attributes=only_sync_attributes, keep_n_versions=keep_n_versions, 
 					  backup_size_limit=backup_size_limit, log_journal=log_journal,vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,
-					  reported=reported,touched=None if full_comparison else touched,pool_guard=pool_guard,matched_since=matched_since,job=job,mount_table=batch_table)
+					  reported=reported,touched=None if full_comparison else touched,pool_guard=pool_guard,job=job,mount_table=batch_table)
 				if not committed:
 					# a stop, or the job's own failure, is no failure to commit
 					if running():
@@ -8525,12 +8402,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if job is None:
 			GREEN_LIGHT.clear()
 		else:
-			if isinstance(e, MonitoredMountChanged) or (isinstance(e, PoolNotReady) and monitored_pool_problem(pool_guard, monitor_path)):
-				# the folder now at the path may be another tree, and the watcher may not have seen it yet ( its look at a table, or a stat
-				# that matches its record; it leaves without a look once the job fails ): a lost root, so the next attempt's first batch stores
-				# the void ( spec 14, C-n ). A pool's problem counts where the monitored folder's own pool has one against the batch's start (a
-				# remount or a lazy unmount of a pool at it that a guard or a flush met first), one look on this failure alone
-				job.note_lost_root()
 			if isinstance(e, VaultScanError) and scan_refusal is None:
 				# [Q129] a refusal a batch raised, kept for history and restore a moment after its locks are free (the next attempt's scan,
 				# under them, keeps its own where the vault is still refused, and clears it where it reads the vault); the scan's own is kept
@@ -8596,9 +8467,6 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	(root_meta_changed()), as a scope compares no root.
 	The paths whose move-out the watcher held when the batch was taken (a ChangeEventQueue's pending_move_outs) are
 	compared as either kind too: such a path is gone from the tree, and its delete may come only in a later batch.
-	changed_since is the monotonic time of the first event: an inode the batch changed (its extended attributes too, or a
-	rename of it) has a ctime from about then on. changed_since_wall is the wall clock time a ChangeEventQueue took when
-	its first event came in (first_wall_ns), None for events of another kind.
 	left are the names that a delete or a move took away, and those held moved out.
 	folders are the folders whose times the batch moved, each event's folder (a create's, delete's or move's, the
 	move's source's too) followed through the folder moves after it (WrittenFolders).
@@ -8612,13 +8480,11 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		>>> touched_scopes([ChangeEvent(1.0, False, 'modify', '/etc/x', None), ChangeEvent(2.0, True, 'attrib', '/', None)], '/')[:2]
 		(['etc/x/'], ['etc/x'])
 		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/', None)], '/m')
-		TouchedScopes(subtrees=[], paths=[], changed_since=1.0, changed_since_wall=None, folders=(), root=True, left=set())
+		TouchedScopes(subtrees=[], paths=[], folders=(), root=True, left=set())
 		>>> sorted(touched_scopes([ChangeEvent(1.0, False, 'move', '/m/README', '/m/readme'), ChangeEvent(2.0, False, 'delete', '/m/x', None), ChangeEvent(3.0, False, 'modify', '/m/y', None)], '/m').left)
 		['readme', 'x']
 		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/A', None)], '/m').root
 		False
-		>>> touched_scopes([ChangeEvent(2.0, False, 'modify', '/m/x', None), ChangeEvent(1.5, False, 'modify', '/m/y', None)], '/m').changed_since
-		1.5
 		>>> queue = ChangeEventQueue('/m')
 		>>> queue.append(ChangeEvent(1.0, False, 'modify', '/m/x', None))
 		>>> queue.pending_move_outs.update({'/m/gone', '/m/x/old'})
@@ -8632,7 +8498,6 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		return None if rel == '.' or rel == '..' or rel.startswith('../') else rel
 	subtrees = set()
 	paths = set()
-	first = None
 	folders = WrittenFolders()
 	named_root = False
 	# what an event took away, the last of its rels
@@ -8640,8 +8505,6 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	for event in events:
 		if event.event in ('scan', 'full_scan', 'self_destruct'):
 			continue
-		if first is None or event.monotonic_time < first:
-			first = event.monotonic_time
 		named_root = named_root or os.path.abspath(event.path) == root
 		rels = [rel_of(event.path)]
 		if event.event == 'move' and event.moved_from:
@@ -8680,28 +8543,7 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		# by a subtree above it, or for a folder by its own subtree
 		folders = scope_folders(rel)
 		return any(folder in kept for folder in (folders if rel.endswith('/') else folders[:-1]))
-	return TouchedScopes(subtrees, sorted(rel for rel in paths if not covered(rel)), first,
-		getattr(events, 'first_wall_ns', None) if first is not None else None, tuple(folders.rels), named_root, left)
-
-def ctime_bound(changed_since:float, changed_since_wall:int = None) -> int:
-	'''
-	The ctime, in ns, from which an entry counts as changed by a batch whose changes date from changed_since on the
-	monotonic clock and changed_since_wall (ns) on the wall clock (TouchedScopes): the earlier of changed_since_wall and
-	now less the time since changed_since, so a wall clock step either way between the two hides no change, less
-	VERIFY_CTIME_MARGIN_SECONDS. None when neither is known.
-
-	Examples:
-		>>> ctime_bound(None), ctime_bound(None, 10 ** 12) == 10 ** 12 - VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9
-		(None, True)
-		>>> abs(ctime_bound(time.monotonic()) - (time.time_ns() - VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9)) < 10 ** 8
-		True
-	'''
-	since = [] if changed_since_wall is None else [changed_since_wall]
-	if changed_since is not None:
-		since.append(time.time_ns() - int((time.monotonic() - changed_since) * 10 ** 9))
-	if not since:
-		return None
-	return max(0, min(since) - int(VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9))
+	return TouchedScopes(subtrees, sorted(rel for rel in paths if not covered(rel)), tuple(folders.rels), named_root, left)
 
 def change_events_to_backup_entries(change_events:deque, monitor_path:str = None) -> OrderedDict:
 	'''
@@ -9225,7 +9067,7 @@ def do_backup(backup_entries:dict,
 			 only_sync_attributes:bool, keep_n_versions:int , 
 			 backup_size_limit:str,log_journal:bool = False,
 			 vaultInfo:VaultInfo = None,manifest:'VaultManifest' = None,skip_list:'SkipList' = None,root_mount = None,reported:set = None,
-			 touched:'TouchedScopes' = None,pool_guard:'PoolGuard' = None,matched_since:int = None,job:'JobControl' = None,mount_table:list = None):
+			 touched:'TouchedScopes' = None,pool_guard:'PoolGuard' = None,job:'JobControl' = None,mount_table:list = None):
 	# returns (vaultInfo, manifest, committed): pass both back in for the next backup of this job
 	# root_mount: the fingerprint of the mount the monitored path showed when the job started, when it is to be checked
 	# reported: the unreadable paths already logged for this batch, so each is logged once
@@ -9246,11 +9088,6 @@ def do_backup(backup_entries:dict,
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
 	# a pool is gone, and nothing is committed unless they are whole and never mounted again since: PoolNotReady fails the
 	# attempt. it does not see a pool that appears after the batch began: a path it found on no pool stays one for this batch
-	# matched_since: the wall clock time, in ns, from which this attempt sees the whole tree ( a full comparison, or a fresh
-	# batch's read time ), None when it does not. the commit records it as the vault's matched time ( VaultManifest.matched )
-	# only when no inner mount was paused and nothing was logged unreadable; else it carries the old time forward. A metadata copy
-	# that failed holds nothing back: the commit marks the entry's row instead ( mark_meta_retry(): a file's, folder's or 'o' row, never a
-	# link's ), and the next comparison that meets it copies it once more (spec section 17)
 	# job: the job's JobControl, None outside the daemon: the wait for the locks shows in its status and ends when it stops running
 	# mount_table: the mount table the batch takes ( backuper(): its waits' last read, or one read after its scans walk ), read
 	# here when None, and read again here after the locks: those a vault with no version takes first, and those a later version
@@ -9370,7 +9207,7 @@ def do_backup(backup_entries:dict,
 			# cannot be looked at through the monitored path now ( inner_folder_look() ), as a disk gone leaves it, and the manifest, as
 			# this commit leaves it, holds a row under it: a walk or copy met its disk, and the version holds its files, which the next
 			# batch keeps by pausing its empty folder. one no walk met (a stick in and out during a wait) has no rows, and is not paused
-			# for good with the matched time held; and rows alone are no proof, as they can be the folder's own or, on a pool, another
+			# for good; and rows alone are no proof, as they can be the folder's own or, on a pool, another
 			# disk's: a folder with entries now is no disk gone, and is backed up as what it is
 			seen = set() if job is None else job.inner_mounts_seen()
 			lone = (seen | paused) - set(remembered_mounts)
@@ -9510,7 +9347,7 @@ def do_backup(backup_entries:dict,
 					for rel in folders:
 						first.folder_meta(os.path.join(monitor_path,rel),rel,unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
-					# is paused, so the commit holds the matched time and remembers it, and a comparison with it back copies the rest
+					# is paused, so the commit remembers it, and a comparison with it back copies the rest
 					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,job=job)
 			finally:
 				# however the backup ends, no copy is left writing into this version. a copy finish_copies did not reach
@@ -9572,10 +9409,8 @@ def do_backup(backup_entries:dict,
 							backuperTeeLogToTl(job_name,'No backup entries left outside unmounted inner mounts',ok=True)
 				# one with no events, of scanned folders alone, holds what their comparison found, which asked the disks itself
 				if touched is not None and pool_guard.tell and a_disk_cannot_tell(backup_entries,manifest,monitor_path,pool_guard.tell):
-					# compared below, as a batch whose events collapsed to none is: at the places its events touched, and at each entry's own, as a scanned folder's comparison can have found it, with the extended attributes read
-					# from as far back as that comparison read them
-					touched = touched._replace(paths=[*touched.paths,*(os.path.relpath(path,monitor_path) + '/' * path.endswith('/') for path in backup_entries)],
-						changed_since_wall=min(full_comparison_since(vault_info_dict),full_comparison_since(vault_info_dict,manifest.matched)))
+					# compared below, as a batch whose events collapsed to none is: at the places its events touched, and at each entry's own, as a scanned folder's comparison can have found it
+					touched = touched._replace(paths=[*touched.paths,*(os.path.relpath(path,monitor_path) + '/' * path.endswith('/') for path in backup_entries)])
 					# each new name of a move that a disk cannot tell of is looked at again until it can (unread_to_scan()), as the folder of its old name is: a move made while every disk was well took along what the disk holds there, and the
 					# comparison now keeps that at the old name alone. A name that every disk tells of is compared now: looked at in the next batch too, it would take the place of a move into it (compare_scanned_folders())
 					reported.update(('unread',path.rstrip('/')) for path, values in backup_entries.items() if values.source_path and any(name is None for name, _ in pool_guard.tell(path.rstrip('/'))))
@@ -9584,7 +9419,7 @@ def do_backup(backup_entries:dict,
 			if tree is not None:
 				backuperTeeLogToTl(job_name,f'Rolling forward {tree}, the tree of a batch that was cut')
 				rolled = roll_forward_entries(vaultInfo,manifest,monitor_path,skip=None if skip_list is None else skip_list.skips,paused=paused,job_name=job_name,reported=reported,
-					changed_since_wall=full_comparison_since(vault_info_dict,manifest.matched),pool_guard=pool_guard)
+					pool_guard=pool_guard)
 				if not GREEN_LIGHT.is_set():
 					# the tree stays, and the next attempt compares it whole again
 					manifest.rollback()
@@ -9608,7 +9443,7 @@ def do_backup(backup_entries:dict,
 					# tree: what they touched is compared, and what differs is replayed and verified as a batch is
 					backuperTeeLogToTl(job_name,'The batch has no backup entries left, comparing the places it touched with the vault')
 				delta_generate_backup_entries(backupEntries=backup_entries,latest_version_info=latest_version_info,monitor_path=monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,reported=reported,
-					scope_rel='' if touched is None else touched,paused=paused,pool_guard=pool_guard,changed_since_wall=full_comparison_since(vault_info_dict,manifest.matched))
+					scope_rel='' if touched is None else touched,paused=paused,pool_guard=pool_guard)
 				if not GREEN_LIGHT.is_set():
 					# a partial delta is no batch: the next start compares the whole tree again
 					backup_entries.clear()
@@ -9634,11 +9469,6 @@ def do_backup(backup_entries:dict,
 				manifest.begin()
 				manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
 				manifest.set_inner_mounts(remember)
-				# the matched time moves only when the whole tree was compared: a batch that came with entries, which all
-				# dropped out, or whose events collapsed to none compared a part of it. an older matched time is always true,
-				# and only widens the next full comparison's extended-attribute bound
-				full = came_empty and touched is None and not paused and not unreadable_reported(reported)
-				manifest.record_matched(latest_version_info.path,matched_since if full else None,latest_version_info.path)
 				# with nothing written, this commit makes no I/O ( VaultManifest.commit() )
 				manifest.commit()
 				# the scan's own, as a later version has one
@@ -9850,8 +9680,7 @@ def do_backup(backup_entries:dict,
 		# failure that leaves one of those different is copied again at every comparison that compares it (a folder's mtime: a full
 		# comparison), as before (spec section 16, step 2; round 0.56, spec section 17, Q69 (a)). One whose copy the replay never tried (the
 		# version holds no real folder there) is not in unsynced: its rows go, and the next comparison makes it again ( do_reverb_backup(),
-		# round 0.56, spec section 17, step 3 ), and a link's row is never marked: its metadata is an owner and times. The
-		# mark is the retry's only ask: a failed copy holds back no matched time below, which every entry shares. A path of unsynced comes
+		# round 0.56, spec section 17, step 3 ), and a link's row is never marked: its metadata is an owner and times. A path of unsynced comes
 		# with or without a folder's /, so each gives its file rel and its folder rel, and the row's kind decides which one marks it
 		if unsynced:
 			rels = [os.path.relpath(path,monitor_path) for path in unsynced]
@@ -10030,7 +9859,7 @@ def do_backup(backup_entries:dict,
 			# [Q105] the change list's private folder removed while it is empty, as a failure before prepare_change_list() took it leaves it (the
 			# flush of the copies, the first pool check, the file of inner mount points): rmdir() fails on one that holds the list and on one
 			# already discarded, and either is left alone. a list left in it by a failure before the commit point (outside the inner try:
-			# set_previous_list(), record_matched(), set_rule_count(), set_layout() or the commit itself) is placed by the next scan, whatever
+			# set_previous_list(), set_rule_count(), set_layout() or the commit itself) is placed by the next scan, whatever
 			# the database names, the version kept as this attempt made it (place_lone_private_list() [Q105] (a); round 0.56.2, Q113 (a)); one
 			# left by a failure after the commit point is placed by the next scan (finish_r_commit(); over a database since lost, as above)
 			with contextlib.suppress(OSError):
@@ -11914,7 +11743,7 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 	manifest.set_records(changed)
 
 def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:str, skip = None, paused:set = frozenset(), job_name:str = '', reported:set = None,
-		changed_since_wall:int = None, pool_guard:'PoolGuard' = None) -> OrderedDict:
+		pool_guard:'PoolGuard' = None) -> OrderedDict:
 	'''
 	What the roll-forward of the tree info.tree replays (plan S4): what a full comparison finds between the monitored tree and that
 	tree, and one thing more. Each name the cut batch recorded in the previous version (info.recorded) holds version n's entry
@@ -11935,8 +11764,8 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	told, and what is gone with it found new. All of it is in a transaction the commit of the version ends, or a cut rolls back, but for
 	the emptying of a manifest listed anew, a commit of its own (VaultManifest.rebuild()): after a cut, a stop or a problem of a pool that
 	manifest has no row and describes no version, and the next roll-forward lists it again. A
-	stop leaves the comparison partial, for the caller to throw away. JobFailure rolls back and goes on up. skip, paused, job_name,
-	reported and changed_since_wall are compare_scopes()'s; pool_guard's pools must have stayed whole.
+	stop leaves the comparison partial, for the caller to throw away. JobFailure rolls back and goes on up. skip, paused, job_name
+	and reported are compare_scopes()'s; pool_guard's pools must have stayed whole.
 	'''
 	newest = info.vault_info_dict[next(reversed(info.vault_info_dict))]
 	previous = newest.path
@@ -11959,7 +11788,7 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 		# a regular file of the monitored tree, through no link: one a link of the monitored tree leads to is not its entry
 		again = [os.path.join(monitor_path, rel) for rel in wrote + made if not skipped_rel(walk_skip, rel) and real_folders_to(monitor_path, rel) and is_regular_file(os.path.join(monitor_path, rel))]
 		found = OrderedDict()
-		compare_scopes(found, manifest, info.tree, monitor_path, TouchedScopes([''], [], None, changed_since_wall), skip=skip, paused=paused, job_name=job_name, reported=reported,
+		compare_scopes(found, manifest, info.tree, monitor_path, TouchedScopes([''], []), skip=skip, paused=paused, job_name=job_name, reported=reported,
 			trusted=frozenset(os.path.relpath(path, monitor_path) for path in again), folder_times=True, pool_guard=pool_guard)
 		if pool_guard is not None:
 			pool_guard.require()
@@ -12125,8 +11954,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	file holds the set of the attempt whose tree was complete, while a database naming the version before holds that version's set, which
 	leaves out an inner disk the placed version first remembered: unmounted at the next comparison, its folder would read as emptied, its
 	files out of the next version, with no line (round 0.56.2's spec section 1, the companion). Where the file reads, its set is written into
-	the database and committed (set_inner_mounts(), written only where it differs, _set_meta()), with the void of the matched time (record_matched(), 0: only the commit would have carried the time that a folder no batch
-	could read held back); a file
+	the database and committed (set_inner_mounts(), written only where it differs, _set_meta()); a file
 	not there leaves the database's set, with no line; one that cannot be read (OSError) or is no record (ValueError) fails the placement
 	before anything is begun, naming the file and the error, then remembered_inner_mounts()'s way out
 	(INNER_MOUNTS_WAY_OUT), and the next attempt tries again. Then current_version
@@ -12169,12 +11997,10 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}: {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
 		except ValueError as e:
 			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}{KEEP_CUT_FOLDER}') from e
-		manifest.begin()
 		if mounts is not None:
+			manifest.begin()
 			manifest.set_inner_mounts(mounts)
-		# and the time that a folder no batch could read held back: only the commit would have carried it, so the next comparison looks at every entry's extended attributes
-		manifest.record_matched(orphan, 0)
-		manifest.commit()
+			manifest.commit()
 		link = current_version_name(job_vault)
 		linked = None if link is None else vault_version_number(link)
 		if link is None or (linked is not None and linked < vault_version_number(name)):
@@ -13553,8 +13379,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	job's backups until the vault's path is short enough to hold it again (the vault moved back or to a shorter path, or, off a pool, its
 	Vault Path given through a shorter link; a change of the Vault Path, a move or a link, takes a restart of reverberator: then nothing is
 	past the limit and nothing has to be removed). Its key in reported is ('too long', path), so a batch logs one line
-	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
-	comparison could not read, so it does not hold the matched time.
+	for a path, the first.
 	With name, the answer of VaultNames.refused() for an entry the name rule leaves out (spec 5), the line is that rule's, keyed
 	('name too long', path), whatever kept says: its text is true whether or not a version holds the entry, and its callers pass
 	kept False. It ends NAME_REFUSED_END, or NAME_UNSTORED_END after a name the vault cannot store [Q60], where a shorter name would not do, or
@@ -13565,14 +13390,14 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		>>> reported = set()
 		>>> report_path_too_long('job', '/m/f', reported, False)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/f: ...
-		>>> reported, unreadable_reported(reported)
-		({('too long', '/m/f')}, False)
+		>>> reported
+		{('too long', '/m/f')}
 		>>> report_path_too_long('job', '/m/g', reported, True, past=True)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the job's backups until the vault's path is short enough to hold it again
 		>>> report_path_too_long('job', '/m/f', reported, False, name="a name in its path is longer than the limit of 100 the vault's filesystem reports")  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/f: a name in its path is longer than the limit of 100 the vault's filesystem reports; the vault keeps what it holds of it, ...
-		>>> sorted(reported, key=str), unreadable_reported(reported)
-		([('name too long', '/m/f'), ('too long', '/m/f'), ('too long', '/m/g')], False)
+		>>> sorted(reported, key=str)
+		[('name too long', '/m/f'), ('too long', '/m/f'), ('too long', '/m/g')]
 		>>> report_path_too_long('job', '/m/h', reported, False, name="the vault's filesystem cannot store a name in its path (Invalid argument)")  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/h: the vault's filesystem cannot store a name in its path (Invalid argument); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or on a vault whose filesystem takes it, ...
 		>>> report_path_too_long('job', '/m/a\\\\b', reported, False, name="a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links")  # doctest: +ELLIPSIS
@@ -13606,17 +13431,15 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 	'''
 	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), copy_link(): LINK_TOO_LONG,
 	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), copy_link(): LINK_READ_BACK), once per batch through
-	reported (None: always), by the key ('refused link', path), never the plain path: a link is
-	no file the comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. A
-	link is skipped by the extended-attribute read the held time bounds, so holding it would only cost every later full comparison.
+	reported (None: always), by the key ('refused link', path).
 
 	Examples:
 		>>> reported = set()
 		>>> report_link_refused('job', '/m/l', LINK_TOO_LONG, reported)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/l: a symlink whose text or path is longer than the vault's filesystem takes; left out of this version
 		>>> report_link_refused('job', '/m/l', LINK_TOO_LONG, reported)
-		>>> reported, unreadable_reported(reported)
-		({('refused link', '/m/l')}, False)
+		>>> reported
+		{('refused link', '/m/l')}
 		>>> report_link_refused('job', '/m/k', LINK_READ_BACK, reported)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/k: a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version
 	'''
@@ -13678,8 +13501,7 @@ def vault_cannot_keep(st:os.stat_result, names:'VaultNames | None') -> 'str | No
 def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
 	The NOT BACKED UP line of path, an entry the vault cannot keep for what it is (vault_cannot_keep()'s cause), once per batch through reported
-	(None: always), by the key ('refused entry', path), never the plain path, in report_link_refused()'s form: an entry left out so is no file the
-	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, or the row of
+	(None: always), by the key ('refused entry', path), in report_link_refused()'s form. It has no row, or the row of
 	the copy the version keeps, so each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true
 	whether or not the version holds a copy at that path (a file that has grown too long since, a device node's older copy at 0:0, or a file or folder
 	that was there, stays as it was: TreeWriter.record()).
@@ -13692,8 +13514,8 @@ def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | 
 		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again; the vault keeps what it holds of it, and this version adds nothing of it
 		>>> report_vault_cannot_keep('job', '/m/n', cause, reported)
-		>>> reported, unreadable_reported(reported)
-		({('refused entry', '/m/n')}, False)
+		>>> reported
+		{('refused entry', '/m/n')}
 	'''
 	key = ('refused entry', path)
 	if reported is not None:
@@ -13701,17 +13523,6 @@ def report_vault_cannot_keep(job_name:str, path:str, cause:str, reported:'set | 
 			return
 		reported.add(key)
 	say_entry(job_name, 'NOT BACKED UP', path, cause, 'the vault keeps what it holds of it, and this version adds nothing of it', reported)
-
-def unreadable_reported(reported:set) -> bool:
-	'''
-	Whether reported, what a batch has logged, holds a plain path: a file or folder the comparison or the copy could not read, so the
-	vault may not match the tree there and the matched time is held. A key of another kind (report_path_too_long()'s) does not count.
-
-	Examples:
-		>>> unreadable_reported(set()), unreadable_reported({('too long', '/m/f')}), unreadable_reported({('too long', '/m/f'), '/m/g'})
-		(False, False, True)
-	'''
-	return any(isinstance(key, str) for key in reported)
 
 def remove_entry(path:str, tell = None):
 	'''
@@ -16881,7 +16692,8 @@ class VaultManifest:
 	# them, is started over: no 0.55 release leaves one beside a staging folder, so a vault with one is refused before its open when a
 	# version holds a chain link (layout_refusal()), and read as design R otherwise, its rows listed again from the vault. The meta key tree, the
 	# number of the newest version's folder, which 0.56.3 wrote and read, is neither read nor written here, nor removed: that release, come back to, asks the
-	# version itself where the folder has another number, or none is recorded
+	# version itself where the folder has another number, or none is recorded. Nor is matched, the time from which the releases up to 0.56.8 compare extended attributes: once a version made here is the newest it
+	# names another, and they take the time of a version in its place, an earlier one
 	SCHEMA = '3'
 	# the entries columns, schema '1''s, room, and those of a look, added last (_open() adds each to a table without it: the schema's number
 	# stays, as a new one would start every database over, and again on the way back to an older release, which reads past it). 0.54's
@@ -17808,7 +17620,7 @@ def read_command_version(job_vault:str) -> 'str | None':
 	if stat.S_ISREG(st.st_mode) and st.st_size == 0:
 		return None
 	# 1 s, as the daemon's own read of this database waits (recorded_layout()): a commit made outside the backup lock (the comparison's, the
-	# no-differences commit, the lost-root void) holds the database for one journal write and its fsyncs, which a read that lands in it
+	# no-differences commit) holds the database for one journal write and its fsyncs, which a read that lands in it
 	# waits out, where no wait would answer "database is locked" for it. A lock that lasts is a warning after that second
 	conn = sqlite3.connect(f'file:{urllib.parse.quote(os.fsencode(path))}?mode=ro', uri=True, timeout=1)
 	try:
@@ -18031,24 +17843,22 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 		return False
 	return kind == 'd' or (st.st_size, row_time(st.st_mtime_ns)) == (record.size, record.mtime_ns)
 
-def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
-		unit:int = 1, many_names = None):
+def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, folder_times:bool = False, unit:int = 1, many_names = None, job_name:str = ''):
 	'''
-	Compare one tracked entry for delta generation, on the compare pool. With xattrs_since (ns), an entry otherwise unchanged
-	whose ctime is not before it has its extended attributes compared with the tree's (xattrs_differ()), and is an attrib when
-	they differ: a change of them, or a rename, gives the inode a new ctime, so a batch's verification reads those of what the
-	batch changed only, one for a moved folder rather than one per file. A user's symlink, which keeps none here, and a row of
-	a 0.54 referenced backup's link are left out. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
+	Compare one tracked entry for delta generation, on the compare pool. One that shows the inode number and the change time its row keeps is what it was when it was last found the same as its copy, or was copied: it is
+	compared by its lstat alone, and nothing of it is opened. Of any other file the last HASH_SIZE bytes are compared with the row's (compare_monitor_entry()). One that shows a change time that is not the row's has its
+	first bytes compared with the copy's too (same_start()), and any entry that does its extended attributes (xattrs_differ(): an attrib where they alone differ). A user's symlink, which keeps none here, and a row of
+	a 0.54 referenced backup's link have neither compared, and keep no look. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
 	unit the monitored entry's times are compared with the record's at (1, exact, by default). A row marked unchecked is compared with its copy,
 	both the vault's, exactly. many_names, when given (an itertools.count()), takes one step for a regular file with more than one name: a step is one call in C, so the threads of the pool
-	share it with no lock. Returns (event or None, a record read from the vault to store or None).
+	share it with no lock. Returns (event or None, a record read from the vault to store or None, the look to keep of an entry found the same or None: look_of()).
 	'''
 	found = None
 	if record.kind is None:
 		found = read_vault_record(version_path, rel)
 		if found is None:
 			backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Cannot read {os.path.join(version_path, rel)} from the vault, treating as create')
-			return 'create', None
+			return 'create', None, None
 		record = found
 	elif record.unchecked:
 		# a row an older release marked unchecked, to have its copy read back once: a crash soon after a backup could leave a
@@ -18056,21 +17866,27 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 		found = read_vault_record(version_path, rel)
 		if found is None or (found.size, found.mtime_ns, found.hash) != (record.size, record.mtime_ns, record.hash):
 			backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Vault copy at {os.path.join(version_path, rel)} does not match its record, copying again')
-			return 'modify', None
+			return 'modify', None, None
 	try:
 		monitor_stat = os.lstat(monitor_entry)
 	except OSError:
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as create')
-		return 'create', found
+		return 'create', found, None
 	if monitor_stat.st_nlink > 1 and many_names is not None and stat.S_ISREG(monitor_stat.st_mode):
 		next(many_names)
 	try:
-		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit)
-		# past PATH_LIMIT no call reaches the vault's copy, so its attributes are not compared
-		if (event is None and xattrs_since is not None and monitor_stat.st_ctime_ns >= xattrs_since and record.kind not in ('l', 'r')
-				and len(os.fsencode(os.path.join(version_path, rel.rstrip('/')))) <= PATH_LIMIT and xattrs_differ(monitor_entry, os.path.join(version_path, rel))):
-			event = 'attrib'
-		return event, found
+		unread = (record.inode, record.ctime_ns) == (monitor_stat.st_ino & MAX_ROW_INT, monitor_stat.st_ctime_ns)
+		look = None if unread or record.kind in ('l', 'r') else look_of(monitor_entry, monitor_stat)
+		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit, unread=unread)
+		copy = os.path.join(version_path, rel.rstrip('/'))
+		# where the change time is the row's and the number alone is another (a mount that numbers anew) nothing was changed: the last bytes tell a file swapped in. they alone are asked too where the entry shows no change
+		# time, as what the vault refused of its attributes would else differ at every comparison. past PATH_LIMIT no call reaches the vault's copy, so nothing is compared with it
+		if look is not None and 0 < monitor_stat.st_ctime_ns != record.ctime_ns and event != 'modify' and len(os.fsencode(copy)) <= PATH_LIMIT:
+			if record.kind == 'f' and not same_start(monitor_entry, copy, record.size):
+				event = 'modify'
+			elif event is None and xattrs_differ(monitor_entry, copy, job_name):
+				event = 'attrib'
+		return event, found, None if event or look == record[len(MANIFEST_RECORD_HEADER):] else look
 	except Exception as e:
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error comparing {monitor_entry}: {e}, treating as modify')
 		return 'modify', found
@@ -18169,16 +17985,13 @@ def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list
 	yield from iter_tree_entries(path, scope_rel, skip=skip, errors=errors, follow_root=False, below=monitor_path)
 
 # what a comparison covers: subtrees are folder rels ending with /, each compared with everything under it ('' for the
-# whole tree), and paths are file rels or folder rels ending with /, each compared alone. changed_since, when not None,
-# is the time on the monotonic clock from which a batch's changes date, and
-# changed_since_wall, when not None, the time in ns on the wall clock: an entry whose ctime is not before the earlier,
-# VERIFY_CTIME_MARGIN_SECONDS to spare, has its extended attributes compared too ( ctime_bound() ). folders are the
+# whole tree), and paths are file rels or folder rels ending with /, each compared alone. folders are the
 # rels ( no trailing / ) of the monitored folders the batch made, removed or renamed an entry in, at their places once its
 # folder moves are made: their times moved, even where the collapse leaves nothing to replay there ( mv f d/g; rm d/g ). root is
 # whether an event names the monitored root itself ( the watcher's attrib of its own watch ): the backup then checks the root's own
 # metadata against the newest version's record ( root_meta_changed() ), which no scope compares. left are the rels ( no trailing / )
 # that an event took away, a delete's or a move's source: one that a look finds all the same can be there by another name ( renamed_in_case() )
-TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'changed_since', 'changed_since_wall', 'folders', 'root', 'left'], defaults=(None, None, (), False, frozenset()))
+TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'folders', 'root', 'left'], defaults=((), False, frozenset()))
 
 def scope_folders(rel:str) -> list:
 	'''
@@ -18671,40 +18484,8 @@ def sweep_entry(manifest:VaultManifest, version_path:str, path:str, rel:str, is_
 	doomed.append((path, rel))
 	return []
 
-def full_comparison_since(vault_info_dict:OrderedDict, matched:tuple = None) -> int:
-	'''
-	The wall clock time, in ns, from which a full comparison with the newest of the committed versions vault_info_dict
-	lists also compares an entry's extended attributes (by its ctime, VERIFY_CTIME_MARGIN_SECONDS to spare): an xattr-only
-	change made while nothing watched (the daemon down or starting, events lost in an overflow) is then backed up. That
-	is the time of matched (VaultManifest.matched: from when the vault matched the whole tree, but for an entry whose metadata copy failed,
-	which its row's mark retries; 0 after a lost root, so every
-	entry's attributes are compared) when it names the newest version's folder. Else (no key, one from before 0.46, or one naming a version the scan rolled back) it is the time the
-	version before the newest was made, when one is kept, as the newest one's batch was taken after that version was
-	committed, and its folder is named only after its comparison and pruning; else the newest one's own. Entries whose
-	ctime is older cost one comparison of numbers each. None with no version.
-
-	Examples:
-		>>> versions = OrderedDict([(4, VaultEntry(4, '/v/V4', 100.0, 0, 0)), (5, VaultEntry(5, '/v/V5', 200.0, 0, 0))])
-		>>> full_comparison_since(versions)
-		100000000000
-		>>> full_comparison_since(versions, ('V5', 150 * 10 ** 9)), full_comparison_since(versions, ('V4', 150 * 10 ** 9))
-		(150000000000, 100000000000)
-		>>> full_comparison_since(OrderedDict([(0, VaultEntry(0, '/v/V0', '1970-01-01_00-00-05_+0000', 0, 0))]))
-		5000000000
-	'''
-	versions = list(vault_info_dict.values())[-2:]
-	if not versions:
-		return None
-	if matched is not None and matched[0] == os.path.basename(os.path.normpath(versions[-1].path)):
-		return matched[1]
-	timestamp = versions[0].timestamp
-	if isinstance(timestamp, str):
-		# a version this daemon committed keeps its folder's text
-		timestamp = datetime.datetime.strptime(timestamp, VAULT_TIMESTAMP_FORMAT).timestamp()
-	return int(timestamp * 10 ** 9)
-
 def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEntry,monitor_path:str,manifest:VaultManifest = None,skip_list:'SkipList' = None,job_name:str = '',reported:set = None,scope_rel = '',*,paused:set,
-		pool_guard:'PoolGuard' = None,changed_since_wall:int = None) -> VaultManifest:
+		pool_guard:'PoolGuard' = None) -> VaultManifest:
 	'''
 	Add to backupEntries what changed in monitor_path since the latest version, comparing against its manifest
 	(compare_scopes() over the whole tree, or scope_rel) in a transaction of its own, which it commits.
@@ -18735,7 +18516,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	if manifest is None:
 		manifest = VaultManifest(os.path.dirname(os.path.abspath(latest_version_info.path)))
 	skips = None if skip_list is None else skip_list.skips
-	scopes = scope_rel if isinstance(scope_rel, TouchedScopes) else TouchedScopes([scope_rel], [], None, changed_since_wall)
+	scopes = scope_rel if isinstance(scope_rel, TouchedScopes) else TouchedScopes([scope_rel], [])
 	if scope_rel:
 		# checked before the transaction, as a scope compared nothing in leaves the manifest as it is. compare_scopes()
 		# passes over each touched scope that is skipped
@@ -22405,8 +22186,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# what the batch's events touched is compared with the monitored tree, and the version fixed where they differ:
 		# the collapse into one entry per path cannot replay every order of moves, re-creations and deletes. the rows this
 		# replay copied are compared for presence only, as the commit records them. a mode or owner that differs
-		# ( compare_monitor_entry(), from the lstat it makes anyway ), or the extended attributes of an entry whose ctime
-		# says the batch changed it ( ctime_bound() ), are synced as an attrib's replay syncs them, onto the
+		# ( compare_monitor_entry(), from the lstat it makes anyway ), or the extended attributes of an entry that changed
+		# since its row's look ( compare_entry() ), are synced as an attrib's replay syncs them, onto the
 		# latest copy, wherever it lives: what the replay missed of an attribute change
 		fixes = OrderedDict()
 		compare_scopes(fixes, manifest, backup_folder, monitor_path, touched, None if skip_list is None else skip_list.skips, paused,

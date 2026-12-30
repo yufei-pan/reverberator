@@ -272,7 +272,7 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 	if rows:
 		fail('rows that do not describe their entry: ' + '\n'.join(rows[:10]))
 	made = committed_versions(job)
-	again = run_backup(job, matched_since=time.time_ns(), **one.options)
+	again = run_backup(job, **one.options)
 	if again != made:
 		newest = next(name for name in os.listdir(job.job_vault) if rv.change_list_names(name, os.path.basename(again[-1])))
 		fail('a comparison of the whole tree still found: ' + str([row[::2] for row in rv.iter_change_list(os.path.join(job.job_vault, newest))]))

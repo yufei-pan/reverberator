@@ -463,3 +463,25 @@ def test_a_rewrite_keeping_size_mtime_and_tail_before_a_stop_is_in_the_starts_ve
 	assert _read(os.path.join(committed_versions(job)[-1], 'big.txt'))[:1025] == 'H' * 1024 + 'h'
 
 
+def test_an_xattr_set_while_down_reaches_the_starts_version(job, poll_fast):
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	for path in (job.monitor, os.path.join(job.monitor, 'a.txt'), os.path.join(job.monitor, 'b.txt')):
+		os.utime(path, (1000, 1000))
+	_v0(job)
+	# while the daemon is down: an xattr of b, and a write to a, its mtime set back
+	os.setxattr(os.path.join(job.monitor, 'b.txt'), 'user.down', b'1')
+	a = os.path.join(job.monitor, 'a.txt')
+	open(a, 'w').write('changed')
+	os.utime(a, (1000, 1000))
+	# the start's full comparison: one version holding both
+	startup = rv.JobStartup(job.job_name, job.monitor)
+	startup.watching.set()
+	thread = _run_backuper(job, startup)
+	try:
+		v1 = wait_for_committed_count(job, 2)[1]
+	finally:
+		_stop(thread)
+	assert os.getxattr(os.path.join(v1, 'b.txt'), 'user.down') == b'1'
+	assert open(os.path.join(v1, 'a.txt')).read() == 'changed'

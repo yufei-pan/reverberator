@@ -2,11 +2,12 @@ import os
 import shutil
 import stat
 import sys
+import time
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import create_job, ended_copies, mark_unchecked_by_hand, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
+from tests.harness import committed_versions, create_job, ended_copies, header_counter, mark_unchecked_by_hand, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
 from tests.vault_oracle import compared, read_view, rows_match_vault
 
 pytestmark = pytest.mark.unit
@@ -328,7 +329,7 @@ def test_a_single_modify_compares_one_path(tmp_path, monkeypatch):
 	job, version = replay_sequence(tmp_path, {'a.txt': 'a', 'D/b.txt': 'b'}, {'a.txt': 'changed', 'D/b.txt': 'b'},
 		[('modify', 'a.txt', None, False)], between=lambda job: calls.append(spy_on_compare_scopes(monkeypatch)))
 	# a.txt as a file, and as a folder that would hold the rows of the folder it replaced
-	assert calls[0][:2] == [rv.TouchedScopes(['a.txt/'], ['a.txt'], 0.0), 1]
+	assert calls[0][:2] == [rv.TouchedScopes(['a.txt/'], ['a.txt']), 1]
 	assert changes(job, version) == [('a.txt', 'modify')]
 
 
@@ -337,7 +338,7 @@ def test_folder_attrib_compares_the_folder_only(tmp_path, monkeypatch):
 	job, version = replay_sequence(tmp_path, {'D/x.txt': 'x', 'D/E/y.txt': 'y'}, {'D/x.txt': 'x', 'D/E/y.txt': 'y'},
 		[('attrib', 'D', None, True), ('attrib', '', None, True)], between=lambda job: calls.append(spy_on_compare_scopes(monkeypatch)))
 	# the root's attrib names no scope: it sets root, for the check of the root's own metadata (spec 8)
-	assert calls[0][:2] == [rv.TouchedScopes([], ['D', 'D/'], 0.0, root=True), 1]
+	assert calls[0][:2] == [rv.TouchedScopes([], ['D', 'D/'], root=True), 1]
 	assert_version_matches_tree(job, version)
 
 
@@ -350,16 +351,16 @@ def test_touched_scopes(job):
 		rv.ChangeEvent(21.0, False, 'modify', os.path.join(job.root, 'outside.txt'), None),
 		rv.ChangeEvent(22.0, True, 'full_scan', job.monitor, None), rv.ChangeEvent(23.0, True, 'self_destruct', job.monitor, None)]
 	# each touched name in both its forms, as a file and as a folder
-	# with the time of the first event, from which the extended attributes of what changed are compared; the root's attrib sets root (spec 8). left has what a delete or a move took away, but not a place outside the monitored folder
+	# the root's attrib sets root (spec 8). left has what a delete or a move took away, but not a place outside the monitored folder
 	assert rv.touched_scopes(events, job.monitor) == rv.TouchedScopes(['A/g.txt/', 'M/', 'N/', 'S/', 'a.txt/', 'b.txt/', 'in/'],
-		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], 0.0, folders=('N',), root=True, left={'N/sub', 'S', 'a.txt'})
+		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], folders=('N',), root=True, left={'N/sub', 'S', 'a.txt'})
 	assert rv.touched_scopes([], job.monitor) == rv.TouchedScopes([], [])
 	# the folders whose times the events moved, where the folder moves after them leave them (round 18)
 	assert rv.touched_scopes(raw_events(job, [('create', 'd/e/f', None, False), ('delete', 'd/x', None, False), ('move', 'D', 'd', True),
 		('attrib', 'k/l', None, False)]), job.monitor).folders == ('D', 'D/e')
 	# a job monitoring the root of the filesystem
 	assert rv.touched_scopes([rv.ChangeEvent(1.0, False, 'modify', '/etc/x', None), rv.ChangeEvent(2.0, True, 'create', '/srv', None),
-		rv.ChangeEvent(3.0, True, 'attrib', '/', None)], '/') == rv.TouchedScopes(['etc/x/', 'srv/'], ['etc/x', 'srv'], 1.0, root=True)
+		rv.ChangeEvent(3.0, True, 'attrib', '/', None)], '/') == rv.TouchedScopes(['etc/x/', 'srv/'], ['etc/x', 'srv'], root=True)
 
 
 def test_verification_respects_skip_list_and_paused_mounts(tmp_path, monkeypatch):
@@ -636,11 +637,6 @@ def test_interrupted_verification_commits_nothing(tmp_path, monkeypatch, name):
 	assert_version_matches_tree(job, rv.list_versions(job.job_vault)[-1])
 
 
-def without_wall(scopes):
-	'''scopes without the wall clock time a ChangeEventQueue stamps on its batch, which a test cannot know.'''
-	return None if scopes is None else scopes._replace(changed_since_wall=None)
-
-
 def test_backuper_passes_what_each_batch_touched(job, monkeypatch):
 	import threading
 	from tests.harness import wait_for_committed_count
@@ -684,10 +680,7 @@ def test_backuper_passes_what_each_batch_touched(job, monkeypatch):
 		rv.GREEN_LIGHT.clear()
 		thread.join(timeout=5)
 		rv.GREEN_LIGHT.set()
-	# with the time of each batch's first event, from which the verification reads the extended attributes of what changed,
-	# on both clocks: the queue's wall clock stamp, and the event's monotonic time
-	assert all(isinstance(scopes.changed_since_wall, int) for scopes in passed[1:3])
-	assert [without_wall(scopes) for scopes in passed] == [None, rv.TouchedScopes(['a.txt/'], ['a.txt'], 1.0), rv.TouchedScopes(['N/'], ['N'], 2.0), None]
+	assert passed == [None, rv.TouchedScopes(['a.txt/'], ['a.txt']), rv.TouchedScopes(['N/'], ['N']), None]
 
 
 def test_the_sweep_never_follows_links(job):
@@ -884,7 +877,6 @@ def queued_full_scan(queue, lock):
 
 
 def test_an_ordinary_batch_is_not_followed_by_a_full_comparison(job):
-	import time
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	backuper = RunningBackuper(job)
@@ -894,8 +886,8 @@ def test_an_ordinary_batch_is_not_followed_by_a_full_comparison(job):
 		backuper.back_up([rv.ChangeEvent(1.0, False, 'modify', os.path.join(job.monitor, 'a.txt'), None)])
 		time.sleep(0.5)
 		# the start's full comparison, then the batch, and nothing after it
-		assert [(count, without_wall(scopes), committed) for count, scopes, committed in backuper.calls] == [
-			(0, None, True), (1, rv.TouchedScopes(['a.txt/'], ['a.txt'], 1.0), True)]
+		assert [(count, scopes, committed) for count, scopes, committed in backuper.calls] == [
+			(0, None, True), (1, rv.TouchedScopes(['a.txt/'], ['a.txt']), True)]
 		assert not queued_full_scan(backuper.queue, backuper.lock)
 	finally:
 		backuper.stop()
@@ -962,7 +954,7 @@ def test_a_lone_replace_then_delete_is_verified(job):
 		events = replace_then_delete(job)
 		assert rv.change_events_to_backup_entries(deque(events), job.monitor) == OrderedDict()
 		count, scopes, committed = backuper.back_up(events)
-		assert (count, without_wall(scopes), committed) == (0, rv.touched_scopes(events, job.monitor), True)
+		assert (count, scopes, committed) == (0, rv.touched_scopes(events, job.monitor), True)
 	finally:
 		backuper.stop()
 	versions = rv.list_versions(job.job_vault)
@@ -1006,7 +998,7 @@ def test_an_empty_batch_whose_touched_places_match_the_vault_makes_no_version(jo
 		events = [rv.ChangeEvent(1.0, False, 'create', lock, None), rv.ChangeEvent(2.0, False, 'modify', lock, None),
 			rv.ChangeEvent(3.0, False, 'delete', lock, None)]
 		count, scopes, committed = backuper.back_up(events)
-		assert (count, without_wall(scopes), committed) == (0, rv.touched_scopes(events, job.monitor), True)
+		assert (count, scopes, committed) == (0, rv.touched_scopes(events, job.monitor), True)
 	finally:
 		backuper.stop()
 	assert [version.number for version in rv.list_versions(job.job_vault)] == [0]
@@ -1577,7 +1569,6 @@ def event_entry_for(job, rel, event):
 
 def test_a_sweep_removal_that_fails_fails_the_batch_and_the_retry_commits(job, monkeypatch):
 	import errno
-	from tests.harness import committed_versions
 	seed_monitor(job, {'keep.txt': 'k', 'b.txt': 'b'})
 	run_backup(job)
 	v0 = committed_versions(job)[0]
@@ -1628,3 +1619,74 @@ def test_a_batch_whose_events_miss_a_change_logs_fixed_after_the_replay(job, mon
 	processing = [i for i, line in enumerate(lines) if line.startswith('Processing ')]
 	assert len(processing) == 2 and max(processing) < fixed
 	assert_version_matches_tree(job, version)
+
+
+# ---- a batch whose events collapse to no entry
+
+def journal_state(job):
+	st = os.stat(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME + '-journal'))
+	return st.st_size, st.st_mtime_ns
+
+
+def all_checked(job):
+	'''V0 of a.txt and d/b.txt, its rows recorded checked at its commit (nothing reads a copy back, L9), then a full comparison that finds no difference.'''
+	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+	run_backup(job)
+	run_backup(job)
+
+
+def collapsed(job, *events, touching=()):
+	'''
+	A batch of raw events (event, rel) whose entries collapse to none, backed up with its touched scopes, as the backuper runs
+	one; touching adds rels to those scopes, as events the collapse took out would.
+	'''
+	raw = deque(rv.ChangeEvent(float(i), False, event, os.path.join(job.monitor, rel), None) for i, (event, rel) in enumerate(events, 1))
+	entries = rv.change_events_to_backup_entries(deque(raw), job.monitor)
+	assert not entries
+	scopes = rv.touched_scopes(deque(list(raw) + [rv.ChangeEvent(9.0, False, 'attrib', os.path.join(job.monitor, rel), None) for rel in touching]), job.monitor)
+	return run_backup(job, entries, touched=scopes)
+
+
+def test_a_collapsed_batch_with_no_difference_commits_nothing(job):
+	# fails on main: a file made and removed, its batch backed up with its touched scopes and no entries
+	all_checked(job)
+	before, before_journal, versions_before = header_counter(job.job_vault), journal_state(job), len(committed_versions(job))
+	time.sleep(0.01)
+	tmp = os.path.join(job.monitor, 'tmp.txt')
+	open(tmp, 'w').write('t')
+	os.remove(tmp)
+	collapsed(job, ('create', 'tmp.txt'), ('delete', 'tmp.txt'))
+	assert header_counter(job.job_vault) == before
+	assert journal_state(job) == before_journal
+	assert len(committed_versions(job)) == versions_before
+
+
+def test_a_collapsed_batch_reading_a_copy_back_commits_its_record(job):
+	# pin: a row set unchecked by hand in the touched scope: the comparison reads the copy back, and its record commits
+	all_checked(job)
+	manifest = rv.VaultManifest(job.job_vault)
+	manifest.conn.execute("UPDATE entries SET unchecked = 1 WHERE path = 'a.txt'")
+	manifest.close()
+	before = header_counter(job.job_vault)
+	tmp = os.path.join(job.monitor, 'a.txt.tmp')
+	open(tmp, 'w').write('t')
+	os.remove(tmp)
+	collapsed(job, ('create', 'a.txt.tmp'), ('delete', 'a.txt.tmp'), touching=['a.txt'])
+	assert header_counter(job.job_vault) != before
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.lookup('a.txt').unchecked == 0
+	finally:
+		manifest.close()
+
+
+def test_a_skip_list_change_commits_its_fingerprint_with_no_difference(job):
+	# pin
+	all_checked(job)
+	skip_list = rv.SkipList(job.monitor, ['*.tmp'])
+	run_backup(job, skip_list=skip_list)
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.skip_fingerprint == skip_list.fingerprint
+	finally:
+		manifest.close()

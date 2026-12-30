@@ -200,7 +200,7 @@ def test_a_batch_on_one_disk_does_none_of_the_pools_work(r_job, copies_fail, mon
 	monkeypatch.setattr(rv, 'pool_state', lambda *args, **kwargs: asked.append(args) or real(*args, **kwargs))
 	raw = raw_events(r_job.monitor, events)
 	_, manifest, committed = rv.do_backup(rv.change_events_to_backup_entries(deque(raw), r_job.monitor), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault,
-		vaultInfo=info, manifest=manifest, touched=rv.touched_scopes(raw, r_job.monitor), matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+		vaultInfo=info, manifest=manifest, touched=rv.touched_scopes(raw, r_job.monitor), **{**OPTIONS, **KEPT})
 	manifest.close()
 	assert committed is True
 	# the guard's two paths, and no more: the writer takes the guard's answer
@@ -385,8 +385,7 @@ def test_the_whole_mixed_batch_is_exact(r_job, copies_fail, only_sync_attributes
 	apply_batch3(r_job)
 	expected[3] = expected_of(snapshot_tree(r_job.monitor), expected[2])
 	entries, touched = batch3_of(r_job)
-	_, manifest, committed = rv.do_backup(entries, job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, touched=touched,
-		matched_since=rv.time.time_ns(), **{**OPTIONS, **options})
+	_, manifest, committed = rv.do_backup(entries, job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, touched=touched, **{**OPTIONS, **options})
 	manifest.close()
 	assert committed is True
 	# spec section 2.4: under Only Sync Attributes the versions sharing a file show its new attributes
@@ -914,7 +913,7 @@ def test_a_verification_fix_is_a_copy_too(r_job, commit_steps):
 	events = delete_file(r_job.monitor)
 	put_text(r_job.monitor, 'a/x.txt', 'not told')
 	_, manifest, committed = rv.do_backup(rv.change_events_to_backup_entries(raw_events(r_job.monitor, events), r_job.monitor), job_name=r_job.job_name, monitor_path=r_job.monitor,
-		vault_path=r_job.vault, touched=rv.TouchedScopes(['a/'], []), matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+		vault_path=r_job.vault, touched=rv.TouchedScopes(['a/'], []), **{**OPTIONS, **KEPT})
 	manifest.close()
 	assert committed is True and commit_steps == ['flush', 'list', 'commit']
 	assert open(at(newest_version(r_job), 'a/x.txt')).read() == 'not told'
@@ -979,7 +978,7 @@ def test_a_failed_flush_commits_nothing(r_job, monkeypatch, failure, named):
 	assert version_number(os.path.basename(newest_version(r_job))) == 3
 	flushes = []
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(job_vault) or [])
-	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, **{**OPTIONS, **KEPT})
 	manifest.close()
 	# the cut batch's copies were all there, and it flushes them all the same: nothing tells they are on the disk
 	assert committed is True and flushes == [r_job.job_vault]
@@ -1002,7 +1001,7 @@ def test_a_roll_forward_copies_the_cut_batchs_copy_again_and_flushes_before_its_
 	copies = []
 	real_command = rv.copy_command
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: copies.append(source) or real_command(source, dest))
-	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, matched_since=time.time_ns(), **{**OPTIONS, **KEPT, **options})
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, **{**OPTIONS, **KEPT, **options})
 	manifest.close()
 	assert committed is True and commit_steps == ['flush', 'list', 'commit'] and at(r_job.monitor, 'top.txt') in copies
 	assert check_vault(r_job.job_vault, {**expected, 3: wanted}, set()) == []

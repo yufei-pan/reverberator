@@ -122,22 +122,14 @@ def test_it_reads_the_version_it_is_given(job, capsys):
 	entries = OrderedDict()
 	rv.compare_scopes(entries, manifest, v0, job.monitor, scopes)
 	assert 'Cannot read' in capsys.readouterr().out
-	assert set(events(job, entries).values()) == {'create'}
+	# (the folder's row has its record, and its attributes are asked of a copy that is not there)
+	assert events(job, entries) == {'D2/': 'modify', 'D2/x.txt': 'create', 'D2/y.txt': 'create'}
 	entries = OrderedDict()
 	assert rv.compare_scopes(entries, manifest, v1, job.monitor, scopes) == 3
 	assert 'Cannot read' not in capsys.readouterr().out
 	assert events(job, entries) == {}
 	assert manifest.lookup('D2/x.txt').kind == 'f'
 	manifest.rollback()
-
-
-def test_attributes_false_leaves_attrib_out(job):
-	_, manifest = backed_up(job, {'a.txt': 'a', 'D/': None})
-	os.chmod(os.path.join(job.monitor, 'a.txt'), 0o600)
-	os.chmod(os.path.join(job.monitor, 'D'), 0o700)
-	whole = rv.TouchedScopes([''], [])
-	assert compare(job, manifest, whole, attributes=False) == {}
-	assert compare(job, manifest, whole, attributes=True) == {'a.txt': 'attrib', 'D/': 'attrib'}
 
 
 def test_a_folder_path_is_compared_alone(job):

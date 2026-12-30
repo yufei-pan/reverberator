@@ -186,7 +186,7 @@ def test_a_roll_forward_finds_out_at_its_first_exchange(plain_vault, tmp_path):
 	kinds = str(tmp_path / 'kinds')
 	def batch():
 		entries, touched = batch3_of(job)
-		return run_do_backup(job, entries, plain_vault.options, touched=touched, matched_since=time.time_ns())
+		return run_do_backup(job, entries, plain_vault.options, touched=touched)
 	uncut = in_child(job, None, batch, points=StepKinds(job.job_vault, kinds), deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut.error
 	with open(kinds) as f:
@@ -330,7 +330,7 @@ def test_the_tree_keeps_every_entry_until_its_apply_phase(plain_vault, fake_pool
 		return []
 	monkeypatch.setattr(rv, 'flush_vault_disks', flush)
 	entries, touched = batch3_of(job)
-	_, manifest, committed = rv.do_backup(entries, job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, touched=touched, matched_since=time.time_ns(), **OPTIONS)
+	_, manifest, committed = rv.do_backup(entries, job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, touched=touched, **OPTIONS)
 	manifest.close()
 	assert committed is True
 	# the prune's first, then the hand-over's three, the replay's pass, and at least the commit
@@ -496,7 +496,7 @@ def test_entries_the_sweep_removes_in_many_folders_are_recorded_in_one_pass(tmp_
 		with open(os.path.join(job.job_vault, newest, name, 'stray.txt'), 'w') as f:
 			f.write('no row tracks it')
 	seed_monitor(job, {'c2.txt': 'c'})
-	run_backup(job, OrderedDict([event_entry(job, 'c2.txt', 'create')]), touched=rv.TouchedScopes([f'{name}/' for name in folders], []), matched_since=time.time_ns())
+	run_backup(job, OrderedDict([event_entry(job, 'c2.txt', 'create')]), touched=rv.TouchedScopes([f'{name}/' for name in folders], []))
 	newest = max((name for name in os.listdir(job.job_vault) if rv.is_version_folder_name(name)), key=rv.vault_version_number)
 	assert not any(os.path.lexists(os.path.join(job.job_vault, newest, name, 'stray.txt')) for name in folders)
 	# the prune, the hand-over's three, the replay, the settling, the commit
@@ -1518,8 +1518,7 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 			assert restored == (rv.EXIT_USAGE, '', f'{warning}{none}')
 		else:
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
-		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-			matched_since=time.time_ns(), **OPTIONS)
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **OPTIONS)
 		manifest.close()
 		assert committed is True and len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
@@ -1776,8 +1775,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 		if at == 'record':
 			# the next attempt's scan, apart from its batch: it puts V0's link back, which the ground truth around a batch would read as a change
 			rv.get_vault_info(job.job_vault)
-		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-			matched_since=time.time_ns(), **options)
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **options)
 		manifest.close()
 		assert committed is True and len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
@@ -1875,8 +1873,7 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 		# the next attempt: its scan, which leaves V0 the skeleton's links, then its first batch, the roll-forward
 		rv.get_vault_info(job.job_vault)
 		assert sorted(os.listdir(v0)) == sorted(os.listdir(v1)) and all(os.path.islink(os.path.join(v0, entry)) for entry in os.listdir(v0))
-		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-			matched_since=time.time_ns(), **OPTIONS)
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **OPTIONS)
 		manifest.close()
 		assert committed is True and committed_versions(job) == [v0, v1]
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
@@ -2631,7 +2628,7 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 	# a tmpfs (bound from one kept aside, so it comes back with what it held) mounted under the first branch at the monitored path's
 	# place; a first version; the tmpfs unmounted and a.txt changed, a full comparison: the version keeps the tmpfs's files, "Inner
 	# mounts not mounted" logged; mounted again, the next full comparison copies nothing under it
-	from tests.test_inner_mounts import _lines, _read, _recorded
+	from tests.test_inner_mounts import _lines, _read, tracked_inner_mounts
 	with real_pool() as root:
 		pool = os.path.join(root, 'vault')
 		job = create_job(os.path.join(root, 'job'))._replace(monitor=os.path.join(pool, 'data'))
@@ -2646,13 +2643,13 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 				put_text(store, rel, text)
 			subprocess.check_call(['mount', '--bind', store, place])
 			put_text(job.monitor, 'a.txt', 'a')
-			run_backup(job, matched_since=time.time_ns())
+			run_backup(job)
 			assert _read(os.path.join(committed_versions(job)[0], 'sub', 'g', 'h.txt')) == 'h'
 			subprocess.check_call(['umount', place])
 			assert os.listdir(os.path.join(job.monitor, 'sub')) == []
 			put_text(job.monitor, 'a.txt', 'changed')
 			lines = _lines(monkeypatch)
-			run_backup(job, matched_since=time.time_ns())
+			run_backup(job)
 			v1 = committed_versions(job)[1]
 			assert _read(os.path.join(v1, 'sub', 'f.txt')) == 'f' and _read(os.path.join(v1, 'sub', 'g', 'h.txt')) == 'h'
 			assert _read(os.path.join(v1, 'a.txt')) == 'changed'
@@ -2664,11 +2661,11 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 				copied.append(source_path)
 				return real(source_path, *args, **kwargs)
 			monkeypatch.setattr(rv, 'copy_entry', recorder)
-			run_backup(job, matched_since=time.time_ns())
+			run_backup(job)
 			assert [path for path in copied if path.startswith(os.path.join(job.monitor, 'sub') + '/')] == []
 			assert _read(os.path.join(committed_versions(job)[-1], 'sub', 'g', 'h.txt')) == 'h'
 			# the batch that found nothing to change still records the mount it met, so the next one pauses it again when it goes
-			assert _recorded(job)[1] == ['sub/']
+			assert tracked_inner_mounts(job) == ['sub/']
 		finally:
 			subprocess.call(['umount', place], stderr=subprocess.DEVNULL)
 			subprocess.call(['umount', store])
@@ -2735,7 +2732,7 @@ def test_a_branch_removed_through_the_control_file_during_a_batch_fails_it(monke
 		monkeypatch.setattr(rv, 'flush_copies', real)
 		assert rv.read_pool_branches(job.vault)[-1] == branch
 		expected[1] = snapshot_tree(job.monitor)
-		run_backup(job, only_sync_attributes=False, matched_since=time.time_ns())
+		run_backup(job, only_sync_attributes=False)
 		assert len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == []
 
@@ -2779,7 +2776,7 @@ def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_batch
 			'to be listed again (mount the pool again if it was taken out for good)')
 		assert len(committed_versions(job)) == 1 and rv.read_pool_branches(job.vault)[-1] == branch
 		expected[1] = snapshot_tree(job.monitor)
-		run_backup(job, only_sync_attributes=False, matched_since=time.time_ns())
+		run_backup(job, only_sync_attributes=False)
 		assert len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == []
 
@@ -2832,7 +2829,7 @@ def test_a_branch_out_at_the_flush_after_the_swap_and_back_fails_the_batch(monke
 		assert [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 		monkeypatch.setattr(rv, 'swap_current_version', real_swap)
 		monkeypatch.setattr(rv, 'fsync_vault_folder', real_flush)
-		run_backup(job, only_sync_attributes=False, matched_since=time.time_ns())
+		run_backup(job, only_sync_attributes=False)
 		assert [os.path.basename(path) for path in committed_versions(job)][1:] == swapped
 		assert check_vault(job.job_vault, expected, set()) == []
 

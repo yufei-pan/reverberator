@@ -11,7 +11,7 @@ import pytest
 
 import reverberator as rv
 from tests.harness import (
-	committed_versions, event_entry, latest_version, matched_ahead, run_backup, seed_monitor, wait_for_committed_count, wait_until,
+	committed_versions, event_entry, latest_version, run_backup, seed_monitor, wait_for_committed_count, wait_until,
 	write_incomplete_version, write_rule, write_tree,
 )
 from tests.test_log_text import alerting_lines
@@ -62,16 +62,13 @@ def test_a_change_through_one_name_is_backed_up_under_the_other_at_the_next_star
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('change, later, found', [
-	('contents', True, True), ('mode', True, True), ('attribute', False, True), ('attribute', True, False),
-], ids=['contents', 'mode', 'an_attribute_soon', 'an_attribute_later'])
-def test_a_full_comparison_backs_up_the_other_names(job, change, later, found):
-	# pin: the batch of the name that was used leaves the other as it was, and the comparison of the whole tree finds it; but an extended attribute alone only where no batch 10 s and
-	# more after the change was backed up first (docs/limitations.md, "A file with more than one name, changed through one of them")
+@pytest.mark.parametrize('change', ['contents', 'mode', 'attribute'])
+def test_a_full_comparison_backs_up_the_other_names(job, change):
+	# the batch of the name that was used leaves the other as it was, and the comparison of the whole tree finds it, however long after. FAILS for an attribute where a time says which are compared
 	seed_monitor(job, {'a': 'old'})
 	path = second_name(job, 'a', 'b')
 	os.chmod(path, 0o644)
-	run_backup(job, matched_since=time.time_ns())
+	run_backup(job)
 	if change == 'contents':
 		with open(path, 'a', encoding='utf-8') as f:
 			f.write(' and new')
@@ -84,10 +81,8 @@ def test_a_full_comparison_backs_up_the_other_names(job, change, later, found):
 		return [{'contents': lambda: read(version, name) == 'old and new', 'mode': lambda: os.stat(os.path.join(version, name)).st_mode & 0o777 == 0o600,
 			'attribute': lambda: 'user.x' in os.listxattr(os.path.join(version, name))}[change]() for name in ('a', 'b')]
 	entries = OrderedDict([event_entry(job, 'b', 'modify' if change == 'contents' else 'attrib')])
-	assert held(run_backup(job, entries, matched_since=time.time_ns())[-1]) == [False, True]
-	if later:
-		matched_ahead(job)
-	assert held(run_backup(job)[-1]) == [found, True]
+	assert held(run_backup(job, entries)[-1]) == [False, True]
+	assert held(run_backup(job)[-1]) == [True, True]
 
 
 @pytest.mark.unit

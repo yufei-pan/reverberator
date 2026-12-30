@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from collections import Counter, deque
 
 import pytest
@@ -360,7 +359,7 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 		def traced():
 			entries, touched = batch3_of(job)
 			try:
-				return run_do_backup(job, entries, touched=touched, matched_since=time.time_ns())
+				return run_do_backup(job, entries, touched=touched)
 			finally:
 				with open(trace, 'w') as f:
 					json.dump(points.trace, f)
@@ -584,7 +583,7 @@ def test_a_committed_copy_survives_a_power_cut():
 		# the monitored tree shares the image, and the retry must find it
 		flush_scratch(root)
 		def batch():
-			return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+			return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor))
 		cut = in_child(job, None, batch, flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert cut.error is None and cut.committed is True, cut
 		shut_down_scratch(image.mount_point)
@@ -626,7 +625,7 @@ def test_a_cut_after_the_change_list_is_written_keeps_every_copy_right():
 			f.write(wanted)
 		raw = raw_events(job.monitor, [(False, 'create', rel, None)])
 		def batch(raw):
-			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)
@@ -682,7 +681,7 @@ def test_a_power_cut_after_a_checkpoint_before_the_commit_flush_copies_an_attrib
 			f.write(wanted)
 		raw = raw_events(job.monitor, [(False, 'create', rel, None)])
 		def batch(raw):
-			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)
@@ -733,7 +732,7 @@ def test_a_power_cut_before_the_flush_under_a_paused_mount_keeps_version_ns_byte
 			f.write(wanted)
 		raw = raw_events(job.monitor, [(True, 'create', 'disk', None), (False, 'create', rel, None)])
 		def batch(raw):
-			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
+			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor))
 		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)

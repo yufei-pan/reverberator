@@ -42,7 +42,7 @@ class Run:
 
 	def backup(self, entries=None, touched=None, **options):
 		self.info, self.manifest, committed = rv.do_backup(OrderedDict() if entries is None else entries, job_name=self.job.job_name, monitor_path=self.job.monitor,
-			vault_path=self.job.vault, vaultInfo=self.info, manifest=self.manifest, touched=touched, matched_since=time.time_ns(), **{**self.options, **options})
+			vault_path=self.job.vault, vaultInfo=self.info, manifest=self.manifest, touched=touched, **{**self.options, **options})
 		assert committed is True
 
 	def events(self, events, **options):

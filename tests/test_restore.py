@@ -2371,7 +2371,7 @@ def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsy
 
 def test_a_read_that_lands_in_a_commit_waits_for_it_to_end(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 9c4e806 opens the database with no wait, so a command whose read lands in a commit the daemon makes outside the backup lock (the
-	# comparison's, the no-differences commit, the lost-root void: one journal write and its fsyncs) says "database is locked ... cannot be
+	# comparison's, the no-differences commit: one journal write and its fsyncs) says "database is locked ... cannot be
 	# told", exits 1, and holds a folder restore. The database held under BEGIN EXCLUSIVE by another connection (beside a version folder with no
 	# change list, the only state where the check reads it): a stand-in of read_command_version() lets the holder go 0.3 s after the read
 	# began, so the read began inside the hold (asserted: not released at its entry) however slow the run, and it must end after the release
