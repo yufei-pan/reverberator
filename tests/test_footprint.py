@@ -205,7 +205,6 @@ def test_every_commit_of_a_job_gives_back_what_it_freed(job, poll_fast, monkeypa
 
 	def batch(events):
 		with lock:
-			queue.read_wall_ns = time.time_ns()
 			for event in events:
 				queue.append(event)
 		flag.set()

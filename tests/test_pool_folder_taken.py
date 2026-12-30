@@ -546,7 +546,6 @@ def test_what_a_scanned_folder_gave_the_batch_is_backed_up_too(job, pool):
 
 def test_an_older_attribute_change_that_a_scanned_folder_gave_the_batch_is_backed_up_too(job, pool, monkeypatch):
 	# FAILS: the comparison of what the events touched read the attributes of what changed since the batch began, and the scan's comparison had read them from further back
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	batches = _Batches(job)
 	try:
 		pool.d2_fails()
@@ -554,29 +553,6 @@ def test_an_older_attribute_change_that_a_scanned_folder_gave_the_batch_is_backe
 		events = pool.rm('deep')
 		# the change is older than the batch's first event, by more than a ctime's grain
 		time.sleep(0.1)
-		batches.batch(*events, (True, 'scan', 'photos'))
-		assert os.getxattr(os.path.join(committed_versions(job)[-1], 'photos/a.jpg'), 'user.x') == b'set before'
-	finally:
-		batches.stop()
-
-
-@pytest.mark.parametrize('matched', ['past_the_change', 'held_before_it'])
-def test_the_comparison_reads_attributes_from_the_older_of_the_two_times(job, pool, monkeypatch, matched):
-	# FAILS where the bound is the matched time alone [past_the_change], or the time of the version before the newest alone [held_before_it]: an extended attribute that no event named is then not read
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	batches = _Batches(job)
-	try:
-		pool.d2_fails()
-		events = pool.rm('deep')
-		# the pool's view is not built again from here on, as a new link would give each file a new ctime
-		os.setxattr(pool.at('d1', 'photos/a.jpg'), 'user.x', b'set before')
-		# a version's time has whole seconds
-		time.sleep(1.1)
-		for n in range(1 if matched == 'past_the_change' else 2):
-			with open(pool.at('d1', 'k'), 'w') as f:
-				f.write(f'k{n}')
-			# with no read time the matched time stays the start's
-			batches.batch((False, 'modify', 'k'), read_wall_ns=time.time_ns() if matched == 'past_the_change' else None)
 		batches.batch(*events, (True, 'scan', 'photos'))
 		assert os.getxattr(os.path.join(committed_versions(job)[-1], 'photos/a.jpg'), 'user.x') == b'set before'
 	finally:

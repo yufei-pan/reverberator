@@ -181,13 +181,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** a write through mmap raises no inotify event, so 0.47 relies on the mtime it moves: an
   attribute-only change whose mtime moved copies the file, and a full comparison (a restart, or the job's Full
-  Comparison Interval when set) copies a file whose mtime moved. Every comparison also hashes a file's last 64 KiB, so
-  what is left concerns stores before that tail (none, for a file of 64 KiB or less): (1) a second store into a page
-  still dirty from an earlier one moves no mtime, so a copy taken between them misses the later store until the mtime
-  next moves; (2) an mmap write followed by setting the mtime back is not seen; (3) a copy that a 0.46 or older daemon
-  synced after an mmap write (old bytes under the new mtime) stays wrong until the file is written again. And (4) a file
-  written only through mmap (a chat app's MMKV files) is backed up only at its next normal write, a restart, or the job's
-  Full Comparison Interval if one is set.
+  Comparison Interval when set) copies a file whose mtime moved. A comparison that finds a file changed also compares its
+  first and its last 64 KiB, so what is left concerns stores between them (none, for a file of 128 KiB or less): (1) a
+  second store into a page still dirty from an earlier one moves no mtime, so a copy taken between them misses the later
+  store until the mtime next moves; (2) an mmap write followed by setting the mtime back is not seen; (3) a copy that a
+  0.46 or older daemon synced after an mmap write (old bytes under the new mtime) stays wrong until the file is written
+  again. And (4) a file written only through mmap (a chat app's MMKV files) is backed up only at its next normal write, a
+  restart, or the job's Full Comparison Interval if one is set. A store that moves no time of the file at all: "A change
+  that the kernel's own time of a file does not show".
 - **Why:** no inotify or fanotify flag reports mmap stores (round 10's research; IN_CLOSE_WRITE comes when the mapping goes, as at its program's end, not at a store: run in the container); the
   kernel moves the mtime only on the first store into a clean page.
 - **Revisit when:** a kernel interface reports mmap stores, or a job's files are seen stale this way.
@@ -203,9 +204,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** `a` and `b` in the monitored folder are one file (hard links), and a program writes into it through `b`, or changes its mode or owner through `b`: the next version holds the change under `b`, and
   `a` as it was, with no line. A name outside the monitored folder counts too: a change made through it raises no event here, so no version follows it. The next start backs the file up as it is under each of its names here, and so
-  does the next full comparison: the way out is a Full Comparison Interval for such a job (column 13 of the rule, `1d` say; off by default). A change of extended attributes alone (an access list,
-  a capability) is not found so where the job's Minimum snapshot interval is over 10 s (60 s by default): `a` gets it when the file next changes otherwise; `touch` it for that. (Run in the container, with the daemon and by its steps.) A program that saves into a new file and renames that over `b` is not
-  concerned: `b` is another file then, and `a` is as it was.
+  does the next full comparison, extended attributes too (an access list, a capability): the way out is a Full Comparison Interval for such a job (column 13 of the rule, `1d` say; off by default). A program that saves into a new file and
+  renames that over `b` is not concerned: `b` is another file then, and `a` is as it was.
 
   In the vault such a file takes its size once for each of its names in the monitored folder, and counts so against the size limit: a tree made with `cp -al`, which takes next to no space of its own, takes the whole size there
   again. One copy for one file is a design of its own, for later.
@@ -216,8 +216,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the kernel's watch names only the name that was used, and nothing in the vault says which other names the file has. To compare the whole folder after each such change would be right at once, but such a folder
   would be walked at every change.
 - **Revisit when:** a job is seen to need the other names sooner than its interval gives them.
-- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes". What it takes in the vault: chief's decision, 2026-12-25. Extended attributes alone: chief's decision, 2026-12-25 (Q205 (a)); undo words: "each start reads the
-  attributes of every file with several names".
+- **Approved:** chief's decision, 2026-12-24 (Q184 (a)); undo words: "compare the whole folder when such a file changes". What it takes in the vault: chief's decision, 2026-12-25.
 
 ### Swaps in one batch are repaired by copies
 
@@ -394,13 +393,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### Changes made outside the watched folder
 
 - **Kind:** known limitation.
-- **What the operator sees:** an xattr-only change made outside the watched folder (straight onto a disk of a mergerfs
-  pool, such as /mnt/pool_disks/<disk>/..., or a remote write on a network filesystem) raises no event, and once a
-  later batch moves the vault's matched time past it, no full comparison reads it: that xattr is missing from the
-  versions until the file changes again. Changed contents raise no event either: they are backed up at the next start, or at
-  the job's Full Comparison Interval (column 13 of its rule; none by default). Way out: set one.
-- **Why:** round 10's matched time bounds a full comparison's xattr reads to what changed since the vault last matched
-  the whole tree, and that bound assumes every change goes through the watched folder.
+- **What the operator sees:** a change made outside the watched folder (straight onto a disk of a mergerfs pool, such as
+  /mnt/pool_disks/<disk>/..., or a remote write on a network filesystem) raises no event: it is backed up at the next
+  start, or at the job's Full Comparison Interval (column 13 of its rule; none by default), extended attributes too
+  (from 0.56.9). Way out: set one. And with Only Sync Attributes, where such a change is in a file's first 64 KiB, keeps
+  its size and its modification time, and the file gets a new mode, owner or extended attribute while reverberator runs,
+  before that start or comparison: only the new attributes are backed up, and the changed bytes wait until the file
+  is written again (one of 64 KiB or less is not concerned).
+- **Why:** the kernel tells only of what is changed through the watched folder. A change of attributes that it tells of
+  has the file's last 64 KiB read, and nothing of its copy: else a `chmod -R` would read the start of each copy in the
+  vault.
 - **Revisit when:** a job monitors a network filesystem, or files are changed on a pool's disks directly.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)". Widened by chief's decision, 2026-12-27 (undo: "a daily comparison by itself for jobs on a network share").
 
@@ -429,13 +431,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** with `mount --bind data mnt`, both in the monitored folder, a change made through either name is, while the mount is there, in the next version under one of the two alone: under `mnt/`
   where the mount was made while the daemon runs, else under the one its walk at the start met last; once one of two mounts of `data` goes, or a folder that holds a mount point of it is moved into a folder made right before (`mkdir new; mv box new/`), it can be `data/` although a mount of it is still there. The other follows at the next
   start or Full Comparison Interval. Once the mount goes, `data` alone is watched again and compared with the vault, with one line; where the mount was made by another spelling of the name than its folder lists
-  (`DATA` of `data`, on a filesystem that takes both), the whole tree is compared instead, by the listed names. An access list or attribute alone that changed while the mount was there can stay as it was under `data`, after that comparison, a start's and a Full Comparison Interval's. Where
+  (`DATA` of `data`, on a filesystem that takes both), the whole tree is compared instead, by the listed names. Where
   the folder shown is on an NFS share, wherever the mount point is (a share's lines in the mount table do not name the folder shown), `data` can go without a watch once the mount goes, until the next start. A file
   mounted over a file (`mount --bind a b`) raises no event at `b` at all: its changes are there at the next start or Full Comparison Interval. Way out: leave the mount point out by the skip list; then the
   folder is watched at its own name throughout.
 - **Why:** the kernel gives a folder one watch, whatever names it has, and tells a change of a file at the folder that holds it, not at the place it is mounted on. A change under both names would be stored twice each time.
 - **Revisit when:** somebody has such a mount and needs both names in each version.
-- **Approved:** chief's decision, 2026-12-27; undo words: "tell which of the two names is the folder's own". The sentence on an NFS share: chief's decision, 2026-12-27; undo words: "compare the whole tree where a mount on NFS goes". Widened to a folder shown that is on an NFS share, wherever the mount point is: chief's decision, 2026-12-28 (Q249 (a)); undo words: "compare the whole tree where such a mount goes". The clause on an access list or attribute alone: chief's decision, 2026-12-28 (Q250 (a)); undo words: "the comparison after an umount reads every attribute of that folder".
+- **Approved:** chief's decision, 2026-12-27; undo words: "tell which of the two names is the folder's own". The sentence on an NFS share: chief's decision, 2026-12-27; undo words: "compare the whole tree where a mount on NFS goes". Widened to a folder shown that is on an NFS share, wherever the mount point is: chief's decision, 2026-12-28 (Q249 (a)); undo words: "compare the whole tree where such a mount goes".
 
 ### A mount that goes right after its folder moved into a new one, or that comes and goes during a walk, can leave a folder without a watch
 
@@ -474,31 +476,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (reference line 62), and one set so during a backup is "A vault's pool set to keep paths during a backup can fail the attempt or
   break the pool").
 
-### A clock set back after a read was stamped
+### A folder that cannot be watched waits for a later backup
 
 - **Kind:** known limitation.
-- **What the operator sees:** if the wall clock is set back by more than 10 s after the watcher stamped a read (a fast
-  hardware clock corrected after start), an xattr-only change made while nothing watched (the daemon down, an overflow, a
-  failed attempt), before the next batch moves the matched time on, is missing from the versions until the file changes again (a touch does).
-  A start that waits for the clock closes the usual boot case. The shipped unit starts after time-sync.target, which waits only where the time daemon's wait unit is enabled; its own wait, up to
-  ~5 min for chrony to sync (ExecStartPre=-/usr/bin/chronyc waitsync 30 0.1), is commented out there, for the operator to turn on (reference line 47).
-- **Why:** the matched time is a wall clock time, compared with ctimes; a boot-clock guard would add a part for a narrow
-  case.
-- **Revisit when:** the clock is seen stepping back after start.
-- **Approved:** 2026-10-27, the user's choices "Known limitation + unit fix (Recommended)" and "Wait in reverberator's unit
-  only (Recommended)".
-
-### A paused inner mount or an unwatched folder holds the matched time
-
-- **Kind:** known limitation.
-- **What the operator sees:** while an inner mount stays paused, a folder stays unwatched (unreadable, or a failed watch),
-  or a path a backup could not look at or list stays so, every batch keeps the vault's matched time where it was, so full
-  comparisons read the xattrs of everything changed since then (slow, as before round 10) until the mount is back, the
-  folder is watched again (from 0.55.9, the watcher walks it again at the first backup after it reads and its watch works), or the path is read
-  again (a look before a backup finds it readable, a backup's comparison of a folder holding it reads it, or a full
-  comparison does); on a mergerfs pool, for an inner mount that an empty copy of its folder on another disk keeps paused (a
-  NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
-  own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
+- **What the operator sees:** files written in a folder that the watcher cannot walk or watch (unreadable, or a failed
+  watch) wait for the first backup after it reads and can be watched (from 0.55.9, the watcher walks it again then), and the scan that
   follows, or the next full comparison. The watcher tries unwatched folders in turn: the first one that reads but whose
   watch fails at the limit (the inotify watch limit, or the kernel short of memory, while that holds) is listed whole at each
   backup and the others are not looked at, so their files wait for the next full comparison; one whose watch is refused for
@@ -506,28 +488,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   backup going on after it, so each backup lists and tries one such folder at most (so a folder refused for good ahead of an
   unwatched one can delay its walk by up to as many backups as folders are refused). The watcher reads no events while a take runs
   (every readable top before the refused one is listed and walked in one call), so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
-  overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
-  file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
-  the matched time for good, and what a backup could not read under it is not added to the versions (the vault keeps what it
+  overflow, which brings a full comparison. Nothing is lost while the path can be read again; of a path unreadable for good (a
+  file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root)
+  what a backup could not read is not added to the versions (the vault keeps what it
   holds of it), each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
-- **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
-  folder is looked at again at each backup (up to the first one whose watch fails, at the limit or for good, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
+- **Why:** an unwatched folder is looked at again at each backup (up to the first one whose watch fails, at the limit or for good, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
   idle tree while no Full Comparison Interval is set (with one, each interval's full comparison looks too).
-- **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
+- **Revisit when:** files missing from versions are traced to a folder left unwatched.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)"; widened by chief's decision, 2026-12-07
   (Q53 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
-
-### An xattr change lost while an inner mount was paused
-
-- **Kind:** known limitation, already in 0.45.
-- **What the operator sees:** from 0.55.9 the scan that follows an inner mount's return finds an xattr-only change made on it while the mount was paused (the
-  disk away, then back) and its event lost, also where versions were made meanwhile (run in the container, 2026-12-24; up to 0.55.8 it was missed). What is left: where a batch begins in the few seconds between the mount's return and the watcher's next look at the
-  mount table, the change is missing from the versions until the file changes again (read from the code, not run). No live job has an inner mount.
-- **Why:** that scan compares xattrs from the matched time, which is held while the mount is paused; such a batch sees the mount back, and moves that time past the change before the scan runs.
-- **Revisit when:** a job gets an inner mount.
-- **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
 
 ### A move landing in the same instant a batch is taken
 
@@ -574,8 +545,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A rewrite made while down that keeps size and mtime
 
 - **Kind:** known limitation, already in 0.45.
-- **What the operator sees:** a file rewritten in place while the daemon is down, at the same size and with its mtime set
-  back, changed only before its last 64 KiB, is missed at the restart and kept wrong until it changes again. So is such
+- **What the operator sees:** a file rewritten in place while the daemon is down, or replaced by another file of the same
+  owner, at the same size and with its mtime set back, changed only between its first and its last 64 KiB, is missed at the
+  restart and kept wrong until it changes again; one of 128 KiB or less is compared whole (up to 0.56.8 a change before
+  the last 64 KiB was missed). So is such
   a rewrite made while the daemon ran whose event a stop dropped before it was backed up, as every stop drops the queued
   changes: the start's full comparison has the same blind spot. A kill drops it the same way, and so does a failed
   backup, whose next attempt compares the whole tree with that blind spot (both as in 0.55.4). On the upgrade, a
@@ -588,9 +561,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   has the same blind spot. So is one whose event a running job had just taken as it found that a disk of its vault's
   mergerfs pool went, joined or was mounted again (from 0.56.4): it drops what it had taken and compares the whole tree.
   So, from 0.56.7, is one made while the job waits for a disk, as the comparison after the wait takes the place of what was noted meanwhile.
-- **Why:** a full comparison checks size, mtime and the tail hash; utime cannot set ctime back, but ctime is not checked.
-  Reading the whole file when its ctime is after the matched time would catch it, but making that check affordable
-  needed three more parts, for a rare case.
+- **Why:** a full comparison checks size, mtime and the two ends; the change time now tells that such a file was touched, but
+  its middle is not read. A new mode or name and a hard link move that time too, so to read the whole file then would read
+  the whole tree after a `cp -al` of it, say.
 - **Revisit when:** such rewrites are seen in practice.
 - **Approved:** 2026-10-27, the user's choice "Defer to round 11 (Recommended)"; then 2026-10-27, on that whole-file
   check: "why do we bother?", then "Drop it, known limitation (Recommended)"; 2026-10-28, on widening it to a rewrite
@@ -599,6 +572,30 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   resume (Recommended)"; on the cut batch under a paused mount: "Add it to the rewrite entry (Recommended)"; widened to a
   disk of the vault's pool that goes, joins or is mounted again: chief's decision, 2026-12-24 (Q170 (a)); undo words:
   "keep the events when a pool's disk comes or goes". Widened by chief's decision, 2026-12-27 (undo: "keep what was noted during the wait").
+  Narrowed to what is between the two ends: the user, 2026-12-27, "our comparison does last 64KiB. maybe let's do first and last 64KiB? this
+  should close similar holes significantly smaller and still without the need to fully read the file."
+
+### A change that the kernel's own time of a file does not show
+
+- **Kind:** known limitation.
+- **What the operator sees:** a start, and each Full Comparison Interval, opens a file only when Linux shows that something about it changed: its `Change:` time (`stat FILE`), which no program can put back, or its inode number.
+  A change that shows in neither is not backed up until the file changes again:
+  - a rewrite at the same size whose modification time was put back, on a FAT disk, and on sshfs and other mounts that show the modification time in place of the change time; on exFAT only across a restart of the machine;
+  - what a program writes into a file that it holds mapped into memory: on a RAM disk, and elsewhere where its last write to that place is over a minute old and still not on the disk (a very busy disk, a laptop set to write late);
+  - the last seconds before a power cut, where the bytes reached the disk and their time did not;
+  - a file in a read-only image that was rebuilt with the same times;
+  - on a mount that shows no change time at all, a change of extended attributes alone. There the last 64 KiB of each file are read at each start, as before 0.56.9, and what was rewritten before them at the same size, the modification time put back, is missed.
+
+  A sector that goes bad under an unchanged file is not noticed at a start.
+
+  Way out for one file: `touch` it. To have every file opened once, run this as root, then restart reverberator:
+
+  ```sh
+  python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('UPDATE entries SET ctime_ns = NULL'); c.commit()" '<Vault Path>/<job name>/.reverberator_manifest.sqlite'
+  ```
+- **Why:** telling these would need every file opened at each start.
+- **Revisit when:** a restore is found missing such a change.
+- **Approved:** the user's answer, 2026-12-27 (Q196), "Build it (Recommended)". The mapped write that is not on the disk after a minute, and exFAT: chief's decision, 2026-12-28 (Q254 (a)); undo words: "a list of filesystem types whose files are always read".
 
 ### A file edited during a full comparison is copied twice
 
@@ -656,19 +653,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is watched at its new target from the monitor's next look (a minute at most, once the attempt's first walk is done) and its
   tree compared (that attempt failing first where the new target is on another filesystem); until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
-  new target. That comparison reads every entry's extended attributes, and so do each full comparison and each scan of
-  a folder after it (among them the scan of a folder it could not read, or of an inner disk that was out, once it reads),
-  restarts included, until a full comparison with nothing held back (no path left unreadable, no inner disk paused) has
-  committed. While a path stays unreadable, or an inner
-  disk out, every full comparison (each start's too) and every scan of a folder reads all of them, one more read of each
-  entry and of its copy in the vault. But a disk or a link's target swapped while reverberator is stopped, or in the
-  wait between a failed attempt and its retry, is compared as at any start, by what changed since the vault last
-  matched the tree; and so is a swap reverberator saw, when it is restarted before the job's next batch has recorded it
-  in the vault, which that batch does before it compares anything (about the minimum snapshot delay after the watcher
-  saw it, the retry delay after a failed attempt, longer while a disk is waited for): an entry whose extended attributes
-  alone differ, changed before then, is not backed up until it changes again (as on 0.55.8). A version's commit cut off
-  after the record was stored keeps it: the scan of such a vault finishes or rolls forward the commit, and never undoes it. No
-  wrong version.
+  new target.
   The times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
@@ -681,12 +666,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   line 77; read from the code, not run; carried from the deferred "The pool check judges each disk by the mount at its
   root", which round 0.56.2 fixed).
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
-  asks for no check of the filesystem at the path. What has the comparisons read every entry's extended attributes is
-  the matched time the vault already stores, set to 0 (the folder now at the path may not be the one the time was
-  recorded for), no new key; the job's next batch stores it once its waits and the pool guard have passed (the vault's
-  disks and the monitored folder's are there; with no version yet there is nothing to void), so until then it is kept in
-  memory. A swap made while no watcher runs is seen by nothing, as a watch records what is there when it starts:
-  telling it would need the last watch's record kept, in memory between attempts and on disk across a restart.
+  asks for no check of the filesystem at the path. The tree at the path is told by its entries' own numbers, so a
+  comparison finds what differs in it, extended attributes too, whenever it comes.
 - **Revisit when:** a host keeps a vault, or a monitored folder at its mount point, on such a disk or pool.
 - **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)"; then "Fold into that entry
   (Recommended)" for the start; 2026-10-29, on the signature case: "Widen it (Recommended)"; widened: chief's decision,
@@ -780,25 +761,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
   traceback or the WARNING is logged at each copy. Where the vault refuses such an attribute every time and that one
-  retry comes within 10 s after the entry's last change (a restart's or a job retry's full comparison, an overflow's
-  scan, a scans escalation, or a batch whose scope covers the entry), the next comparison that reads the entry's attributes (a
-  full comparison, or a scan of a folder holding the entry), however much later it
-  comes, reads the entry again by its attributes (unless another version commits in between), marks it again, and the
-  one after retries it: two more versions that change nothing but their lines, once (under Keep N Versions each pushes
+  retry comes within a minute after the entry's last change (a restart's or a job retry's full comparison, an overflow's
+  scan, a scans escalation, or a batch whose scope covers the entry), the next comparison that meets the entry (a
+  full comparison, or a scan of a folder holding it), however much later it
+  comes, compares its attributes again, marks it again, and the
+  one after retries it: two more versions that change nothing but their lines, once (run with the refusal stood in; under Keep N Versions each pushes
   an old version out). A failed copy that also leaves the entry's mode, owner or mtime unlike
   the monitored entry's (a change of owner the vault's filesystem refuses, cp's line for an owner, a mode or times, or a chmod or a
   utime that itself fails after a refused attribute) is
   copied again at every comparison that meets it (a folder whose mtime alone differs, at every full comparison), each
   time making a version that changes nothing, with its line, as 0.55.5 does for a folder; under Keep N Versions each
   such version pushes the oldest one out.
-- **Why:** records hold no xattrs, so no comparison can see that they differ; recording them would cost every entry. The
+- **Why:** a comparison looks at the attributes only of an entry that changed since the vault last had it, and a copy that
+  failed changes nothing of the entry, so without a mark no comparison would try it again. The
   mark gives a failure that would work if tried its one more try for the price of one value in the row; a give-up mark
-  for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own. The mark on
-  the entry is the retry's only ask: from round 0.56 a failed copy holds back no matched time, which every entry shares.
-  Telling the read again within 10 s of a change from a new failure would need a second row value (a stored-format
-  change, read on every path that reads the mark) for a refusal and a retry that meet within that margin; the mark alone
-  bounds it to two.
-- **Revisit when:** such failures are seen in the log; for the retry within 10 s, a log shows such a pair.
+  for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own.
+  What a retry leaves different is kept with the entry's change time, by which the next comparison passes it over; a change time
+  less than a minute old is not kept, as a second change can still show the same one. The mark bounds that to two versions.
+- **Revisit when:** such failures are seen in the log; for the retry within a minute, a log shows such a pair.
 - **Approved:** 2026-11-04, the user's choice "All three (Recommended)"; 2026-11-17, the mark and its one retry built,
   the user's answer (through chief) "Build the retry (Recommended)"; 2026-11-26, the copy again at every comparison when
   the mode, owner or mtime is left different, the user's answer (through chief) "Accept it as built (Recommended)".
@@ -808,8 +788,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
   comparison." (undo words: "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
   "the same for files" (round 0.56's design, Calls to confirm 18): chief's decision, 2026-12-15 (Q86 (6)), as it extends the
-  user's answer; undo words: "treat a FIFO, a socket and a device node's refused attributes apart from files'". The retry within 10 s after the change, two more
-  versions once: chief's decision, 2026-12-13 (Q77 (a)); undo words: "add a retried-and-refused row value so a refused
+  user's answer; undo words: "treat a FIFO, a socket and a device node's refused attributes apart from files'". The retry soon after the change (within 10 s up to 0.56.8, a minute
+  from 0.56.9), two more versions once: chief's decision, 2026-12-13 (Q77 (a)); undo words: "add a retried-and-refused row value so a refused
   attribute is tried only once".
 
 ### On a mergerfs pool, a folder cloned to another disk can lose setgid
@@ -2014,14 +1994,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     and when they are readable and unchanged. A folder that lists no such name (empty, or only names skipped, which have no line,
     or left out, each with its NOT BACKED UP line), or cannot be listed (its UNREADABLE line), makes none.
 
-  A file whose read fails only before its last 64 KiB makes such a version too, at every comparison that meets it: a
-  known limitation, in its own entry ("A file whose read fails only before its last 64 KiB makes a version at every
-  comparison").
+  A file whose read fails only between its first and its last 64 KiB makes such a version too, at every comparison that
+  meets it: a known limitation, in its own entry ("A file whose read fails only between its first and its last 64 KiB
+  makes a version at every comparison").
 - **Why:** the check that keeps such batches from committing runs before the copy; closing the race would need the check
   and the copy to be one step. On a pool the probe, made in staging, can land on another disk than the link's copy, and
   on a pool of disks with different filesystems it would then leave out a link the vault can hold, which is worse than
   an empty version. For a folder, the check would have to read on into it before the locks until a listed name proved a
-  change (a file's tail, a subfolder's listing, and so on down): for one unchanged, its whole tree, which the copy then
+  change (a file's two ends, a subfolder's listing, and so on down): for one unchanged, its whole tree, which the copy then
   reads again; the version that changes nothing takes one slot under Keep N Versions, and nothing the tree holds is lost.
 - **Revisit when:** such empty versions are seen.
 - **Approved:** 2026-11-12, "Leave that case out (Recommended)", for a link in a folder whose path in the vault reaches
@@ -2030,21 +2010,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and back: chief's decision, 2026-12-07 (Q49 (a), Q58 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
-### A file whose read fails only before its last 64 KiB makes a version at every comparison
+### A file whose read fails only between its first and its last 64 KiB makes a version at every comparison
 
 - **Kind:** known limitation.
-- **What the operator sees:** a regular file larger than 64 KiB that is new or changed since its last good copy (one the vault holds as it is makes no difference, whatever goes bad under it), that opens, whose last 64 KiB read, and whose read
-  fails earlier (a bad sector under its first part, say, or a read error of a FUSE or network filesystem there), when
+- **What the operator sees:** a regular file larger than 128 KiB that is new or changed since its last good copy (one the vault holds as it is makes no difference, whatever goes bad under it), that opens, whose first and last 64 KiB read, and whose read
+  fails between them (a bad sector in its middle, say, or a read error of a FUSE or network filesystem there), when
   it is the only difference a full comparison finds or the only entry of a batch, makes one version that changes nothing
   each time, with its UNREADABLE line (the file keeping its last backed-up copy, or, when it is new, left out): at every
   full comparison (every start, each Full Comparison Interval, when events were lost) and at every batch of its events.
   With Keep N Versions each such version pushes the oldest one out: in a probe on 0.55.5 with Keep 3 (a stand-in for cp
   that fails as GNU cp does on a read error; not run on a failing device), three full comparisons left the three kept
   versions holding one content of the file where they had held three. This is not the race the entry above accepts: the
-  read fails every time, so it comes back at every comparison. A file that does not open, or whose last 64 KiB cannot be
-  read, makes no version, with its UNREADABLE line (0.55.5 made one for every file that opens and cannot be read).
-- **Why:** the check before the hand-over (`entries_all_drop_out()`) reads a file's last 64 KiB, the tail every
-  comparison reads, which the copy then reads from the cache. Catching the rest needs the whole file read at the check,
+  read fails every time, so it comes back at every comparison. A file that does not open, or whose first (from 0.56.9) or last 64 KiB
+  cannot be read, makes no version, with its UNREADABLE line (0.55.5 made one for every file that opens and cannot be read).
+- **Why:** the check before the hand-over (`entries_all_drop_out()`) reads a file's last and first 64 KiB, as a
+  comparison does, which the copy then reads from the cache. Catching the rest needs the whole file read at the check,
   a second read of the first file of every batch, uncached for a large one; or the hand-over taken back when every copy
   of the batch failed, about 40 lines on the commit path where a mistake makes a wrong version, which is the rollback
   path declined on 2026-11-13 for the race ("Accept the race (Recommended)").
@@ -2080,22 +2060,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   chief's decision, 2026-12-07 (Q52 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
-### An xattr change made while down, in a folder renamed during the start's walk
-
-- **Kind:** known limitation.
-- **What the operator sees:** an extended-attribute-only change made while the daemon is down, to an entry in a folder
-  that is then renamed while the start's full comparison walks the tree (between its parent's listing and its own), is
-  never compared: the walk finds the folder gone, and the rename's batch compares extended attributes only from its own
-  time, then records its matched time past the change. The change is missing from the versions until the entry changes
-  again, with no line. Run on 0.55.5's code, before and after its L10 change.
-- **Why:** older than 0.55.5, and three things must meet: an xattr-only change made while nothing watched, a rename of
-  its folder, and that rename in the moment the walk passes it. Each fix costs more than the case: a second whole-tree
-  walk whenever a folder vanishes during a full comparison (three such lines in a week of a live journal, from all
-  walks), or a part with its own state carrying the gone folders and the comparison's bound to the rename's batch.
-- **Revisit when:** a restore is found missing such a change.
-- **Approved:** chief's decision, 2026-11-15, on the user's words on a rare case, "if unable to do this cleanly I think
-  it also make sense to put as limitations" (2026-10-26).
-
 ### A name its parent lists but the kernel cannot look up drops out of a batch's comparison
 
 - **Kind:** known limitation.
@@ -2104,8 +2068,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a scope it touched (a folder or a path of the batch's events) takes it as gone: its rows are deleted, so the
   new version lacks it and everything under it, with no line; older versions keep it (0.55.4 does the same). The
   whole-tree walk tells it apart: a folder its parent still lists is not gone, and keeps its ERROR and UNREADABLE lines
-  at every walk; the watcher counts such a folder unwatched, so it holds the matched time ("A paused inner mount or an
-  unwatched folder holds the matched time").
+  at every walk; the watcher counts such a folder unwatched ("A folder that cannot be watched waits for a later backup").
 - **Why:** older than 0.55.5. The scope walks (`iter_scope_entries()`, `scope_path_entry()`) take an lstat's ENOENT as
   gone, which is the normal answer for every folder and file a batch deleted or moved away; asking the parent's listing,
   as the whole-tree walk does on its error path, would list the parent of every path a batch finds gone, on the path
@@ -2764,8 +2727,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   out/*; mkdir out/obj` while a walk inside `out` lags behind the deletion), is taken as there though it could not be
   opened: `Error scanning <folder>: [Errno 2] ...` (an error line, which alerts), and in the watcher `Not watching
   unreadable folder <folder>: ...` until the folder's own create event watches it, or the first backup after it reads
-  (from 0.55.9, the watcher looks at it again at each backup); in a comparison its UNREADABLE line, and the job's matched
-  time held until it is read again. No row is lost and no version is wrong. Reasoned from the code, not run.
+  (from 0.55.9, the watcher looks at it again at each backup); in a comparison its UNREADABLE line. No row is lost and no
+  version is wrong. Reasoned from the code, not run.
 - **Why:** it takes a delete and a create of one name in the same moments as a run of deletions, and it heals by
   itself. Opening such a name once more at that listing, and taking a folder that then opens for gone (0.55.6's verdict
   for a folder made again), would take a folder whose open fails once and then works (FUSE name trouble) for gone too,
@@ -3012,7 +2975,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** where the attributes of a file are synced alone, an extended attribute that the vault does not take is left out of the version,
   with no line and no retry, and a restore gives the entry back without it; every release so far does this. It is so when the monitored
   entry answers its get, or the vault its set or a removal, with EPERM, ENOTSUP, ENODATA, EINVAL or EACCES (CPython's
-  `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Of a copy that a backup makes, and of a folder that it gives its mode and attributes, a WARNING says it, from 0.56.8 on (reference line 74). Loud too, of such a sync and of a folder: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
+  `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Of a copy that a backup makes, and of a folder that it gives its mode and attributes, a WARNING says it, from 0.56.8 on (reference line 74).
+  From 0.56.9 one says it too of an attribute that the vault keeps none of (ENOTSUP), where it is all that changed of a file: no version is made for it then. So with no line are left one that the vault refuses otherwise (EPERM, EACCES, EINVAL), and any beside a
+  change that is backed up at that moment (a chmod of the file, another file: run). Loud too, of such a sync and of a folder: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
   any other error of a set (ENOSPC, EDQUOT, EIO) log an ERROR line and mark the entry for one retry ("A folder whose extended
   attributes alone fail to copy keeps the wrong ones"), except that where a folder is recorded into the version before
   (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, except on a mount that answers success and keeps nothing (ntfs-3g without `permissions`: "On ntfs-3g mounted without permissions, a mode or an owner is not kept") and for a time a mount keeps only to its own unit, with no line (100 ns on NTFS and on a CIFS share: "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found"), and so is
@@ -3029,6 +2994,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   too": chief's decision, 2026-12-15 (Q101 (a)); undo words: "report a mode or an owner that ntfs-3g without permissions does
   not keep". A file copied whole says so again since 0.56.8, as they picked on 2026-11-09: chief's decision, 2026-12-27; undo words: "0.56.7 waits for a WARNING in another form". A link, a FIFO, a socket, a node and a folder that a backup gives its attributes say so too since 0.56.8.
 
+### An extended attribute that the vault cannot hold as it is can make a version that changes nothing at a start
+
+- **Kind:** known limitation.
+- **What the operator sees:** a few attributes cannot be made the same in a vault that does keep such attributes: there is no room (an ext4 or f2fs vault has some 4 KiB for all of one entry), a mergerfs vault mounted with `xattr=noattr` hides them, or an NFSv4 server gives an access list back in another form. The next start, or Full Comparison Interval, then makes a version that changes nothing, if since the last one such a file was backed up within a minute of its change or got another name (a hard link), or something was made or removed in such a folder. Where there is no room, the one after it can make a second (the retry). After that it is at rest until the same happens again. Under Keep N Versions each such version pushes the oldest one out, and with Only Sync Attributes off such a file is copied whole. Earlier releases make such versions too.
+- **Why:** only trying tells. An answer kept from the last try goes stale: it was built, and hid an attribute that was taken away and set again once there was room.
+- **Revisit when:** somebody has a vault where each start does this.
+- **Approved:** chief's decision, 2026-12-29 (Q256 (a)), widening the user's pick of 2026-12-09 ("One retry, then the file is left with whatever attributes the vault did take, and the mark advances"); undo words: "keep the vault's answer beside each entry".
+
+### An access list that rsync brought along from XFS as an attribute of its own can come back on a copy
+
+- **Kind:** deferred (so in 0.56.8 too).
+- **What the operator sees:** a folder was copied from XFS to another filesystem as root with `rsync -X`, which takes XFS's own second name of an access list (`trusted.SGI_ACL_FILE`) along as an attribute, and its vault is on XFS. After a `setfacl` on such an entry the copy in the vault can get the list that the attribute holds, not the new one, so a restore gives back an access that was taken away. With `rsync -aX` and no `-A` the entries have no list at all, and their copies have the old one from the first version on. Way out: take the attribute off the monitored entries (`setfattr -x trusted.SGI_ACL_FILE <entry>`, as root, and `trusted.SGI_ACL_DEFAULT` of folders).
+- **Why:** each attribute is copied as it is found, and XFS takes this one for the list.
+- **Revisit when:** the next release that touches how attributes are copied.
+
 ### On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found
 
 - **Kind:** known limitation.
@@ -3036,12 +3016,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
   comparison that finds nothing makes no version there (run in the container against a stand-in for the cut: no version in three
-  full comparisons on ntfs3, at the daemon's 10-s margin; and in the test VM, 2026-12-17: no version in five full comparisons on
+  full comparisons on ntfs3; and in the test VM, 2026-12-17: no version in five full comparisons on
   each setup, on ntfs3 with and without `windows_names` and on ntfs-3g with `permissions`, each with Only Sync Attributes on and
-  off, the copy's time read back cut to 100 ns on both drivers; run with the comparison's margin at 0 s, not the daemon's 10 s,
-  so the daemon's 10-s margin was not run there); a time before 1970 on ntfs-3g is the exception (below). So on an NTFS vault, or a mergerfs pool
+  off, the copy's time read back cut to 100 ns on both drivers); a time before 1970 on ntfs-3g is the exception (below). So on an NTFS vault, or a mergerfs pool
   with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns unit that keeps the size
-  and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
+  and the first and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
   comparison; and a touch that moves the mtime inside one unit, nothing else changed, which an attrib event alone reports, makes
   no version on ntfs-3g with `permissions`, and from round 0.56.2 none on ntfs3 either (both reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
   then keeps its old time in the version, 1 to 99 ns off the monitored one, after a full comparison or a touch alone in its
@@ -3054,7 +3033,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   units, so no CIFS mount keeps finer, is from the protocol, not run on other versions); a share whose server keeps coarser
   times is copied again at each full comparison, as below (by the code, not run). smb3, the same driver mounted with
   `-t smb3`, is recognised too (its unit read in Linux 7.0's source, not measured). So too on a CIFS share: a change made with no event that
-  keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found by a full comparison, where before
+  keeps the size and the first and the last 64 KiB and moves the time inside one 100-ns unit is not found by a full comparison, where before
   0.56.1 every full comparison copied such a file again (by the code, not run on a share); a share's cut of a time before 1970
   is not measured. On ntfs-3g a file time before 1970 that is not a whole second reads back truncated toward zero, to the whole
   second (its `ntfs2timespec()` in `include/ntfs-3g/ntfstime.h`, read from its source as of its release 2026.12.17, unchanged in
@@ -3074,7 +3053,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version holding every file as modified, as round 0.56 did on every NTFS vault (that result is not run).
 - **Why:** the vault cannot hold the finer time, and every other route costs every vault, against "as light and as fast as
   possible" (2026-11-03): a probe of the unit, a write every batch, or a comparison at 100 ns on every vault, which would give
-  every vault this limit; all for a change with no event inside 100 ns that keeps the size and the tail (the approved "A
+  every vault this limit; all for a change with no event inside 100 ns that keeps the size and both ends (the approved "A
   rewrite made while down that keeps size and mtime" is the same class). The time before 1970 on ntfs-3g: such times are likely rare
   (a judgment, not measured), a rule in the time compare for one driver's read-back would be a second rule beside the unit's, and
   the fix belongs in ntfs-3g (reported upstream as `tuxera/ntfs-3g#253`, posted on the user's answer of 2026-12-20, "yes post
@@ -3262,12 +3241,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** the disk that holds the vault database has some KB free and no more when a backup is finished. The backup fails with
   `database or disk is full`, and so does every attempt after it, until a person frees on that disk some 30 KiB plus up to about 6% of the vault
-  database's size (reasoned: some 5 MiB for one of 800,000 entries, whose database is 84 MiB), and 100 to 200 bytes more for each file that backup
+  database's size (reasoned: some 6 MiB for one of 800,000 entries, whose database is some 100 MiB from 0.56.9, 84 before), and 100 to 200 bytes more for each file that backup
   added (more with long paths); the next attempt then goes on by itself. No version is lost. 0.56.3 and older releases need at least the vault
   database's own size there (some hundred KB for a few thousand files, 84 MiB for 800,000 entries).
-  And once, at an upgrade from 0.56.2 or older: a vault's disk with no free space at all when 0.56.3 or later first opens a job's vault database that an older release made: the job's attempts fail with
+  And once, at an upgrade from 0.56.2 or older, and at one from 0.56.8 or older to 0.56.9 or later: a vault's disk with no free space at all when the new release first opens a job's vault database that an older one made: the job's attempts fail with
   `database or disk is full: cannot open the vault database ...` until a few KB are free on that disk; then all goes on by itself. It can happen once, at the upgrade. 0.56.2 in that
   state prunes for its limits first and goes on, where a limit asks for a prune (reference line 31: keep some space free on the vault's disk).
+  With a few KB free and not the some 26 bytes a file that the first start of 0.56.9 adds, that start ends well, with one WARNING, and the next one opens the files it could not note once more (run).
 - **Why:** the version's change list has its name by then, so the scan that follows the failure, or the next attempt's, keeps the version, and that attempt's first comparison
   lists the vault database anew from the vault. SQLite writes nothing without its journal beside the database (21 KiB at 3,000 entries, 105 at
   800,000), and the database grows by the rows of what the backup added and, where it grew over many backups, by a few percent of its size (run on a
@@ -3275,7 +3255,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   with 256 KiB and not with 128, after 15,000 with 2 MiB and not with 1). A prune before the listing would not
   end it by itself: the backup that failed had already pruned for its limits (run), so it would have to take a version that Keep N or the size limit keeps.
   At the upgrade: 0.56.3 writes two small things into the vault database before its first prune (0.56.4 the first alone): a column for the room a sparse file's copy takes, and the number of the folder that holds the
-  newest version's files. Doing without them until they can be written needs a second form of every statement that names them, about 12 lines, for one moment in a vault's life.
+  newest version's files. 0.56.9 writes three more columns, for what each entry showed when it was backed up. Doing without them until they can be written needs a second form of every statement that names them, about 12 lines, for one moment in a vault's life.
 - **Revisit when:** a job meets it.
 - **Approved:** the full disk as a backup ends: chief's decision, 2026-12-23 (Q157 (a)); undo words: "when a vault disk is full, drop the oldest version and go on". The one at the upgrade: chief's decision,
   2026-12-22 (Q136 (a)); undo words: "fix Q136 of round 0.56.3 instead".
@@ -3624,15 +3604,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** whether a file is gone is asked of the pool, not of each of its disks, once a copy failed, and the disks are asked for a folder's place once, before the batch.
 - **Revisit when:** the release after 0.56.9: one question, asked in one place, of the path and on a pool of each disk.
 
-### While a disk of the monitored pool cannot be read, a file that changed to another of the same size, time and end can keep its old contents in the versions, and one whose extended attributes alone changed its old ones
+### While a disk of the monitored pool cannot be read, a file that changed to another of the same size, time and ends can keep its old contents in the versions
 
-- **Kind:** deferred, new with this release.
+- **Kind:** deferred, new with 0.56.8.
 - **What the operator sees:** the monitored folder is on a mergerfs pool, and a folder is removed, replaced or renamed while a disk of it fails the look at its place. A file of that backup that holds other contents than the version's copy, at the
-  same size and time and with the same last 64 KiB, can be taken for unchanged: the versions keep the old contents. So it is, too, for what a later backup compares in place of following the changes: at the first backup after a disk that failed is back, what is under the folders that are compared then (the one that a removed or moved folder was in, a moved one's new name,
-  and the whole tree where something went missing at the top of the pool), and the whole tree at each backup while the failing disk cannot look at a folder that it alone holds right in the monitored folder (run on a stand-in pool). So can one that differs in its extended attributes alone: they keep the old ones (run on a stand-in pool). It stays so once the disk is
+  same size and time and with the same first and last 64 KiB, can be taken for unchanged: the versions keep the old contents. So it is, too, for what a later backup compares in place of following the changes: at the first backup after a disk that failed is back, what is under the folders that are compared then (the one that a removed or moved folder was in, a moved one's new name,
+  and the whole tree where something went missing at the top of the pool), and the whole tree at each backup while the failing disk cannot look at a folder that it alone holds right in the monitored folder (run on a stand-in pool). It stays so once the disk is
   back, until the file changes again. Way out: change the file; `touch` does it.
-- **Why:** such a backup compares what it touched with the newest version instead of following the changes, and a comparison takes a file of the same size, time and last 64 KiB for the same.
-- **Revisit when:** the release after 0.56.9, whose comparison reads a file's change time and birth time.
+- **Why:** such a backup compares what it touched with the newest version instead of following the changes, and a comparison takes a file of the same size, time, and first and last 64 KiB for the same.
+- **Revisit when:** the release after 0.56.9.
 
 ### A folder renamed on a pool while a disk of it fails whose folders the kernel still remembers
 

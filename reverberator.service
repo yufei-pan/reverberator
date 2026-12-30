@@ -3,9 +3,9 @@ Description=Reverberator recursive versioning backup daemon
 # Where the rule file is on a disk that is mounted later in the boot, name its folder here: a start that does not find the
 # file ends with status 3, which is not tried again (RestartPreventExitStatus below).
 #RequiresMountsFor=/etc/reverberator
-# Start once the clock is set: read stamps taken under a clock that is later stepped back hide changes from full
-# comparisons. time-sync.target waits for the sync only when the time daemon's wait unit is enabled
-# (chrony-wait.service, systemd-time-wait-sync.service); without it, use the ExecStartPre wait below.
+# Start once the clock is set: a version's name and `restore --at` go by it. time-sync.target waits for the sync only
+# when the time daemon's wait unit is enabled (chrony-wait.service, systemd-time-wait-sync.service); without it, use the
+# ExecStartPre wait below.
 After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
 

@@ -283,6 +283,39 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
 
 **Revisit when** a kernel carries the fix (reported to the f2fs maintainers and list on 2026-12-21, with a patch): then the three clauses can go.
 
+## What the kernel tells of an entry
+
+By the inode number and the change time of an entry's `lstat` a comparison knows whether anything of it changed (`look_of()`); by its birth time a file given to another owner is told from another file; and by the kernel's answers what a vault can keep of its extended attributes (`xattrs_differ()`, `never_kept()`).
+
+**What we use.** `os.lstat()` and `os.fstat()`; `statx(2)` by ctypes for the birth time alone (`birth_time()`, STATX_BTIME; None where the filesystem gives none, or libc or a seccomp filter no `statx`); `os.listxattr()`, `os.getxattr()`, `os.setxattr()`, `os.removexattr()`.
+
+**The change time.**
+- The kernel sets it at every write, and at a change of mode, owner, attributes, name or link count; `utime()` sets it to now too. So a `cp -al` of a tree, a relabel, or a program that puts access times back gives each file another one.
+- Two changes within one tick of its clock (1 to 10 ms) show one time. And a store through a mapping moves the times at the first store into a clean page alone: the next ones, while the page waits to be written, mostly not (run on XFS). The kernel writes such a page after 30 s, which it looks for every 5
+  (`dirty_expire_centisecs`, `dirty_writeback_centisecs`); a tmpfs never writes one, so there the first store alone moves it (run). That is why a change time is kept only once it is a minute old (`LOOK_SETTLED_SECONDS`).
+- FAT has none on the disk: from Linux 5.19 it shows the modification time in its place, and follows it back (read in `fs/fat/misc.c`). sshfs shows the modification time too (from memory). A share whose server knows none shows 1601 or 1970, and one not after 1970 counts as none here.
+
+**Extended attributes that a filesystem does not keep** (read in Linux 7.0's source; EOPNOTSUPP is Python's `errno.ENOTSUP`).
+- A get answers EOPNOTSUPP where the filesystem has no handler for the namespace, and for an access list on a mount without them (`vfs_get_acl()`; read in 5.14 and 6.12 too), and ENODATA for a name that it keeps and the entry lacks. So `never_kept()` asks by a get, which changes nothing; where the copy shows a value, as of a label, it asks by a set of that very value.
+- One exception: HFS+ on a volume that never held an attribute answers EOPNOTSUPP to a get of a name that it does keep (`fs/hfsplus/xattr.c`). A daemon that runs as root writes one with the first version.
+- Two other ways to ask, not taken. A set with XATTR_REPLACE: HFS+ answers EOPNOTSUPP under a missing name that it keeps (read in 6.12 and 7.0), and an access list knows no XATTR_REPLACE. And a removal of a missing name, which answers so:
+
+| Filesystem | Kept, no access list | An access list, supported | Not kept | Changes something |
+|---|---|---|---|---|
+| ext4, XFS | ENODATA | 0 | EOPNOTSUPP | no |
+| btrfs, f2fs | ENODATA | 0 | EOPNOTSUPP | the change time, for an access list |
+| HFS+ | ENOENT | has none | EOPNOTSUPP | no |
+| NFS 4.2, `user.*` | ENODATA | no handler | EOPNOTSUPP | no |
+| CIFS (SMB 2 and later) | ENODATA | EOPNOTSUPP | EOPNOTSUPP | no |
+| overlayfs | ENODATA | ENODATA | EOPNOTSUPP | no |
+| FUSE | the server's | the server's | EOPNOTSUPP, also where the server has no removal | the server's |
+
+**Extended attributes that a filesystem gives by itself.**
+- An NFSv4 client lists `system.nfs4_acl` on every entry where the server has such lists (read). A security module shows its own label under `security.*` where the filesystem keeps none, and a btrfs folder gives its `btrfs.compression` to what is made in it (both from memory). On a copy alone they count for nothing (`OWN_ATTRIBUTES`): a new
+  name of that kind makes a version for each entry until it is in the list.
+- XFS lists an access list to root a second time, as `trusted.SGI_ACL_FILE` and, of a default list, `trusted.SGI_ACL_DEFAULT` (seen in the test VM; `xfs_acl.c` keeps the list under that name, so to remove the one takes the other). `LISTED_TWICE` leaves each out of a comparison where the copy lists the list's first name too (`entry_metadata()`, at a move, out of each entry that lists it): a vault that keeps no access lists can hold the second alone, and then it is what tells the list.
+- An ext4 or f2fs vault has some 4 KiB for all attributes of one entry. What does not fit fails with ENOSPC, at the set alone.
+
 ## One line each
 
 - **pathspec** (`>=0.12.1`; run on 1.1.1, and the reading of a list on 0.12.1, 1.0.0, 1.0.4 and 1.1.0 too): the usual gitignore matcher for Python. `SkipList` has it say which lines of a job's Skip List File are patterns and which are
@@ -293,8 +326,7 @@ other link it cannot read, as a pool answers the same for a link on a disk that 
   update of pathspec run `tests/test_skip_list.py` where git is installed, whose random lists are held against git (`REVERB_SKIP_LISTS=20000` for a long run).
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
   so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
-  last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode, `full_hash`, is called by its
-  doctests and two tests, and by no daemon call), and `SkipList` fingerprints its patterns with it: another hash would
+  last 64 KiB in the vault database as 16 hex digits, and `SkipList` fingerprints its patterns with it: another hash would
   make every stored one differ.
 - **sqlite3** (the standard library's, over the system's own SQLite; run on 3.46.1): the vault database (`VaultManifest`). Debian builds SQLite with
   `SECURE_DELETE`: a page a delete frees is copied into the journal and written over with zeros. The daemon has it wipe only where

@@ -190,7 +190,6 @@ def a_running_backuper(job):
 		assert control.failure is None, control.failure
 	def hand_over(events):
 		with lock:
-			queue.read_wall_ns = time.time_ns()
 			while events:
 				# never by a name of this frame, which would hold the last one
 				queue.append(events.pop(0))
