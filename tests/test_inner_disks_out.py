@@ -598,6 +598,42 @@ def test_a_disk_that_is_out_below_a_pools_disk_brings_no_comparison_and_no_line_
 		batches.stop()
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('renamed', [False, True], ids=['as it was', 'the folder above it renamed'])
+def test_a_disk_that_is_out_below_a_pools_disk_is_asked_about_and_nothing_is_compared_for_it(job, tmp_path, fake_pool, monkeypatch, poll_fast, renamed):
+	# pin: the disk's word has a number, so before each batch the disks are asked whether they can tell of its folder ( told_again() ), and only their answer brings a comparison: one where the folder is no longer at its old name. With no number the folder was looked at through the
+	# pool alone, which shows what another disk holds of it, and compared at each backup, with a line each time
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/box/sub'})
+	p.write('d1', {'x/data/box/sub/one': 'of d1'})
+	p.write('d2', {'x/data/box/sub/two': 'of d2'})
+	compared, real = [], rv.delta_generate_backup_entries
+	def noted(*args, **kwargs):
+		compared.append(kwargs.get('scope_rel', ''))
+		return real(*args, **kwargs)
+	batches, said, box = _Batches(p.job), _told(monkeypatch), 'box'
+	try:
+		p.out('d2')
+		batches.batch((True, 'scan', 'box/sub'))
+		monkeypatch.setattr(rv, 'delta_generate_backup_entries', noted)
+		if renamed:
+			box = 'box2'
+			# as the pool renames it, on each of its disks
+			for disk in p.disks.values():
+				os.rename(os.path.join(disk, 'x/data/box'), os.path.join(disk, 'x/data', box))
+			p.show()
+			batches.batch((True, 'move', box, 'box'))
+			assert compared == ['']
+		for text in '12345':
+			said.clear()
+			compared.clear()
+			_write(p.job.monitor, 'a.txt', text)
+			batches.batch((False, 'modify', 'a.txt'))
+			assert (compared, said) == ([], [])
+			assert _files(committed_versions(p.job)[-1]) == {'a.txt': text, f'{box}/sub/one': 'of d1', f'{box}/sub/two': 'of d2'}
+	finally:
+		batches.stop()
+
+
 def _renamed_on_each_disk(p, old, new):
 	'''As the pool renames a folder of x/data: on each disk that has it.'''
 	for disk in p.disks.values():
@@ -1834,6 +1870,76 @@ def test_a_disk_that_goes_during_a_walk_is_out_to_a_batch_that_asked_before(job,
 
 
 @pytest.mark.unit
+def test_the_folder_of_a_disk_pulled_below_a_pools_disk_is_asked_about_by_its_own_name(job, tmp_path, fake_pool, poll_fast):
+	# FAILS where the question about one name asks only the places at and above the folder it is in: the disk mounted at the name itself is not asked, the delete is replayed, and what that disk holds goes. rm -r of the folder through the
+	# pool, which leaves the mount point of the pulled disk
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/sub'})
+	p.write('d1', {'x/data/sub/one': 'of d1'})
+	p.write('d2', {'x/data/sub/two': 'of d2'})
+	batches = _Batches(p.job)
+	try:
+		fake_pool.unplug(p.points['d2'])
+		shutil.rmtree(os.path.join(p.disks['d1'], 'x/data/sub'))
+		shutil.rmtree(os.path.join(p.job.monitor, 'sub'))
+		batches.batch((False, 'delete', 'sub/one'), (True, 'delete', 'sub'))
+		assert _files(committed_versions(p.job)[-1]).get('sub/two') == 'of d2'
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
+def test_a_folder_renamed_over_the_mount_point_of_a_disk_that_fstab_names_leaves_its_files(job, poll_fast, fake_mount_table):
+	# FAILS where the rename of a folder onto a paused mount point is followed, as that of the mount point itself is: what the disk at box/usb held is replaced by what the folder holds
+	m = os.path.realpath(job.monitor)
+	seed_monitor(job, {'a.txt': 'a', 'box/d/g': 'of d', 'box/usb/f': 'on the disk'})
+	fake_mount_table.write(_mount_line(40, os.path.join(m, 'box/usb')))
+	write_fstab(os.path.join(m, 'box/usb'))
+	batches = _Batches(job)
+	try:
+		fake_mount_table.write()
+		os.unlink(os.path.join(m, 'box/usb/f'))
+		batches.batch((True, 'scan', 'box/usb'))
+		os.rename(os.path.join(m, 'box/d'), os.path.join(m, 'box/usb'))
+		batches.batch((True, 'move', 'box/usb', 'box/d'))
+		assert _files(committed_versions(job)[-1]) == {'a.txt': 'a', 'box/usb/f': 'on the disk'}
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
+def test_a_monitored_folder_above_the_pools_disks(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# a pin: the monitored folder holds the pool and its disks, so the place of the disk below d2 is also a folder of the monitored folder. Out, it is kept at both names; a file that the pool puts into the bare folder ends it at the folder's own
+	# name, as off a pool, and is backed up there, and the pool's name keeps what the disk held
+	m = os.path.realpath(job.monitor)
+	pool, d1, d2 = (os.path.join(m, name) for name in ('pool', 'd1', 'd2'))
+	fake_pool.add(pool, [d1, d2])
+	point = fake_pool.add_mount(os.path.join(d2, 'sub'), 'vfat', device='8:17')
+	for disk, name in ((d1, 'one'), (d2, 'two')):
+		_write(disk, 'sub/' + name, 'of ' + name)
+		os.makedirs(os.path.join(pool, 'sub'), exist_ok=True)
+		os.link(os.path.join(disk, 'sub', name), os.path.join(pool, 'sub', name))
+	seed_monitor(job, {'a.txt': 'a'})
+	held = {'a.txt': 'a', 'd1/sub/one': 'of one', 'd2/sub/two': 'of two', 'pool/sub/one': 'of one', 'pool/sub/two': 'of two'}
+	batches = _Batches(job)
+	try:
+		assert _files(committed_versions(job)[-1]) == held
+		fake_pool.drop(point)
+		os.rename(point, str(tmp_path / 'away'))
+		os.mkdir(point)
+		os.unlink(os.path.join(pool, 'sub', 'two'))
+		batches.batch((False, 'full_scan', None))
+		assert _files(committed_versions(job)[-1]) == held
+		_write(d2, 'sub/new', 'new')
+		os.link(os.path.join(d2, 'sub', 'new'), os.path.join(pool, 'sub', 'new'))
+		for batch in (((False, 'create', 'd2/sub/new'), (False, 'create', 'pool/sub/new')), ((False, 'full_scan', None),)):
+			batches.batch(*batch)
+			got = _files(committed_versions(job)[-1])
+			assert got.get('d2/sub/new') == 'new' and got.get('pool/sub/two') == 'of two' and got.get('pool/sub/new') == 'new'
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('pulled', [False, True], ids=['unmounted', 'pulled'])
 def test_a_disk_below_a_pool_that_was_retired_is_asked_no_more(job, tmp_path, fake_pool, monkeypatch, poll_fast, pulled):
 	# FAILS where a place below no disk of a pool that is there is still asked: the pool is retired, and a disk below what was one of its disks is pulled or unmounted: each backup then says so, for good
@@ -1901,6 +2007,53 @@ def test_a_dead_disk_that_stays_mounted_below_a_pools_disk_hides_no_deletion_els
 	finally:
 		batches.stop()
 
+
+@pytest.mark.unit
+def test_what_goes_from_a_folder_above_a_disk_that_is_out_is_deleted(job, tmp_path, fake_pool, poll_fast):
+	# FAILS where each known mount point below a folder counts, there or not: a file deleted above a disk that is out, found by a start's comparison, stays in every new version
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d1': 'x/data/box/sub'})
+	p.write('d1', {'x/data/box/sub/f': 'on the disk'})
+	p.write('d2', {'x/data/top': 't', 'x/data/box/own': 'own', 'x/data/box/sub/two': 'of d2'})
+	batches = _Batches(p.job)
+	try:
+		p.out('d1')
+		batches.batch((True, 'scan', 'box/sub'))
+		batches.stop()
+		for rel in ('x/data/top', 'x/data/box/own'):
+			os.unlink(os.path.join(p.disks['d2'], rel))
+		p.show()
+		batches = _Batches(p.job)
+		assert _files(committed_versions(p.job)[-1]) == {'a.txt': 'a', 'box/sub/f': 'on the disk', 'box/sub/two': 'of d2'}
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
+def test_a_disk_first_mounted_during_a_backup_and_out_before_the_next_batch_keeps_its_files(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# FAILS where the next batch's guard is not given what the commit recorded: the disk is in no table of a batch's start, so its place is not asked, and the scan that its going brings records what the version holds of it as deleted
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {})
+	batches, real, done = _Batches(p.job), rv.hand_over, []
+	def hand_over(*args, **kwargs):
+		if not done:
+			done.append(True)
+			p.write('d1', {'x/data/sub/one': 'on the disk'})
+			p.points['d1'] = fake_pool.add_mount(os.path.join(p.disks['d1'], 'x/data/sub'), 'vfat')
+			p.show()
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'hand_over', hand_over)
+	held = {'a.txt': 'a', 'sub/one': 'on the disk', 'sub/two': 'of d2'}
+	try:
+		p.write('d2', {'x/data/sub/two': 'of d2'})
+		batches.batch((True, 'create', 'sub'))
+		assert _files(committed_versions(p.job)[-1]) == held
+		p.out('d1')
+		batches.batch((True, 'scan', 'sub'))
+		assert _files(committed_versions(p.job)[-1]) == held
+	finally:
+		batches.stop()
+
+
+# ---- a pulled disk that a later one hides --------------------------------------------------------------------------------------
 
 @pytest.mark.unit
 @pytest.mark.parametrize('later', [{}, {'sub/': None}, {'sub/usb/': None}, {'sub/usb/own': 'x'}, {'sub/usb': 'x'}, {'sub': 'x'}], ids=['nothing there', 'sub', 'sub_usb', 'files there', 'a file for usb', 'a file for sub'])

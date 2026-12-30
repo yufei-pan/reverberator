@@ -4767,7 +4767,6 @@ class _Batches:
 			raise
 
 	def _wait(self, message):
-		from tests.harness import wait_until
 		wait_until(lambda: self.control.committed.is_set() or self.control.failure is not None, timeout=30, message=message)
 		assert self.control.failure is None, self.control.failure.reason
 
@@ -4781,6 +4780,20 @@ class _Batches:
 				self.queue.append(rv.ChangeEvent(time.monotonic(), is_dir, event, path, os.path.join(self.monitor, source[0]) if source else None))
 		self.flag.set()
 		self._wait('the batch did not end')
+		# what the backuper queued itself, as a comparison once a disk can tell again, is a backup of its own
+		wait_until(lambda: self.resting() or self.control.failure is not None, timeout=30, interval=0.01, message='the backup after the batch did not end')
+		assert self.control.failure is None, self.control.failure.reason
+
+	def resting(self):
+		'''Whether the backuper waits for the next batch: it does so with its flag alone, once it has queued what it queues itself, which waits for that batch too where the flag is not set.'''
+		return self.idle() and not self.flag.is_set() and self.idle()
+
+	def idle(self):
+		frame, above = sys._current_frames().get(self.thread.ident), []
+		while frame is not None and frame.f_code.co_name != 'backuper':
+			above.append(frame.f_code.co_name)
+			frame = frame.f_back
+		return frame is None or bool(above) and set(above) == {'wait'}
 
 	def stop(self):
 		rv.GREEN_LIGHT.clear()
@@ -5812,7 +5825,7 @@ def test_unread_to_scan_returns_folders_and_files(tmp_path):
 def test_a_link_in_place_of_a_folder_at_the_top_is_its_own_scope(job, tmp_path, poll_fast, monkeypatch, capsys):
 	# FAILS at the assert _whole_tree(scopes) == [] (no full comparison): on the base C-u's level, d (directly under the monitored folder, put aside and replaced by a
 	# link to a folder outside the tree), adds its parent, the monitored folder, so the batch is a full comparison (a compare_scopes() stand-in
-	# sees ''); its result is right. Here d/ is a scope of its own, "Comparing d/ with the vault": no walk of the root, d in the version as the
+	# sees ''); its result is right. Here d/ is a scope of its own, and, as the batch renames it, it is compared after the replay with d.old/: no walk of the root, d in the version as the
 	# link, nothing of its target in any version. d/f is in the set (its listing failed at the start's full comparison, a stand-in)
 	seed_monitor(job, {'a.txt': 'a', 'd/f/x.txt': 'x'})
 	_settled(job)
@@ -5839,7 +5852,7 @@ def test_a_link_in_place_of_a_folder_at_the_top_is_its_own_scope(job, tmp_path, 
 	assert looks == [], 'd/f stayed in the set'
 	assert scopes, 'the stand-in was never reached'
 	assert _whole_tree(scopes) == []
-	assert [message for message, _ in lines if message.startswith('Comparing ')] == ['Comparing d/ with the vault']
+	assert [message for message, _ in lines if message.startswith('Comparing ')] == []
 	out = capsys.readouterr()
 	assert 'Not putting the copy' not in out.out + out.err
 	newest = committed_versions(job)[-1]
