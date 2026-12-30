@@ -418,11 +418,12 @@ def test_link_kept_records_its_place_and_queues_a_finished_copy(tmp_path, pooled
 	st = os.lstat(writer.kept_path('old/x'))
 	kept, source, pending = (st.st_dev, st.st_ino), source_file(str(tmp_path), 'x'), []
 	os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))                         # the monitored file: old/x's bytes and times, as link_kept()'s caller compared them equal
-	assert writer.link_kept('old/x', source, 'n/x', pending, kept) is True
+	opened = rv.Opened(source, str(tmp_path))
+	assert writer.link_kept('old/x', opened, 'n/x', pending, kept) is True
 	assert read_view(job_vault, V1)['n/x'] == before['n/x']                       # V1 reads n/x as before (a forward link to the tree's n/x, unchanged yet, would too)
 	record = os.lstat(writer.kept_path('n/x'))
 	assert stat.S_ISREG(record.st_mode) and record.st_ino == os.lstat(writer.path('n/x')).st_ino     # n/x's old entry recorded first: V1's own n/x a regular file, on the inode the tree holds at n/x until the link is placed
-	assert pending == [rv.PendingCopy(None, source, pending[0].temp_path, writer.path('n/x'), new=True, group=writer.group)]
+	assert pending == [rv.PendingCopy(None, source, pending[0].temp_path, writer.path('n/x'), new=True, link=True, opened=opened, group=writer.group)]
 	assert (os.lstat(pending[0].temp_path).st_dev, os.lstat(pending[0].temp_path).st_ino) == kept
 	assert writer.sizes.alone('old/x', writer.two_renames) is False
 

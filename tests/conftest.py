@@ -23,6 +23,8 @@ REAL_SAY_PICKED = getattr(rv, 'say_picked', None)
 REAL_DO_BACKUP = rv.do_backup
 # the real settle time of a large copy's room, for the test of it (None on a release before 0.56.3): isolated_runtime() sets 0 for every test
 REAL_ROOM_SETTLED_SECONDS = getattr(rv, 'ROOM_SETTLED_SECONDS', None)
+# and that of a monitored entry's change time (None on a release before 0.56.9)
+REAL_LOOK_SETTLED_SECONDS = getattr(rv, 'LOOK_SETTLED_SECONDS', None)
 
 # the environment that main() gives the program, for the tests that call it without main(). a daemon that a test starts gets the one the tests were given (process_env)
 GIVEN_LOCALE = os.environ.setdefault('REVERB_GIVEN_LC_ALL', os.environ.get('LC_ALL', ''))
@@ -157,6 +159,9 @@ def isolated_runtime(tmp_path, monkeypatch):
 	# that is to store them (tests/test_r_sizes.py has one test of the real value)
 	if REAL_ROOM_SETTLED_SECONDS is not None:
 		monkeypatch.setattr(rv, 'ROOM_SETTLED_SECONDS', 0)
+	# and so is a change time, which a test's files got moments before the backup (tests/test_looks.py has the tests of the real value)
+	if REAL_LOOK_SETTLED_SECONDS is not None:
+		monkeypatch.setattr(rv, 'LOOK_SETTLED_SECONDS', 0)
 	yield
 	rv.STATUS_BOARD = None
 	rv.POOL_BRANCHES = pool_branches

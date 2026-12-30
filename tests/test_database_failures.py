@@ -34,14 +34,13 @@ def attempt(job, control):
 	return failure and failure.reason
 
 
-def damage_the_page_of(job, name):
-	'''The page of the job's database that holds the row of name, zeros now, as a bad sector or a power cut leaves one; the first pages, which its open reads, stay.'''
+def damage_the_page_of(job, names):
+	'''A page of the job's database that holds the row of one of names, zeros now, as a bad sector or a power cut leaves one; the first pages, which its open reads, stay.'''
 	path = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	with open(path, 'r+b') as f:
 		data = f.read()
 		size = int.from_bytes(data[16:18], 'big')
-		page = data.index(name.encode()) // size
-		assert page > 2, page
+		page = next(page for name in names if (page := data.index(name.encode()) // size) > 2)
 		f.seek(page * size)
 		f.write(bytes(size))
 
@@ -60,7 +59,7 @@ def test_a_damaged_page_of_the_database_ends_one_attempt(job, state, capsys, mon
 		with monkeypatch.context() as patched, pytest.raises(rv.JobFailure, match='cut'):
 			patched.setattr(rv, 'do_reverb_backup', cut)
 			run_backup(job, OrderedDict([event_entry(job, NAMES[3], 'delete')]))
-	damage_the_page_of(job, NAMES[70])
+	damage_the_page_of(job, NAMES[70:80])
 	os.remove(os.path.join(job.monitor, NAMES[3]))
 	control = rv.JobControl(job.job_name)
 	why = attempt(job, control)

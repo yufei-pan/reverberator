@@ -73,7 +73,7 @@ def test_mark_vouched_keeps_the_record_until_an_add(job):
 		record = manifest.lookup('a.txt')
 		manifest.mark_vouched('a.txt')
 		manifest.mark_vouched('untracked')
-		assert manifest.take_dirty_records(10) == [('a.txt', record)]
+		assert manifest.take_dirty_records(10) == [('a.txt', record._replace(**dict.fromkeys(rv.LOOK_HEADER)))]
 		manifest.add('a.txt', dirty=True)
 		assert manifest.take_dirty_records(10) == [('a.txt', None)]
 	finally:
@@ -734,8 +734,8 @@ def test_databases_with_and_without_copy_version_both_back_up_and_read(job, tmp_
 	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
 		f.write('a1')
 	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
-	# neither release made this one: the open adds it
-	shape.append('room')
+	# neither release made these: the open adds them
+	shape += ['room', *rv.LOOK_HEADER]
 	assert columns(job) == shape
 	rows, _ = contents(job)
 	assert {row[0] for row in rows} == {'a.txt', 'd/', 'd/b.txt'}

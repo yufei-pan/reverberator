@@ -569,26 +569,6 @@ def committed_versions(job: JobPaths) -> list:
 		if os.path.isdir(os.path.join(job.job_vault, name))]
 
 
-def matched_ahead(job: JobPaths, seconds: int = 11) -> int:
-	'''
-	The vault's matched time (VaultManifest.matched) put seconds ahead, for the version its key names, in one transaction; returns the
-	new time. A test ages a change so: the next full comparison's attribute bound is that time less VERIFY_CTIME_MARGIN_SECONDS (10 s:
-	full_comparison_since(), ctime_bound()), so 11 s ahead passes every change made before the comparison that recorded the time, as a
-	real wait of 11 s before that comparison would. A utime that sets times back ages nothing: it moves the ctime to now, which the bound
-	compares. The key must be there.
-	'''
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		name, since = manifest.matched
-		ahead = since + seconds * 10 ** 9
-		manifest.begin()
-		manifest.record_matched(name, ahead)
-		manifest.commit()
-		return ahead
-	finally:
-		manifest.close()
-
-
 def change_list_of(version_dir: str) -> str:
 	'''The path of the change list of the version in version_dir, whatever its name counts.'''
 	job_vault, name = os.path.split(version_dir)
@@ -1326,13 +1306,12 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	With watches (a dict), the watcher's own walk runs on the folders on disk, and the fake hands out watches as the kernel
 	does, one per folder, kept in watches as (st_dev, st_ino) -> wd from 1 (the root): watching a folder that is gone
 	raises ENOENT, and a folder watched again, at any name, gets its watch back.
-	Returns (queue, flag, returned): returned holds the wall clock ns at which each read returned. timeouts, a list when given, gets the milliseconds each read
+	Returns (queue, flag). timeouts, a list when given, gets the milliseconds each read
 	was given at most.
 	The watcher asks the size of the inotify's queue before it follows a new mount table where a mount is followed (rv.queued_events()): the fake's holds nothing, a pipe nobody writes to, so a table is followed at once.
 	'''
 	queue = rv.ChangeEventQueue(monitor) if queue is None else queue
 	flag = threading.Event() if flag is None else flag
-	returned = []
 	Event = namedtuple('Event', ['wd', 'mask', 'cookie', 'name'])
 	pending = list(reads)
 	nothing_queued, write_end = os.pipe()
@@ -1348,11 +1327,9 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 				timeouts.append(timeout)
 			if not pending:
 				rv.GREEN_LIGHT.clear()
-				returned.append(time.time_ns())
 				return []
 			item = pending.pop(0)
 			item = item(queue) if callable(item) else item
-			returned.append(time.time_ns())
 			return [Event(event[3] if len(event) > 3 else 1, event[0], event[2], event[1]) for event in item]
 		def add_watch(self, path, mask):
 			if watches is None:
@@ -1386,7 +1363,7 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	finally:
 		os.close(nothing_queued)
 		os.close(write_end)
-	return queue, flag, returned
+	return queue, flag
 
 
 def reverberator_script() -> str:

@@ -526,7 +526,7 @@ def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record
 	os.chmod(f'{m}/f', 0o600)
 	os.rename(f'{m}/f', f'{m}/g')
 	real_same = rv.same_contents
-	def same_contents(source, path, unit=1):
+	def same_contents(source, path, unit=1, record=None):
 		# the replay's look at the moved file (only_attributes_differ()), then the source gone before its copy
 		same = real_same(source, path, unit)
 		if getattr(source, 'name', source) == f'{m}/g' and os.path.lexists(f'{m}/g'):

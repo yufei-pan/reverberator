@@ -6052,15 +6052,14 @@ def leads_to(folder):
 
 @pytest.mark.parametrize('made', [1, 2], ids=['one_made_meanwhile', 'two_made_meanwhile'])
 @pytest.mark.parametrize('change', ['a_new_file', 'the_file_put_back'])
-def test_of_two_folders_a_cut_backups_hidden_on_a_pool_with_its_database_shown(r_job, root_records, fake_pool, monkeypatch, capsys, change, made):
+def test_of_two_folders_a_cut_backups_hidden_on_a_pool_with_its_database_shown(r_job, root_records, fake_pool, capsys, change, made):
 	# FAILS (each): no line tells the loss, and V3 (V3 and V4) lack b/, b/y.txt and c.txt, which did not change, as the database says they are there;
-	# with [two_made_meanwhile] so does every backup after the step, whichever folder it keeps. On the stand-in pool, the files not touched for longer
-	# than a comparison looks back: V0 to V2, V3 cut as its list is written (it changes a/x.txt), its folder alone away (the database and the private
-	# folder show), a new file, or a/x.txt put back as V2 has it, and V3 (and V4) made. The first start tells the loss, once, and each version made is the tree.
+	# with [two_made_meanwhile] so does every backup after the step, whichever folder it keeps. On the stand-in pool: V0 to V2, V3 cut as its list is
+	# written (it changes a/x.txt), its folder alone away (the database and the private folder show), a new file, or a/x.txt put back as V2 has it, and V3
+	# (and V4) made. The first start tells the loss, once, and each version made is the tree.
 	# Then the folder is back: the line keeps the cut one, which V2 leads into for b and c.txt, and what it takes out is nothing that a version before
 	# reads through, but for the file put back
 	fake_pool.add(r_job.vault, ['a', 'b'])
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	vault = r_job.job_vault
 	expected = cut_in_its_lists_write(r_job)
 	del expected[3]

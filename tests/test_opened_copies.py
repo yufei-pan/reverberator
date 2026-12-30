@@ -980,7 +980,7 @@ def test_a_compare_that_waits_for_a_permit_asks_for_the_leases_of_the_cp_that_ho
 	# its own look reads the leased files before anything is copied
 	monkeypatch.setattr(rv, 'entries_all_drop_out', lambda *args, **options: False)
 	compared, same, done = [], rv.same_file, []
-	monkeypatch.setattr(rv, 'same_file', lambda source, *args, **options: compared.append(source) or same(source, *args, **options))
+	monkeypatch.setattr(rv, 'same_file', lambda source, *args, **options: compared.append(source.name) or same(source, *args, **options))
 	with held_by_a_lease(*(os.path.join(job.monitor, f'f{n}') for n in range(4))) as leases:
 		thread = threading.Thread(target=lambda: done.append(backup(job, entries)))
 		thread.start()

@@ -669,14 +669,13 @@ def test_a_restore_reads_a_file_with_holes_of_a_vault_on_a_pool_on_its_disk(job,
 	assert os.lstat(os.path.join(out, 'image')).st_size == 1 << 24
 
 
-@pytest.mark.parametrize('side', ['the monitored folder', 'the vault'])
-def test_a_moved_file_with_holes_is_compared_on_its_disk(job, tmp_path, fake_pool, monkeypatch, side):
+def test_a_moved_file_with_holes_is_compared_on_the_vaults_disk(job, tmp_path, fake_pool, monkeypatch):
 	# through the pool the compare read all of its holes too
 	source, kept = str(tmp_path / 'source' / 'image'), str(tmp_path / 'kept' / 'image')
 	for path in (source, kept):
 		with_holes(path, 1 << 24)
 		os.utime(path, (1, 1))
-	top = os.path.dirname(source if side == 'the monitored folder' else kept)
+	top = os.path.dirname(kept)
 	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, top, 'image')
 	# the pool gives the file a number of its own
 	os.unlink(place)
@@ -687,9 +686,8 @@ def test_a_moved_file_with_holes_is_compared_on_its_disk(job, tmp_path, fake_poo
 	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
 	blocks = (bytearray(rv.COMPARE_BLOCK_BYTES), bytearray(rv.COMPARE_BLOCK_BYTES))
 	st = os.lstat(kept)
-	tells = (tell, None) if side == 'the monitored folder' else (None, tell)
-	assert rv.same_file(source, kept, blocks, tells=tells) == (st.st_dev, st.st_ino)
-	assert opened == ([place, kept] if side == 'the monitored folder' else [source, place])
+	assert rv.same_file(source, kept, blocks, tell=tell) == (st.st_dev, st.st_ino)
+	assert opened == [source, place]
 
 
 @pytest.mark.parametrize('how', ['into a folder', 'in place'])
@@ -945,7 +943,7 @@ def test_a_backup_compares_a_moved_file_with_holes_of_a_pool_on_its_disk(job, fa
 	move(job, 'image', 'n/image')
 	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'n/image')
 	opened, no_follow_opener = [], rv.no_follow_opener
-	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
+	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(os.readlink(path) if path.startswith('/proc/self/fd/') else path) or no_follow_opener(path, flags))
 	given = opened_for_cp(monkeypatch)
 	# as the watcher sees such a move: a delete of the old place, a create of the new folder
 	backup_events(job, [(False, 'delete', 'image', None), (True, 'create', 'n', None)])

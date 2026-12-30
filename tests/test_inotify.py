@@ -1209,13 +1209,13 @@ def test_with_debug_the_event_name_line_is_logged(job, poll_fast, monkeypatch):
 # ---- round 0.55.7, spec 8: the monitored folder's own metadata makes a version ----------------------------------------------------
 
 @contextlib.contextmanager
-def _a_running_job(job, monkeypatch, queue=None):
+def _a_running_job(job, monkeypatch):
 	'''
-	The job's watcher and backuper as the daemon runs them, on one queue (queue when given, so the test can read its read time), at a 0.2 s
+	The job's watcher and backuper as the daemon runs them, on one queue, at a 0.2 s
 	quiet hand-over, on the vault the test made, their threads named as the daemon names them: ready once the watches are in place and the
 	start's full comparison has ended. Yields the touched scopes of each do_backup() call that returned, the start's (None) first.
 	'''
-	queue = rv.ChangeEventQueue(job.monitor) if queue is None else queue
+	queue = rv.ChangeEventQueue(job.monitor)
 	lock, flag, watching = threading.Lock(), threading.Event(), threading.Event()
 	backups = []
 	real = rv.do_backup

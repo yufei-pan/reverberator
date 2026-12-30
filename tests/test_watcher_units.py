@@ -62,7 +62,6 @@ def test_the_roots_and_an_inner_disks_top_folders_own_attrib_is_queued_and_no_ot
 	# no name: the monitored root's and an inner disk's top folder's tell no other watch, so each is queued as an attrib of that folder (spec 8);
 	# any other folder's parent has the event with its name, and its own stays dropped. The walk is real, and the kernel's watches are
 	# a script's (scripted_watch())
-	from tests.harness import scripted_watch
 	monitor = str(tmp_path / 'm')
 	for rel in ('disk', 'sub'):
 		os.makedirs(os.path.join(monitor, rel))
@@ -73,5 +72,5 @@ def test_the_roots_and_an_inner_disks_top_folders_own_attrib_is_queued_and_no_ot
 	def own(rel):
 		st = os.stat(os.path.join(monitor, rel))
 		return (flags.ATTRIB | flags.ISDIR, '', 0, watches[(st.st_dev, st.st_ino)])
-	queue, flag, _ = scripted_watch(monkeypatch, monitor, [lambda queue: [own(''), own('disk'), own('sub')]], watches=watches)
+	queue, flag = scripted_watch(monkeypatch, monitor, [lambda queue: [own(''), own('disk'), own('sub')]], watches=watches)
 	assert [(event.event, event.path, event.is_dir) for event in queue] == [('attrib', monitor, True), ('attrib', disk, True)]

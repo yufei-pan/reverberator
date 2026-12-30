@@ -555,6 +555,12 @@ def _settled(job):
 	return committed_versions(job)
 
 
+def _touched(path):
+	'''The file's times set to what they are: it shows another change time, by which a comparison opens it, and is what it was.'''
+	st = os.lstat(path)
+	os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
 def _full(job):
 	'''A full comparison, as a start or the interval runs it: whether it committed.'''
 	_, manifest, committed = _backup(job)
@@ -1597,23 +1603,15 @@ def test_a_file_under_another_processs_write_lease_is_backed_up_as_on_main(job, 
 # ---- spec section 3 (D2, D1): a comparison waits for a leased file as cp does, and the check reads the last 64 KiB of the file it
 # opens, so a file whose tail cannot be read drops out there
 
-def _matched(job):
-	'''The vault's matched time (VaultManifest.matched).'''
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		return manifest.matched
-	finally:
-		manifest.close()
-
-
 def test_a_full_comparison_waits_for_a_leased_file_and_finds_it_unchanged(job, poll_fast, capsys):
 	# fails on main ("Error comparing <path>: [Errno 11] Resource temporarily unavailable, treating as modify", and a version that
-	# changes nothing): b.txt matches its record by size and mtime, and the helper holds a write lease on it through a full
+	# changes nothing): b.txt matches its record by size and mtime, was touched, and the helper holds a write lease on it through a full
 	# comparison, letting go 1.5 s after the break begins. The comparison's tail read waits for that, as cp's open does
 	import subprocess
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	before = _settled(job)
 	path = os.path.join(job.monitor, 'b.txt')
+	_touched(path)
 	holder = subprocess.Popen([sys.executable, '-c', LEASE_HOLDER, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 	try:
 		said = holder.stdout.readline().strip()
@@ -1701,7 +1699,7 @@ def test_a_stopping_daemon_does_not_wait_for_a_lease_to_break(tmp_path, monkeypa
 @pytest.mark.parametrize('changed', [True, False], ids=['changed', 'unchanged'])
 def test_a_file_whose_tail_cannot_be_read_makes_no_version(job, poll_fast, monkeypatch, capsys, changed):
 	# fails on main (a version that changes nothing): b.txt opens and its read fails with EIO (a bad sector under its tail), at the
-	# check's read (os.pread of a handle of its inode). Changed, it was rewritten and its modify is a batch's only entry; unchanged, a
+	# check's read (os.pread of a handle of its inode). Changed, it was rewritten and its modify is a batch's only entry; unchanged but touched, a
 	# full comparison meets it, its tail failing there too (rv.hash_file), which logs "Error comparing ..., treating as modify". The
 	# check drops it with one UNREADABLE line, and the matched time stays
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
@@ -1710,6 +1708,8 @@ def test_a_file_whose_tail_cannot_be_read_makes_no_version(job, poll_fast, monke
 	if changed:
 		with open(path, 'w') as f:
 			f.write('b, longer')
+	else:
+		_touched(path)
 	st = os.lstat(path)
 	real_pread = os.pread
 	def pread(fd, length, offset):
@@ -1725,7 +1725,6 @@ def test_a_file_whose_tail_cannot_be_read_makes_no_version(job, poll_fast, monke
 				raise OSError(errno.EIO, os.strerror(errno.EIO), target)
 			return real_hash(target, *args, **kwargs)
 		monkeypatch.setattr(rv, 'hash_file', hash_file)
-	matched = _matched(job)
 	capsys.readouterr()
 	if changed:
 		_events(job, [(False, 'modify', 'b.txt', None)])
@@ -1737,7 +1736,6 @@ def test_a_file_whose_tail_cannot_be_read_makes_no_version(job, poll_fast, monke
 	# the file has a last copy: the line says it stays
 	assert [line for line in (out.out + out.err).splitlines() if f'UNREADABLE: {path}: ' in line][0].endswith('; keeping its last backed-up copy')
 	assert changed or f'Error comparing {path}: ' in out.out + out.err
-	assert _matched(job) == matched
 
 
 def test_a_fifo_swapped_in_after_the_checks_lstat_counts_as_a_change(job, poll_fast, monkeypatch, capsys):
@@ -1896,6 +1894,8 @@ def test_a_file_deleted_between_its_lstat_and_its_tail_read_is_handled_as_on_mai
 	if where == 'check':
 		with open(path, 'w') as f:
 			f.write('b, longer')
+	else:
+		_touched(path)
 	real_open = os.open
 	gone = []
 	def opening(target, flags, *args, **kwargs):
@@ -2949,23 +2949,16 @@ def test_a_child_under_a_folder_that_is_not_a_folder_in_the_version_heals(job, p
 
 
 @pytest.mark.parametrize('above', ['file', 'link'])
-@pytest.mark.parametrize('case', ['margin_0', 'aged_11_s', 'within_the_margin', 'a_second_create', 'a_second_modify', 'a_second_attrib', 'a_delete_under_it'])
-def test_a_child_reached_only_by_a_full_comparison_heals_in_one_version(umask_022, job, poll_fast, monkeypatch, capsys, above, case):
+@pytest.mark.parametrize('case', ['alone', 'a_second_create', 'a_second_modify', 'a_second_attrib', 'a_delete_under_it'])
+def test_a_child_reached_only_by_a_full_comparison_heals_in_one_version(umask_022, job, poll_fast, capsys, above, case):
 	# FAILS where a full comparison trusts the rows over the version: 0.55.9 refuses the copy of each child it meets, P/C/ still tracked, a version each, for good, and up to 0.56.3 the first
 	# full comparison can make a version that holds the ERROR only, the next one heals it. The umask 022 makes the files 0644, so a_second_attrib's chmod 0600 changes one.
 	# f.txt's contents changed, no batch, the version holding a file or a link at P/C: the full comparison finds the rows of P/C/ and of all under it gone from the version, tells it in one line, and makes
-	# P/C whole with every change under it: one version, then none, whatever the margin (margin 0; the default margin, aged by matched_ahead() or not) and whatever else changed under P/C: a file
+	# P/C whole with every change under it: one version, then none, whatever else changed under P/C: a file
 	# created, modified, chmod-ed or deleted beside f.txt
-	from tests.harness import matched_ahead
 	from tests.test_r_scan import gone_from
-	if case != 'within_the_margin' and case != 'aged_11_s':
-		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
-	def full():
-		if case == 'aged_11_s':
-			matched_ahead(job)
-		return _full_now(job)
 	seed_monitor(job, HEALED)
-	assert _full_now(job) is True
+	assert _full(job) is True
 	v0 = committed_versions(job)[-1]
 	_not_a_folder(os.path.join(v0, 'P', 'C'), above)
 	child = os.path.join(job.monitor, 'P', 'C', 'f.txt')
@@ -2987,7 +2980,7 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_one_version(umask_02
 		os.remove(beside)
 		del want['sub/g.txt']
 	capsys.readouterr()
-	assert full() is True
+	assert _full(job) is True
 	text = _text(capsys)
 	versions = committed_versions(job)
 	assert len(versions) == 2
@@ -2999,7 +2992,7 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_one_version(umask_02
 		assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'P', 'C', 'sub', 'g.txt')).st_mode) == 0o600
 	assert _rows_of(job, UNDER_C | BESIDE_C) == (UNDER_C - ({'P/C/sub/g.txt'} if case == 'a_delete_under_it' else set())) | BESIDE_C
 	assert _marked_rows(job) == []
-	_no_version_after(job, versions, full, 2)
+	_no_version_after(job, versions, lambda: _full(job), 2)
 	_the_outside_changes_lines(versions[1], None)
 
 
@@ -3053,7 +3046,7 @@ def test_the_mkdir_race_drops_only_what_its_answer_says(job, poll_fast, monkeypa
 	under_p = {'Q/P/', 'Q/P/C/', 'Q/P/C/f.txt', 'Q/P/C/sub/', 'Q/P/C/sub/g.txt'}
 	beside_p = {'a.txt', 'Q/', 'Q/P.txt', 'Q/PA/', 'Q/PA/x.txt'}
 	seed_monitor(job, tree)
-	assert _full_now(job) is True
+	assert _full(job) is True
 	shutil.rmtree(os.path.join(committed_versions(job)[-1], 'Q', 'P', 'C'))
 	os.chmod(os.path.join(job.monitor, 'Q', 'P', 'C', 'f.txt'), 0o600)
 	raced = []

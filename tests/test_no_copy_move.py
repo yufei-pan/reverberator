@@ -75,11 +75,11 @@ def rm(writer, rel, is_dir=False) -> None:
 	assert rv.failed_removal(removals) is None and not os.path.lexists(writer.path(rel)), rel
 
 
-def monitored_as_kept(writer, kept_rel, path) -> str:
-	'''path, a monitored file made to hold the bytes, mode and times of the previous version's file at kept_rel (shutil.copy2()): link_kept()'s caller compared the two equal first.'''
+def monitored_as_kept(writer, kept_rel, path) -> rv.Opened:
+	'''The monitored file at path as it is opened, made to hold the bytes, mode and times of the previous version's file at kept_rel (shutil.copy2()): link_kept()'s caller compared the two equal first.'''
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	shutil.copy2(writer.kept_path(kept_rel), path)
-	return path
+	return rv.Opened(path, os.path.dirname(path))
 
 
 def entries(m, events) -> dict:
@@ -406,13 +406,14 @@ def test_a_finished_link_is_placed_and_one_whose_folder_became_a_link_is_left(tm
 	assert stat.S_ISDIR(os.lstat(writer.kept_path('old')).st_mode)      # V1's old a real folder now, no forward link
 	version, source = writer.tree, str(tmp_path / 'monitored')
 	open(source, 'w').close()
+	opened = rv.Opened(source, str(tmp_path))
 	for folder in ('d1', 'd2'):
 		os.mkdir(os.path.join(version, folder))
 	group = writer.gathering()
 	temp_a, temp_b = (os.path.join(group.folder, name) for name in ('linked-1', 'linked-2'))
 	os.link(writer.kept_path('old/a'), temp_a)           # the copy names: links of the old files, as link_kept() makes them
 	os.link(writer.kept_path('old/b'), temp_b)
-	pending = [rv.PendingCopy(None, source, temp_a, os.path.join(version, 'd1/a'), new=True, group=group), rv.PendingCopy(None, source, temp_b, os.path.join(version, 'd2/b'), new=True, group=group)]
+	pending = [rv.PendingCopy(None, source, temp_a, os.path.join(version, 'd1/a'), new=True, opened=opened, group=group), rv.PendingCopy(None, source, temp_b, os.path.join(version, 'd2/b'), new=True, opened=opened, group=group)]
 	manifest = rv.VaultManifest(job_vault)               # as tests/test_verify_replay.py's finish_copies() tests make one
 	manifest.begin()
 	try:
@@ -937,15 +938,20 @@ def estimates(monkeypatch) -> list:
 
 
 def compares(monkeypatch) -> list:
-	'''A spy on rv.same_file() that calls it: the (source, kept) of each call from now on; .blocks, the buffers each was given.'''
+	'''A spy on rv.same_file() that calls it: the paths (source, kept) of each call from now on; .blocks, the buffers each was given.'''
 	seen, real = [], rv.same_file
 	seen = SimpleNamespace(calls=seen, blocks=[])
 	def spy(source, kept, blocks, unit=1, **more):
-		seen.calls.append((source, kept))
+		seen.calls.append((source.name, kept))
 		seen.blocks.append(blocks)
 		return real(source, kept, blocks, unit, **more)
 	monkeypatch.setattr(rv, 'same_file', spy)
 	return seen
+
+
+def path_of(f) -> str:
+	'''Where the file open as f is: the compare opens the monitored one by its handle.'''
+	return os.readlink(f'/proc/self/fd/{f.fileno()}')
 
 
 def replaying(monkeypatch) -> SimpleNamespace:
@@ -1550,7 +1556,7 @@ def test_a_write_during_the_compare(job, monkeypatch, into):
 	source, real, wrote = at(job, 'n/big/a'), rv.read_block, []
 	def reading(f, buffer):
 		got = real(f, buffer)
-		if f.name == source and not wrote:
+		if path_of(f) == source and not wrote:
 			with open(source, 'r+b') as w:
 				w.seek(2 * B + 10 if into == 'not_yet_compared' else 10)
 				w.write(b'WRITTEN')
@@ -1580,13 +1586,13 @@ def test_a_file_replaced_after_the_compare_opened_it_is_judged_as_opened(job, mo
 	source, real, replaced = at(job, 'n/big/a'), rv.no_follow_opener, []
 	def opener(file, flags):
 		fd = real(file, flags)
-		if file == source and not replaced:
-			folder = os.lstat(os.path.dirname(file))
-			shutil.copy2(file, file + '.new')
-			os.chmod(file + '.new', 0o600)
-			os.replace(file + '.new', file)
+		if os.readlink(f'/proc/self/fd/{fd}') == source and not replaced:
+			folder = os.lstat(os.path.dirname(source))
+			shutil.copy2(source, source + '.new')
+			os.chmod(source + '.new', 0o600)
+			os.replace(source + '.new', source)
 			# the folder's times put back, so it is as the batch's snapshot holds it: the replacement's own change is the next batch's
-			os.utime(os.path.dirname(file), ns=(folder.st_atime_ns, folder.st_mtime_ns))
+			os.utime(os.path.dirname(source), ns=(folder.st_atime_ns, folder.st_mtime_ns))
 			replaced.append(True)
 		return fd
 	monkeypatch.setattr(rv, 'no_follow_opener', opener)
@@ -1610,8 +1616,8 @@ def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
 	put(job.monitor, 'z/new', os.urandom(5000))
 	real, raised = rv.read_block, []
 	def reading(f, buffer):
-		if f.name in (at(job, 'n/big/a'), at(job, 'n/big/b')):
-			raised.append(f.name)
+		if path_of(f) in (at(job, 'n/big/a'), at(job, 'n/big/b')):
+			raised.append(path_of(f))
 			raise ValueError('a stand-in')
 		return real(f, buffer)
 	monkeypatch.setattr(rv, 'read_block', reading)
@@ -1714,7 +1720,7 @@ def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	# FAILS: the stand-in is never reached on the base. An old_copy() stand-in that acts only on its first call made while replaying().on
 	# (the estimate asks old_copy() first, before the hand-over: acting there would remove the file before the replay's walk, and the test
 	# would pass without the copy step's own handling) removes the monitored file and calls the real one: copy_path()'s lstat
-	# has seen the file, the compare's open (step 6) does not, so same_file() answers None and the file goes to the copy, which finds no
+	# has seen the file, the open for the compare does not, so nothing is compared and the file goes to the copy, which finds no
 	# source: today's line, no row, no link
 	expected = first_version(job, {'big/a': os.urandom(5000)})          # one file: no other of the folder is linked
 	mv(job, 'big', 'n/big')
@@ -1729,10 +1735,41 @@ def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	assert batch(job, expected, into_new('big', 'n'))
 	assert removed
 	gone = at(job, removed[0])
-	assert [source for source, _ in compared.calls] == [gone]           # the compare was asked, and its open found no file
+	assert compared.calls == []                                         # there was nothing to open for it
 	assert [message for message, _ in seen if message.startswith(f'Not copying {gone} to ') and message.endswith(': source no longer exists')]
 	assert not [message for message, _ in seen if message.startswith('Comparing')] and made == []
 	expected[1] = snapshot_tree(job.monitor)
+	assert_right(job, expected)
+
+
+def test_a_moved_file_is_compared_through_real_folders_alone(job, monkeypatch):
+	# FAILS where the compare opens its path: a link stands in its folder's place from the batch's look at the file until the compare ended, and leads to a file with the old bytes, so the version got those
+	expected = first_version(job, {'big/a': b'o' * 5000, 'keep': 'k'})
+	mv(job, 'big', 'n/big')
+	shutil.copytree(at(job, 'n/big'), job.monitor + '.other')
+	poke(at(job, 'n/big/a'))
+	state, folder, aside, real = replaying(monkeypatch), at(job, 'n/big'), job.monitor + '.aside', rv.old_copy
+	above = os.lstat(at(job, 'n'))
+	def old_copy(*args, **kwargs):
+		found = real(*args, **kwargs)
+		if state.on and found and not os.path.lexists(aside):
+			os.rename(folder, aside)
+			os.symlink(job.monitor + '.other', folder)
+		return found
+	def back_first(name):
+		called = getattr(rv.TreeWriter, name)
+		def wrapper(*args, **kwargs):
+			if os.path.islink(folder):
+				os.unlink(folder)
+				os.rename(aside, folder)
+				os.utime(at(job, 'n'), ns=(above.st_atime_ns, above.st_mtime_ns))
+			return called(*args, **kwargs)
+		monkeypatch.setattr(rv.TreeWriter, name, wrapper)
+	monkeypatch.setattr(rv, 'old_copy', old_copy)
+	back_first('copy')
+	back_first('link_kept')
+	assert batch(job, expected, into_new('big', 'n'))
+	assert not one_inode(job, 'big/a', 'n/big/a') and not os.path.lexists(aside)
 	assert_right(job, expected)
 
 
