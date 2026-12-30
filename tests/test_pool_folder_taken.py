@@ -601,6 +601,30 @@ def test_a_folder_that_a_scan_found_gone_goes_from_the_version_too(job, pool, mo
 		batches.stop()
 
 
+@pytest.mark.parametrize('how', ['made', 'moved_there', 'found_by_a_start'])
+def test_a_folder_made_in_the_place_of_one_that_a_failing_disk_holds_does_not_open_it(job, pool, how):
+	# FAILS where the version's folder, which holds what the failing disk has in it, takes the wider mode of the new one
+	for at in (pool.at('d2', 'lone'), os.path.join(pool.top, 'lone')):
+		os.chmod(at, 0o700)
+	batches = _Batches(job)
+	mode = lambda: os.stat(os.path.join(committed_versions(job)[-1], 'lone')).st_mode & 0o777
+	try:
+		assert mode() == 0o700
+		pool.d2_fails()
+		if how == 'found_by_a_start':
+			batches.stop()
+		events = pool.mv('new', 'lone') if how == 'moved_there' else pool.write({'lone/new': 'new'})
+		for at in (pool.at('d1', 'lone'), os.path.join(pool.top, 'lone')):
+			os.chmod(at, 0o755)
+		if how == 'found_by_a_start':
+			run_backup(job)
+		else:
+			batches.batch(*events)
+	finally:
+		batches.stop()
+	assert mode() == 0o700 and held(job)['lone/HIDDEN'] == 'hidden lone'
+
+
 @pytest.mark.parametrize('where', ['in_a_plain_folder', 'below_a_disk_of_the_pool'])
 def test_a_disk_of_a_pool_inside_the_monitored_folder_is_asked_too(job, fake_pool, monkeypatch, where):
 	# FAILS: x/HIDDEN goes, which a disk of the inner pool alone holds

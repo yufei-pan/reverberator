@@ -7143,6 +7143,34 @@ def mount_out(point:str, mount_table:list, pooled:bool = False) -> 'bool | str |
 		raise JobFailure(fstab_unreadable(e)) from e
 	return fstab_names_it(point, fstab) if point in fstab else None
 
+def as_shown(rels, monitor_path:str, pool:'PoolState | None') -> dict:
+	'''{each of rels, inner mount points (paused_inner_mounts()): the folder rel at which monitor_path shows it}: itself, or for one below a disk of pool where the pool shows it, mounted or not ('' where it shows as monitor_path, or as a folder above it).'''
+	root = real_path(monitor_path)
+	shown = {} if pool is None else pool_inner_mounts([(rel[:-1], ()) for rel in rels if rel.startswith('/')], root, pool)
+	return {**{rel: rel for rel in rels}, **{place + '/': '' if path == root else os.path.relpath(path, root) + '/' for place, path in shown.items()}}
+
+def keep_folder_rights(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, pool_guard:'PoolGuard', paused:set) -> list:
+	'''
+	Take out of backup_entries each change of a folder that gives it rights or another owner while a disk of the pool cannot tell of that folder (PoolGuard.tell), as one that is out, and return their paths: the version's folder holds that disk's files, and what shows
+	meanwhile can be a folder of that name on another disk, made since or there all along. What only takes rights away stays in, as of a folder that somebody closed, but at the mount point of a disk that is out (paused, as paused_inner_mounts() gives them): what
+	shows there is the bare folder, whatever its mode. One lstat for each folder that changed, and for one whose change can be taken out one on each disk.
+	'''
+	folders = [path for path, values in backup_entries.items() if values.event == 'attrib' and path.endswith('/')] if pool_guard.tell else ()
+	places = as_shown(paused, monitor_path, pool_guard.state_of(monitor_path)).values() if folders else ()
+	kept = []
+	for path in folders:
+		rel = os.path.relpath(path, monitor_path) + '/'
+		# the folder itself, not what a link at its place leads to
+		record, st = manifest.lookup(rel), monitored_stat(path[:-1])
+		# (a mode of -1 is one whose copy failed: any right is new to it. A folder with no row, as one under a folder that this batch renames, is found by the comparison after the replay)
+		if record is not None and rel not in places and isinstance(st, os.stat_result) and (st.st_uid, st.st_gid) == (record.uid, record.gid) and not st.st_mode & ~max(record.mode, 0):
+			continue
+		folder, name = os.path.split(path[:-1])
+		if any(told is None for told, _ in pool_guard.tell(folder, name=name)):
+			del backup_entries[path]
+			kept.append(path)
+	return kept
+
 def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None, alone:set = frozenset()) -> set:
 	'''
 	The remembered inner mount points that are out (mount_out()), each asked at its own place: a folder rel of monitor_path, or for one below a disk of a pool the path of the mount point there, which starts with /
@@ -9261,7 +9289,7 @@ def do_backup(backup_entries:dict,
 		pool_guard.mounts = pool_guard.mounted(mount_table).union(place for place in remembered_mounts if place.startswith('/'))
 		# a folder whose pause hides entries says so here alone, once a batch: a walk's pause ( drop_unmounted_entries() ) is told at the next batch's start
 		alerts = {}
-		paused = paused_inner_mounts(monitor_path,remembered_mounts,mount_table,skip,pool=pool,alerts=alerts)
+		paused = paused_at_first = paused_inner_mounts(monitor_path,remembered_mounts,mount_table,skip,pool=pool,alerts=alerts)
 		if paused:
 			backuperTeeLogToTl(job_name,f'Inner mounts not mounted, keeping their last backed-up contents: {", ".join(sorted(paused))}')
 		report_paused_places(job_name,monitor_path,alerts)
@@ -9467,6 +9495,9 @@ def do_backup(backup_entries:dict,
 				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,skip,vault_names=vault_names):
 					backuperTeeLogToTl(job_name,f'Each of the {len(backup_entries)} backup entries would be left out of a version: dropping them')
 					backup_entries.clear()
+			def drop_what_opens_a_folder() -> None:
+				# what a folder is not given now a comparison finds once the disk can tell of it ( told_again() )
+				reported.update(('untold',folder[:-1]) for folder in keep_folder_rights(backup_entries,manifest,monitor_path,pool_guard,paused))
 			def drop_what_changes_nothing() -> None:
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
@@ -9485,6 +9516,7 @@ def do_backup(backup_entries:dict,
 						backuperTeeLogToTl(job_name,f'Dropped {dropped} backup entries in unmounted inner mounts')
 						if not backup_entries:
 							backuperTeeLogToTl(job_name,'No backup entries left outside unmounted inner mounts',ok=True)
+				drop_what_opens_a_folder()
 				# one with no events, of scanned folders alone, holds what their comparison found, which asked the disks itself
 				if touched is not None and pool_guard.tell and (place := a_disk_cannot_tell(backup_entries,manifest,monitor_path,pool_guard.tell,untold)):
 					# compared below, as a batch whose events collapsed to none is: at the places its events touched, and at each entry's own, as a scanned folder's comparison can have found it. a comparison knows no moves, so
@@ -9569,17 +9601,18 @@ def do_backup(backup_entries:dict,
 			# the wait (behind a restore that copies, say) can outlast a disk: the monitored one gone fails the attempt, as during
 			# a walk, and an inner one gone is paused, the entries under it dropped. a roll-forward goes on with what is left, as
 			# it always commits
-			paused_before_the_look = paused
 			try:
 				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'wait for the locks',pool=pool,job=job)
 			except JobFailure:
 				if tree is not None:
 					manifest.rollback()
 				raise
-			if tree is None and backup_entries and paused != paused_before_the_look:
-				# a disk the look paused took its entries along: what is left may be deletes of paths the vault does not track now (a move
+			if tree is None and backup_entries and paused != paused_at_first:
+				# a disk that a look since the start paused took its entries along: what is left may be deletes of paths the vault does not track now (a move
 				# into the disk's folder deleted its source), or entries that all drop out (a gone create), which would make a version that
-				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now
+				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now, by a mount table of now
+				pool_guard.table = None
+				drop_what_opens_a_folder()
 				drop_what_changes_nothing()
 			# the batch's one reading of the root, after the look (the monitored disk is there) and the wait: it is compared once, with
 			# the newest committed version's record (for a roll-forward the version before the tree, whose record the hand-over copied
@@ -18009,8 +18042,10 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 	try:
 		monitor_stat = os.lstat(monitor_entry)
 	except OSError:
-		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as create')
-		return 'create', found, None
+		# a folder that the version has is not copied anew over what it holds: its attributes are looked at again (keep_folder_rights())
+		event = 'attrib' if record.kind == 'd' else 'create'
+		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as {event}')
+		return event, found, None
 	if monitor_stat.st_nlink > 1 and many_names is not None and stat.S_ISREG(monitor_stat.st_mode):
 		next(many_names)
 	try:
@@ -22372,7 +22407,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# moved on again in the batch ( mv d/a d/b; mv d e ): the later move, or the verification, takes it
 						pass
 					elif isDir:
-						writer.folder_meta(event_source_real_path.rstrip('/'),link_target_relative_path,unsynced)
+						# while a disk is out the verification finds what differs, as what shows can be the bare folder of its mount point ( keep_folder_rights() )
+						if not paused:
+							writer.folder_meta(event_source_real_path.rstrip('/'),link_target_relative_path,unsynced)
 					elif (source := opened(event_source_real_path)) is not None and only_attributes_differ(source,link_target_backup_real_path):
 						# the moved entry shares its inode with the previous version's record (TreeWriter.rename()), so a change in
 						# place reaches that version: under Only Sync Attributes that is the rule (spec section 2.4), without it a
