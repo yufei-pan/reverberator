@@ -2653,7 +2653,7 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 			v1 = committed_versions(job)[1]
 			assert _read(os.path.join(v1, 'sub', 'f.txt')) == 'f' and _read(os.path.join(v1, 'sub', 'g', 'h.txt')) == 'h'
 			assert _read(os.path.join(v1, 'a.txt')) == 'changed'
-			assert 'Inner mounts not mounted, keeping their last backed-up contents: sub/' in lines
+			assert f'Inner mounts not mounted, keeping their last backed-up contents: {os.path.realpath(place)}/, sub/' in lines
 			subprocess.check_call(['mount', '--bind', store, place])
 			copied = []
 			real = rv.copy_entry
@@ -2665,7 +2665,7 @@ def test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted(monkeypatch):
 			assert [path for path in copied if path.startswith(os.path.join(job.monitor, 'sub') + '/')] == []
 			assert _read(os.path.join(committed_versions(job)[-1], 'sub', 'g', 'h.txt')) == 'h'
 			# the batch that found nothing to change still records the mount it met, so the next one pauses it again when it goes
-			assert tracked_inner_mounts(job) == ['sub/']
+			assert tracked_inner_mounts(job) == [os.path.realpath(place) + '/', 'sub/']
 		finally:
 			subprocess.call(['umount', place], stderr=subprocess.DEVNULL)
 			subprocess.call(['umount', store])

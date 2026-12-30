@@ -741,6 +741,45 @@ def test_a_folder_that_a_disk_cannot_look_at_goes_along_with_the_one_above_in_th
 		batches.stop()
 
 
+def test_what_was_moved_before_its_disk_failed_is_found_also_when_the_folder_above_is_renamed_as_it_reads_again(job, pool):
+	# pin: the disk could not tell of deep/er, moved just before it failed. It is back, and deep/ renamed, before one backup: the whole tree is still compared, by the batch after, which asks the disks at the new name
+	batches = _Batches(job)
+	try:
+		events = pool.mv('deep/er', 'moved')
+		pool.d2_fails()
+		batches.batch(*events)
+		assert held(job)['deep/er/HIDDEN'] == 'hidden deep' and 'moved/HIDDEN' not in held(job)
+		pool.d2_is_back()
+		batches.batch(*pool.mv('deep', 'x'))
+		batches.batch(*pool.write({'k': 'k1'}))
+		assert held(job) == tree_of(pool.top)
+	finally:
+		batches.stop()
+
+
+def test_a_folder_that_the_failing_disk_keeps_at_its_old_name_brings_no_comparison_until_it_reads(job, pool, monkeypatch):
+	# pin: d2 cannot look at deep/er, so the pool renames it on d1 alone. The place stays at its old name, where d2 has it: at the new one d2 has nothing and would seem to tell, and the whole tree would be compared while it still fails
+	whole, real = [], rv.delta_generate_backup_entries
+	def noted(*args, **kwargs):
+		# a comparison of the whole tree, not of the places that a batch touched
+		if kwargs.get('scope_rel', '') == '':
+			whole.append(1)
+		return real(*args, **kwargs)
+	batches = _Batches(job)
+	try:
+		pool.d2_entry_fails('deep/er', monkeypatch)
+		batches.batch((True, 'scan', 'deep'))
+		monkeypatch.setattr(rv, 'delta_generate_backup_entries', noted)
+		batches.batch(*pool.mv('deep/er', 'deep/er2'))
+		batches.batch(*pool.write({'k': 'k1'}))
+		assert whole == [] and held(job)['deep/er/HIDDEN'] == 'hidden deep'
+		pool.d2_is_back()
+		batches.batch(*pool.write({'k': 'k2'}))
+		assert whole == [1] and held(job) == tree_of(pool.top)
+	finally:
+		batches.stop()
+
+
 @pytest.mark.parametrize('old, new', [('deep/er', 'other/er'), ('far/er', 'other/er'), ('deep/er', 'lone/er')], ids=['shown_by_the_well_disk', 'that_d2_alone_holds', 'into_a_folder_that_d2_alone_has'])
 def test_a_folder_above_the_new_name_is_compared_while_the_disk_still_fails(job, pool, old, new):
 	# FAILS where a new name leaves the looks as the folder above it is compared, with no disk asked for it: nothing that the version holds is missing there, so nothing brings it back, and d2's file is in no new version once d2 is back.
@@ -757,20 +796,6 @@ def test_a_folder_above_the_new_name_is_compared_while_the_disk_still_fails(job,
 		assert held(job) == tree_of(pool.top)
 	finally:
 		batches.stop()
-
-
-@pytest.mark.parametrize('d2', ['fails', 'is_well'])
-def test_what_a_comparison_takes_out_of_the_looks(job, pool, d2):
-	# FAILS [fails] where a file is asked of the disks, or a path at or under an inner mount: d2 can tell of nothing, so they would wait for it. [is_well] pin: no path waits where each disk answers
-	m = job.monitor
-	paths = [os.path.join(m, rel) for rel in ('photos/a.jpg', 'photos/b', 'photos/gone', 'site')]
-	unread = {}
-	for path in paths:
-		unread.setdefault(os.path.dirname(path), set()).add(path)
-	if d2 == 'fails':
-		pool.d2_fails()
-	rv.drop_compared(unread, m, ['photos/', 'site/'], rv.PoolGuard([m]).tell, {'site/'})
-	assert sorted(os.path.relpath(path, m) for left in unread.values() for path in left) == (['photos/b', 'photos/gone'] if d2 == 'fails' else [])
 
 
 def test_a_monitored_path_written_with_dots_is_asked_too(job, pool):

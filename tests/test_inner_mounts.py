@@ -4319,3 +4319,78 @@ def test_a_mount_that_comes_asks_no_pass_over_the_watches_for_one_found_where_no
 	fake_pool.add_mount(monitor + '/disk')
 	assert watcher.follow() == 1
 	assert passes == [monitor + '/disk']
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('when', ['at once', 'once its folder is walked', 'once its watch is put there', 'after a table that shows it there'])
+def test_a_folder_moved_into_a_new_one_is_watched_once_the_mount_in_it_goes(job, monkeypatch, fake_mount_table, when):
+	# FAILS where only a rename that its events tell takes the mounts along: of a move into a folder made right before (mkdir new; mv box new/) they tell the move out alone, and settle() puts the watches where the walk found them. The
+	# mount is looked for at box/mnt then, which is no more: that is compared, and what the umount uncovers at new/box/mnt has no watch until the next start
+	seed_monitor(job, {'box/mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'box/mnt': mounts.disk})
+		mounts.backed_up()
+		mounts.queued.clear()
+		walk, gone = rv.initializeFolderWatchers, []
+		def umount():
+			if not gone:
+				gone.append(True)
+				mounts.mounts = []
+				mounts.write()
+		def walked(inotify, path, *args, **kwargs):
+			got = walk(inotify, path, *args, **kwargs)
+			if when == 'once its folder is walked' and path.rstrip('/') == mounts.at('new'):
+				umount()
+			return got
+		monkeypatch.setattr(rv, 'initializeFolderWatchers', walked)
+		with mounts.unread():
+			os.mkdir(mounts.at('new'))
+			mounts.renamed('box', 'new/box')
+			if when == 'at once':
+				umount()
+		mounts.settled(table=False)
+		if when.startswith('after a table'):
+			fake_mount_table.monitor.wake()
+			mounts.settled()
+		umount()
+		mounts.settled()
+		assert [path for event, path in mounts.queued if event == 'scan'] == ['new/box/mnt']
+		assert mounts.told(mounts.at('new/box/mnt'), 'one') == 'new/box/mnt/one'
+
+
+@pytest.mark.inotify
+def test_a_folder_renamed_once_more_as_it_is_looked_at_brings_no_comparison_of_the_whole_tree(job, monkeypatch, fake_mount_table):
+	# FAILS where a name that its folder does not list is taken for another spelling though nothing is there either: the table names the mount by a path whose events are still to come, and the folder is renamed again before it is
+	# listed. The whole tree was walked and compared for it
+	seed_monitor(job, {'box/mnt/': None})
+	with _Mounts(job, monkeypatch, fake_mount_table) as mounts:
+		mounts.now({'box/mnt': mounts.disk})
+		mounts.backed_up()
+		mounts.queued.clear()
+		look, now, left = rv.quiet_look, rv.queued_events, [True]
+		def looked(path, *args, **kwargs):
+			answer = look(path, *args, **kwargs)
+			if left and path == mounts.at('box1/mnt'):
+				left.clear()
+				mounts.renamed('box1', 'box2')
+			return answer
+		# (the kernel moves the folder first and queues the events after)
+		def queued(inotify):
+			monkeypatch.setattr(rv, 'queued_events', now)
+			return 0
+		monkeypatch.setattr(rv, 'quiet_look', looked)
+		mounts.moment = lambda: mounts.renamed('box', 'box1')
+		read = rv.current_mount_table
+		def table():
+			if threading.current_thread() is mounts.thread and mounts.moment is not None:
+				moment, mounts.moment = mounts.moment, None
+				monkeypatch.setattr(rv, 'queued_events', queued)
+				moment()
+			return read()
+		monkeypatch.setattr(rv, 'current_mount_table', table)
+		fake_mount_table.monitor.wake()
+		wait_until(lambda: not left, interval=0.001, message='the folder is not looked at')
+		mounts.settled(table=False)
+		mounts.settled(table=False)
+		assert mounts.walks == 0 and not [event for event, _ in mounts.queued if event == 'full_scan']
+		assert mounts.told(mounts.disk, 'one') == 'box2/mnt/one'

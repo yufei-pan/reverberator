@@ -3577,6 +3577,14 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		leave(cookie_value.wds)
 	def leave(wds):
 		notes.leaving.update(wd for wd in wds if wd in wdDic)
+	def mounts_went_along(old:str, new:str):
+		# each inner mount at or under a folder that was renamed: noted for the next table that is followed, which finds it at one of these paths ( follow_inner_mounts() ). One that the skip list leaves out there is none of them
+		for path in inner_mounts:
+			at = renamed_mounts.get(path, [path])[-1]
+			if (at + '/').startswith(old + '/'):
+				at = new + at[len(old):]
+				if skip_list is None or not skips_folder_or_parent(skip_list.skips, skip_list.folder_rel(at)):
+					renamed_mounts.setdefault(path, []).append(at)
 	def move_watches(old_path:str, new_path:str) -> list:
 		'''
 		A folder move the events report: every watch at or under its old path goes with it; returns them, as (wd, path
@@ -3604,13 +3612,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				watcherTeeLogToTl(monitor_path,f'Updating wdDic entry {wd}: {wd_path} -> {new_wd_path}')
 			wdDic[wd] = new_wd_path
 			moved.append((wd, wd_path))
-		# each inner mount at or under it went along: noted for the next table that is followed, which finds it at one of these paths ( follow_inner_mounts() ). One that the skip list leaves out there is none of them
-		for path in inner_mounts:
-			at = renamed_mounts.get(path, [path])[-1]
-			if (at + '/').startswith(old_prefix):
-				at = new_path_norm + at[len(old_path_norm):]
-				if skip_list is None or not skips_folder_or_parent(skip_list.skips, skip_list.folder_rel(at)):
-					renamed_mounts.setdefault(path, []).append(at)
+		mounts_went_along(old_path_norm, new_path_norm)
 		if tops > 1:
 			for wd, wd_path in moved:
 				notes.doubtful.setdefault(wd, wd_path)
@@ -3698,6 +3700,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if got is blind:
 				kept[wd] = place
 			elif got == wd:
+				# moved into a folder made right before: no event told where to, so the inner mounts in it are taken along here. Not where it is at its old path too, as a folder that a bind mount shows a second time
+				if inner_mounts and wd != mainWatchDescriptor and probe(path) != wd:
+					mounts_went_along(path.rstrip('/'), place.rstrip('/'))
 				wdDic[wd] = place
 				# into newDirWDs now, as step 5's walk would put it: its folder can leave from a new folder before that walk
 				newDirWDs.add(wd)
@@ -4738,6 +4743,9 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			with contextlib.suppress(OSError):
 				whole = whole or name not in listed_in_level(level)[0]
 			level = os.path.join(level, name)
+		if whole and quiet_look(folder, follow=folder == (monitor_path.rstrip('/') or '/')) in ('gone', 'other'):
+			# a name on the way is not listed because the folder is not there any more: renamed once more, which its events and the table read after them tell
+			continue
 		scope = monitor_path if whole else folder
 		watcherTeeLogToTl(monitor_path,f'What {path} showed was at {folder}, watching {scope} again and comparing it with the vault')
 		walk_again(scope, follow_root=whole)
@@ -5387,8 +5395,8 @@ def inner_mount_points(mount_table:list, monitor_path:str, *, pool:'PoolState | 
 	prefix = root.rstrip('/') + '/'
 	points = {mount_point for mount_point, _ in mount_table if mount_point != root and mount_point.startswith(prefix)}
 	if pool is not None:
-		points.update(pool_inner_mounts(mount_table, root, pool))
-	return sorted(points)
+		points.update(pool_inner_mounts(mount_table, root, pool).values())
+	return sorted(points - {root})
 
 def pool_places(root:str, pool:'PoolState') -> list:
 	'''
@@ -5414,7 +5422,7 @@ def pool_places(root:str, pool:'PoolState') -> list:
 def disk_places(folder:str, mount_table:list, pools:list) -> list:
 	'''
 	The place of folder (resolved) on each disk of the one of pools (PoolStates) that shows it, as pool_places() gives them, a disk's place on another of pools, one mounted
-	below that disk, given as its places on the disks of that one. [] where none of them shows folder, as where another filesystem is mounted over it (mount_table), or where
+	below that disk, after its places on the disks of that one: a disk can be mounted below one of them, or in that pool. [] where none of them shows folder, as where another filesystem is mounted over it (mount_table), or where
 	the disks of the one that does are not known.
 
 	Examples:
@@ -5422,7 +5430,7 @@ def disk_places(folder:str, mount_table:list, pools:list) -> list:
 		>>> table = [('/', ext4), ('/srv/pool', pool), ('/srv/pool/usb', (b'3', *ext4[1:])), ('/mnt/a/in', (b'4', *pool[1:]))]
 		>>> pools = [PoolState('/srv/pool', (('/mnt/a', '7'), ('/mnt/b', '8')), None, '9'), PoolState('/mnt/a/in', (('/mnt/c', '5'), ('/mnt/d', '6')), None, '4')]
 		>>> disk_places('/srv/pool/x', table, pools), disk_places('/srv/pool/in/x', table, pools)
-		(['/mnt/a/x', '/mnt/b/x'], ['/mnt/c/x', '/mnt/d/x', '/mnt/b/in/x'])
+		(['/mnt/a/x', '/mnt/b/x'], ['/mnt/c/x', '/mnt/d/x', '/mnt/a/in/x', '/mnt/b/in/x'])
 		>>> disk_places('/srv/pool/usb/x', table, pools), disk_places('/srv/other', table, pools)
 		([], [])
 	'''
@@ -5432,9 +5440,9 @@ def disk_places(folder:str, mount_table:list, pools:list) -> list:
 		return []
 	# never the same pool again, so a pool that lists a folder of its own ends
 	others = [other for other in pools if other.pool != pool.pool]
-	return [disk for place in pool_places(folder, pool) for disk in disk_places(place, mount_table, others) or [place]]
+	return [at for place in pool_places(folder, pool) for at in (*disk_places(place, mount_table, others), place)]
 
-def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
+def disks_tell(folder:str, mount_table:list, pools:list, name:str = None, out = None, theirs:list = ()):
 	'''
 	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
@@ -5444,10 +5452,17 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None):
 	a command that a user runs, and the pool lists as that user (lists_as_its_server(), asked at such a refusal alone): it can list what the refused one cannot. Nothing for a folder on no pool.
 	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
 	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
-	PoolGuard.tell is this with both given.
+	PoolGuard.tell is this with both given, and with out (PoolGuard.out()), which names the mount point of a disk that is out, at or above a place, or below it where the folder of that one is not there: nobody can tell what that one
+	holds there. theirs: the pools that another user serves, which pools_to_ask() leaves out; where none of pools shows folder, out is asked at the places on their disks, and nothing of those is listed.
 	'''
 	folder = real_path(folder)
-	for place in disk_places(folder, mount_table, pools):
+	mine = disk_places(folder, mount_table, pools)
+	for place in mine or disk_places(folder, mount_table, theirs):
+		if out is not None and (point := out(place if name is None else os.path.join(place, name))):
+			yield None, OSError(errno.ENODEV, f'the disk of {point} is out: mount it again, or retire it: unmount it if it is still mounted, move {point} aside there, not through the pool, and restart reverberator (once more after moving files back)')
+			continue
+		if not mine:
+			continue
 		try:
 			if name is not None:
 				path = os.path.join(place, name)
@@ -5514,45 +5529,32 @@ def folders_missed(root:str, walked:dict, mount_table:list, pools:list, inner_mo
 
 def pool_inner_mounts(mount_table:list, root:str, pool:'PoolState') -> dict:
 	'''
-	The mounts under the disks of a mergerfs pool (pool, as pool_state() or watched_pool() gives it, of the pool holding root)
-	strictly below root's place on each, which the pool shows inside root while they are mounted: {the path the pool shows
-	one at, under root: its mount point under the disk}. root is the monitored path resolved (os.path.realpath()). A disk's place
-	is pool_places()'s: the disk's path joined with root's below the pool's mount point, as mergerfs maps it. A mount at the place itself is the
-	fstab wait's (pool_state()), not an inner mount: the monitored root cannot be one (for a branch of /, with root the pool's own
-	mount point, the place is / and the mount of / is that). Where two disks have one at the same place, the first disk's, in the pool's order, is the one named.
+	The mounts below the disks of a mergerfs pool (pool, as pool_state() or watched_pool() gives it, of the pool holding root) that the pool shows in root while they are mounted: {the mount point below the disk: the path the
+	pool shows it at}, in the pool's order. root is the monitored path resolved (os.path.realpath()). A disk's place is pool_places()'s: the disk's path joined with root's below the pool's mount point, as mergerfs maps it. A mount at
+	the place itself, or at a folder above it below the disk, shows as root: no inner mount of it, but what it holds is in root. Two disks can each have one that shows at the same path.
 	Nothing when the pool's disks are not known. One pass over the table, whatever the number of disks.
 
 	Examples:
 		>>> pool = PoolState('/srv/pool', (('/mnt/disk1', '7'), ('/mnt/disk2', '8')), None, '9')
 		>>> table = [('/', ('1',)), ('/mnt/disk1', ('7',)), ('/mnt/disk1/data', ('2',)), ('/mnt/disk1/data/sub', ('3',)),
-		...     ('/mnt/disk2', ('8',)), ('/mnt/disk2/data/a/usb', ('4',)), ('/mnt/disk2/database', ('5',)), ('/srv/pool', ('9',))]
+		...     ('/mnt/disk2', ('8',)), ('/mnt/disk2/data/sub', ('4',)), ('/mnt/disk2/database', ('5',)), ('/srv/pool', ('9',))]
 		>>> pool_inner_mounts(table, '/srv/pool/data', pool)
-		{'/srv/pool/data/sub': '/mnt/disk1/data/sub', '/srv/pool/data/a/usb': '/mnt/disk2/data/a/usb'}
-		>>> pool_inner_mounts(table, '/srv/pool', pool)['/srv/pool/data/sub']
-		'/mnt/disk1/data/sub'
+		{'/mnt/disk1/data': '/srv/pool/data', '/mnt/disk1/data/sub': '/srv/pool/data/sub', '/mnt/disk2/data/sub': '/srv/pool/data/sub'}
 		>>> pool_inner_mounts(table, '/srv/pool/data', PoolState(None, (), 'the mount table cannot be read', None))
 		{}
-		>>> # two disks with a mount at the same place: the first disk's in the pool's order, whatever the table's order
-		>>> pool_inner_mounts([('/mnt/disk2/data/sub', ('4',)), ('/mnt/disk1/data/sub', ('3',))], '/srv/pool/data', pool)
-		{'/srv/pool/data/sub': '/mnt/disk1/data/sub'}
-		>>> # a branch of / has the mount of / itself, which is no mount under its place
+		>>> # a branch of / has the mount of / itself, which is no mount below it
 		>>> pool_inner_mounts([('/', ('1',)), ('/data', ('2',))], '/srv/pool', PoolState('/srv/pool', (('/', '1'),), None, '9'))
-		{'/srv/pool/data': '/data'}
+		{'/data': '/srv/pool/data'}
 	'''
-	mounts = {}
-	places = pool_places(root, pool)
-	if not places:
-		return mounts
-	prefixes = tuple(place.rstrip('/') + '/' for place in places)
-	# (the disk's place in the pool's order, the path shown, the mount point) of each, the table's order within a disk
-	found = []
-	for mount_point, _ in mount_table:
-		if mount_point.startswith(prefixes):
-			for index, place in enumerate(places):
-				if mount_point != place and mount_point.startswith(prefixes[index]):
-					found.append((index, os.path.join(root, os.path.relpath(mount_point, place)), mount_point))
-	for _, shown, mount_point in sorted(found, key=lambda hit: hit[0]):
-		mounts.setdefault(shown, mount_point)
+	mounts, prefixes = {}, tuple(disk.rstrip('/') + '/' for disk, _ in pool.ids)
+	below = [point for point, _ in mount_table if point.startswith(prefixes) and point != '/']
+	for prefix, place in zip(prefixes, pool_places(root, pool)):
+		for point in below:
+			if point.startswith(prefix):
+				if point.startswith(place.rstrip('/') + '/'):
+					mounts[point] = os.path.join(root, os.path.relpath(point, place))
+				elif (place + '/').startswith(point + '/'):
+					mounts[point] = root
 	return mounts
 
 def read_mount_table() -> list:
@@ -6735,11 +6737,13 @@ class PoolGuard:
 	each check reads fstab.
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
-	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool that pools_to_ask() gives. It tells nothing where the disks were not known
-	then, as require() fails such a step. vault_tell is the same of a folder in vault. Both ask the disks of a pool that is a branch of one of these pools too, and of one below that, where root or this process's
+	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool; of one that another user serves it tells the disks that are out below its own alone. It tells nothing
+	where the disks were not known then, as require() fails such a step. vault_tell is the same of a folder in vault. Both ask the disks of a pool that is a branch of one of these pools too, and of one below that, where root or this process's
 	user serves it; no check holds such a pool, so a step goes on where its disks are folders with no marker, or where one is out: what that one holds counts as gone.
+	mounts: the places, each ending with /, of the mounts below the disks that show in the paths but vault: those there as the step began, and those given, which the batch before knew or the last commit recorded.
+	With none given, as for a command that reads a vault, none is asked. pools: the states of the paths but vault.
 	'''
-	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None):
+	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:dict = None, vault:'str | None' = None, mounts:'set | None' = None):
 		self.fstab = fstab
 		self.vault = None if vault is None else os.path.normpath(vault)
 		unread = None
@@ -6762,14 +6766,37 @@ class PoolGuard:
 						others.remove(pool)
 						states.append(watched_pool(branch, mount_table, None))
 			pools = pools_to_ask(states, mount_table)
-			return functools.partial(disks_tell, mount_table=mount_table, pools=pools) if pools else None
+			# of a pool that another user serves the disks that are out below its own are asked for alone
+			theirs = [] if vault or mounts is None else [state for state in states if state not in pools and state.ids]
+			return functools.partial(disks_tell, mount_table=mount_table, pools=pools, out=None if vault else self.out, theirs=theirs) if pools or theirs else None
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
+		self.pools = [state for path, state in self.states if path != self.vault]
+		self.mounts = set() if mounts is None else mounts | self.mounted(mount_table or [])
+		# the mount table that out() asks, read at its first question since this was last let go: after a comparison's walk (compare_scopes())
+		self.table = None
 		VAULT_TELLS.pop(self.vault, None)
 		if self.vault_tell is not None:
 			VAULT_TELLS[self.vault] = self.vault_tell
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
+
+	def mounted(self, mount_table:list) -> set:
+		'''The mounts of mount_table that belong into mounts, those that only their own user can look into left out (private_mount()).'''
+		mount_table = [mount for mount in mount_table if not private_mount(mount[1])]
+		return {place + '/' for path, state in self.states if path != self.vault for place in pool_inner_mounts(mount_table, real_path(path), state)}
+
+	def out(self, place:str) -> 'str | None':
+		'''The one of mounts at or above place whose disk is out now (mount_out()), None where there is none. The mount table is read at the first question after a walk, so a disk that went during that walk is out, and once for all the questions that follow, as there can be one for each of thousands of folders.'''
+		# and below place where the folder of one is not there: a later mount over a folder above it hides a disk that was pulled, and the pool then shows nothing of it, or a file or link of that name
+		asked = [mount[:-1] for mount in self.mounts if (place + '/').startswith(mount) or mount.startswith(place + '/')]
+		if asked and self.table is None:
+			self.table = current_mount_table()
+		# the folder of one below place is looked for only where its disk is out already, so nothing is asked of one that is mounted and well
+		def no_folder(point) -> bool:
+			seen = monitored_stat(point)
+			return seen is False or seen is not True and not stat.S_ISDIR(seen.st_mode)
+		return next((point for point in asked if mount_out(point, self.table, pooled=True) and ((place + '/').startswith(point + '/') or no_folder(point))), None)
 
 	def problem(self) -> 'str | None':
 		'''
@@ -6885,8 +6912,8 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 		{'/tmp/reverb_doctest/pool/m/sub': '/tmp/reverb_doctest/d1/m/sub'}
 	'''
 	real_root = real_path(monitor_path)
-	# where each is looked at: a mount under a disk of the pool at its mount point there, unless one is mounted at the path itself
-	places = {} if pool is None else pool_inner_mounts(mount_table, real_root, pool)
+	# where each is looked at: a mount under a disk of the pool at its mount point there (of two disks with one at the same place, the first in the pool's order), unless one is mounted at the path itself
+	places = {} if pool is None else {shown: point for point, shown in reversed(pool_inner_mounts(mount_table, real_root, pool).items()) if shown != real_root}
 	places.update((mount_point, mount_point) for mount_point in inner_mount_points(mount_table, monitor_path, pool=None))
 	mounts = {}
 	for shown, mount_point in sorted(places.items()):
@@ -7076,6 +7103,34 @@ def inner_folder_look(folder:str):
 	except OSError as e:
 		return e
 
+def mount_out(point:str, mount_table:list, pooled:bool = False) -> 'bool | str | OSError | None':
+	'''
+	Whether the disk that was mounted at point is only out. False where it is there, in mount_table; the OSError where it is, but its device is gone (a USB stick pulled out: /sys/dev/block is there and has no entry for it, which
+	disk_failed() raises with ENODEV), whatever it lists, as FAT lists a folder that it cannot read as an empty one. Where nothing is mounted there: True for an empty folder, as an unmounted disk leaves it; the OSError of a folder that
+	cannot be looked at (inner_folder_look()); for one that holds entries how FSTAB_PATH names it (fstab_names_it()), as what a program writes into the bare folder of a disk that is only out ends nothing; and None for one that
+	holds entries and has no line there, or that is gone, no folder or behind a link (one put in the place of a folder above it, say): it is what it now is, which is how a user retires an inner disk. FSTAB_PATH is read for a folder that holds entries alone, and a read that fails fails
+	the attempt, as nothing tells then. With pooled, point is below a disk of a mergerfs pool, which puts new files into the bare folder itself: one that holds entries is out too, with no look at FSTAB_PATH.
+	An f2fs that says it has stopped (disk_failed() is True) is there: it goes on listing what it holds; so is a disk whose status cannot be found.
+	'''
+	if any(mounted == point and not private_mount(mount) for mounted, mount in mount_table):
+		try:
+			disk_failed(mount_table, point)
+		except OSError as e:
+			# gone only where a sysfs that is there has no entry for the device: an f2fs status that cannot be found says nothing of that
+			if e.errno == errno.ENODEV and os.path.isdir(SYS_DEV_BLOCK_PATH):
+				return e
+		return False
+	look = inner_folder_look(point) if real_path(point) == point else None
+	if look is not False:
+		return look
+	if pooled:
+		return True
+	try:
+		fstab = fstab_mount_points(mount_table)
+	except OSError as e:
+		raise JobFailure(fstab_unreadable(e)) from e
+	return fstab_names_it(point, fstab) if point in fstab else None
+
 def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None, alone:set = frozenset()) -> set:
 	'''
 	The remembered inner mount points (folder rels of monitor_path) that are paused: mounted in mount_table from a device that is gone, or not mounted there, with
@@ -7104,8 +7159,10 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	has stopped (disk_failed() is True) is not paused here: it goes on listing what it holds; nor one whose status cannot be found.
 	'''
 	root = real_path(monitor_path)
-	mounted = inner_mount_rels(mount_table, root, pool=pool, resolved=True)
-	mounts = places = None
+	# what the pool shows of a disk mounted below one of its own is mounted, and asked at that place alone
+	shown = set() if pool is None else {*pool_inner_mounts(mount_table, root, pool).values()} - {point for point, _ in mount_table}
+	places = as_shown(remembered, monitor_path, pool)
+	known = {places[rel] for rel in remembered if rel.startswith('/')}
 	paused = set()
 	for rel in remembered:
 		if skips_folder_or_parent(skip, rel):
@@ -7159,6 +7216,22 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 				alerts[rel] = pausing
 	return paused
 
+def carried_along(remembered:list, backup_entries:dict, monitor_path:str, mount_table:list, pools:list) -> list:
+	'''
+	remembered, the inner mount points of the last commit (paused_inner_mounts()), each at its place after the renames of a batch (backup_entries, in the order of their replay): a folder took the mount points in it along, mounted or
+	not, and the replay takes along what the vault holds of them. A folder that one of pools (PoolGuard.pools) shows was renamed on each disk of that pool too, but where the disks say otherwise.
+	'''
+	root, carried = real_path(monitor_path), remembered
+	def places(folder:str) -> list:
+		rel = os.path.relpath(folder, monitor_path)
+		return [place + '/' for place in (rel, *disk_places(os.path.join(root, rel), mount_table, pools))]
+	for path, values in backup_entries.items() if remembered else ():
+		if values.event == 'move' and path.endswith('/'):
+			went = list(zip(places(values.source_path), places(path)))
+			carried = [next((new + mount[len(old):] for old, new in went if mount.startswith(old)), mount) for mount in carried]
+	# a pool can rename a folder on some of its disks alone, as a policy that keeps paths does where a disk lacks the new parent: a place whose folder is still where it was, and not where the others went, did not go along
+	return [was if now != was and was.startswith('/') and os.path.isdir(was) and not os.path.isdir(now) else now for was, now in zip(remembered,carried)]
+
 def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	'''
 	The NOT BACKED UP line of each folder in the alerts of paused_inner_mounts(), one per folder and pausing place, the folders in order: a folder paused while it shows entries, and one whose disk is mounted
@@ -7168,10 +7241,11 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 	of the folder another disk keeps empty is one), and a restart, as the folder of a disk that FSTAB_PATH does not name is compared only with the whole tree. A place that cannot be looked at names its error, with no such ending.
 
 	Examples:
-		>>> report_paused_places('job', '/srv/pool/data', {'sub/': [('/mnt/disk1/data/sub', None), ('/mnt/disk2/data/sub', OSError(errno.EIO, 'Input/output error'))]})  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk1/data/sub is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/sub files of its own or remove it, and restart reverberator)
-		[ERROR] ... NOT BACKED UP: /srv/pool/data/sub: an inner disk's folder, paused while /mnt/disk2/data/sub cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again
-		>>> report_paused_places('job', '/srv/data', {'usb/': [('/srv/data/usb', '/etc/fstab names it')]})  # doctest: +ELLIPSIS
+		>>> report_paused_places('job', '/srv/data', {'usb/': ('/srv/data/usb', OSError(errno.ENODEV, 'its device 8:17 is gone'))})  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb cannot be looked at (its device 8:17 is gone), may hold entries that are not backed up while it stays paused: mount its disk again
+		>>> report_paused_places('job', '/srv/pool/data', {'usb/': ('/mnt/disk1/data/usb', True)})  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /srv/pool/data/usb: an inner disk's folder, paused while /mnt/disk1/data/usb is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, give /mnt/disk1/data/usb files of its own or remove it, and restart reverberator)
+		>>> report_paused_places('job', '/srv/data', {'usb/': ('/srv/data/usb', '/etc/fstab names it')})  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /srv/data/usb: an inner disk's folder, paused while /srv/data/usb is not mounted (/etc/fstab names it), holds entries that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose files then leave the new versions, take its line out of /... and give /srv/data/usb files of its own if it has none, or remove /srv/data/usb)
 	'''
 	for rel in sorted(alerts):
@@ -7192,7 +7266,7 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 	'''
 	The inner mount points a backup records with its committed state: those mounted in any of mount_tables, the paused
 	ones, and the remembered ones inside a paused folder, which went away with its disk; and seen, those the caller keeps
-	from the monitor's tables (do_backup()), however the tables went. Nothing is forgotten when no table could be read.
+	from the monitor's tables, and the places below the disks of a pool (do_backup()), however the tables went. Nothing is forgotten when no table could be read.
 	Those skip leaves out, or that are in a folder it leaves out, are not recorded. With pool, those under a disk of the
 	pool count as mounted (inner_mount_points()).
 
@@ -7219,9 +7293,9 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 	return sorted(rel for rel in kept if not skips_folder_or_parent(skip, rel))
 
 # the file of a job vault that keeps the inner mount points its newest commit recorded, or the one attempted after it, for a vault
-# database lost or removed ( remembered_inner_mounts() ): one line of JSON, {"v": 1, "inner_mounts": [each folder rel ending with
-# /, as storable_name() writes it]}. Out of the version's root-meta record, whose room the set would take from the root's own
-# extended attributes ( spec section 4.1 ). Fields may be added under "v": 1
+# database lost or removed ( remembered_inner_mounts() ): one line of JSON, {"v": 1, "inner_mounts": [each folder rel, ending with /, as storable_name() writes it]}, and
+# where a disk is mounted below a disk of a pool, "places": [its mount point there, which starts with / and ends with /]: a field of their own, which a release that does not know it passes by. Out of the
+# version's root-meta record, whose room the set would take from the root's own extended attributes ( spec section 4.1 ). Fields may be added under "v": 1
 INNER_MOUNTS_FILE_NAME = '.reverberator_inner_mounts'
 # the way out of a lost or unreadable set, said after the file's path, by remembered_inner_mounts() (a file that cannot be read or is no
 # record, or not there where the database lost the set) and, for a file that cannot be read (an OSError, after the system's words) or is
@@ -7235,10 +7309,10 @@ INNER_MOUNTS_TEMP_INFIX = '.tmp-'
 
 def read_inner_mounts_file(job_vault:str) -> 'list | None':
 	'''
-	The inner mount points (folder rels ending with /) job_vault's INNER_MOUNTS_FILE_NAME holds; None when it is not there.
-	Raises OSError when it cannot be read, ValueError (UnicodeDecodeError among them) when it is not a version 1 record of them: a
+	The inner mount points job_vault's INNER_MOUNTS_FILE_NAME holds; None when it is not there.
+	The two fields, inner_mounts and places, as one sorted list. Raises OSError when it cannot be read, ValueError (UnicodeDecodeError among them) when it is not a version 1 record of them: a
 	record whose name is not one keep_inner_mounts_file() writes (a folder below the monitored path, as os.path.relpath() gives an inner
-	mount point, then /: no empty, . or .. part, no / at its start, no NUL, and a name os.fsencode() encodes: no lone surrogate but
+	mount point, then /, or the absolute path of one below a disk of a pool, then /: no empty, . or .. part, no NUL, and a name os.fsencode() encodes: no lone surrogate but
 	those os.fsdecode() makes of a byte that is no UTF-8) is none, so a record written by hand with such a name is
 	refused here, before a placement commits it to the vault database, where paused_inner_mounts() would meet it at every attempt, even
 	once the file is mended (round 0.56.2).
@@ -7246,12 +7320,12 @@ def read_inner_mounts_file(job_vault:str) -> 'list | None':
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     before = read_inner_mounts_file(job_vault)
-		...     keep_inner_mounts_file(job_vault, ['disk/', 'bad\\udcff/'])
+		...     keep_inner_mounts_file(job_vault, ['/mnt/d1/sub/', 'bad\\udcff/', 'disk/'])
 		...     before, read_inner_mounts_file(job_vault)
-		(None, ['disk/', 'bad\\udcff/'])
+		(None, ['/mnt/d1/sub/', 'bad\\udcff/', 'disk/'])
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     refused = []
-		...     for rel in ('disk', '/disk/', '../disk/', 'a/./disk/', 'a//disk/', 'di\\x00sk/', 'di\\ud800sk/'):
+		...     for rel in ('disk', '//disk/', '../disk/', 'a/./disk/', 'a//disk/', 'di\\x00sk/', 'di\\ud800sk/'):
 		...         with open(os.path.join(job_vault, INNER_MOUNTS_FILE_NAME), 'w') as f:
 		...             _ = f.write(json.dumps({'v': 1, 'inner_mounts': ['a/', rel]}))
 		...         try:
@@ -7267,11 +7341,11 @@ def read_inner_mounts_file(job_vault:str) -> 'list | None':
 	except FileNotFoundError:
 		return None
 	record = json.loads(data)
-	mounts = record.get('inner_mounts') if isinstance(record, dict) and record.get('v') == 1 else None
-	if not isinstance(mounts, list) or not all(isinstance(rel, str) for rel in mounts):
+	mounts, places = (record.get('inner_mounts'), record.get('places', [])) if isinstance(record, dict) and record.get('v') == 1 else (None, None)
+	if not isinstance(mounts, list) or not isinstance(places, list) or not all(isinstance(rel, str) for rel in mounts + places):
 		raise ValueError('not a version 1 record of inner mount points')
-	rels = [stored_name(rel) for rel in mounts]
-	if not all(rel.endswith('/') and '\0' not in rel and all(part not in ('', '.', '..') for part in rel[:-1].split('/')) for rel in rels):
+	rels = sorted(stored_name(rel) for rel in mounts + places)
+	if not all(rel.endswith('/') and '\0' not in rel and all(part not in ('', '.', '..') for part in rel[rel.startswith('/'):-1].split('/')) for rel in rels):
 		raise ValueError('not a version 1 record of inner mount points')
 	for rel in rels:
 		# a name no folder can have: a lone surrogate outside \udc80-\udcff (which no keep_inner_mounts_file() write holds) is no name
@@ -7310,7 +7384,9 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 		pass
 	path = os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)
 	temp = path + INNER_MOUNTS_TEMP_INFIX + os.urandom(8).hex()
-	data = (json.dumps({'v': 1, 'inner_mounts': [storable_name(rel) for rel in rels]}) + '\n').encode('ascii')
+	places = [storable_name(rel) for rel in rels if rel[0] == '/']
+	record = {'v': 1, 'inner_mounts': [storable_name(rel) for rel in rels if rel[0] != '/'], **({'places': places} if places else {})}
+	data = (json.dumps(record) + '\n').encode('ascii')
 	try:
 		fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
 		try:
@@ -7337,7 +7413,7 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 
 def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') -> list:
 	'''
-	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them (a commit records them,
+	The inner mount points a batch remembers (paused_inner_mounts()): manifest's, when it has recorded them (a commit records them,
 	and so does the scan's placement of a cut backup's change list, from the job vault's file, so after a placement over a database that
 	names the version before they are the placed version's where that file is there; with no file the placement keeps the database's
 	set: place_lone_private_list()); else those its job
@@ -7943,7 +8019,7 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 	its name as a subtree, whose walk finds it whatever it now is), so one file costs no walk of its folder or of the whole tree. What
 	they find replaces the batch's entries at or under each folder and at each file's path (drop_entries_under()): a modify event of such
 	a file is not replayed beside its compare, and a move from it becomes a create of its target. A folder inside another scanned one is
-	compared with it, and so is a file under one; one in a paused inner mount compares nothing. With neither a folder nor a file nothing
+	compared with it, and so is a file under one; one in a paused inner mount compares nothing, and neither does one at or under a folder that the batch renames, at either name. With neither a folder nor a file nothing
 	is compared. The line names the folders, and the files as a count.
 	Returns (vaultInfo, manifest, full_comparison): full_comparison asks for the whole tree instead, for a scan of the
 	monitored path itself, a vault with no version yet or a cut batch to roll forward. JobFailure is raised, before anything is compared, when the
@@ -7985,15 +8061,19 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		manifest.time_unit = vault_time_unit(mount_table, job_vault, manifest.pool)
 		latest_version_info = vaultInfo.vault_info_dict[next(reversed(vaultInfo.vault_info_dict))]
 		# the batch's guard holds the pool of the monitored path, whose disks' mounts below its place are inner mounts too
-		paused = paused_inner_mounts(monitor_path,remembered_inner_mounts(manifest,latest_version_info.path),mount_table,None if skip_list is None else skip_list.skips,
-			pool=None if pool_guard is None else pool_guard.state_of(monitor_path))
+		remembered = carried_along(remembered_inner_mounts(manifest,latest_version_info.path),backup_entries,monitor_path,mount_table,[] if pool_guard is None else pool_guard.pools)
+		paused = paused_inner_mounts(monitor_path,remembered,mount_table,None if skip_list is None else skip_list.skips,pool=None if pool_guard is None else pool_guard.state_of(monitor_path))
+		# not a folder that the batch renames, at either name: compared here, before the replay, it would read as deleted at the old one and made anew at the new one. The check after the replay compares both whole ( touched_scopes() )
+		renamed = {os.path.relpath(name,monitor_path) + '/' for path, values in backup_entries.items() if values.event == 'move' and path.endswith('/') for name in (path,values.source_path)}
+		scopes = [rel for rel in scopes if not at_or_under(rel,renamed)]
 		# the files a scope's walk does not compare
 		alone = [path for path in files if not at_or_under(os.path.relpath(path,monitor_path) + '/',scopes)]
 		rels = [os.path.relpath(path,monitor_path) for path in alone]
 		what = [', '.join(scopes)] if scopes else []
 		if rels:
 			what.append(f'{len(rels)} file{"" if len(rels) == 1 else "s"}')
-		backuperTeeLogToTl(job_name,f'Comparing {" and ".join(what)} with the vault')
+		if what:
+			backuperTeeLogToTl(job_name,f'Comparing {" and ".join(what)} with the vault')
 		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes] + [path + '/' for path in alone])
 		if reported is None:
 			reported = set()
@@ -8244,7 +8324,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				break
 			# the pools as the batch begins: a disk that drops from here on stops it ( do_backup() ), by the job's own folder, which is what the writer asks of them
 			was = pool_guard.state_of(job_vault)
-			pool_guard = PoolGuard([job_vault, monitor_path, *inner_pools], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
+			pool_guard = PoolGuard([job_vault, monitor_path, *inner_pools], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault, mounts=pool_guard.mounts)
 			was, now = (set(state.ids if state else ()) for state in (was, pool_guard.state_of(job_vault)))
 			if (waited or was != now) and not (now - was and vaultInfo is not None and vaultInfo.tree):
 				# the job waited, so the vault's disk may have been away, or the disks of its pool are not those of the job's last look. One it had is let go (the pool mounted again without it), or is mounted
@@ -9016,11 +9096,8 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	the walk, remembered_mounts the inner mounts the manifest recorded. With first_version, after a first version's walk,
 	which copied as it went and keeps no last copy under such a disk: backup_entries is empty, and the line says the walk
 	left out what it had not reached under it. pool, the batch's pool_state() of monitor_path, brings in the mounts under
-	the pool's disks (inner_mount_points()), and the look at each disk's place (paused_inner_mounts()), whose NOT BACKED UP
-	line the next batch's start logs. The inner mounts the monitor's tables showed job (None outside the daemon) since the batch's waits
-	(JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither
-	table. One of these alone, neither remembered nor in mount_table, is judged by the look through monitor_path alone
-	(paused_inner_mounts()'s alone): its folder empty or unreadable pauses it, entries there end it, another disk's among them.
+	the pool's disks (inner_mount_points()). The inner mounts the monitor's tables showed job (None outside the daemon)
+	since the batch's waits (JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither table.
 	One that left meanwhile and is mounted again (JobControl.inner_mounts_left()) is paused too, for this batch: the walk may have met its bare folder, and what it holds is compared after
 	the batch (backuper()).
 	Returns (paused with the inner mounts that went away added, the table read now).
@@ -9032,7 +9109,7 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) | (left & inner_mount_rels(walked_table,monitor_path,skip,pool=pool) if left else set())
 	unmounted -= paused
 	if unmounted:
-		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted])
+		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted if not rel.startswith('/')])
 		if first_version:
 			backuperTeeLogToTl(job_name,f'Inner mounts unmounted during the {walk}, which left out what it had not reached under them: {", ".join(sorted(unmounted))}')
 		else:
@@ -9117,7 +9194,7 @@ def do_backup(backup_entries:dict,
 	job_vault = os.path.join(vault_path,job_name)
 	permits = BACKUP_SEMAPHORE if job is None else job.copy_permits
 	if pool_guard is None:
-		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault)
+		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault, mounts=set())
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
 	# path's place are inner mounts too ( inner_mount_points() ), its disks the guard's, with no read of their own
 	pool = pool_guard.state_of(monitor_path)
@@ -9187,9 +9264,15 @@ def do_backup(backup_entries:dict,
 		check_monitored_mount(monitor_path,mount_table,root_mount)
 		# a manifest with none of its own takes those of the job vault's file, or with none the newest version's record
 		newest = next(reversed(vaultInfo.vault_info_dict), None)
-		remembered_mounts = remembered_inner_mounts(manifest,None if newest is None else vaultInfo.vault_info_dict[newest].path)
-		# a folder paused by its place on a disk of the pool, which the pool shows entries in, says so here alone, once a batch: a
-		# walk's pause ( drop_unmounted_entries() ) is told at the next batch's start
+		were_remembered = remembered_inner_mounts(manifest,None if newest is None else vaultInfo.vault_info_dict[newest].path)
+		remembered_mounts = carried_along(were_remembered,backup_entries,monitor_path,mount_table,pool_guard.pools)
+		# a place below no disk of a pool that is there, as where its pool and the disk under it are not mounted, or the pool was given up, is asked nothing and stays
+		disks = tuple(disk.rstrip('/') + '/' for state in pool_guard.pools for disk, _ in state.ids)
+		unasked = {place for place in remembered_mounts if place.startswith('/') and not place.startswith(disks)}
+		remembered_mounts = [rel for rel in remembered_mounts if rel not in unasked]
+		# the places the guard asks: those mounted now and those the last commit recorded, each at its place after this batch's renames. None is dropped by a look, which finds nothing where the folder above is away
+		pool_guard.mounts = pool_guard.mounted(mount_table).union(place for place in remembered_mounts if place.startswith('/'))
+		# a folder whose pause hides entries says so here alone, once a batch: a walk's pause ( drop_unmounted_entries() ) is told at the next batch's start
 		alerts = {}
 		paused = paused_inner_mounts(monitor_path,remembered_mounts,mount_table,skip,pool=pool,alerts=alerts)
 		if paused:
@@ -9198,7 +9281,7 @@ def do_backup(backup_entries:dict,
 		if job is not None:
 			# the table is asked what is mounted only where a folder was told before: usually none was
 			# only a folder that fstab names, or named while it has stayed paused since: any other's pause ends with a file in its folder, which a program can have written, and its disk's files stay in the versions until the whole tree is compared
-			named = {rel for rel, places in alerts.items() if any(isinstance(why,str) for _, why in places)} | job.paused_told & paused
+			named = {rel for rel, (_, why) in alerts.items() if isinstance(why,str)} | job.paused_told & paused
 			job.told_paused(named, paused | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if job.paused_told else paused)
 		walk_skip = skip_paused(skip,paused)
 		def to_remember(*tables) -> list:
@@ -9219,7 +9302,13 @@ def do_backup(backup_entries:dict,
 					return (look is True or isinstance(look,OSError)) and manifest.has_rows_under(rel)
 				# one look and at most one query each, of those left (usually none)
 				lone = {rel for rel in lone if not gone_with_rows(rel)}
-			return inner_mounts_to_remember(monitor_path,remembered_mounts,paused - lone,*tables,skip=skip,pool=pool,seen=seen - lone)
+			remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused - lone,*tables,skip=skip,pool=pool,seen=(seen - lone).union(unasked,*map(pool_guard.mounted,tables)))
+			if remembered_mounts and folder_renamed():
+				# a folder that is not there now can have gone along with a rename that waits: its backup takes the place along
+				remember = sorted({*remember,*remembered_mounts})
+			# the next batch's guard asks these alone: a place that was retired is a folder as others, once the pool makes it again
+			pool_guard.mounts = {place for place in remember if place.startswith('/')}
+			return remember
 		if log_journal:
 			journalPath = os.path.join(job_vault,'journal.tsv')
 			log_to_journal(journalPath,monitor_path,f'start_reverb_backup_{len(backup_entries)}_enties',job_vault)
@@ -9401,8 +9490,10 @@ def do_backup(backup_entries:dict,
 				all_drop_out()
 			if tree is None and backup_entries:
 				if paused:
-					# what the watcher saw in a paused folder before its disk went is compared when the disk is back
-					dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in paused])
+					# what the watcher saw in a paused folder before its disk went is compared when the disk is back; but the rename of a mount point itself is followed, as it takes along what the vault holds of its disk
+					folders = {os.path.abspath(os.path.join(monitor_path,rel)) + '/': rel for rel in paused if not rel.startswith('/')}
+					went_along = {folder for folder, rel in folders.items() if rel not in were_remembered and folder in backup_entries and backup_entries[folder].event == 'move'}
+					dropped = drop_entries_under(backup_entries,folders.keys() - went_along)
 					if dropped:
 						backuperTeeLogToTl(job_name,f'Dropped {dropped} backup entries in unmounted inner mounts')
 						if not backup_entries:
@@ -15460,7 +15551,7 @@ def read_where(path:str, st:os.stat_result, tell) -> str:
 		with contextlib.suppress(OSError):
 			place = os.fsdecode(os.getxattr(path, MERGERFS_FULLPATH_XATTR, follow_symlinks=False))
 			folder, name = os.path.split(path)
-			if place in [os.path.join(disk, name) for disk in disk_places(real_path(folder), **tell.keywords)]:
+			if place in [os.path.join(disk, name) for disk in disk_places(real_path(folder), tell.keywords['mount_table'], tell.keywords['pools'])]:
 				# and only where it shows what the pool shows: not a disk closed to this process, a write that is in the pool's cache alone, or another disk's file of the name
 				there = os.lstat(place)
 				if (there.st_size, there.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
@@ -16881,19 +16972,20 @@ class VaultManifest:
 	@property
 	def inner_mounts(self) -> 'list | None':
 		'''
-		The inner mount points (folder rels ending with /) recorded with the last committed state, None when never recorded:
+		The inner mount points (as paused_inner_mounts() takes them) recorded with the last committed state, None when never recorded:
 		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead, or
 		with none the newest version's record (remembered_inner_mounts()). A commit records them, and so does the scan's
 		placement of a cut backup's change list, from the job vault's file, which held the set that commit had ready
 		(place_lone_private_list()): over a database naming the version before, the placed version's set, not that version's, where the
 		file is there (with no file the placement keeps the database's set).
 		'''
-		row = self.conn.execute("SELECT value FROM meta WHERE key = 'inner_mounts'").fetchone()
-		return None if row is None else [stored_name(rel) for rel in json.loads(row[0])]
+		rows = dict(self.conn.execute("SELECT key, value FROM meta WHERE key IN ('inner_mounts', 'inner_places')"))
+		return sorted(stored_name(rel) for value in rows.values() for rel in json.loads(value)) if 'inner_mounts' in rows else None
 
 	def set_inner_mounts(self, rels:list):
-		'''Record the inner mount points (folder rels ending with /); the caller holds the transaction.'''
-		self._set_meta('inner_mounts', json.dumps([storable_name(rel) for rel in rels]))
+		'''Record the inner mount points (as paused_inner_mounts() takes them), those below a pool's disk in a key of their own, which releases up to 0.56.9 do not read; the caller holds the transaction.'''
+		self._set_meta('inner_mounts', json.dumps([storable_name(rel) for rel in rels if rel[0] != '/']))
+		self._set_meta('inner_places', json.dumps([storable_name(rel) for rel in rels if rel[0] == '/']))
 
 	# rule_count, JSON [version number, bytes]: the number of the version the last version commit committed, and the length in bytes
 	# the length rule counted that batch's writes in ( length_rule_bytes(): the path of the version after it, and a pool's surplus ).
@@ -18335,13 +18427,20 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	manifest.mark_seen(rel for rel, _ in walk_errors)
 	for rel, _ in walk_errors:
 		manifest.mark_seen_under(rel)
-	# an unmounted inner disk keeps its last backed-up contents
-	paused_here = [rel for rel in paused if any(folder in covered for folder in scope_folders(rel))]
-	manifest.mark_seen(paused_here)
+	# an unmounted inner disk keeps its last backed-up contents, and the folders above it stay with it: no file or link is taken in at the name of one, as a disk mounted over them later can have ('' is the monitored folder, which has no row). A place below a pool's disk is no name of the version: what is missing there stays by held_by_a_disk()
+	paused_here = [rel for rel in paused if not rel.startswith('/') and any(folder in covered for folder in scope_folders(rel))]
+	held = {folder for rel in paused_here for folder in scope_folders(rel)} - {''}
+	manifest.mark_seen(held)
 	for rel in paused_here:
 		manifest.mark_seen_under(rel)
+	for folder in held:
+		backup_entries.pop(os.path.join(monitor_path, folder[:-1]), None)
 	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported)
 	shown = ()
+	if pool_guard is not None:
+		# the walk is over: a disk that went during it is out to the questions below
+		pool_guard.table = None
+		keep_folder_rights(backup_entries, manifest, monitor_path, pool_guard, paused)
 	if GREEN_LIGHT.is_set():
 		# only a complete walk tells deleted entries from ones it did not reach
 		deleted = []
