@@ -63,7 +63,7 @@ from shutil import copystat
 # 7. compatible with symlink events 
 
 
-__version__ = "0.56.8"
+__version__ = "0.56.9"
 
 ## WIP
 
