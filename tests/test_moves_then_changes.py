@@ -1591,15 +1591,13 @@ def test_the_verification_reads_the_xattrs_of_entries_the_batch_changed_only(job
 	seed_monitor(job, {f'D/f{i}': str(i) for i in range(20)})
 	m = job.monitor
 	run_backup(job)
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0.25)
-	time.sleep(0.5)
 	taken = time.monotonic()
 	os.rename(f'{m}/D', f'{m}/E')
 	compared = []
 	real = rv.xattrs_differ
-	def spy(monitor_entry, vault_entry):
+	def spy(monitor_entry, *rest):
 		compared.append(monitor_entry)
-		return real(monitor_entry, vault_entry)
+		return real(monitor_entry, *rest)
 	monkeypatch.setattr(rv, 'xattrs_differ', spy)
 	events = deque([rv.ChangeEvent(taken, True, 'move', f'{m}/E', f'{m}/D')])
 	run_backup(job, rv.change_events_to_backup_entries(deque(events), m), touched=rv.touched_scopes(events, m))
@@ -1752,9 +1750,9 @@ def test_a_full_comparison_reads_the_xattrs_of_recently_changed_entries_only(job
 	os.setxattr(f'{m}/f3', 'user.k', b'v')
 	compared = []
 	real = rv.xattrs_differ
-	def spy(monitor_entry, vault_entry):
+	def spy(monitor_entry, *rest):
 		compared.append(monitor_entry)
-		return real(monitor_entry, vault_entry)
+		return real(monitor_entry, *rest)
 	monkeypatch.setattr(rv, 'xattrs_differ', spy)
 	versions = run_backup(job)
 	# f3's are read twice: by the comparison, and by the check before the hand-over, which compares a finding's attrib again (spec 9, p2e:

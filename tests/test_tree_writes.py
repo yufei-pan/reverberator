@@ -28,6 +28,8 @@ NOT_FOLLOWED = {
 	'real_folders_to',
 	# a backup's copies are made, given their attributes and removed in staging, and a restore's at its target: neither is the tree
 	'give_left_out', 'discard_copies',
+	# the question whether a filesystem keeps an attribute, by a set that changes nothing
+	'never_kept',
 }
 
 # every function outside TreeWriter using a helper of WRITE_HELPERS, and which

@@ -1295,7 +1295,7 @@ VaultEntry = namedtuple('VaultEntry', VAULT_ENTRY_HEADER)
 # failed, prune_tree_version()'s line): each batch passes it on while it names the oldest version (carried_prune()), and its retention step
 # finishes it while another version is kept; None with none
 VaultInfo = namedtuple('VaultInfo', VAULT_INFO_HEADER, defaults=[None, (), None])
-ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER)
+ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER + LOOK_HEADER, defaults=NO_LOOK)
 # the mode of a folder, file or 'o' row whose own metadata copy failed ( VaultManifest.mark_meta_retry(); a link's row is never marked ):
 # no entry has it, and every reader of a row's mode finds the mark by it. compare_monitor_entry() gives the entry an attrib, so the next
 # comparison that meets it copies its metadata again (a file's by a sync or a whole copy, an 'o' row's by a whole copy);
@@ -14289,7 +14289,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		try:
 			row = manifest.lookup(row_rel)
 			return (row is not None and compare_monitor_entry(path, st, row, folder_times=True, tail=tail, unit=manifest.time_unit) is None
-				and (not copy or vault_copy_matches(row, vault_entry)) and not xattrs_differ(path, vault_entry))
+				and (not copy or vault_copy_matches(row, vault_entry)) and not xattrs_differ(path, vault_entry, job_name))
 		except OSError:
 			return False
 	def folder_counts(key, path, st):
@@ -15576,6 +15576,8 @@ class CopyGroup:
 
 # the entries that a job has named, since the daemon started, for an extended attribute that the vault does not take, under (job, what was refused, the errno): a namespace, or one of KERNEL_ATTRIBUTES (attribute_kind())
 REFUSED_ATTRIBUTES_SAID = {}
+# held while a line of a comparison is claimed (say_never_kept()), as the threads of the compare pool meet one attribute together
+REFUSED_ATTRIBUTES_LOCK = threading.Lock()
 # the names of security and system that the kernel gives a meaning of its own (include/uapi/linux/xattr.h)
 KERNEL_ATTRIBUTES = frozenset({'system.posix_acl_access', 'system.posix_acl_default', *('security.' + name for name in
 	('capability', 'selinux', 'apparmor', 'ima', 'evm', 'SMACK64', 'SMACK64IPIN', 'SMACK64IPOUT', 'SMACK64EXEC', 'SMACK64TRANSMUTE', 'SMACK64MMAP'))})
@@ -15677,6 +15679,19 @@ def say_left_out(source_path:str, refused:dict, job_name:str) -> None:
 			more = f' and {count - len(names)} more' if count > len(names) else ''
 			last = '; no other entry is named for this until the daemon starts again' if len(said) == most else ''
 			backuperTeeLogToTl(path=source_path,warning=True,message=f'Copied {source_path} without its extended attributes {", ".join(names)}{more}, which the vault does not take ({os.strerror(code)}){last}')
+
+def say_never_kept(source_path:str, names:list, job_name:str) -> None:
+	'''
+	The WARNING of a comparison, or of a live change that is dropped, that leaves out of the versions the extended attributes names of source_path, which the filesystem of its copy never keeps (never_kept()): nothing
+	was copied. One line names them all, for a job once from one start of the daemon to the next: where a kind (attribute_kind()'s) of theirs has had no line, of a copy or of a comparison. Its kinds are then
+	passed over by the copies too (passed_namespaces()).
+	'''
+	with REFUSED_ATTRIBUTES_LOCK:
+		new = [kind for kind in {attribute_kind(name) for name in names} if not REFUSED_ATTRIBUTES_SAID.get((job_name, kind, errno.ENOTSUP))]
+		for kind in new:
+			REFUSED_ATTRIBUTES_SAID.setdefault((job_name, kind, errno.ENOTSUP), set()).add(source_path)
+	if new:
+		backuperTeeLogToTl(path=source_path,warning=True,message=f'Left out of the versions: the extended attributes {", ".join(names)} of {source_path}, which the vault does not take ({os.strerror(errno.ENOTSUP)}); no other entry is named for this until the daemon starts again')
 
 def copy_link(source:Opened, temp:str) -> tuple:
 	'''
@@ -16124,7 +16139,7 @@ def entry_metadata(path:'str | int | Opened') -> tuple:
 	if stat.S_ISLNK(st.st_mode):
 		return ('link', st.st_uid, st.st_gid, st.st_mtime_ns)
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
-		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow))) for name in xattr_names(path))))
+		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow))) for names in [xattr_names(path)] for name in names if LISTED_TWICE.get(name) not in names)))
 
 def xattr_told(value:bytes) -> 'bytes | tuple':
 	'''An extended attribute's value as two entries' are compared: a long one by its length and digest, which take less than 64 bytes, as an entry on XFS can hold thousands of 64 KiB each.'''
@@ -16146,6 +16161,9 @@ def xattr_told(value:bytes) -> 'bytes | tuple':
 # decode_root_meta(), are the namespaces' alone). A FUSE program's data of its own under a name without a namespace is passed over the same way
 # in a compare (none is known: spec §7, point (e)). A namespace joins as the header gains one
 XATTR_NAMESPACES = ('btrfs.', 'gnu.', 'os2.', 'osx.', 'security.', 'system.', 'trusted.', 'user.')
+# XFS lists to root an access list a second time, under the name it keeps it by. Beside its first name, which tells the list, it counts for nothing in a comparison (entry_metadata(), xattrs_differ()). A vault that keeps
+# no access lists can hold the second name alone, which is then what tells the list
+LISTED_TWICE = {'trusted.SGI_ACL_FILE': 'system.posix_acl_access', 'trusted.SGI_ACL_DEFAULT': 'system.posix_acl_default'}
 
 def xattr_names(path:'str | int | Opened', whole:bool = False) -> list:
 	'''
@@ -16699,7 +16717,7 @@ class VaultManifest:
 	# stays, as a new one would start every database over, and again on the way back to an older release, which reads past it). 0.54's
 	# schema '2' added copy_version after schema '1''s, which schema '3' databases made before round 0.56 still hold, unread
 	SCHEMA_1_COLUMNS = ('path TEXT PRIMARY KEY, kind TEXT, size INTEGER, mtime_ns INTEGER, mode INTEGER, uid INTEGER, gid INTEGER, '
-		'hash TEXT, link TEXT, unchecked INTEGER, dirty INTEGER NOT NULL DEFAULT 0, room INTEGER')
+		'hash TEXT, link TEXT, unchecked INTEGER, dirty INTEGER NOT NULL DEFAULT 0, room INTEGER, inode INTEGER, ctime_ns INTEGER, born INTEGER')
 	UNVERIFIED = ('kind = NULL, size = NULL, mtime_ns = NULL, mode = NULL, uid = NULL, gid = NULL, hash = NULL, link = NULL, unchecked = NULL, '
 		'room = NULL, inode = NULL, ctime_ns = NULL, born = NULL, dirty = 0')
 	SET_LOOK = 'UPDATE entries SET inode = ?, ctime_ns = ?, born = ? WHERE path = ?'
@@ -17131,7 +17149,7 @@ class VaultManifest:
 
 	def lookup(self, rel:str):
 		'''The record for rel (all None when unverified), or None when rel is not tracked.'''
-		row = self.conn.execute('SELECT kind, size, mtime_ns, mode, uid, gid, hash, link, unchecked FROM entries WHERE path = ?', (storable_name(rel),)).fetchone()
+		row = self.conn.execute('SELECT kind, size, mtime_ns, mode, uid, gid, hash, link, unchecked, inode, ctime_ns, born FROM entries WHERE path = ?', (storable_name(rel),)).fetchone()
 		if row is None:
 			return None
 		record = ManifestRecord(*row)
@@ -17889,17 +17907,41 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 		return event, found, None if event or look == record[len(MANIFEST_RECORD_HEADER):] else look
 	except Exception as e:
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error comparing {monitor_entry}: {e}, treating as modify')
-		return 'modify', found
+		return 'modify', found, None
 
-def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str) -> bool:
+# what a filesystem or the kernel gives an entry by itself: where the copy alone lists it, it is the vault's own. A btrfs folder with a compression property gives it to what is made in it
+OWN_ATTRIBUTES = frozenset({'security.selinux', 'system.nfs4_acl', 'system.nfs4_dacl', 'system.nfs4_sacl', 'btrfs.compression'})
+
+def never_kept(copy:str, name:str) -> bool:
+	'''
+	Whether the filesystem of copy, a version's entry, answers that it keeps no extended attribute name (ENOTSUP): asked for the value, and, where it shows one, to take that very value again, as a security module shows a
+	label of its own where the filesystem keeps none. Any other answer is no: when unsure, a version.
+
+	Examples:
+		>>> with tempfile.NamedTemporaryFile() as f:
+		...     # one namespace is HFS+'s alone, one name NFS's
+		...     [never_kept(f.name, name) for name in ('osx.k', 'system.nfs4_acl')], os.listxattr(f.name)
+		([True, True], [])
+	'''
+	try:
+		value = os.getxattr(copy, name, follow_symlinks=False)
+		os.setxattr(copy, name, value, follow_symlinks=False)
+	except OSError as e:
+		return e.errno == errno.ENOTSUP
+	return False
+
+def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str, job_name:str = '') -> bool:
 	'''
 	Whether the extended attributes of the kernel's namespaces (XATTR_NAMESPACES) of monitor_entry and those of vault_entry, neither
-	followed, differ in a name or a value. A name a driver lists of its own, without a namespace, is left out on both sides: ntfs3's $LXUID,
+	followed, differ in a name or a value. XFS's second name of an access list counts for nothing where the copy lists the first (LISTED_TWICE). A name a driver lists of its own, without a namespace, is left out on both sides: ntfs3's $LXUID,
 	$LXGID and $LXMOD hold what lstat shows, which compare_monitor_entry() compares, and on one side alone (an ntfs3 vault's copy, or a
 	monitored ntfs3 entry whose vault refuses them) made an attrib that changes nothing (V-LX). One whose filesystem keeps none (ENOTSUP,
 	ENOSYS) differs from nothing: copy_file_meta() could not make the two agree. A name listed whose value reads as ENODATA (gone since the
 	listing, or mergerfs with security_capability=false, which lists security.capability and gives no value) is left out, as copystat()
 	leaves it. Raises OSError.
+
+	Two kinds of difference count for nothing, as no sync could end them: a name that the vault never keeps (never_kept()), which is job_name's WARNING (say_never_kept()), and one that the vault gives each entry by itself
+	(OWN_ATTRIBUTES). Asked only once something differs, so where the vault keeps all of them it costs nothing.
 	'''
 	def attributes(path, follow):
 		path = path.rstrip('/') or path
@@ -17923,7 +17965,22 @@ def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str) -> bool:
 	if live is None:
 		return False
 	kept = attributes(vault_entry, False)
-	return kept is not None and live != kept
+	if kept is None or live == kept:
+		return False
+	live, kept = dict(live), dict(kept)
+	differ, never = False, []
+	for name in live | kept:
+		if live.get(name) == kept.get(name) or name not in live and name in OWN_ATTRIBUTES or LISTED_TWICE.get(name) in kept:
+			continue
+		# of what the copy lists with another value, a security module's label alone can be one that its filesystem does not keep
+		if name not in live or name in kept and not name.startswith('security.') or not never_kept(vault_entry, name):
+			differ = True
+		else:
+			never.append(name)
+	if never:
+		# all the names that are never kept, in one line
+		say_never_kept(monitor_entry.name if isinstance(monitor_entry, Opened) else monitor_entry, never, job_name)
+	return differ
 
 def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 'str | None':
 	'''
@@ -21852,7 +21909,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			source_st, folder_st = source.st, os.lstat(folder_path.rstrip('/'))
 			if not stat.S_ISDIR(folder_st.st_mode) or (source_st.st_mode, source_st.st_uid, source_st.st_gid) != (folder_st.st_mode, folder_st.st_uid, folder_st.st_gid):
 				return False
-			return not xattrs_differ(source,folder_path.rstrip('/'))
+			return not xattrs_differ(source,folder_path.rstrip('/'),job_name or monitor_path)
 		except OSError:
 			return False
 	def wait_for_async_commands(mcae):

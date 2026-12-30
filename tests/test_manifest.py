@@ -863,8 +863,8 @@ def test_a_database_without_the_room_column_gets_it_at_its_next_open(job, copy_v
 			assert manifest.totals() == (64 * MIB + FOLDER_BYTES, 3)
 		finally:
 			manifest.close()
-		assert columns(job) == names + ['room']
-		assert contents(job) == ([row + (None,) for row in rows], meta)
+		assert columns(job) == names + ['room', *rv.LOOK_HEADER]
+		assert contents(job) == ([row + (None,) * (1 + len(rv.LOOK_HEADER)) for row in rows], meta)
 
 
 @pytest.mark.unit
