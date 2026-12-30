@@ -307,11 +307,6 @@ def test_a_stop_saves_nothing_and_the_start_makes_one_version(job, poll_fast):
 	assert os.getxattr(os.path.join(newest, 'xattr.txt'), 'user.before_stop') == b'1'
 	# the move is copied, not renamed: the comparison finds a delete and a create
 	assert _read(os.path.join(newest, 'moved-to.txt')) == 'm' and os.lstat(os.path.join(newest, 'moved-to.txt')).st_ino != moved_inode
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.matched[0] == os.path.basename(newest)
-	finally:
-		manifest.close()
 
 
 def test_a_leftover_pending_file_is_left_unread_and_the_start_makes_one_version(job, poll_fast, monkeypatch):
@@ -443,9 +438,8 @@ def test_a_failed_attempt_is_followed_by_one_full_comparison(job, poll_fast, mon
 	assert [_read(os.path.join(versions[-1], name)) for name in ('a.txt', 'b.txt', 'c.txt')] == ['a changed', 'b changed', 'c changed in the retry delay']
 
 
-def test_a_rewrite_keeping_size_mtime_and_tail_before_a_stop_is_not_in_the_starts_version(job, poll_fast):
-	# fails on main: its start replays the rewrite's modify from the pending file and copies the file. A pin of the sentence
-	# the rewrite entry gains: the start's full comparison cannot see such a rewrite, whose event the stop dropped
+def test_a_rewrite_keeping_size_mtime_and_tail_before_a_stop_is_in_the_starts_version(job, poll_fast):
+	# the stop dropped its event, and the start's comparison finds it by the first 64 KiB. FAILS where the last alone are compared
 	tail = 64 * 1024
 	seed_monitor(job, {'big.txt': 'h' * tail + 't' * tail})
 	_age(job)
@@ -455,7 +449,7 @@ def test_a_rewrite_keeping_size_mtime_and_tail_before_a_stop_is_not_in_the_start
 	big = os.path.join(job.monitor, 'big.txt')
 	try:
 		wait_until(flag.idle.is_set, message='the start never went idle')
-		# rewritten in place before its last 64 KiB, its size and mtime kept
+		# rewritten in place in its first 64 KiB, its size and mtime kept
 		before = os.stat(big)
 		with open(big, 'r+') as f:
 			f.write('H' * 1024)
@@ -466,4 +460,6 @@ def test_a_rewrite_keeping_size_mtime_and_tail_before_a_stop_is_not_in_the_start
 		_stop(thread)
 	_age(job)
 	_start_until_idle(job)
-	assert _read(os.path.join(committed_versions(job)[-1], 'big.txt'))[:1024] == 'h' * 1024
+	assert _read(os.path.join(committed_versions(job)[-1], 'big.txt'))[:1025] == 'H' * 1024 + 'h'
+
+

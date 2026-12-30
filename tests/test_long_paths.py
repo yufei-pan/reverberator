@@ -5630,13 +5630,13 @@ def at(job, rel) -> str:
 
 def l1_tree(job, tree=None, mtime_ns=L1_MTIME_NS, big=False) -> None:
 	'''
-	The monitored tree (by default L1's shape: a, b and d/c), with big, a file past the tail the comparison hashes (rv.HASH_SIZE), when asked,
+	The monitored tree (by default L1's shape: a, b and d/c), with big, a file past the two ends the comparison hashes (rv.HASH_SIZE each), when asked,
 	each monitored entry below the root, d too, given mtime_ns once the tree is written.
 	'''
 	seed_monitor(job, {'a': 'a', 'b': 'b', 'd/c': 'c'} if tree is None else tree)
 	if big:
 		with open(at(job, 'big'), 'wb') as f:
-			f.write(b'x' * (rv.HASH_SIZE + 4096))
+			f.write(b'x' * (2 * rv.HASH_SIZE + 4096))
 	for folder, folders, files in os.walk(job.monitor):
 		for path in ([] if folder == job.monitor else [folder]) + [os.path.join(folder, name) for name in files]:
 			os.utime(path, ns=(mtime_ns, mtime_ns))
@@ -5650,17 +5650,20 @@ def l1_first_version(job, tree=None, mtime_ns=L1_MTIME_NS, big=False) -> list:
 	return versions
 
 
-def rewrite_head(path, mtime_ns) -> None:
-	'''big's first bytes rewritten with no event, its size and last rv.HASH_SIZE bytes kept, its mtime set to mtime_ns: a change only its time tells.'''
+def rewrite_middle(path, mtime_ns) -> None:
+	'''Bytes of big rewritten with no event between its first and its last rv.HASH_SIZE, its size kept, its mtime set to mtime_ns: a change only its time tells.'''
 	size = os.lstat(path).st_size
+	assert size >= 2 * rv.HASH_SIZE + 4
 	with open(path, 'r+b') as f:
+		f.seek(rv.HASH_SIZE)
 		f.write(b'NEW!')
 	os.utime(path, ns=(mtime_ns, mtime_ns))
 	assert os.lstat(path).st_size == size
 
 
-def head_of(path) -> bytes:
+def middle_of(path) -> bytes:
 	with open(path, 'rb') as f:
+		f.seek(rv.HASH_SIZE)
 		return f.read(4)
 
 
@@ -5718,32 +5721,32 @@ def test_the_type_alone_sets_the_unit(job, fake_pool, root_records, monkeypatch,
 
 
 def test_a_50_ns_rewrite_on_an_xfs_vault_is_found(job, fake_pool, root_records):
-	# pin: passes on 0.56 too. On a vault typed xfs, with no cut: big rewritten with no event in its first bytes, its size and last 64 KiB kept,
+	# pin: passes on 0.56 too. On a vault typed xfs, with no cut: big rewritten with no event between its first and its last 64 KiB, its size kept,
 	# its mtime moved 50 ns back (...739, inside the 100-ns unit of ...789, the move test 4 does not find on ntfs3): the full comparison finds it,
 	# and the version holds the new bytes, its one change
 	fake_pool.add_mount(job.vault, 'xfs')
 	l1_first_version(job, big=True)
-	rewrite_head(at(job, 'big'), L1_MTIME_NS - 50)
+	rewrite_middle(at(job, 'big'), L1_MTIME_NS - 50)
 	versions = run_backup(job)
-	assert len(versions) == 2 and head_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
+	assert len(versions) == 2 and middle_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
 
 
 def test_a_change_inside_one_unit_on_ntfs_is_not_found_and_one_into_the_next_is(job, fake_pool, root_records, monkeypatch):
 	# FAILS: 0.56 makes a version at the first full comparison, every file a modify (the cut times, L1), where the change inside one unit makes
 	# none here.
-	# Q96 (a)'s limit, chief's decision of 2026-12-15, pinned: on a vault typed ntfs3, its copies cut, big rewritten with no event in its first
-	# bytes, its size and last 64 KiB kept, its mtime moved 50 ns back from ...789 (offset 89 of its unit, ...700 to ...799) to ...739, inside
+	# Q96 (a)'s limit, chief's decision of 2026-12-15, pinned: on a vault typed ntfs3, its copies cut, big rewritten with no event between its
+	# first and its last 64 KiB, its size kept, its mtime moved 50 ns back from ...789 (offset 89 of its unit, ...700 to ...799) to ...739, inside
 	# the unit: the full comparison finds nothing. Moved to ...800, 11 ns after ...789, into the next unit (+50 would cross too): found, the
 	# version holding big's new bytes, its one change
 	fake_pool.add_mount(job.vault, 'ntfs3')
 	cut = cut_to_100_ns(monkeypatch, job.job_vault)
 	versions = l1_first_version(job, big=True)
 	assert cut
-	rewrite_head(at(job, 'big'), L1_MTIME_NS - 50)
+	rewrite_middle(at(job, 'big'), L1_MTIME_NS - 50)
 	assert run_backup(job) == versions
 	os.utime(at(job, 'big'), ns=(L1_MTIME_NS + 11, L1_MTIME_NS + 11))
 	versions = run_backup(job)
-	assert len(versions) == 2 and head_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
+	assert len(versions) == 2 and middle_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
 
 
 def test_only_sync_attributes_on_ntfs_keeps_the_inode_at_a_chmod(job, fake_pool, root_records, monkeypatch):

@@ -14650,6 +14650,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				return False
 			# the bytes the comparison's tail check reads ( hash_file() ), which the copy then reads from the page cache
 			tail = os.pread(fd, HASH_SIZE, max(st.st_size - HASH_SIZE, 0))
+			if st.st_size > HASH_SIZE:
+				# its first bytes too, which the comparison reads ( same_start() ): one whose beginning cannot be read would make a version at each
+				os.pread(fd, HASH_SIZE, 0)
 		except OSError as e:
 			if under_untracked_folder(path):
 				return False
@@ -14692,7 +14695,6 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {os.path.relpath(path, monitor_path)}: source no longer exists')
 			continue
 		if kind in ('name kept', 'name too long'):
-			# a key of its own, never the plain path: a name left out holds no matched time ( unreadable_reported() )
 			report_path_too_long(job_name, path, reported, False, name=error)
 			continue
 		if kind in ('kept', 'too long'):
@@ -14704,11 +14706,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			# ('unreadable') is not: a chmod that makes it readable is its own attrib event
 			feed_unread(reported, path, error)
 		if kind == 'refused':
-			# a link the vault refuses: a key of its own, never the plain path, so it holds no matched time (report_link_refused())
 			report_link_refused(job_name, path, error, reported)
 			continue
 		if kind == 'refused entry':
-			# an entry the vault cannot keep for what it is: a key of its own too (report_vault_cannot_keep())
 			report_vault_cannot_keep(job_name, path, error, reported)
 			continue
 		if path in reported:
@@ -17791,7 +17791,10 @@ def read_command_version(job_vault:str) -> 'str | None':
 		conn.close()
 	return row[0].removesuffix(MANIFEST_LISTING_MARK) if row is not None and isinstance(row[0], str) else None
 
-def same_contents(source_path:'str | Opened', path:str, unit:int = 1) -> bool:
+def same_start(source:'str | Opened', path:str, size:int) -> bool:
+	'''Whether the first HASH_SIZE bytes of two regular files of size bytes are the same: nothing is read of files that the last HASH_SIZE, which the caller compares, hold whole. Raises OSError.'''
+	return size <= HASH_SIZE or hash_file(source, size, start=True) == hash_file(path, size, start=True)
+
 	'''
 	Whether path, in the tree, holds the contents of the monitored entry at source_path (or as it was opened), as the comparison judges them
 	(compare_monitor_entry(): the same link text, or the same size, mtime and tail, the mtime at unit, the vault's time unit, 1, exact, by
@@ -18768,19 +18771,19 @@ def no_follow_opener(file, flags):
 		finally:
 			os.close(handle)
 
-def hash_file(path,size:int,full_hash=False):
+def hash_file(path,size:int,start=False):
 	'''
-	Hash file contents with xxhash (last HASH_SIZE bytes unless full_hash is True): size is the file's size as its caller's
-	lstat read it, which the tail read seeks back by (unread with full_hash). The open never blocks on what is not a regular
+	Hash the last HASH_SIZE bytes of a file with xxhash, or with start its first: size is the file's size as its caller's
+	lstat read it, which the tail read seeks back by. The open never blocks on what is not a regular
 	file (OSError, "Not a regular file"), and waits for another process's write lease to break, as cp's open does, unless the
 	daemon is stopping (GREEN_LIGHT clear): then the BlockingIOError of the open is raised at once.
 
 	Examples:
-		>>> digest = hash_file(__file__, 0, full_hash=True)
-		>>> len(digest) == 16
-		True
-		>>> digest == hash_file(__file__, 0, full_hash=True)
-		True
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     path = os.path.join(folder, 'f')
+		...     with open(path, 'wb') as f: _ = f.write(b'a' * HASH_SIZE + b'b' * HASH_SIZE)
+		...     hash_file(path, 2 * HASH_SIZE) == tail_digest(b'b' * HASH_SIZE), hash_file(path, 2 * HASH_SIZE, start=True) == tail_digest(b'a' * HASH_SIZE)
+		(True, True)
 	'''
 	#From hpcp: https://github.com/yufei-pan/hpcp
 	global HASH_SIZE
@@ -18792,14 +18795,10 @@ def hash_file(path,size:int,full_hash=False):
 			raise OSError(errno.EINVAL, 'Not a regular file', path)
 		# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on
 		fcntl.fcntl(f.fileno(), fcntl.F_SETFL, fcntl.fcntl(f.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
-		if not full_hash:
-			# Only hash the last hash_size bytes, in one read: the disk seeks once for them either way
+		if not start:
+			# in one read: the disk seeks once for them either way
 			f.seek(-min(HASH_SIZE,size), os.SEEK_END)
-			return tail_digest(f.read(HASH_SIZE))
-		hasher = xxhash.xxh64()
-		for chunk in iter(lambda: f.read(1 << 20), b''):
-			hasher.update(chunk)
-	return hasher.hexdigest()
+		return tail_digest(f.read(HASH_SIZE))
 
 def tail_digest(data:bytes) -> str:
 	'''
