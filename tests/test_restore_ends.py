@@ -559,6 +559,9 @@ def test_the_warning_after_a_file_alone_stands_on_a_line_of_its_own_beside_the_p
 			fake_pool.leave(job.vault, v1)
 	monkeypatch.setattr(rv, 'finish_restore_copies', finishing)
 	monkeypatch.setattr(rv, 'RESTORE_PROGRESS_TERMINAL_SECONDS', 0)
+	# the wait for the copy goes round once at least: a copy this small can be over before it is asked for, and then no progress line is written
+	by_the_pool, asked = rv.again_by_the_pool, []
+	monkeypatch.setattr(rv, 'again_by_the_pool', lambda pending, mcae: by_the_pool(pending, mcae) or not asked and not asked.append(True))
 	monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/photos/2019/b1', out, '--version', '1')
 	assert gone and code == rv.EXIT_COMMAND_FAILED and 'restored ' in err, (code, stdout, err)

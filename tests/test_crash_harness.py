@@ -943,7 +943,7 @@ def canonical_monitor(monitor):
 	with open(os.path.join(monitor, 'big.bin'), 'wb') as f:
 		f.write(b'x' * BIG)
 	os.utime(os.path.join(monitor, 'big.bin'), ns=(STAMP + 3, STAMP + 3))
-	# the rewrite of big.bin, from an earlier batch: renamed over it, it looks the same to a comparison
+	# the rewrite of big.bin, from an earlier batch: renamed over it, it has the same size, mtime and end
 	with open(os.path.join(monitor, 'spare.bin'), 'wb') as f:
 		f.write(rewritten_big())
 	os.utime(os.path.join(monitor, 'spare.bin'), ns=(STAMP + 3, STAMP + 3))
@@ -963,7 +963,7 @@ def rewrite_by_delete_and_create(monitor):
 
 
 def rewrite_in_place(monitor):
-	'''big.bin changed in the middle at its size, its mtime put back: nothing but the watcher saw it, and a comparison reads only the end of a file.'''
+	'''big.bin changed near its start at its size, its mtime put back: its end is as it was, and a comparison tells it by its change time and its first bytes.'''
 	path = os.path.join(monitor, 'big.bin')
 	with open(path, 'r+b') as f:
 		f.seek(10)
@@ -1009,16 +1009,12 @@ CUT_BATCHES = {
 }
 
 
-# the batches whose change only the watcher saw: big.bin rewritten at its size, its mtime put back
-WATCHER_ONLY = {'rewrite', 'rewrite_by_delete_and_create', 'rewrite_by_rename_over'}
-
-
 @pytest.mark.parametrize('scenario', CUT_BATCHES)
 def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, scenario):
 	# a stop cuts the batch at each step; the tree changes while the daemon is down (or not); the next start saves nothing and
 	# is given no entries: its full comparison says what the tree is, and each name the cut batch recorded is copied again. A
-	# rewrite only the watcher saw is in the version when the cut batch had recorded big.bin, and missed otherwise: the
-	# blind spot of "A rewrite made while down that keeps size and mtime", whose event the stop dropped
+	# rewrite of big.bin at its size, its mtime put back, is in the version whether the cut batch had recorded it or not: its
+	# change time moved and its first bytes differ, so the start needs no event for it
 	change, events, after = CUT_BATCHES[scenario]
 	job = create_job(str(tmp_path))
 	canonical_monitor(job.monitor)
