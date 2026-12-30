@@ -787,6 +787,179 @@ def test_a_disk_below_a_pools_disk_is_retired_as_its_line_says(job, tmp_path, fa
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('ends', ['files of its own', 'its folder removed'])
+def test_a_file_that_a_pool_puts_on_another_disk_retires_no_disk_mounted_at_the_pools_own_path(job, tmp_path, fake_pool, monkeypatch, poll_fast, ends):
+	# FAILS where a file in the folder, as the pool shows it, says that the disk is retired: usb/ is mounted by hand at the pool's path, and is out; a program writes there, and the pool puts the file on d2, while the bare folder on d1 is empty.
+	# All that the disk held was recorded as deleted, with no line. The folder is left alone, with a line that names the empty folder and the steps that end it, on that disk
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {})
+	bare = os.path.join(p.disks['d1'], 'x', 'data', 'usb')
+	os.makedirs(bare)
+	p.show()
+	point = fake_pool.add_mount(os.path.join(p.job.monitor, 'usb'), 'vfat', device='8:20')
+	_write(point, 'f', 'on the disk')
+	assert p.told('by a start') == {'a.txt': 'a', 'usb/f': 'on the disk'}
+	said = _told(monkeypatch)
+	fake_pool.drop(point)
+	p.write('d2', {'x/data/usb/new': 'of a program'})
+	for _ in range(2):
+		said.clear()
+		assert p.told('by a start') == {'a.txt': 'a', 'usb/f': 'on the disk'} and tracked_inner_mounts(p.job) == ['usb/']
+		assert len(said) == 1 and f'NOT BACKED UP: {p.job.monitor}/usb: ' in said[0] and f'paused while {bare} is empty, shows entries through the pool' in said[0] and f'give {bare} files of its own or remove it, and restart reverberator' in said[0], said
+	if ends == 'files of its own':
+		p.write('d1', {'x/data/usb/own': 'own'})
+	else:
+		os.rmdir(bare)
+	assert p.told('by a start') == {'a.txt': 'a', 'usb/new': 'of a program', **({'usb/own': 'own'} if ends == 'files of its own' else {})} and tracked_inner_mounts(p.job) == []
+
+
+@pytest.mark.unit
+def test_a_disk_that_is_out_at_the_update_keeps_its_files_beside_what_the_pool_shows(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# FAILS where a set that 0.56.9 recorded, the pool's folder alone, is judged by what the pool shows there: d2's disk is out at the first start of this release, and a file on d1 took all of it out of the new versions, with no line. Mounted once,
+	# it is known by its own place, and what is beside it is backed up while it is out
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/sub'})
+	p.write('d2', {'x/data/sub/two': 'of d2'})
+	run_backup(p.job)
+	manifest = rv.VaultManifest(p.job.job_vault)
+	try:
+		manifest.begin()
+		manifest.conn.execute("DELETE FROM meta WHERE key = 'inner_places'")
+		manifest.commit()
+	finally:
+		manifest.close()
+	p.out('d2')
+	p.write('d1', {'x/data/sub/new': 'new on d1'})
+	said = _told(monkeypatch)
+	assert p.told('by a start') == {'a.txt': 'a', 'sub/two': 'of d2'} and f'{p.points["d2"]} is empty' in said[0]
+	p.back('d2')
+	assert p.told('by a start') == {'a.txt': 'a', 'sub/two': 'of d2', 'sub/new': 'new on d1'} and tracked_inner_mounts(p.job) == [p.points['d2'] + '/', 'sub/']
+	p.out('d2')
+	p.write('d1', {'x/data/sub/more': 'more on d1'})
+	assert p.told('by a start') == {'a.txt': 'a', 'sub/two': 'of d2', 'sub/new': 'new on d1', 'sub/more': 'more on d1'}
+
+
+@pytest.mark.unit
+def test_a_disk_below_a_pools_disk_that_is_mounted_at_another_path_keeps_its_files(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# pin: d2 comes back at another path while the disk mounted below it is out: the place that was remembered is below no disk of the pool any more, and d1 has a file in that folder. The empty folder on the disk says that it is out, as for a disk
+	# mounted at the pool's own path
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/sub'})
+	p.write('d2', {'x/data/sub/two': 'of d2'})
+	p.write('d1', {'x/data/sub/one': 'of d1'})
+	assert p.told('by a start') == {'a.txt': 'a', 'sub/one': 'of d1', 'sub/two': 'of d2'}
+	p.out('d2')
+	said, was = _told(monkeypatch), p.disks['d2']
+	p.disks['d2'] = os.path.join(os.path.dirname(was), 'd2-again')
+	os.rename(was, p.disks['d2'])
+	os.mkdir(was)
+	fake_pool.drop(was)
+	fake_pool.pools[p.pool] = [p.disks['d1'], fake_pool.add_mount(p.disks['d2'])]
+	fake_pool.mount(p.pool)
+	p.show()
+	for _ in range(2):
+		assert p.told('by a start') == {'a.txt': 'a', 'sub/one': 'of d1', 'sub/two': 'of d2'}
+	assert f"paused while {p.disks['d2']}/x/data/sub is empty" in said[0]
+
+
+@pytest.mark.unit
+def test_a_disk_of_the_pool_that_cannot_look_pauses_no_folder(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# pin: usb/, which a commit remembers, holds files on d1, and d2 cannot look at its folder of that name: what is missing there stays by the word of d2, and what d1 has there is backed up. Nor does an empty folder on d2 pause one that no commit
+	# remembers, but only the monitor's tables showed
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {})
+	p.write('d1', {'x/data/usb/f': 'f'})
+	state, place, real = rv.PoolGuard([p.job.monitor]).state_of(p.job.monitor), os.path.join(p.disks['d2'], 'x', 'data', 'usb'), rv.inner_folder_look
+	paused = lambda **alone: rv.paused_inner_mounts(p.job.monitor, ['usb/'], rv.current_mount_table(), pool=state, **alone)
+	os.makedirs(place)
+	assert paused() == {'usb/'} and paused(alone={'usb/'}) == set()
+	monkeypatch.setattr(rv, 'inner_folder_look', lambda folder: OSError(errno.EIO, os.strerror(errno.EIO)) if folder == place else real(folder))
+	assert paused() == set()
+
+
+@pytest.mark.unit
+def test_a_disk_below_a_pools_disk_in_a_folder_that_the_skip_list_names_has_no_line(job, tmp_path, fake_pool, poll_fast):
+	# FAILS where the skip list, which names folders as the pool shows them, is asked by the path below the disk: a line at each backup for a folder that is left out of them
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/cache/sub'})
+	place, state = p.points['d2'] + '/', rv.PoolGuard([p.job.monitor]).state_of(p.job.monitor)
+	p.out('d2', pulled=True)
+	out = lambda *folders: (rv.paused_inner_mounts(p.job.monitor, [place], rv.current_mount_table(), rv.SkipList(p.job.monitor, list(folders)).skips, pool=state, alerts=(alerts := {})), sorted(alerts))
+	assert out() == ({place}, [place]) and out('cache/') == out('cache/sub/') == (set(), [])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['renamed', 'beside a file of another disk', 'alone below a disk of the pool', 'beside a file in a pool mounted in the folder', 'alone below a disk of such a pool',
+	'renamed below a disk of the pool', 'renamed in a pool mounted in the folder'])
+def test_the_top_folder_of_a_disk_that_is_out_keeps_its_own_mode(job, tmp_path, fake_pool, monkeypatch, poll_fast, how):
+	# FAILS where the version's folder takes the metadata of what stands at that place while the disk is out: the bare mount point's, or another disk's folder's. Nor is that a difference that makes a version at each start
+	monkeypatch.setenv('REVERB_VIEW_GROUND_TRUTH', '0')
+	mode, at = lambda rel: os.stat(os.path.join(committed_versions(it)[-1], rel)).st_mode & 0o777, 'usb'
+	if how == 'renamed':
+		it = job
+		seed_monitor(job, {'a.txt': 'a', 'usb/f': 'on the disk'})
+		point = fake_pool.add_mount(os.path.join(os.path.realpath(job.monitor), 'usb'), 'vfat', device='8:20')
+	else:
+		inner = 'such a pool' in how or 'mounted in the folder' in how
+		disk_folder = 'usb' if inner else 'x/data/usb'
+		p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': disk_folder}, inner=inner)
+		it, point, at = p.job, os.path.join(p.pool if inner else p.job.monitor, 'usb'), 'pool/usb' if inner else 'usb'
+		p.write('d2', {f'{disk_folder}/f': 'on the disk'})
+		if 'beside' in how:
+			p.write('d1', {f'{disk_folder}/other': 'of d1'})
+	os.chmod(point, 0o700)
+	if how != 'renamed':
+		top = p.pool if inner else it.monitor
+		times = (os.stat(top).st_atime_ns, os.stat(top).st_mtime_ns)
+	batches = _Batches(it)
+	try:
+		assert mode(at) == 0o700
+		if how == 'renamed':
+			os.rename(point, tmp_path / 'the-disk')
+			fake_pool.drop(point)
+			at = 'finance'
+			os.mkdir(os.path.join(job.monitor, at))
+			batches.batch((True, 'scan', 'usb'), (True, 'move', at, 'usb'))
+		else:
+			p.out('d2')
+			if 'renamed' in how:
+				# the bare folder, on the disk of the pool and as the pool shows it
+				old, at = at, os.path.join(os.path.dirname(at), 'finance')
+				os.rename(p.points['d2'], os.path.join(os.path.dirname(p.points['d2']), 'finance'))
+				p.show()
+				batches.batch((True, 'move', at, old))
+			else:
+				# the stand-in makes its pool anew, and the pool's own folder, or the monitored one (whose record root alone writes), which is the place of no disk, would have new times
+				os.utime(top, ns=times)
+		os.chmod(os.path.join(it.monitor, at), 0o755)
+		batches.batch((True, 'scan', at))
+		# as of a chmod of the bare folder
+		batches.batch((True, 'attrib', at))
+	finally:
+		batches.stop()
+	versions = committed_versions(it)
+	for _ in range(2):
+		_Batches(it).stop()
+	assert mode(at) == 0o700 and _files(versions[-1])[f'{at}/f'] == 'on the disk' and committed_versions(it) == versions
+
+
+@pytest.mark.unit
+def test_a_change_of_mode_made_while_a_disk_at_the_monitored_folders_place_is_out_is_backed_up(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# FAILS where what a comparison finds of a folder's mode under the place of that disk is left alone, or an event of it: every folder lies below it, and one that somebody closes is closed in the version
+	monkeypatch.setenv('REVERB_VIEW_GROUND_TRUTH', '0')
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data'})
+	p.write('d1', {'x/data/docs/f': 'f'})
+	p.write('d2', {'x/data/docs/g': 'of d2'})
+	batches = _Batches(p.job)
+	mode = lambda: os.stat(os.path.join(committed_versions(p.job)[-1], 'docs')).st_mode & 0o777
+	try:
+		p.out('d2')
+		os.chmod(os.path.join(p.job.monitor, 'docs'), 0o711)
+		batches.batch((True, 'scan', 'docs'))
+		assert mode() == 0o711
+		os.chmod(os.path.join(p.job.monitor, 'docs'), 0o700)
+		batches.batch((True, 'attrib', 'docs'))
+		assert mode() == 0o700 and _files(committed_versions(p.job)[-1]) == {'a.txt': 'a', 'docs/f': 'f', 'docs/g': 'of d2'}
+	finally:
+		batches.stop()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('how', ['by a scan', 'by a start', 'the folder above it renamed'])
 def test_a_disk_mounted_in_a_pool_that_is_a_branch_of_the_pool_keeps_its_files_while_it_is_out(job, tmp_path, fake_pool, monkeypatch, poll_fast, how):
 	# FAILS where such a branch is asked by the disks of its own pool alone: the disk is mounted in that pool, below none of them, so all of them say that nothing is there
@@ -819,6 +992,35 @@ def test_a_disk_mounted_in_a_pool_that_is_a_branch_of_the_pool_keeps_its_files_w
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('when', ['delta_generate_backup_entries', 'paused_inner_mounts'], ids=['as the other folder is compared', 'as the disks that are out are looked for'])
+def test_a_folder_above_a_disk_that_is_out_renamed_while_another_folder_is_compared_keeps_the_disks_files(job, tmp_path, fake_pool, monkeypatch, poll_fast, when):
+	# FAILS where the commit forgets a disk whose folder is not there while a rename waits, whose backup then takes nothing of the disk along
+	seed_monitor(job, {'k': 'k', 'box/own': 'own', 'box/usb/f': 'on the disk', 'other/o': 'o'})
+	point = fake_pool.add_mount(os.path.join(os.path.realpath(job.monitor), 'box', 'usb'), 'vfat', device='8:20')
+	batches, real, done = _Batches(job), getattr(rv, when), []
+	def renamed(*args, **kwargs):
+		if not done:
+			done.append(True)
+			os.rename(os.path.join(job.monitor, 'box'), os.path.join(job.monitor, 'box2'))
+			with batches.lock:
+				batches.queue.append(rv.ChangeEvent(time.monotonic(), True, 'move', os.path.join(job.monitor, 'box2'), os.path.join(job.monitor, 'box')))
+			batches.flag.set()
+		return real(*args, **kwargs)
+	try:
+		os.rename(point, tmp_path / 'the-disk')
+		os.mkdir(point)
+		fake_pool.drop(point)
+		batches.batch((True, 'scan', 'box/usb'))
+		_write(job.monitor, 'other/new', 'new')
+		monkeypatch.setattr(rv, when, renamed)
+		batches.batch((True, 'scan', 'other'))
+		batches.batch((False, 'attrib', 'k'))
+	finally:
+		batches.stop()
+	assert done and _files(committed_versions(job)[-1]) == {'k': 'k', 'box2/own': 'own', 'box2/usb/f': 'on the disk', 'other/o': 'o', 'other/new': 'new'} and tracked_inner_mounts(job) == ['box2/usb/']
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('mounted', [False, True], ids=['no inner mount', 'an inner mount'])
 def test_a_commit_asks_for_a_waiting_folder_rename_only_with_a_place_to_keep(job, fake_pool, monkeypatch, poll_fast, mounted):
 	# FAILS where each commit goes through the queue of events, under its lock, though there is no inner mount that a folder rename could take along
@@ -833,6 +1035,25 @@ def test_a_commit_asks_for_a_waiting_folder_rename_only_with_a_place_to_keep(job
 	finally:
 		batches.stop()
 	assert bool(asked) == mounted and _files(committed_versions(job)[-1])['k'] == 'k2'
+
+
+@pytest.mark.unit
+def test_files_that_live_for_a_moment_beside_a_disk_that_is_out_raise_no_line(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# FAILS where the disk that is out is asked for them too: it cannot tell of a lock file that was made and went since, and each had an UNREADABLE line
+	p = _BelowAPoolsDisks(job, tmp_path, fake_pool, {'d2': 'x/data/sub'})
+	p.write('d2', {'x/data/sub/two': 'of d2'})
+	p.write('d1', {'x/data/sub/one': 'of d1'})
+	batches = _Batches(p.job)
+	try:
+		p.out('d2')
+		batches.batch((True, 'scan', 'sub'))
+		said = _told(monkeypatch)
+		for n in range(3):
+			_write(p.job.monitor, 'a.txt', str(n))
+			batches.batch((False, 'modify', 'a.txt'), (False, 'create', f'sub/lock{n}'))
+	finally:
+		batches.stop()
+	assert said == [] and _files(committed_versions(p.job)[-1]) == {'a.txt': '2', 'sub/one': 'of d1', 'sub/two': 'of d2'}
 
 
 @pytest.mark.unit

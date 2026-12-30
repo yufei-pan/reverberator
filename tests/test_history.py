@@ -1360,8 +1360,7 @@ def test_a_move_not_applied_into_a_folder_no_row_tracks_reads_as_the_delete_of_i
 		return real_rename(self, s, t)
 	monkeypatch.setattr(rv.TreeWriter, 'rename', failing)
 	assert len(backup(job, ('s/t/y', 'move', 'x'))) == 2
-	assert listed_rows(job) == [('delete', source)]
-	assert listed_changes(job, 's/t/y').row is None
+	assert listed_rows(job) == [('delete', source), ('create', target)]
 
 
 def folder_made_again_over_a_held_one(job):

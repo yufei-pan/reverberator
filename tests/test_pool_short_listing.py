@@ -544,19 +544,21 @@ def test_a_folder_a_disk_cannot_list_is_compared_once_it_can(job, disks, monkeyp
 		assert said(capsys) == [cannot_list(os.path.join(monitor, folder).rstrip('/'), disks.at('d1', folder)) for folder in dict.fromkeys((rel, FOLDER))] and compared == ['']
 		for text in ('one', 'two'):
 			assert rows(another(text)) == [('create', 'other/keep_' + text)]
-		assert said(capsys) == [] and compared == [''] and len(looks) == 2
+		assert said(capsys) == [] and compared == [''] and not looks
 		disks.back('d1', rel)
 		assert rows(another('three')) == [('create', 'other/keep_three')]
-		assert said(capsys) == [] and compared == ['', '' if not rel else f'{FOLDER}/']
+		assert said(capsys) == [] and compared == ['', '']
 		another('four')
-		assert len(looks) == 3 and len(compared) == 2
+		assert not looks and len(compared) == 2
 		# gone while the disk cannot tell, with no event
 		disks.take('d1', gone.rstrip('/'))
 		disks.fail('d1', rel, whole=not rel)
 		backup.batch((False, 'full_scan', None))
 		assert os.path.lexists(os.path.join(committed_versions(job)[-1], gone))
 		disks.back('d1', rel)
-		assert ('delete', gone) in rows(another('five'))
+		another('five')
+		# in a backup of its own, after the one that found the disk well
+		assert not os.path.lexists(os.path.join(committed_versions(job)[-1], gone))
 		disks.take('d1', stays)
 		backup.batch((False, 'delete', stays))
 		assert rows(committed_versions(job)[-1]) == [('delete', stays)]

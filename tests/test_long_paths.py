@@ -7403,7 +7403,7 @@ def test_an_entry_that_cannot_be_opened_has_its_line_and_the_next_comparison_tak
 	capsys.readouterr()
 	reported = []
 	real_feed = rv.feed_unread
-	monkeypatch.setattr(rv, 'feed_unread', lambda said, path, error: reported.append(path) or real_feed(said, path, error))
+	monkeypatch.setattr(rv, 'feed_unread', lambda said, path, error, *of: reported.append(path) or real_feed(said, path, error, *of))
 	shown_failure(run_backup, job)
 	assert failed == [l] == reported and version_names(job, 0) == ['ok']
 	assert f'UNREADABLE: {l}: Input/output error; left out of this version' in ''.join(capsys.readouterr())

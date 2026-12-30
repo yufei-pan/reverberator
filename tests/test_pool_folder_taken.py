@@ -276,12 +276,12 @@ def question(pool, monkeypatch) -> list:
 	compared in place of replayed. That no entry changes with the question is held here.
 	'''
 	asked, given, real, real_fit = [], [], rv.a_disk_cannot_tell, rv.fit_to_rows
-	def noted(entries, manifest, monitor_path, tell):
+	def noted(entries, manifest, monitor_path, tell, untold=()):
 		def told(folder, name):
 			asked.append(os.path.relpath(os.path.join(folder, name), pool.top))
 			return tell(folder, name=name)
 		before = list(entries.items())
-		answer = real(entries, manifest, monitor_path, told)
+		answer = real(entries, manifest, monitor_path, told, untold)
 		assert list(entries.items()) == before
 		if answer:
 			asked.append(True)
@@ -753,6 +753,88 @@ def test_what_was_moved_before_its_disk_failed_is_found_also_when_the_folder_abo
 		batches.batch(*pool.mv('deep', 'x'))
 		batches.batch(*pool.write({'k': 'k1'}))
 		assert held(job) == tree_of(pool.top)
+	finally:
+		batches.stop()
+
+
+@pytest.mark.parametrize('when', ['as its backup runs', 'before the disks are asked'])
+def test_a_rename_that_waits_is_followed_before_the_whole_tree_is_compared(job, pool, monkeypatch, when):
+	# FAILS where the comparison that a disk brings, once it can tell again, takes what is queued: a rename made meanwhile is then no move, and what a failing disk holds in that folder is in no new version, also once the disk is back
+	bad, todo = {'site', 'deep/er'}, []
+	class Disks2(rv.Reported):
+		def __init__(self):
+			super().__init__()
+			if todo and when != 'as its backup runs':
+				todo.pop()()
+	real_lstat, real_backup = os.lstat, rv.do_backup
+	def lstat(path, *args, **kwargs):
+		if any(path == pool.at('d2', rel) for rel in bad):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+	def shows():
+		pool.failing.clear()
+		pool.failing.update({pool.at('d2', rel): (errno.EIO, True, False) for rel in bad})
+		pool.view()
+	def backed_up(*args, **kwargs):
+		answer = real_backup(*args, **kwargs)
+		if todo and when == 'as its backup runs':
+			todo.pop()()
+		return answer
+	monkeypatch.setattr(os, 'lstat', lstat)
+	monkeypatch.setattr(rv, 'do_backup', backed_up)
+	monkeypatch.setattr(rv, 'Reported', Disks2)
+	batches = _Batches(job)
+	def renamed():
+		bad.discard('deep/er')
+		shows()
+		events = pool.mv('deep', 'x')
+		bad.add('x/er')
+		shows()
+		with batches.lock:
+			for is_dir, event, rel, *source in events:
+				batches.queue.append(rv.ChangeEvent(time.monotonic(), is_dir, event, os.path.join(job.monitor, rel), os.path.join(job.monitor, source[0]) if source else None))
+		batches.flag.set()
+	try:
+		shows()
+		batches.batch((True, 'scan', 'deep'), (True, 'scan', 'site'))
+		bad.discard('site')
+		shows()
+		todo.append(renamed)
+		batches.batch(*pool.write({'k': 'k1'}))
+		batches.batch(*pool.write({'k': 'k2'}))
+		assert not todo and held(job)['x/er/HIDDEN'] == 'hidden deep'
+		bad.clear()
+		shows()
+		for text in ('k3', 'k4'):
+			batches.batch(*pool.write({'k': text}))
+		assert held(job) == tree_of(pool.top)
+	finally:
+		batches.stop()
+
+
+def test_the_comparison_that_waited_for_a_rename_comes_after_it(job, pool, monkeypatch):
+	# pin: d2 can tell of deep/er again, moved to moved/ just before it failed, and photos/ is renamed while that backup runs. The rename is followed first, in a backup that no place asks for a comparison, and then the whole tree is compared
+	batches, real, todo = _Batches(job), rv.do_backup, []
+	def backed_up(*args, **kwargs):
+		answer = real(*args, **kwargs)
+		if todo:
+			events = todo.pop()()
+			with batches.lock:
+				for is_dir, event, rel, *source in events:
+					batches.queue.append(rv.ChangeEvent(time.monotonic(), is_dir, event, os.path.join(job.monitor, rel), os.path.join(job.monitor, source[0]) if source else None))
+			batches.flag.set()
+		return answer
+	monkeypatch.setattr(rv, 'do_backup', backed_up)
+	try:
+		events = pool.mv('deep/er', 'moved')
+		pool.d2_fails()
+		batches.batch(*events)
+		assert 'moved/HIDDEN' not in held(job)
+		pool.d2_is_back()
+		todo.append(lambda: pool.mv('photos', 'pics'))
+		batches.batch(*pool.write({'k': 'k1'}))
+		batches.batch(*pool.write({'k': 'k2'}))
+		assert not todo and held(job) == tree_of(pool.top)
 	finally:
 		batches.stop()
 

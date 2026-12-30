@@ -2292,7 +2292,7 @@ def test_a_source_whose_look_fails_beside_a_delete_is_copied(job, monkeypatch, k
 		events, rel = [(False, 'delete', 'k', None), (False, 'create', 'new', None)], 'new'
 	failed, real = [], os.lstat
 	def lstat(path, *args, **kwargs):
-		if path == at(job, rel) and sys._getframe(1).f_code.co_name == 'monitored_stat' and sys._getframe(2).f_code.co_name == 'copy_path':
+		if path == at(job, rel) and sys._getframe(1).f_code.co_name == 'monitored_stat' and sys._getframe(3).f_code.co_name == 'copy_path':
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real(path, *args, **kwargs)

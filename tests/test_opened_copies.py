@@ -748,7 +748,7 @@ def test_a_file_that_a_share_says_is_stale_as_it_is_opened_is_gone_only_where_no
 			raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), at)
 		opening(self, at, root)
 	fed, feed = [], rv.feed_unread
-	monkeypatch.setattr(rv, 'feed_unread', lambda reported, at, error: (fed.append(at), feed(reported, at, error)))
+	monkeypatch.setattr(rv, 'feed_unread', lambda reported, at, error, *of: (fed.append(at), feed(reported, at, error, *of)))
 	capsys.readouterr()
 	monkeypatch.setattr(rv.Opened, '__init__', stale)
 	assert backup(job, OrderedDict([event_entry(job, 'g', 'create')]))
