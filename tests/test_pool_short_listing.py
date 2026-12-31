@@ -708,7 +708,8 @@ def test_a_pool_below_that_lists_a_folder_of_its_own_is_read_once(job, fake_pool
 	fake_pool.add(inner, [os.path.join(inner, 'below'), fake_pool.add_mount(str(tmp_path / 'mnt' / 'i1'))], fstype=None)
 	fake_pool.add(monitor, [inner, fake_pool.add_mount(str(tmp_path / 'mnt' / 'o1'))], fstype=None)
 	asked = _lists_read(monkeypatch)
-	assert rv.PoolGuard([monitor]).tell is not None and asked == [monitor, inner]
+	# once for the disks that fstab names, and once for the question to its disks
+	assert rv.PoolGuard([monitor]).tell is not None and asked == [monitor, inner, inner]
 
 
 def test_no_disk_list_of_a_pool_below_that_another_user_serves_is_read(job, fake_pool, tmp_path, monkeypatch):

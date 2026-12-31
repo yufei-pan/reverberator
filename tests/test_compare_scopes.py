@@ -347,7 +347,7 @@ def test_a_plain_disk_whose_device_goes_during_the_pass_raises_before_any_deleti
 	disk = fake_pool.add_mount(job.monitor, 'vfat', device='8:33')
 	v0, manifest = backed_up(job, {'A/x.txt': 'x', 'B/y.txt': 'y', 'c.txt': 'c'})
 	asked, problem = [], rv.plain_disk_problem
-	monkeypatch.setattr(rv, 'plain_disk_problem', lambda path, table: (asked.append(path), problem(path, table))[1])
+	monkeypatch.setattr(rv, 'plain_disk_problem', lambda path, table, **read: (asked.append(path), problem(path, table, **read))[1])
 	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {} and asked == []
 	shutil.rmtree(os.path.join(job.monitor, 'B'))
 	os.unlink(os.path.join(job.monitor, 'c.txt'))

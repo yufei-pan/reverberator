@@ -1076,6 +1076,35 @@ def test_of_a_folder_that_a_disk_cannot_tell_of_only_what_takes_rights_away_is_t
 	# at the mount point of a disk that is out neither is taken
 	entries = {os.path.join(root, name, ''): rv.BackupEntryValues('t', 'attrib', None) for name in ('closed', 'opened')}
 	assert len(rv.keep_folder_rights(entries, rows, root, guard, {'closed/', 'opened/'})) == 2 and not entries
+@pytest.mark.unit
+def test_a_disk_below_a_pool_that_is_mounted_below_a_branch_stays_asked_where_the_skip_list_names_hidden_folders(job, tmp_path, fake_pool, poll_fast):
+	# FAILS where the disk's place, which the pool that holds it gives by a path that leads out of the monitored folder ( it starts with ../ ), is taken for one in a hidden folder: the disk is asked of nothing, and its files leave the new versions once it is out
+	pool = os.path.realpath(tmp_path / 'pool')
+	job = job._replace(monitor=os.path.join(pool, 'x', 'data'))
+	seed_monitor(job, {'a.txt': 'a'})
+	disk, _ = fake_pool.add(pool, ['d1', 'd2'])
+	inner = os.path.join(disk, 'x', 'data', 'in')
+	_, second = fake_pool.add(inner, ['q1', 'q2'])
+	usb = fake_pool.add_mount(os.path.join(second, 'usb'), 'vfat', device='8:17')
+	# what the disk holds, there and as each pool shows it
+	views = [usb, os.path.join(inner, 'usb'), os.path.join(job.monitor, 'in', 'usb')]
+	for folder in views:
+		_write(folder, 'f', 'on the disk')
+	_write(str(tmp_path), 'skip.txt', '.*\n')
+	startup = rv.JobStartup(job.job_name, job.monitor, str(tmp_path / 'skip.txt'))
+	startup.watching.set()
+	batches = _Batches(job, startup=startup)
+	try:
+		assert usb + '/' in tracked_inner_mounts(job)
+		fake_pool.drop(usb)
+		for folder in views:
+			os.remove(os.path.join(folder, 'f'))
+		_write(job.monitor, 'a.txt', 'changed')
+		batches.batch((False, 'full_scan', None))
+		assert _files(committed_versions(job)[-1]) == {'a.txt': 'changed', 'in/usb/f': 'on the disk'}
+		assert usb + '/' in tracked_inner_mounts(job)
+	finally:
+		batches.stop()
 
 
 @pytest.mark.unit

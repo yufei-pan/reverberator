@@ -2249,7 +2249,8 @@ def test_a_relists_folder_held_while_its_look_fails_is_walked_at_the_take_its_lo
 		wait_until(lambda: ('scan', inner) in events(), message='the relist queued no scan of inner')
 		state['refuse'] = False
 		state['relisted'] = True
-		assert refused == [inner], refused
+		# the relist's walk; and the look whether the mount still has its watch ( follow_inner_mounts() ), where the mount table that the watcher's own subscription brings comes after the watch began to fail
+		assert set(refused) == {inner}, refused
 		assert [line for line in lines if line[1] == 'error'] == [(f'Failed to add watch for {inner}: {OSError(code, os.strerror(code), inner)}', 'error')], lines
 		# the first take: its look fails, and inner is kept
 		with lock:

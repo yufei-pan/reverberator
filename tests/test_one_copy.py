@@ -460,6 +460,26 @@ def test_a_file_with_holes_on_a_pool_is_read_on_its_disk(job, fake_pool, monkeyp
 	assert (copy.st_size, copy.st_blocks * 512 < 1 << 20) == (1 << 24, True) and held(job, 'd/image').startswith('some data\0')
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason='root reads a file of mode 0')
+def test_a_copy_that_fails_of_a_file_read_on_its_disk_is_told_by_its_path(job, fake_pool, monkeypatch, capsys):
+	# FAILS where the number cp was given is put back by the path the file was opened by, on its disk: cp's words named /proc/self/fd and the number, which says nothing of the file
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'd', 'image')
+	with_holes(path, 1 << 24)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	copies_command = rv.copies_command
+	def unreadable(folder, files):
+		# cp opens what it is given once more, and is refused
+		os.chmod(place, 0)
+		return copies_command(folder, files)
+	monkeypatch.setattr(rv, 'copies_command', unreadable)
+	capsys.readouterr()
+	run_backup(job)
+	told = [line for line in ''.join(capsys.readouterr()).splitlines() if 'cannot open' in line]
+	assert told and all(f"cp: cannot open '{path}'" in line for line in told), told
+
+
 @pytest.mark.parametrize('where', ['off a pool', 'on another filesystem in the pool', 'another path than its own'])
 def test_what_a_file_says_of_another_place_is_not_read(job, tmp_path, fake_pool, monkeypatch, where):
 	# only mergerfs's own answer, for a file of the pool, tells where the file is
@@ -510,6 +530,39 @@ def test_a_place_on_a_disk_that_does_not_show_what_the_pool_shows_is_not_read(jo
 	finally:
 		os.chmod(os.path.dirname(place), 0o755)
 	assert given == [path] and held(job, 'd/image').startswith('some data\0')
+
+
+def read_where_shown(job, fake_pool, monkeypatch, shown):
+	'''
+	The paths that cp is given for d/image, a file with holes on a pool whose disk holds a file of the same size and time at its place, where the pool shows the file with the fields that shown() makes of its own (read_where() is told them).
+	'''
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	path = os.path.join(job.monitor, 'd', 'image')
+	with_holes(path, 1 << 24)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	read_where = rv.read_where
+	def told(source, st, tell):
+		fields = {name: getattr(st, name) for name in ('st_mode', 'st_uid', 'st_gid', 'st_dev', 'st_size', 'st_mtime_ns', 'st_blocks')}
+		return read_where(source, types.SimpleNamespace(**{**fields, **shown(st)}), tell)
+	monkeypatch.setattr(rv, 'read_where', told)
+	given = opened_for_cp(monkeypatch)
+	run_backup(job)
+	return path, place, given
+
+
+@pytest.mark.parametrize('what', ['another mode', 'another owner', 'another group'])
+def test_a_file_is_read_on_its_disk_only_where_the_disk_shows_the_same_owner_and_mode(job, fake_pool, monkeypatch, what):
+	# FAILS where size and time alone tell the file on the disk from the one that the pool shows
+	shown = {'another mode': lambda st: {'st_mode': st.st_mode ^ 0o044}, 'another owner': lambda st: {'st_uid': st.st_uid + 1}, 'another group': lambda st: {'st_gid': st.st_gid + 1}}[what]
+	path, _, given = read_where_shown(job, fake_pool, monkeypatch, shown)
+	assert given == [path]
+
+
+def test_a_file_is_read_on_its_disk_only_where_it_is_on_the_pools_own_filesystem(job, fake_pool, monkeypatch):
+	# FAILS where a file of another filesystem in the pool's folders, which has a device number of its own, is read on a disk
+	path, _, given = read_where_shown(job, fake_pool, monkeypatch, lambda st: {'st_dev': st.st_dev + 1})
+	assert given == [path]
 
 
 def moved_as_cp_starts(monkeypatch, path, place, then):
