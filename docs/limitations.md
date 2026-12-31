@@ -3484,7 +3484,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Way out:** name each disk in `/etc/fstab`, and give the inner pool's own path as the branch; or list the disks themselves as the outer pool's branches, as mergerfs's documentation advises.
 - **Why:** nothing tells a disk of an inner pool that is out from a plain folder, and to wait for each folder without mergerfs's marker would stop, for good, jobs that are backed up today (reference line 77).
 - **Revisit when:** somebody meets it.
-- **Approved:** the user's answer, 2026-12-30 (Q269 (a), "Known limitation (Recommended)"). For this one case it goes against their words of 2026-10-23, "neither side's gap is ever recorded as deletions or acted on", as the question said. The question told of the monitored folder alone: what is said here of the vault, of a pulled FAT disk and of a disk that is back within one backup was a deferral until 0.56.11 and waits for the user's word (Q281).
+- **Approved:** the user's answer, 2026-12-30 (Q269 (a), "Known limitation (Recommended)"). For this one case it goes against their words of 2026-10-23, "neither side's gap is ever recorded as deletions or acted on", as the question said. What is said here of the vault, of a pulled FAT disk and of a disk that is back within one backup: the user's answer, 2026-12-30 (Q281 (a), "Known limitations, all three (Recommended)"), against the same words.
 
 ### history and restore --at while a disk of the vault's pool cannot list a folder
 
