@@ -643,8 +643,8 @@ def test_a_name_that_its_folder_lists_beside_its_like_is_one_of_its_own(job, mon
 
 
 def test_an_ordinary_batch_asks_nothing_of_the_names_alike(job, monkeypatch):
-	# no look at another spelling, and no listing for it, on whatever filesystem, but for a name that an event took away and that is there again, as a program saves a file by a new one in its place: that takes one look where the
-	# folder tells the cases apart
+	# no look at another spelling, and no listing for it, on whatever filesystem, but for a file that the version has not, and for a name that an event took away and that is there again, as a program saves a file by a new one in its
+	# place: that takes one look where the folder tells the cases apart
 	vault = Vault(job, monkeypatch, 'casefold', {'d/readme': 'r', 'd/x': 'x', 'd/saved': 's', 'k': 'k'}, one_name=lambda name: name)
 	asked, named = [], rv.renamed_in_case
 	def asking(top, rel, is_dir, listings):
@@ -655,11 +655,12 @@ def test_an_ordinary_batch_asks_nothing_of_the_names_alike(job, monkeypatch):
 	vault.write({'d/x': 'written', 'd/new': 'n'})
 	vault.remove('k')
 	vault.backup(('modify', 'd/x'), ('create', 'd/new'), ('delete', 'k'), *renamed_there(vault, 'd/readme', 'd/other'))
-	assert asked == []
+	assert asked and all(answer == ('d/new', False, {}) for answer in asked)
+	asked.clear()
 	events = renamed_there(vault, 'd/saved', 'd/saved~')
 	vault.write({'d/saved': 'anew'})
 	vault.backup(*events, ('create', 'd/saved'))
-	assert asked and all(answer == ('d/saved', None, {}) for answer in asked)
+	assert asked and all(answer == ('d/saved', False, {}) for answer in asked if answer[0] != 'd/saved~')
 
 
 # ---- a monitored folder that lists a name otherwise than the events give it: FAT mounted shortname=lower, a share that does not preserve case

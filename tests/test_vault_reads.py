@@ -65,7 +65,7 @@ LOOKERS = {
 		'move_target_aside target_pool refuse_hidden_restore refuse_pool_split warn_left_copies check_target confirm_whole_job_in_place'),
 	'no vault: the monitored folder, or the daemon\'s own files': ('follow_links wait_for_path MonitorGate.resolve run_daemon replace_file_text nearest_existing_folder signature_folder_problem parse_rules watchFolder '
 		'initializeFolderWatchers follow_inner_mounts mount_out carried_along quiet_look links_now disk_failed pool_state branch_mount place_identity watched_inner_mounts pools_among inner_pool_wait_ended inner_folder_look link_on_the_way '
-		'unread_to_scan is_regular_file scope_path_entry iter_scope_entries renamed_in_case with_names_alike held_by_a_disk compare_entry compare_monitor_entry compare_scopes delta_generate_backup_entries get_unskipped_size_inodes '
+		'unread_to_scan is_regular_file scope_path_entry iter_scope_entries renamed_in_case with_names_alike held_by_a_disk compare_entry compare_monitor_entry compare_scopes fit_to_rows delta_generate_backup_entries get_unskipped_size_inodes '
 		'entries_all_drop_out do_reverb_backup link_too_long link_refused_by_copy monitored_stat stat_of root_meta_now entry_metadata copy_file_meta link_refused_by_vault unreadable_end '
 		'get_args rule_file_stamp'),
 }

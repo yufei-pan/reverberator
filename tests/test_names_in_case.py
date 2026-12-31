@@ -1748,8 +1748,8 @@ def test_many_spellings_of_one_name_cost_some_looks_each(job, monkeypatch):
 		with Asked(vault, *looks) as asked:
 			vault.backup(*events, out=one_of(names))
 		assert max(asked.calls.values()) <= 15 * len(names), asked.calls
-		# the names a batch met share a listing of the monitored folder, one as the names alike are sought and one as the lines are said: never one a name
-		assert listed.count(job.monitor) <= 2
+		# the names a batch met share a listing of the monitored folder, one as the names alike are sought, one as the lines are said, and one of a batch as names that the version has not are looked for by another spelling: never one a name
+		assert listed.count(job.monitor) <= 2 + bool(events)
 	assert len(vault.versions()) <= 3
 
 

@@ -102,20 +102,33 @@ def test_file_rename_move_or_equivalent(job, poll_fast):
 		rv.GREEN_LIGHT.set()
 
 
-def test_a_write_to_a_file_that_is_still_there_under_another_name_is_told(job, poll_fast):
+@pytest.mark.parametrize('named', ['linked under a second name, the first removed', 'made with no name and linked in'])
+def test_a_write_to_a_file_that_is_still_there_under_another_name_is_told(job, poll_fast, named):
 	# a log opened, linked under a second name and the first one removed: what is written through that handle changes a file that is still there, so the watches ask for the
-	# events of a file whose name is gone ( no IN_EXCL_UNLINK, which goes by the name the file was opened by )
+	# events of a file whose name is gone ( no IN_EXCL_UNLINK, which goes by the name the file was opened by ). So is one that was made with no name ( O_TMPFILE ) and linked in: the kernel tells its writes by a name it never had
 	path = os.path.join(job.monitor, 'log')
-	open(path, 'w').close()
+	if named.startswith('linked'):
+		open(path, 'w').close()
 	to_process = rv.ChangeEventQueue(job.monitor)
 	thread, lock = _start_watch(job, to_process, threading.Event())
-	fd = os.open(path, os.O_WRONLY)
+	fd = os.open(path, os.O_WRONLY) if named.startswith('linked') else os.open(job.monitor, os.O_TMPFILE | os.O_WRONLY, 0o644)
 	try:
 		_wait_watch_ready(job, to_process, lock)
-		os.link(path, path + '.1')
-		os.unlink(path)
+		if named.startswith('linked'):
+			os.link(path, path + '.1')
+			os.unlink(path)
+		else:
+			# linkat() with the magic link followed, which os.link() asks only where a folder's handle is given
+			here = os.open(job.monitor, os.O_PATH)
+			try:
+				os.link(f'/proc/self/fd/{fd}', 'log', dst_dir_fd=here)
+			finally:
+				os.close(here)
+		wait_until(lambda: _events(to_process, lock), timeout=5, message='the new name is not told')
+		with lock:
+			to_process.take()
 		os.write(fd, b'more')
-		wait_until(lambda: any(e.event == 'modify' and e.path == path for e in _events(to_process, lock)), timeout=5, message='the write is not told')
+		wait_until(lambda: any(e.event == 'modify' for e in _events(to_process, lock)), timeout=5, message='the write is not told')
 	finally:
 		os.close(fd)
 		rv.GREEN_LIGHT.clear()

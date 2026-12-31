@@ -762,6 +762,8 @@ class JobControl:
 		self.vault_looked_at = False
 		# whether this start has said that the job holds files with more than one name ( backuper() ), across attempts
 		self.many_names_told = False
+		# the shares in the monitored folder that this start has warned of ( backuper() ), across attempts
+		self.shares_told = set()
 		# whether this start has said which limits the vault passes ( say_limits_passed() ), across attempts
 		self.limits_told = False
 		# the seconds that run_job() waits at least before the next attempt: do_backup() sets it for an attempt whose copies ran out of space
@@ -7446,6 +7448,22 @@ def skip_paused(skip, paused:set):
 		return lambda rel: rel in paused
 	return lambda rel: rel in paused or skip(rel)
 
+# the types of the mounts that other machines write to as well: the kernel tells of what this machine changes, and there not of each such change either (docs/limitations.md)
+SHARES = {b'cifs', b'smb3', b'nfs', b'nfs4', b'fuse.sshfs'}
+
+def shares_in(mount_table:list, monitor_path:str, skip = None) -> set:
+	'''
+	Which of monitor_path and the mounts in it, but those that skip leaves out, are on network shares, by the mount table alone, as a share whose server is away holds up each look.
+
+	Examples:
+		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/tmp/reverb_doctest/m', (b'2', b'0:40', b'/', b'nas:/m', b'nfs4')), ('/tmp/reverb_doctest/m/a b', (b'3', b'0:41', b'/', b'//nas/x', b'cifs'))]
+		>>> [sorted(shares_in(mounts, '/tmp/reverb_doctest/m')) for mounts in (table, table[:1])]
+		[['/tmp/reverb_doctest/m', '/tmp/reverb_doctest/m/a b'], []]
+	'''
+	real = real_path(monitor_path)
+	places = real, *(os.path.join(real, rel[:-1]) for rel in inner_mount_rels(mount_table, real, skip, pool=None, resolved=True))
+	return {place for place in places if SHARES.intersection((mount_fingerprint(mount_table, place) or ())[4:5])}
+
 def check_monitored_mount(monitor_path:str, mount_table:list, root_mount) -> None:
 	'''
 	Raise JobFailure when the mount holding monitor_path is no longer root_mount (not checked when
@@ -7691,15 +7709,19 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 		if not paths:
 			del unread[parent]
 
-def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
+def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, touched:'TouchedScopes' = None, skip = None) -> int:
 	'''
-	Fit a batch's entries to what the newest version holds, by its rows alone, as the watcher's events say nothing of it.
+	Fit a batch's entries to what the newest version holds, by its rows, as the watcher's events say nothing of it, and to the names that the folders list.
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
 	which have nothing in the vault to delete; returns how many went.
 	A move-out carried over a phantom is deleted at the pair timeout, after the phantom's removal took its path from the vault.
+	A file's entry whose name has no row and is not the one its folder lists, as a program can write by another spelling where the folder takes the two for one (renamed_in_case()), goes too: the name joins those that went in touched (the places
+	the batch's events touched), so the comparison after the replay takes in the listed one and nothing is copied or told under the typed one. A write is told of the listed name in its place, in place of an attrib or a delete of that name, but where skip
+	leaves that one out, as a comparison can take a file that was written for unchanged; a move still deletes its source. With no touched, as for a batch of scans, whose names are listed ones, none is looked for.
 	And call a file's entry what history is to say of it: a create of a path that has a row is a modify ( a file unlinked and made again, as git and tar write one ), and a modify that came by a
 	rename of a file made in the batch, with a row at neither name, a create. The replay takes the two alike for a file; a folder's create stays, as its walk copies what is in it.
-	One lookup a create, two a new file that came by a rename. The order stays. A file that no backup could copy when it was made and that is written later stays the modify that its events say, though no version held it.
+	One lookup a file, two one that came by a rename and is new. The order stays. A file that no backup could copy when it was made and that is written later stays the modify that its events say, though no version held it.
+	A new file costs one lstat and, where its name has a letter, one look at another spelling, but none where the folder has been listed for the batch and holds its name, nor one with an ASCII name in a folder that was found to tell the cases apart.
 	The manifest describes the newest version: a batch with entries comes after its attempt's first batch, the whole tree's
 	comparison, a roll-forward or a first version, each of which leaves it so.
 	'''
@@ -7710,15 +7732,34 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str)
 	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
-	def held(path):
-		return manifest.lookup(os.path.relpath(path, monitor_path)) is not None
-	for path, values in backup_entries.items():
-		if path.endswith('/'):
-			continue
-		if values.event == 'create' and held(path):
+	# apart: the folders that tell the cases apart, as nearly all do, of which one new file with an ASCII name is asked. A share's client can go on saying that nothing is at a name it removed, which says nothing of the folder: so no word is
+	# taken from a name whose other spelling an event took away (taken), nor in a folder that was listed here, after which the client answers from that listing
+	listings, apart, taken = {}, set(), set() if touched is None else {rel.lower() for rel in touched.left}
+	# the files, in the order of their paths: a share's client answers from a folder's listing once it has one, so what is asked first tells what the folder does
+	for path in sorted(path for path in backup_entries if not path.endswith('/')):
+		values, rel = backup_entries[path], os.path.relpath(path, monitor_path)
+		held = manifest.lookup(rel) is not None
+		if values.event == 'create' and held:
 			backup_entries[path] = values._replace(event='modify')
-		elif values.event == 'modify' and values.source_path is not None and not held(path) and not held(values.source_path):
+		elif values.event == 'modify' and values.source_path is not None and not held and manifest.lookup(os.path.relpath(values.source_path, monitor_path)) is None:
 			backup_entries[path] = values._replace(event='create')
+		if not held and touched is not None and values.event != 'delete' and GREEN_LIGHT.is_set() and (os.path.dirname(rel) not in apart or not os.path.basename(rel).isascii()) and os.path.basename(rel) not in listings.get(os.path.dirname(path), ((),))[0]:
+			# one that cannot be looked at stays as it is named
+			with contextlib.suppress(OSError):
+				if other := renamed_in_case(monitor_path, rel, stat.S_ISDIR(os.lstat(path).st_mode), listings):
+					del backup_entries[path]
+					touched.left.add(rel)
+					# a move still takes its source out of the version: a look can answer for a while for a name that has gone
+					source = values.source_path and os.path.relpath(values.source_path, monitor_path)
+					if values.event == 'move' and source != other and manifest.tracks(source):
+						backup_entries.setdefault(values.source_path, values._replace(event='delete', source_path=None))
+					if (values.event in ('create', 'modify') or values.event == 'move' and source != other) and not (skip and skip(other)):
+						# the folder has just listed the name: a delete of it that the batch holds, and a change of its attributes alone, give way to the write
+						listed = os.path.join(monitor_path, other)
+						if (entry := backup_entries.get(listed)) is None or entry.event in ('attrib', 'delete'):
+							backup_entries[listed] = values._replace(event='modify' if manifest.lookup(other) is not None else 'create', source_path=None)
+				elif other is False and rel.lower() not in taken and os.path.dirname(path) not in listings:
+					apart.add(os.path.dirname(rel))
 	if opened:
 		manifest.commit()
 	return len(untracked)
@@ -8358,6 +8399,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					to_process.take()
 				to_process_flag.clear()
 				continue
+			if job is not None and not full_comparison_interval and (shares := shares_in(table[0].mount_table, monitor_path, None if skip_list is None else skip_list.skips) - job.shares_told):
+				job.shares_told |= shares
+				backuperTeeLogToTl(job_name,f'On a network share: {", ".join(sorted(shares))}. What another machine changes there is backed up only at the next start or full comparison, and on a Windows or Samba share now and then what this one changes too. '
+					'This job has no Full Comparison Interval: with one (column 13 of its rule, 1d say) it compares that often',warning=True)
 			# whether scanned folders were walked since the waits
 			walked = False
 			# an unreadable path is reported once for the batch, by its comparison or its backup
@@ -9495,14 +9540,11 @@ def do_backup(backup_entries:dict,
 				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,skip,vault_names=vault_names):
 					backuperTeeLogToTl(job_name,f'Each of the {len(backup_entries)} backup entries would be left out of a version: dropping them')
 					backup_entries.clear()
-			def drop_what_opens_a_folder() -> None:
-				# what a folder is not given now a comparison finds once the disk can tell of it ( told_again() )
-				reported.update(('untold',folder[:-1]) for folder in keep_folder_rights(backup_entries,manifest,monitor_path,pool_guard,paused))
 			def drop_what_changes_nothing() -> None:
 				# a delete of what the vault holds no path of would make a version with no change. dropping it is safe: deletes
 				# replay first, onto a version that holds only the tracked rows, so such a delete would remove nothing. after
 				# a paused drop, as a move into a paused folder deletes its source, which may be untracked
-				dropped = fit_to_rows(backup_entries,manifest,monitor_path)
+				dropped = fit_to_rows(backup_entries,manifest,monitor_path,touched,skip)
 				if dropped:
 					backuperTeeLogToTl(job_name,f'Dropped {dropped} delete entries of paths the vault does not track')
 				all_drop_out()
@@ -18138,11 +18180,12 @@ def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str, job_name:str = 
 		say_never_kept(monitor_entry.name if isinstance(monitor_entry, Opened) else monitor_entry, never, job_name)
 	return differ
 
-def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 'str | None':
+def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 'str | bool | None':
 	'''
-	The rel by which the folder of monitor_path that holds rel (no trailing /) lists the entry that a look finds at rel, a name that a batch's event took away, where that is another one: a filesystem that takes two names that
-	differ in case alone for one (a Windows share, FAT, exFAT) finds an entry renamed so by the name it had, and one that lists a name otherwise than it was made (FAT mounted shortname=lower) finds one made anew. None where the folder lists rel
-	itself, or where nothing tells by what name it lists the entry. A file's name is looked for with one letter in the other case, an ASCII one where it has one (vfat mounted utf8 folds no other), and by the other way to write its accents (a
+	The rel by which the folder of monitor_path that holds rel (no trailing /) lists the entry that a look finds at rel, a name that a batch's event gave, where that is another one: a filesystem that takes two names that
+	differ in case alone for one (a Windows share, FAT, exFAT, an ext4 folder with casefold) finds an entry renamed so by the name it had, and one written so by the name that the program gave, and one that lists a name otherwise than it was made
+	(FAT mounted shortname=lower) finds one made anew. None where the folder lists rel
+	itself, or where nothing tells by what name it lists the entry, and False where a look showed that the folder tells the cases of ASCII letters apart. A file's name is looked for with one letter in the other case, an ASCII one where it has one (vfat mounted utf8 folds no other), and by the other way to write its accents (a
 	folder can take those two for one and tell the cases apart): where nothing is there by either, as in a folder that tells both apart, nothing more is asked. A folder is not looked for by another spelling (a Linux CIFS client gives up the
 	server's file numbers over such a look): its parent is listed. listings keeps {a folder: its names, {a name in lower case or by its letters(): that name}}, the second empty where the name the listing was made for is listed, and a name that is
 	in neither is looked for in a new listing, as it can have been made since. Raises OSError where the folder cannot be listed.
@@ -18151,7 +18194,7 @@ def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 's
 		>>> with tempfile.TemporaryDirectory() as folder:
 		...     for name in ('readme', 'Readme', 'k', '2019'): open(os.path.join(folder, name), 'w').close()
 		...     [renamed_in_case(folder, name, False, {}) for name in ('readme', 'k', '2019')]
-		[None, None, None]
+		[None, False, None]
 	'''
 	folder, name = os.path.split(os.path.join(monitor_path, rel))
 	if not is_dir:
@@ -18160,7 +18203,7 @@ def renamed_in_case(monitor_path:str, rel:str, is_dir:bool, listings:dict) -> 's
 		others = turned, unicodedata.normalize('NFD', name), unicodedata.normalize('NFC', name)
 		# (lexists() answers False for one that the locale cannot encode)
 		if not any(other not in (None, name) and os.path.lexists(os.path.join(folder, other)) for other in others):
-			return None
+			return False if re.search('[A-Za-z]', name) else None
 	listed, alike = listings.get(folder, ((), {}))
 	if name not in listed and name.lower() not in alike and letters(name) not in alike:
 		listed = set(os.listdir(folder))

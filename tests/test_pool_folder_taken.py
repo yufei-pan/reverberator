@@ -287,11 +287,11 @@ def question(pool, monkeypatch) -> list:
 			asked.append(True)
 		given[:] = [(entries, len(entries))]
 		return answer
-	def fitted(entries, manifest, monitor_path):
+	def fitted(entries, manifest, monitor_path, *touched):
 		# the next step of the batch after the question, which gets the entries that are replayed
 		if given and given.pop() != (entries, len(entries)):
 			asked.append('compared')
-		return real_fit(entries, manifest, monitor_path)
+		return real_fit(entries, manifest, monitor_path, *touched)
 	monkeypatch.setattr(rv, 'a_disk_cannot_tell', noted)
 	monkeypatch.setattr(rv, 'fit_to_rows', fitted)
 	return asked
