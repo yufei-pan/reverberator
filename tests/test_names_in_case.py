@@ -1835,6 +1835,51 @@ def test_what_a_look_finds_below_a_link_is_no_entry_of_the_version(tmp_path, mon
 	assert [rv.listed_name(str(version / 'Sub'), 'x'), rv.listed_name(str(version), '\u2764')] == ['X', rv.UNTOLD_NAME]
 
 
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_a_file_in_a_folder_whose_name_the_vault_cannot_store_is_left_out_and_the_rest_is_backed_up(job, monkeypatch, event):
+	# FAILS where each folder above it is looked at in the version, the one that the version leaves out among them: a vault that cannot take such a name answers that look with an error
+	monkeypatch.setenv('REVERB_VIEW_GROUND_TRUTH', '0')
+	# the folder of a systemd unit, whose name holds a backslash, which a Windows share mounted without posix refuses in any call: EINVAL
+	name = 'dev-disk-by\\x2did.device.wants'
+	disk = rv.unstoring_disk
+	monkeypatch.setattr(rv, 'unstoring_disk', lambda table, places, types=None: ('/srv/share', 'smb3') if types is rv.RESERVED_ASKED else disk(table, places, **({} if types is None else {'types': types})))
+	vault = Vault(job, monkeypatch, 'casefold', {'system/a.service': 'a', 'k': 'k'})
+	top = os.path.realpath(job.vault) + '/'
+	def refusing(call):
+		def asked(path='.', *args, **kwargs):
+			if isinstance(path, (str, bytes)) and '\\' in os.fsdecode(path) and (kwargs.get('dir_fd') is not None or os.path.abspath(os.fsdecode(path)).startswith(top)):
+				raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+			return call(path, *args, **kwargs)
+		return asked
+	for function in ('lstat', 'stat', 'mkdir', 'open', 'listdir', 'scandir'):
+		monkeypatch.setattr(os, function, refusing(getattr(os, function)))
+	vault.write({f'system/{name}/x.mount': 'x', 'k': 'k2'})
+	vault.said.clear()
+	assert vault.attempt((event, f'system/{name}/x.mount'), ('modify', 'k')) is True
+	with open(os.path.join(rv.list_versions(job.job_vault)[-1].path, 'k')) as f:
+		assert f.read() == 'k2'
+	assert any(line.startswith('NOT BACKED UP: ') for line in vault.said), vault.said
+
+
+def test_no_name_is_looked_for_behind_a_link_in_the_place_of_a_folder_above_it(job, monkeypatch):
+	# FAILS where the folder that is listed is looked at alone, not those above it: D has its row yet and is a link by now, to itself or to a folder that holds another name
+	version, outside = os.path.join(job.job_vault, version_name(1)), os.path.join(job.root, 'outside')
+	os.makedirs(os.path.join(outside, 'sub'))
+	os.makedirs(version)
+	with open(os.path.join(outside, 'sub', 'F'), 'w') as f:
+		f.write('elsewhere')
+	os.symlink('D', os.path.join(version, 'D'))
+	os.symlink(outside, os.path.join(version, 'E'))
+	Folding(monkeypatch, os.path.realpath(job.root), 'casefold')
+	manifest = rv.VaultManifest(job.job_vault)
+	manifest.begin()
+	for folder in ('D/', 'D/sub/', 'E/', 'E/sub/'):
+		manifest.add(folder)
+	assert [manifest.held_as(version, rel) for rel in ('D/sub/f', 'E/sub/f')] == ['D/sub/f', 'E/sub/f']
+	manifest.rollback()
+	manifest.close()
+
+
 def test_a_copy_whose_folder_became_a_link_has_nothing_looked_at_or_removed_behind_it(job, monkeypatch):
 	# D, above the place of a new copy, is a link: where the vault takes two names for one the place is asked for the name that stands there, and never through the link, where another name than the copy's is
 	outside = os.path.join(job.root, 'outside')

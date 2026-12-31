@@ -559,6 +559,25 @@ def test_a_file_is_read_on_its_disk_only_where_the_disk_shows_the_same_owner_and
 	assert given == [path]
 
 
+def test_a_file_whose_place_on_the_disk_has_another_mode_by_the_time_that_it_is_opened_is_read_through_the_pool(job, fake_pool, monkeypatch):
+	# FAILS where what is opened on the disk is told from what the pool shows by its size and time alone
+	path = os.path.join(job.monitor, 'd', 'image')
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	with_holes(path, 1 << 24)
+	place, _ = on_a_disk_of_a_pool(job, fake_pool, monkeypatch, job.monitor, 'd/image')
+	read_where, found = rv.read_where, []
+	def told(source, st, tell):
+		found.append(read_where(source, st, tell))
+		if found[-1] == place:
+			os.chmod(place, st.st_mode & 0o7777 ^ 0o044)
+		return found[-1]
+	monkeypatch.setattr(rv, 'read_where', told)
+	given = opened_for_cp(monkeypatch)
+	run_backup(job)
+	assert place in found and given == [path]
+
+
 def test_a_file_is_read_on_its_disk_only_where_it_is_on_the_pools_own_filesystem(job, fake_pool, monkeypatch):
 	# FAILS where a file of another filesystem in the pool's folders, which has a device number of its own, is read on a disk
 	path, _, given = read_where_shown(job, fake_pool, monkeypatch, lambda st: {'st_dev': st.st_dev + 1})

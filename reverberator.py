@@ -5440,8 +5440,8 @@ def pool_places(root:str, pool:'PoolState') -> list:
 def disk_places(folder:str, mount_table:list, pools:list) -> list:
 	'''
 	The place of folder (resolved) on each disk of the one of pools (PoolStates) that shows it, as pool_places() gives them, a disk's place on another of pools, one mounted
-	below that disk, after its places on the disks of that one: a disk can be mounted below one of them, or in that pool. [] where none of them shows folder, as where another filesystem is mounted over it (mount_table), or where
-	the disks of the one that does are not known.
+	below that disk, after its places on the disks of that one: a disk can be mounted below one of them, or in that pool. Of a pool that another user serves its own disks alone, as its list is that user's word, so
+	that what is asked stays a look a disk. [] where none of pools shows folder, as where another filesystem is mounted over it (mount_table), or where the disks of the one that does are not known.
 
 	Examples:
 		>>> pool, ext4 = (b'2', b'0:42', b'/', b'pool', MERGERFS_FSTYPE), (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')
@@ -5456,11 +5456,11 @@ def disk_places(folder:str, mount_table:list, pools:list) -> list:
 	pool = max(above, key=lambda pool: len(pool.pool), default=None)
 	if pool is None or (mount_holding(mount_table, folder) or ('',))[0] != pool.pool:
 		return []
-	# never the same pool again, so a pool that lists a folder of its own ends
-	others = [other for other in pools if other.pool != pool.pool]
+	# never the same pool again, so a pool that lists a folder of its own ends, and none below one that another user serves
+	others = [other for other in pools if other.pool != pool.pool] if len(pools) < 2 or not other_users_mounts([(pool.pool, mount_fingerprint(mount_table, folder))]) else []
 	return [at for place in pool_places(folder, pool) for at in (*disk_places(place, mount_table, others), place)]
 
-def disks_tell(folder:str, mount_table:list, pools:list, name:str = None, out = None, theirs:list = ()):
+def disks_tell(folder:str, mount_table:list, pools:list, name:str = None, out = None, theirs:list = (), roots:dict = {}, whole:list = None):
 	'''
 	What each disk of the mergerfs pool that shows folder lists at its place there, as (name, OSError): each name, a folder's ending with /, with an error that says the pool
 	did not show it, for a caller that did not see it through the pool; and (None, error) for a disk that cannot list its place. A disk with no folder there tells nothing.
@@ -5471,24 +5471,33 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None, out = 
 	One listing a disk: 10,000 folders on 20 disks take 0.3 to 0.8 s. With name, that one name alone is asked, by an lstat at its place on each disk, which gives the same
 	answers: a walk asks for one name at a time, and listing a large folder for each would cost its size each time. mount_table and pools as disk_places() has them:
 	PoolGuard.tell is this with both given, and with out (PoolGuard.out()), which names the mount point of a disk that is out, at or above a place, or below it where the folder of that one is not there: nobody can tell what that one
-	holds there. theirs: the pools that another user serves, which pools_to_ask() leaves out; where none of pools shows folder, out is asked at the places on their disks, and nothing of those is listed.
+	holds there. theirs: the pools that another user serves, which pools_to_ask() leaves out: out is asked at the places on the disks of each too that has folder below its mount point with no mount of mount_table between, and nothing of those is listed.
+	mount_table is the one without the mounts that another user serves (PoolGuard), so what is out, and an error of a disk, is told whoever covers the folder. whole: the mount table with those of them that this process can look into, None where every name counts. A name is told only
+	where whole shows its place on the disk too: what such a mount lies over is not what the pool shows there, so what is removed in the mount is not held by the disks under it.
+	roots: {a path of the guard's: where it leads}: what is asked in one of them is taken as it is written from there on, so what a link put in the place of a folder in it since leads to is not asked in its stead.
 	'''
-	folder = real_path(folder)
+	folder = os.path.normpath(folder)
+	root = next((root for root in roots if (folder + '/').startswith(root + '/')), None)
+	folder = real_path(folder) if root is None else roots[root] + folder[len(root):]
 	mine = disk_places(folder, mount_table, pools)
-	for place in mine or disk_places(folder, mount_table, theirs):
+	shown = mine if whole is None else disk_places(folder, whole, pools)
+	for place in itertools.chain(mine, (place for pool in theirs if (folder + '/').startswith(pool.pool + '/') and mount_fingerprint(mount_table, folder) == mount_fingerprint(mount_table, pool.pool) for place in pool_places(folder, pool))):
 		if out is not None and (point := out(place if name is None else os.path.join(place, name))):
 			yield None, OSError(errno.ENODEV, f'the disk of {point} is out: mount it again, or retire it: unmount it if it is still mounted, move {point} aside there, not through the pool, and restart reverberator (once more after moving files back)')
 			continue
-		if not mine:
+		if place not in mine:
 			continue
 		try:
 			if name is not None:
 				path = os.path.join(place, name)
-				yield name + '/' * stat.S_ISDIR(os.lstat(path).st_mode), OSError(f'the pool did not show {path}')
+				is_dir = stat.S_ISDIR(os.lstat(path).st_mode)
+				if place in shown:
+					yield name + '/' * is_dir, OSError(f'the pool did not show {path}')
 				continue
 			with os.scandir(place) as entries:
 				for entry in entries:
-					yield entry.name + '/' * entry.is_dir(follow_symlinks=False), OSError(f'the pool did not show {entry.path}')
+					if place in shown:
+						yield entry.name + '/' * entry.is_dir(follow_symlinks=False), OSError(f'the pool did not show {entry.path}')
 		except (FileNotFoundError, NotADirectoryError):
 			continue
 		except OSError as e:
@@ -6794,8 +6803,9 @@ class PoolGuard:
 	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
 	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	tell is disks_tell() of a folder in one of the paths but vault, of the disks as the step began, or None where none of them was on a pool; of one that another user serves it tells the disks that are out below its own alone. It tells nothing
-	where the disks were not known then, as require() fails such a step. vault_tell is the same of a folder in vault. Both ask the disks of a pool that is a branch of one of these pools too, and of one below that, where root or this process's
-	user serves it; no check holds such a pool, so a step goes on where its disks are folders with no marker, or where one is out: what that one holds counts as gone.
+	where the disks were not known then, as require() fails such a step. With mounts given, what it is asked of in one of those paths is asked by the folder's name below it, whatever link has been put on the way since. A FUSE mount that another
+	user serves covers nothing of what it or vault_tell is asked of, with mounts or without (a name is told only where none that anybody can look into lies over its folder, disks_tell()). vault_tell is the same of a folder in vault. Both ask the disks of a pool that is a branch of one of these pools too, and of one below that, where root or this process's
+	user serves it (with_pools_below()). Of the disks of such a pool a check holds those alone that fstab names (pool_state()): a step goes on where its disks are folders with no marker, and where one is out that fstab does not name: what that one holds counts as gone.
 	mounts: the places, each ending with /, of the mounts below the disks that show in the paths but vault: those there as the step began, and those given, which the batch before knew or the last commit recorded.
 	With none given, as for a command that reads a vault, none is asked. pools: the states of the paths but vault.
 	'''
@@ -6811,14 +6821,22 @@ class PoolGuard:
 				unread = PoolState(None, (), mount_table_unreadable(e), None)
 		self.states = [(path, state) for path, state in ((path, unread or pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
+		# the table without the mounts that another user serves, whatever type they give themselves, built only where a pool is asked, and once
+		seen = functools.cache(lambda: [mount for mount in mount_table or () if not other_users_mounts([mount])])
 		def tell_of(vault):
 			states = with_pools_below([state for path, state in self.states if (path == self.vault) == vault], mount_table or [])
 			pools = pools_to_ask(states, mount_table)
 			# of a pool that another user serves the disks that are out below its own are asked for alone
 			theirs = [] if vault or mounts is None else [state for state in states if state not in pools and state.ids]
-			return functools.partial(disks_tell, mount_table=mount_table, pools=pools, out=None if vault else self.out, theirs=theirs) if pools or theirs else None
+			# a FUSE mount that another user serves covers nothing here: it can be gone by the time that a folder below it is asked of. and one that only that user can look into (private_mount()) keeps no name from counting: nothing is seen to go from it
+			return functools.partial(disks_tell, mount_table=seen(), pools=pools, out=None if vault else self.out, theirs=theirs, roots={} if vault else roots,
+				whole=None if len(seen()) == len(mount_table) else [mount for mount in mount_table if not private_mount(mount[1])]) if pools or theirs else None
+		# (a version's own forward links are followed, so nothing of the vault is a root, and a command that reads a vault gives none)
+		roots = {} if mounts is None else {given: real for path in map(os.path.normpath, paths) if path != self.vault for real in [real_path(path)] for given in (path, real)}
 		self.tell, self.vault_tell = tell_of(False), tell_of(True)
-		self.pools = [state for path, state in self.states if path != self.vault]
+		# (the path, its PoolState) of each but the vault, and the states alone
+		self.held = [(path, state) for path, state in self.states if path != self.vault]
+		self.pools = [state for _, state in self.held]
 		self.mounts = set() if mounts is None else mounts | self.mounted(mount_table or [])
 		# the mount table that out() asks, read at its first question since this was last let go: after a comparison's walk (compare_scopes())
 		self.table = None
@@ -6832,7 +6850,7 @@ class PoolGuard:
 	def mounted(self, mount_table:list) -> set:
 		'''The mounts of mount_table that belong into mounts, those that only their own user can look into left out (private_mount()).'''
 		mount_table = [mount for mount in mount_table if not private_mount(mount[1])]
-		return {place + '/' for path, state in self.states if path != self.vault for place in pool_inner_mounts(mount_table, real_path(path), state)}
+		return {place + '/' for path, state in self.held for place in pool_inner_mounts(mount_table, real_path(path), state)}
 
 	def out(self, place:str) -> 'str | None':
 		'''The one of mounts at or above place whose disk is out now (mount_out()), None where there is none. The mount table is read at the first question after a walk, so a disk that went during that walk is out, and once for all the questions that follow, as there can be one for each of thousands of folders. So is the device of a FAT one (reads()), which is read once for each of those tables.'''
@@ -7182,33 +7200,68 @@ def mount_out(point:str, mount_table:list, pooled:bool = False, read:'bool | Cal
 		raise JobFailure(fstab_unreadable(e)) from e
 	return fstab_names_it(point, fstab) if point in fstab else None
 
-def as_shown(rels, monitor_path:str, pool:'PoolState | None') -> dict:
-	'''{each of rels, inner mount points (paused_inner_mounts()): the folder rel at which monitor_path shows it}: itself, or for one below a disk of pool where the pool shows it, mounted or not ('' where it shows as monitor_path, or as a folder above it).'''
-	root = real_path(monitor_path)
-	shown = {} if pool is None else pool_inner_mounts([(rel[:-1], ()) for rel in rels if rel.startswith('/')], root, pool)
+def as_shown(rels, monitor_path:str, held:list) -> dict:
+	'''
+	{each of rels, inner mount points (paused_inner_mounts()): the folder rel at which monitor_path shows it}: itself, or for one below a disk of a pool where that pool shows it, mounted or not ('' where it shows as monitor_path, or as a
+	folder above it). held gives the pools, as (a path, the PoolState of the pool that holds it, or None): of monitor_path, and of the pools mounted in it (PoolGuard.held).
+	'''
+	root, mounts = real_path(monitor_path), [(rel[:-1], ()) for rel in rels if rel.startswith('/')]
+	shown = {place: path for at, pool in held if pool is not None for place, path in pool_inner_mounts(mounts, real_path(at), pool).items()}
 	return {**{rel: rel for rel in rels}, **{place + '/': '' if path == root else os.path.relpath(path, root) + '/' for place, path in shown.items()}}
 
-def keep_folder_rights(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, pool_guard:'PoolGuard', paused:set) -> list:
+def gives_rights(shown:tuple, held:tuple) -> bool:
 	'''
-	Take out of backup_entries each change of a folder that gives it rights or another owner while a disk of the pool cannot tell of that folder (PoolGuard.tell), as one that is out, and return their paths: the version's folder holds that disk's files, and what shows
-	meanwhile can be a folder of that name on another disk, made since or there all along. What only takes rights away stays in, as of a folder that somebody closed, but at the mount point of a disk that is out (paused, as paused_inner_mounts() gives them): what
-	shows there is the bare folder, whatever its mode. One lstat for each folder that changed, and for one whose change can be taken out one on each disk.
+	Whether a folder with the metadata shown (entry_metadata()) lets anybody do what one with held does not: by another owner or group, by a bit more in its mode, where a sticky bit that goes counts as one only if somebody besides the owner can still write and nothing is taken from the group or the others, or, where its mode gives
+	any to others than its owner, by an access list (ACCESS_LIST) that names others, or gives them other rights. What a list gives at most, and to those that it does not name, is in the mode's own bits. A link in a folder's place says
+	nothing of its rights, so it counts as given some.
+
+	Examples:
+		>>> acl = lambda *entries: bytes((2, 0, 0, 0)) + b''.join(bytes((tag, 0, rights, 0, 9, 0, 0, 0)) for tag, rights in entries)
+		>>> modes = lambda shown, held: gives_rights((shown, 0, 0, 5, ()), (held, 0, 0, 6, ()))
+		>>> modes(0o700, 0o755), modes(0o755, 0o700), modes(0o705, 0o750), modes(0o777, 0o1777), modes(0o1777, 0o777), modes(0o700, 0o1777), modes(0o770, 0o1777), gives_rights((0o700, 1, 0, 5, ()), (0o700, 0, 0, 5, ()))
+		(False, True, True, True, False, False, False, True)
+		>>> lists = lambda mode, shown, held: gives_rights((mode, 0, 0, 5, [(ACCESS_LIST, shown)] if shown else ()), (0o770, 0, 0, 5, [(ACCESS_LIST, held)] if held else ()))
+		>>> ann = acl((2, 7), (4, 0), (16, 7))
+		>>> lists(0o750, b'', ann), lists(0o750, ann, b''), lists(0o750, acl((2, 7), (4, 0), (16, 5)), ann), lists(0o700, b'', ann)
+		(True, True, False, False)
 	'''
-	folders = [path for path, values in backup_entries.items() if values.event == 'attrib' and path.endswith('/')] if pool_guard.tell else ()
-	places = as_shown(paused, monitor_path, pool_guard.state_of(monitor_path)).values() if folders else ()
-	kept = []
-	for path in folders:
-		rel = os.path.relpath(path, monitor_path) + '/'
-		# the folder itself, not what a link at its place leads to
-		record, st = manifest.lookup(rel), monitored_stat(path[:-1])
-		# (a mode of -1 is one whose copy failed: any right is new to it. A folder with no row, as one under a folder that this batch renames, is found by the comparison after the replay)
-		if record is not None and rel not in places and isinstance(st, os.stat_result) and (st.st_uid, st.st_gid) == (record.uid, record.gid) and not st.st_mode & ~max(record.mode, 0):
-			continue
-		folder, name = os.path.split(path[:-1])
-		if any(told is None for told, _ in pool_guard.tell(folder, name=name)):
+	# of each list the entries of a named user, the owning group and a named group (mode_without_list()), from its whole value (entry_metadata() keeps it so); a link has none
+	named, listed = ([value[at:at + 8] for at in range(4, len(value), 8) if value[at] in (2, 4, 8)] for value in (dict(*side[4:]).get(ACCESS_LIST, b'') for side in (shown, held)))
+	return 'link' in (shown[0], held[0]) or shown[1:3] != held[1:3] or shown[0] & ~held[0] & ~stat.S_ISVTX != 0 or shown[0] & 0o022 != 0 and held[0] & ~shown[0] & (stat.S_ISVTX | 0o077) == stat.S_ISVTX or shown[0] & 0o077 != 0 and named != listed
+
+def keeps_rights(rel:str, shown:'str | Opened | tuple', held:'str | tuple', monitor_path:str, pool_guard:'PoolGuard | None', reported:'set | None') -> bool:
+	'''
+	Whether the versions keep the mode, the owner and the access list that the newest one has of the folder rel ('' the monitored folder), held, and do not take those of shown, the monitored one (each a folder's path, shown as it was
+	opened too, or its entry_metadata()): a disk of the pool cannot tell of that folder (PoolGuard.tell), as one that is out, and shown gives rights that held does not (gives_rights()). The version's folder holds that disk's files, and what
+	shows meanwhile can be a folder of that name on another disk, made since or there all along. What only takes rights away is taken, as of a folder that somebody closed, but not at the mount point of a disk that is out below one of the monitored folder's own pool: what shows there is the
+	bare folder, whatever its mode. The monitored folder's own closing is taken there too, into its record alone. A folder that keeps its own goes into reported, to be compared once each disk can tell of it (told_again()). The disks are asked by the name alone, whatever stands above it by now, and none where rights are only
+	taken away, but at such a mount point. One that cannot be looked at counts as given some.
+	'''
+	if pool_guard is None or not pool_guard.tell:
+		return False
+	path = os.path.join(real_path(monitor_path), rel).rstrip('/')
+	try:
+		given = gives_rights(*(side if isinstance(side, tuple) else entry_metadata(side) for side in (shown, held)))
+	except OSError:
+		given = True
+	pool = pool_guard.state_of(monitor_path)
+	bare = rel != '' and pool is not None and any(pool_guard.out(place) == place for place in pool_places(path, pool))
+	if not bare and not (given and any(told is None for told, _ in pool_guard.tell(os.path.dirname(path), name=os.path.basename(path)))):
+		return False
+	if reported is not None:
+		reported.add(('untold', os.path.join(monitor_path, rel).rstrip('/')))
+	return True
+
+def keep_folder_rights(backup_entries:dict, version_path:str, monitor_path:str, pool_guard:'PoolGuard', reported:'set | None') -> None:
+	'''
+	Take out of backup_entries each change of a folder's attributes that the versions do not take now (keeps_rights()), version_path being the newest one's folder: so none makes a version. The replay asks once more, of the folder that it has
+	opened (WrittenFolders.settle()). One with nothing at its place in the version, as one under a folder that this batch renames, is found by the comparison after the replay.
+	'''
+	# (none off a pool, where nothing is asked)
+	for path in [path for path, values in backup_entries.items() if values.event == 'attrib' and path.endswith('/')] if pool_guard.tell else ():
+		# not through a link that the version holds in the place of a folder above it: the version has no such folder then
+		if real_folders_to(version_path, rel := os.path.relpath(path, monitor_path), missing_ok=True) and keeps_rights(rel, path[:-1], os.path.join(version_path, rel), monitor_path, pool_guard, reported):
 			del backup_entries[path]
-			kept.append(path)
-	return kept
 
 def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None, alone:set = frozenset()) -> set:
 	'''
@@ -7222,7 +7275,7 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	root = real_path(monitor_path)
 	# what the pool shows of a disk mounted below one of its own is mounted, and asked at that place alone
 	shown = set() if pool is None else {*pool_inner_mounts(mount_table, root, pool).values()} - {point for point, _ in mount_table}
-	places = as_shown(remembered, monitor_path, pool)
+	places = as_shown(remembered, monitor_path, [(monitor_path, pool)])
 	known = {places[rel] for rel in remembered if rel.startswith('/')}
 	paused = set()
 	for rel in remembered:
@@ -7243,9 +7296,10 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 def carried_along(remembered:list, backup_entries:dict, monitor_path:str, mount_table:list, pools:list) -> list:
 	'''
 	remembered, the inner mount points of the last commit (paused_inner_mounts()), each at its place after the renames of a batch (backup_entries, in the order of their replay): a folder took the mount points in it along, mounted or
-	not, and the replay takes along what the vault holds of them. A folder that one of pools (PoolGuard.pools) shows was renamed on each disk of that pool too, but where the disks say otherwise.
+	not, and the replay takes along what the vault holds of them. A folder that one of pools (PoolGuard.pools) shows was renamed on each disk of that pool too, but where the disks say otherwise; not in a pool that another user serves,
+	as which disks it has is that user's word (pools_to_ask()).
 	'''
-	root, carried = real_path(monitor_path), remembered
+	root, carried, pools = real_path(monitor_path), remembered, pools_to_ask(pools, mount_table)
 	def places(folder:str) -> list:
 		rel = os.path.relpath(folder, monitor_path)
 		return [place + '/' for place in (rel, *disk_places(os.path.join(root, rel), mount_table, pools))]
@@ -7687,11 +7741,11 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, tell = None, r
 			del unread[parent]
 	return list(folders), files
 
-def told_again(untold:dict, monitor_path:str, tell, inner_rels:set) -> list:
+def told_again(untold:dict, monitor_path:str, tell, inner_rels:set, out:set = frozenset()) -> list:
 	'''
 	The keys of untold, the backuper's {key: a place in monitor_path that a disk of its mergerfs pool could not tell of}, of whose places the pool and every disk can tell now (quiet_look(); tell, the batch's PoolGuard.tell, of the name there and of
 	a folder's listing). The outermost place first, and none below one that waits, whatever can be told of it: what lies deeper waits for the outer one too. None of a place at or under a folder of inner_rels, the inner mount points of the batch's table, is asked, as a mount that no longer answers
-	would hold every batch: it waits for its mount to go, or a start.
+	would hold every batch: it waits for its mount to go, or a start. Nor any in a folder of out, those (with a /) at which monitor_path shows a mount point whose disk is out: that one answer is the answer for all below it, of which there can be thousands.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as root:
@@ -7700,7 +7754,7 @@ def told_again(untold:dict, monitor_path:str, tell, inner_rels:set) -> list:
 		...     told_again(untold, root, lambda folder, name=None: answers.get(name, []), {'usb/'})
 		['well']
 	'''
-	told, waiting, listings = [], set(), {}
+	told, waiting, listings = [], set(out), {}
 	for key, place in sorted(untold.items(), key=lambda item: item[1]):
 		if tell and not at_or_under(os.path.relpath(place, monitor_path) + '/', inner_rels) and not inside_folders(place, waiting):
 			if link_on_the_way(os.path.dirname(place), monitor_path) is not None:
@@ -8449,7 +8503,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			reported = Reported()
 			# [Q59] the inner mount points of the batch's own table, whose paths are not looked at
 			inner_rels = inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)) if unread or untold else set()
-			told = told_again(untold, monitor_path, pool_guard.tell, inner_rels)
+			# the folders at which a mount point shows whose disk is out: nothing below them can be told, so none there is asked for by itself
+			out = {os.path.join(monitor_path, rel) for place, rel in as_shown(pool_guard.mounts if untold else (), monitor_path, pool_guard.held).items() if mount_out(place[:-1], table[0].mount_table, pooled=True)}
+			told = told_again(untold, monitor_path, pool_guard.tell, inner_rels, out)
 			if unread and not full_comparison:
 				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
 				# its folders gone), so what reads is compared in this batch: a file alone, never through its folder ( spec §16 )
@@ -9371,9 +9427,10 @@ def do_backup(backup_entries:dict,
 		newest = next(reversed(vaultInfo.vault_info_dict), None)
 		were_remembered = remembered_inner_mounts(manifest,None if newest is None else vaultInfo.vault_info_dict[newest].path)
 		remembered_mounts = carried_along(were_remembered,backup_entries,monitor_path,mount_table,pool_guard.pools)
-		# a place below no disk of a pool that is there, as where its pool and the disk under it are not mounted, or the pool was given up, is asked nothing and stays
+		# a place below no disk of a pool that is there, as where its pool and the disk under it are not mounted, or the pool was given up, is asked nothing and stays; and so is one that every pool that shows it, one mounted in the monitored folder too, shows in a folder that the skip list leaves out
 		disks = tuple(disk.rstrip('/') + '/' for state in pool_guard.pools for disk, _ in state.ids)
-		unasked = {place for place in remembered_mounts if place.startswith('/') and not place.startswith(disks)}
+		views = [as_shown(remembered_mounts,monitor_path,[one]) for one in pool_guard.held]
+		unasked = {place for place in remembered_mounts if place.startswith('/') and (not place.startswith(disks) or (rels := {view[place] for view in views} - {place}) and all(skips_folder_or_parent(skip,rel) for rel in rels))}
 		remembered_mounts = [rel for rel in remembered_mounts if rel not in unasked]
 		# the places the guard asks: those mounted now and those the last commit recorded, each at its place after this batch's renames. None is dropped by a look, which finds nothing where the folder above is away
 		pool_guard.mounts = pool_guard.mounted(mount_table).union(place for place in remembered_mounts if place.startswith('/'))
@@ -9603,7 +9660,8 @@ def do_backup(backup_entries:dict,
 						backuperTeeLogToTl(job_name,f'Dropped {dropped} backup entries in unmounted inner mounts')
 						if not backup_entries:
 							backuperTeeLogToTl(job_name,'No backup entries left outside unmounted inner mounts',ok=True)
-				drop_what_opens_a_folder()
+				# what a folder is not given now a comparison finds once the disk can tell of it ( told_again() )
+				keep_folder_rights(backup_entries,latest_version_info.path,monitor_path,pool_guard,reported)
 				# one with no events, of scanned folders alone, holds what their comparison found, which asked the disks itself
 				if touched is not None and pool_guard.tell and (place := a_disk_cannot_tell(backup_entries,manifest,monitor_path,pool_guard.tell,untold)):
 					# compared below, as a batch whose events collapsed to none is: at the places its events touched, and at each entry's own, as a scanned folder's comparison can have found it. a comparison knows no moves, so
@@ -9694,12 +9752,12 @@ def do_backup(backup_entries:dict,
 				if tree is not None:
 					manifest.rollback()
 				raise
+			# a disk that went during the wait is out to the questions that follow
+			pool_guard.table = None
 			if tree is None and backup_entries and paused != paused_at_first:
 				# a disk that a look since the start paused took its entries along: what is left may be deletes of paths the vault does not track now (a move
 				# into the disk's folder deleted its source), or entries that all drop out (a gone create), which would make a version that
-				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now, by a mount table of now
-				pool_guard.table = None
-				drop_what_opens_a_folder()
+				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now
 				drop_what_changes_nothing()
 			# the batch's one reading of the root, after the look (the monitored disk is there) and the wait: it is compared once, with
 			# the newest committed version's record (for a roll-forward the version before the tree, whose record the hand-over copied
@@ -9707,7 +9765,7 @@ def do_backup(backup_entries:dict,
 			# reading differs from that record by the batch's rule (the mtime only where the batch compares folder mtimes), and the record
 			# keeps it; a change made after this reading is left whole to the batch its own event brings
 			try:
-				root_now = root_meta_now(monitor_path)
+				root_now = root_meta_to_record(root_meta_now(monitor_path),monitor_path,latest_version_info.path,pool_guard,reported)
 			except OSError as e:
 				if tree is None and not backup_entries:
 					# a batch with nothing else left has only the root to judge: a read that fails fails the attempt, never a commit of no
@@ -9921,7 +9979,7 @@ def do_backup(backup_entries:dict,
 		# A first version has no record to differ from: record_root_meta() reads the root for it, and it names nothing
 		if root_now is None and latest_version_info is not None:
 			try:
-				root_now = root_meta_now(monitor_path)
+				root_now = root_meta_to_record(root_meta_now(monitor_path),monitor_path,latest_version_info.path,pool_guard,reported)
 			except OSError:
 				pass
 			else:
@@ -16360,7 +16418,7 @@ def entry_metadata(path:'str | int | Opened') -> tuple:
 	'''
 	What copy_file_meta() copies, except its access time and the names a driver lists of its own, of the entry at path, by lstat, never
 	followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of the kernel's namespaces
-	(xattr_names()) as sorted (name, value) pairs, a long value told by its digest: xattr_told()), so two entries with equal ones need no copy between them. The access time is left out on
+	(xattr_names()) as sorted (name, value) pairs, a long value told by its digest, but the access list's: xattr_told()), so two entries with equal ones need no copy between them. The access time is left out on
 	purpose: a renamed move keeps the old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A
 	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out too: on an ntfs3 vault a moved file is
 	linked, not copied. A filesystem without extended attributes has none. path may be an open file's descriptor: then the file it names, by
@@ -16383,11 +16441,14 @@ def entry_metadata(path:'str | int | Opened') -> tuple:
 	if stat.S_ISLNK(st.st_mode):
 		return ('link', st.st_uid, st.st_gid, st.st_mtime_ns)
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
-		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow))) for names in [xattr_names(path)] for name in names if LISTED_TWICE.get(name) not in names)))
+		tuple(sorted((name, xattr_told(os.getxattr(path, name, **no_follow), name)) for names in [xattr_names(path)] for name in names if LISTED_TWICE.get(name) not in names)))
 
-def xattr_told(value:bytes) -> 'bytes | tuple':
-	'''An extended attribute's value as two entries' are compared: a long one by its length and digest, which take less than 64 bytes, as an entry on XFS can hold thousands of 64 KiB each.'''
-	return value if len(value) <= 64 else (len(value), xxhash.xxh3_128_digest(value))
+def xattr_told(value:bytes, name:str = '') -> 'bytes | tuple':
+	'''
+	An extended attribute's value as two entries' are compared: a long one by its length and digest, which take less than 64 bytes, as an entry on XFS can hold thousands of 64 KiB each. An access list, of which an entry has
+	one, is kept whole where name says it is one: gives_rights() reads its entries.
+	'''
+	return value if len(value) <= 64 or name == ACCESS_LIST else (len(value), xxhash.xxh3_128_digest(value))
 
 # the prefixes of the kernel's extended attribute namespaces, as include/uapi/linux/xattr.h defines them (its eight XATTR_*_PREFIX strings, read on
 # 2026-12-19 in Linux 6.12.122's copy of the header, and the same eight in Linux's master by a summary of it; os2. is JFS's, which lists an OS/2
@@ -17479,7 +17540,8 @@ class VaultManifest:
 		'''
 		parts = rel.split('/')
 		held = next(at for at in range(len(parts), -1, -1) if not at or self.tracks('/'.join(parts[:at])))
-		for at in range(held, len(parts)):
+		# a folder above it that has its row can be a link in the version by now: nothing of rel stands behind it. Those alone are looked at here: a vault can refuse a look at a name that it cannot store, which listed_name() meets itself
+		for at in range(held, len(parts)) if held == len(parts) or real_folders_to(version, '/'.join(parts[:held + 1]), missing_ok=True, strict=True) else ():
 			name = listed_name(os.path.join(version, *parts[:at]), parts[at])
 			if name is None:
 				break
@@ -18599,7 +18661,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	if pool_guard is not None:
 		# the walk is over: a disk that went during it is out to the questions below
 		pool_guard.table = None
-		keep_folder_rights(backup_entries, manifest, monitor_path, pool_guard, paused)
+		keep_folder_rights(backup_entries, version_path, monitor_path, pool_guard, reported)
 	if GREEN_LIGHT.is_set():
 		# only a complete walk tells deleted entries from ones it did not reach
 		deleted = []
@@ -19749,7 +19811,7 @@ def same_inode(first:os.stat_result, second:os.stat_result) -> bool:
 class WrittenFolders:
 	'''
 	The folders of the version a replay writes that end the backup with the monitored folder's metadata (settle()), by
-	rel with no trailing /: all of it for one the replay made or synced the attributes of, else only its times, for one
+	rel with no trailing /: all of it for one the replay made (whole True) or synced the attributes of ('held': one that the version had, which can have to keep its own rights, keeps_rights()), else only its times, for one
 	it made, removed or renamed an entry in, which moves a folder's mtime and ctime and nothing else of it. A rel
 	follows each folder move the replay makes after it (moved()), so it names the folder's place as the batch leaves the
 	version, the monitored folder's own. The version folder itself ('' or '.') is never one: it keeps the daemon's own,
@@ -19797,14 +19859,14 @@ class WrittenFolders:
 		for rel, whole in [(rel, self.whole.pop(rel)) for rel in under]:
 			self.add(dest + rel[len(source):], whole)
 
-	def settle(self, version_path:str, monitor_path:str, unsynced:list, paused = frozenset(), poll = None, writer:'TreeWriter' = None) -> list:
+	def settle(self, version_path:str, monitor_path:str, unsynced:list, paused = frozenset(), poll = None, writer:'TreeWriter' = None, keeps = lambda rel, source, dest: False) -> list:
 		'''
 		Give each folder the metadata of the monitored folder at its rel, opened once (Opened): its times by one request,
 		or all of it (TreeWriter.folder_meta(), whose failure appends the monitored folder to unsynced). A rel the
 		version holds no real folder at, through real folders (never through a link), or the tree no folder at (gone
 		since), is left alone, and so is one at or under a paused inner mount (paused, folder rels ending with /), whose
 		monitored folder is the bare mount point. poll, when given, is called before each folder (a pool guard's: a
-		disk that drops stops it with PoolNotReady). Each folder given the monitored one's times is kept in settled, as
+		disk that drops stops it with PoolNotReady). keeps, keeps_rights() of the batch, is asked of a folder that the version had as it is opened here: one that keeps its own rights gets the times alone. Each folder given the monitored one's times is kept in settled, as
 		( mtime_ns, its folder row ), for its row to record ( VaultManifest.set_folder_mtimes() ). Returns the rels whose
 		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
 		in any way but four is a VersionLookError: an absence (on a pool, one that each disk bears out: gone_from_version()), a path past the limit, a name the vault cannot store and a folder on the way it
@@ -19866,7 +19928,7 @@ class WrittenFolders:
 			st = source.st
 			if not stat.S_ISDIR(st.st_mode):
 				continue
-			if self.whole[rel]:
+			if self.whole[rel] and not (self.whole[rel] == 'held' and keeps(rel, source, dest)):
 				if writer.folder_meta(source, rel, unsynced):
 					recorded.append((st.st_mtime_ns, rel + '/'))
 				else:
@@ -20054,6 +20116,19 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 			raise
 		found, room = {}, -1
 	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, room < 0)
+
+def root_meta_to_record(now:RootMeta, monitor_path:str, version_path:str, pool_guard:'PoolGuard', reported:set) -> RootMeta:
+	'''
+	now, the batch's one reading of the monitored root (root_meta_now()), as the version is to record it, by the rule for every folder's rights (keeps_rights()): where a disk of the pool cannot tell of the root, as one that is out at its
+	place, with the owner, the mode and the extended attributes of the record that version_path, the newest committed version's folder, keeps, but where the root was only closed since. The root is then compared once each disk can tell of it.
+	'''
+	try:
+		kept = load_root_meta(version_path) if pool_guard.tell else now
+	except (OSError, ValueError):
+		# none to go by: root_meta_changed() says what that is
+		return now
+	shown, held = ((meta.mode, meta.uid, meta.gid, None, meta.xattrs.items()) for meta in (now, kept))
+	return kept._replace(atime_ns=now.atime_ns, mtime_ns=now.mtime_ns) if keeps_rights('', shown, held, monitor_path, pool_guard, reported) else now
 
 def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
@@ -21596,16 +21671,16 @@ class TreeWriter:
 		self.ensure_real(rel)
 		self.flush_if_needed()
 		names = self.vault_names
-		if isinstance(source, str):
-			path = source
-			try:
-				source = Opened(path, names.monitor_path)
-				if not stat.S_ISDIR(source.st.st_mode):
-					raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
-			except OSError as e:
-				unsynced.append(path)
-				backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy metadata {path} -> {self.path(rel)}: {e.strerror}')
-				return False
+		path = source if isinstance(source, str) else source.name
+		try:
+			source = Opened(path, names.monitor_path) if isinstance(source, str) else source
+			# (one that was opened too: a link can stand at the folder's name by the time it is opened)
+			if not stat.S_ISDIR(source.st.st_mode):
+				raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+		except OSError as e:
+			unsynced.append(path)
+			backuperTeeLogToTl(path=path,error=True,message=f'Failed to copy metadata {path} -> {self.path(rel)}: {e.strerror}')
+			return False
 		if self.manifest is not None:
 			# also where the vault refuses an attribute of it, which would else differ, and make a version, at each comparison
 			self.manifest.set_looks([(*look_of(source), as_folder_entry(rel.rstrip('/')))])
@@ -21948,6 +22023,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	replaced_folders = set()
 	# the version's folders the replay writes into or gives metadata, which get the monitored folders' once it is done
 	written = WrittenFolders()
+	keeps = functools.partial(keeps_rights,monitor_path=monitor_path,pool_guard=pool_guard,reported=reported)
 	def make_folders_to(rel):
 		# real_folders_to( make=True ) in the version: each folder it makes gets all of the monitored one's metadata at the
 		# end, and its row is read again
@@ -22369,7 +22445,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					if not only_times_differ(event_source_real_path,file_vault_target_path):
 						if not writer.make_folder(event_relative_path):
 							raise JobFailure(f'making the folder {file_vault_target_path} in the version failed')
-						written.add(event_relative_path,whole=True)
+						written.add(event_relative_path,whole='held')
 					else:
 						written.add(event_relative_path)
 					folder_rel = as_folder_entry(event_relative_path)
@@ -22499,9 +22575,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# moved on again in the batch ( mv d/a d/b; mv d e ): the later move, or the verification, takes it
 						pass
 					elif isDir:
-						# while a disk is out the verification finds what differs, as what shows can be the bare folder of its mount point ( keep_folder_rights() )
-						if not paused:
-							writer.folder_meta(event_source_real_path.rstrip('/'),link_target_relative_path,unsynced)
+						source = opened(event_source_real_path) or event_source_real_path.rstrip('/')
+						# nor does what the version holds of a disk that is out take the metadata of the bare folder at its mount point
+						if as_folder_entry(link_target_relative_path) not in paused and not keeps(link_target_relative_path,source,link_target_backup_real_path):
+							writer.folder_meta(source,link_target_relative_path,unsynced)
 					elif (source := opened(event_source_real_path)) is not None and only_attributes_differ(source,link_target_backup_real_path):
 						# the moved entry shares its inode with the previous version's record (TreeWriter.rename()), so a change in
 						# place reaches that version: under Only Sync Attributes that is the rule (spec section 2.4), without it a
@@ -22857,7 +22934,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				rel = rel.rpartition('/')[0]
 				written.add(rel)
 	record_settled()
-	for rel in written.settle(backup_folder,monitor_path,unsynced,paused,poll_pools,writer=writer):
+	if pool_guard is not None:
+		# a disk that went while the copies were made is out to the questions of the folders that follow
+		pool_guard.table = None
+	for rel in written.settle(backup_folder,monitor_path,unsynced,paused,poll_pools,writer=writer,keeps=keeps):
 		manifest.mark_vouched(as_folder_entry(rel))
 	record_dirty_entries(manifest,backup_folder)
 	for rows in (applied, verified) if copied_anew else ():
