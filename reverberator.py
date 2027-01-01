@@ -49,7 +49,6 @@ import glob
 import shutil
 import uuid
 import urllib.parse
-from shutil import copystat
 
 # for the lib wrapping aroung inotify, I tried
 # wtr-wather, watchdog, watchfiles
@@ -64,7 +63,7 @@ from shutil import copystat
 # 7. compatible with symlink events 
 
 
-__version__ = "0.56.11"
+__version__ = "0.56.12"
 
 ## WIP
 
