@@ -18,7 +18,7 @@ import TSVZ
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events, OPTIONS
-from tests.harness import change_list_of, committed_versions, event_entry, latest_version, long_rel, put_long, run_backup, seed_monitor, wait_until, write_tree
+from tests.harness import flag_up, change_list_of, committed_versions, event_entry, latest_version, long_rel, put_long, run_backup, seed_monitor, wait_until, write_tree
 from tests.test_jobs import IdleFlag, a_changed_file
 from tests.test_r_scan import Cut, root_records
 from tests.test_vault_units import pool_vault
@@ -184,7 +184,7 @@ def a_running_backuper(job):
 	'''
 	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control), daemon=True)
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()), kwargs=dict(job=control), daemon=True)
 	def waits():
 		wait_until(lambda: flag.idle.is_set() or control.failure is not None, timeout=30, message='the backuper never waited for a batch')
 		assert control.failure is None, control.failure
@@ -351,7 +351,7 @@ def test_a_failed_attempt_gives_back_what_it_held(job, root_records, monkeypatch
 	monkeypatch.setattr(rv, 'trim_heap', lambda: calls.append(('trim', [thread.is_alive() for thread in threads], left_of_a_batch(path))))
 	def start_attempt(control, attempt):
 		threads.append(threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault,
-			'N/A', threading.Event()), kwargs=dict(job=control), daemon=True))
+			'N/A', threading.Event(), flag_up()), kwargs=dict(job=control), daemon=True))
 		threads[-1].start()
 		# an attempt's other thread, which ends a while after the attempt was given up: the release waits for it too
 		threads.append(threading.Thread(target=lambda: (wait_until(lambda: not control.should_run(), timeout=30), time.sleep(0.3)), daemon=True))

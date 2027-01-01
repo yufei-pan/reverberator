@@ -22,7 +22,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, seed_monitor, wait_until, write_rule
+from tests.harness import flag_up, committed_versions, create_job, seed_monitor, wait_until, write_rule
 from tests.test_jobs import IdleFlag, a_changed_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -191,7 +191,7 @@ def test_every_commit_of_a_job_gives_back_what_it_freed(job, poll_fast, monkeypa
 	flag = IdleFlag()
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 

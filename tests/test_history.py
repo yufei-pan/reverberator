@@ -13,7 +13,7 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import a_mode_other_than, as_an_older_release_wrote, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
+from tests.harness import running_job, a_mode_other_than, as_an_older_release_wrote, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import an_older_release, long_folder, refusing, rel_of
 from tests.test_r_scan import (a_prune_cut_after_its_rename, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
@@ -2035,8 +2035,8 @@ def test_history_warns_of_a_cut_beside_a_batch_that_only_waits_for_a_restore(job
 	# FAILS: 0.56.1 (and 020e336, Task 8's parent) is silent, exit 0: the batch that waits for the restore holds the backup lock, which history
 	# asked (the first failure is the assert that (code, err) is (rv.EXIT_COMMAND_FAILED, cut_warning(...)): it is (0, '')). Spec 11: rule
 	# (3)'s state (a_commit_cut_beside_three_versions()); a stand-in restore holding the job's restore lock shared, as a restore holds it
-	# while it copies; a batch's rv.BackupLocks(<the job's name>, job=<a JobControl stand-in recording its wait reasons,
-	# tests/test_restore_lock.py's WaitReasons>).take(running=<until stop>) in a thread, which holds the backup lock and polls for the restore
+	# while it copies; a batch's rv.BackupLocks(<a JobControl stand-in recording its wait reasons,
+	# tests/test_restore_lock.py's WaitReasons, that runs until stop>).take() in a thread, which holds the backup lock and polls for the restore
 	# lock (asserted: the backup lock held, the reason 'a restore of <job> is copying' recorded): history of a.txt warns with rule (3)'s line,
 	# exit 1. No read of history's waits for the batch (a stand-in of wait_for_backup() fails the test); stop set while the restore lock is
 	# still held, so the batch ends holding neither, the thread joined
@@ -2048,10 +2048,11 @@ def test_history_warns_of_a_cut_beside_a_batch_that_only_waits_for_a_restore(job
 	os.makedirs(state, exist_ok=True)
 	restore = os.open(rv.job_lock_path(job.job_name, 'restore', state), os.O_RDWR | os.O_CREAT, 0o600)
 	fcntl.flock(restore, fcntl.LOCK_SH)
-	control = WaitReasons()
+	control = WaitReasons(job_name=job.job_name)
 	stop = threading.Event()
+	control.should_run = lambda: not stop.is_set()
 	taken = []
-	batch = threading.Thread(target=lambda: taken.append(rv.BackupLocks(job.job_name, job=control).take(running=lambda: not stop.is_set())), daemon=True)
+	batch = threading.Thread(target=lambda: taken.append(rv.BackupLocks(control).take()), daemon=True)
 	try:
 		batch.start()
 		wait_until(lambda: control.reasons, message='the batch never waited')
@@ -2068,7 +2069,7 @@ def test_history_warns_of_a_cut_beside_a_batch_that_only_waits_for_a_restore(job
 
 def test_history_is_silent_while_a_batch_holds_all_three_locks(job, tmp_path, capsys, monkeypatch, root_records):
 	# pin: as 0.56.1, whose batch holds the backup and restore locks: rule (3)'s state (a_commit_cut_beside_three_versions()), and every
-	# lock a batch takes held by its own rv.BackupLocks(<the job's name>).take() (from round 0.56.2, spec 11, the writing lock too: asserted
+	# lock a batch takes held by its own rv.BackupLocks(<the job's control>).take() (from round 0.56.2, spec 11, the writing lock too: asserted
 	# held): history of a.txt says nothing of the cut, exit 0, as a batch that writes passes through the states a cut leaves. No read of
 	# history's waits for the batch (a stand-in of wait_for_backup() fails the test)
 	a_commit_cut_beside_three_versions(job, monkeypatch)
@@ -2076,7 +2077,7 @@ def test_history_is_silent_while_a_batch_holds_all_three_locks(job, tmp_path, ca
 	state = state_dir(tmp_path)
 	assert rv.state_dir_path() == state
 	os.makedirs(state, exist_ok=True)
-	locks = rv.BackupLocks(job.job_name)
+	locks = rv.BackupLocks(running_job(job.job_name))
 	assert locks.take()
 	try:
 		assert lock_held(rv.job_lock_path(job.job_name, 'backup', state)) and lock_held(rv.job_lock_path(job.job_name, 'restore', state))

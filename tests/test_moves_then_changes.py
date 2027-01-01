@@ -1621,23 +1621,23 @@ def test_a_failed_batch_is_followed_by_a_full_comparison_in_the_job_loop(job, mo
 	seed_monitor(job, NESTED_TREE)
 	run_backup(job)
 	m = job.monitor
-	attempts = []
-	def watcher(monitor_fs_flag, monitor_path, to_process, to_process_lock, to_process_flag, irm, low, high, startup, control, signature):
+	attempts, paths = [], job
+	def watcher(monitor_fs_flag, monitor_path, to_process, to_process_lock, to_process_flag, low, high, startup, *, job, monitor_signature):
 		# the watcher's part of a start: its watches are in place once the skip list is loaded; on the first attempt the
 		# batch comes once the comparison at the start has committed
-		attempts.append(control)
-		while control.should_run() and not startup.loaded.is_set():
+		attempts.append(job)
+		while job.should_run() and not startup.loaded.is_set():
 			time.sleep(0.01)
 		startup.watching.set()
 		if len(attempts) == 1:
-			while control.should_run() and not control.committed.is_set():
+			while job.should_run() and not job.committed.is_set():
 				time.sleep(0.01)
-			events = nested_swap(job)
+			events = nested_swap(paths)
 			with to_process_lock:
 				for is_dir, event, rel, source in events:
 					to_process.append(rv.ChangeEvent(time.monotonic(), is_dir, event, f'{m}/{rel}', None if source is None else f'{m}/{source}'))
 			to_process_flag.set()
-		while control.should_run():
+		while job.should_run():
 			time.sleep(0.01)
 	monkeypatch.setattr(rv, 'watcher', watcher)
 	backups = []
@@ -1717,32 +1717,19 @@ def record_of(job, rel):
 		manifest.close()
 
 
-def test_a_vouched_chmod_reads_no_vault_data_and_keeps_its_hash_and_unchecked_flag(job, logged, monkeypatch):
+def test_a_vouched_chmod_reads_no_vault_data_and_keeps_its_hash(job, logged, monkeypatch):
 	seed_monitor(job, {'x': 'x' * 100000, 'keep': 'k'})
 	run_backup(job)
-	run_backup(job)                            # the copy read back: checked
+	run_backup(job)
 	before = record_of(job, 'x')
-	assert before.unchecked == 0
 	os.chmod(f'{job.monitor}/x', 0o600)
 	hashed = vault_hashes(job, monkeypatch)
 	verified(job, (False, 'attrib', 'x', None))
 	after = record_of(job, 'x')
 	assert hashed == []
-	assert (after.kind, after.size, after.mtime_ns, after.hash, after.unchecked) == ('f', before.size, before.mtime_ns, before.hash, 0)
+	assert (after.kind, after.size, after.mtime_ns, after.hash) == ('f', before.size, before.mtime_ns, before.hash)
 	assert stat.S_IMODE(after.mode) == 0o600
 	assert_moved_cleanly(logged)
-
-
-def test_a_vouched_chmod_of_an_unchecked_copy_keeps_it_unchecked(job, monkeypatch):
-	# a copy an older release marked unchecked, not read back yet
-	seed_monitor(job, {'x': 'x' * 100000, 'keep': 'k'})
-	run_backup(job)
-	mark_unchecked_by_hand(job, ['x'])
-	assert record_of(job, 'x').unchecked == 1
-	os.chmod(f'{job.monitor}/x', 0o600)
-	hashed = vault_hashes(job, monkeypatch)
-	verified(job, (False, 'attrib', 'x', None))
-	assert hashed == [] and record_of(job, 'x').unchecked == 1
 
 
 def test_a_vouched_row_whose_chain_end_changed_before_the_commit_is_hashed(job, monkeypatch):
@@ -1761,8 +1748,8 @@ def test_a_vouched_row_whose_chain_end_changed_before_the_commit_is_hashed(job, 
 	hashed = vault_hashes(job, monkeypatch)
 	verified(job, (False, 'attrib', 'x', None))
 	after = record_of(job, 'x')
-	# hashed from the copy, which the commit flushed: recorded checked
-	assert hashed and after.mtime_ns == 10 ** 18 and after.unchecked == 0
+	# hashed from the copy, which the commit flushed
+	assert hashed and after.mtime_ns == 10 ** 18
 	# the stand-in moved the mtime of the copy that both versions read, as no batch does: the plugin's one line
 	assert len(WRONG) == 1 and ":'x': read " in WRONG[0], WRONG
 	WRONG.clear()
@@ -1779,7 +1766,7 @@ def test_a_touch_then_a_chmod_in_one_batch_is_recorded_from_the_new_copy(job, mo
 	version = verified(job, (False, 'attrib', 'x', None), (False, 'attrib', 'x', None))
 	after = record_of(job, 'x')
 	assert not os.path.islink(os.path.join(version, 'x')) and hashed
-	assert (after.mtime_ns, stat.S_IMODE(after.mode), after.unchecked) == (10 ** 18, 0o600, 0)
+	assert (after.mtime_ns, stat.S_IMODE(after.mode)) == (10 ** 18, 0o600)
 	assert after.hash == rv.hash_file(f'{m}/x', os.lstat(f'{m}/x').st_size)
 
 
@@ -1860,23 +1847,3 @@ def test_a_deleted_files_chain_link_is_never_followed_by_the_folder_check(job, l
 	assert followed == []
 
 
-@pytest.mark.parametrize('skip', ['no_skip_list', 'skip_list'])
-def test_the_estimate_of_a_batch_with_nothing_carried_in_and_no_folder_made_asks_no_folder_question_for_the_put_back(job, skip, monkeypatch):
-	# the put-back and the inode of a file create look at each entry's parents only where a folder was carried in or made: a batch of file
-	# creates and modifies pays for neither. the walk asks in its first loop, as it did on 0.55, with a skip list or without one (0.55.2
-	# has no du route): once for each entry, whose inodes count where its bytes do
-	seed_monitor(job, {f'd/f{i}': 'o' * 1000 for i in range(20)})
-	run_backup(job)
-	m = job.monitor
-	for i in range(20):
-		with open(f'{m}/d/f{i}', 'a') as f:
-			f.write('m')
-	for i in range(20):
-		with open(f'{m}/d/new{i}', 'w') as f:
-			f.write('n')
-	events = [(False, 'modify', f'd/f{i}', None) for i in range(20)] + [(False, 'create', f'd/new{i}', None) for i in range(20)]
-	asked = []
-	real = rv.inside_folders
-	monkeypatch.setattr(rv, 'inside_folders', lambda *args: asked.append(args[0]) or real(*args))
-	rv.get_backup_size_inode(batch(job, *events), True, rv.list_versions(job.job_vault)[-1].path, m, NothingSkipped(m) if skip == 'skip_list' else None, version_bytes=0, vault_names=None)
-	assert len(asked) == len(events)

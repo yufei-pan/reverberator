@@ -325,7 +325,7 @@ def held_by_a_lease(*paths):
 
 def copy_now(writer, source: str, rel: str):
 	"""A copy of source to rel of the writer's tree, made and put in place now, as the replay queues and ends it: its cp's exit code (0 for a link, which needs none), or False when nothing is copied."""
-	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True), []
 	if writer.vault_names is None:
 		writer.vault_names = rv.VaultNames(writer.job_vault, False, job_name='job', monitor_path=os.path.dirname(source))
 	if writer.copy(source, rel, mcae, pending) is False:
@@ -364,12 +364,12 @@ def row_counts(manifest) -> tuple:
 	return sum(1 for _ in manifest.iter_files()), sum(1 for _ in manifest.iter_folders())
 
 
+def rows_without_a_record(job: JobPaths, rels=None) -> None:
+	'''The file rows of rels (every file row when None) left with no record, as in a database that was listed anew: a comparison reads their copies back.'''
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		if rels is None:
-			manifest.conn.execute("UPDATE entries SET unchecked = 1 WHERE kind = 'f'")
-		else:
-			manifest.conn.executemany('UPDATE entries SET unchecked = 1 WHERE path = ?', ((rv.storable_name(rel),) for rel in rels))
+		where = "substr(path, -1) != '/'" if rels is None else 'path = ?'
+		manifest.conn.executemany(f'UPDATE entries SET {manifest.UNVERIFIED} WHERE {where}', [()] if rels is None else [(rv.storable_name(rel),) for rel in rels])
 		manifest.conn.commit()
 	finally:
 		manifest.close()
@@ -488,9 +488,7 @@ def header_counter(job_vault: str) -> int:
 
 
 def content_file_path(version_dir: str) -> str:
-	size_s = rv.format_bytes(get_path_size(version_dir), use_1024_bytes=True, to_str=True).replace(' ', '_')
-	ino_s = rv.format_bytes(path_inodes(version_dir), use_1024_bytes=False, to_str=True).replace(' ', '')
-	return f'{version_dir}--{size_s}B-{ino_s}_ino{rv.CONTENT_FILE_EXTENSION_NAME}'
+	return rv.change_list_path(version_dir, get_path_size(version_dir), path_inodes(version_dir))
 
 
 def write_change_list(path: str, monitor: str, rows) -> str:
@@ -569,8 +567,9 @@ def write_scan_leftover(job: JobPaths) -> str:
 
 
 def write_pending(job: JobPaths, events: list) -> str:
+	'''The file of queued changes that a stop of 0.55.4 or older left in the job vault, which no release since 0.55.6 reads, writes or removes.'''
 	os.makedirs(job.job_vault, exist_ok=True)
-	path = os.path.join(job.job_vault, rv.PENDING_TRANSACTIONS_FILE_NAME)
+	path = os.path.join(job.job_vault, '.reverberator_pending_transactions.nsv')
 	if os.path.exists(path):
 		os.remove(path)
 	rows = [[
@@ -761,6 +760,29 @@ class SeenControl(rv.JobControl):
 	def mark_committed(self):
 		super().mark_committed()
 		self.committed.set()
+
+
+def running_job(name: str = 'job', **kwargs) -> rv.JobControl:
+	'''The JobControl of a job named so whose attempt runs, as run_job() has it when it starts the attempt's threads.'''
+	control = rv.JobControl(name, **kwargs)
+	control.start_attempt()
+	return control
+
+
+def flag_up() -> threading.Event:
+	'''A set flag: of a filesystem that is there.'''
+	flag = threading.Event()
+	flag.set()
+	return flag
+
+
+def jobs_take(monkeypatch, permits):
+	'''Every JobControl made from now on has permits as the set that its copies, removals and compares take.'''
+	class Taking(rv.JobControl):
+		def __init__(self, *args, **kwargs):
+			super().__init__(*args, **kwargs)
+			self.copy_permits = permits
+	monkeypatch.setattr(rv, 'JobControl', Taking)
 
 
 class FakePool:

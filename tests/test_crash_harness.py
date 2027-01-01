@@ -31,7 +31,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_own_group, kill_run, retry, run_do_backup
-from tests.harness import create_job, is_a_copy
+from tests.harness import running_job, compare_folders, create_job, is_a_copy, long_rel
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = [pytest.mark.unit, pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')]
@@ -875,7 +875,7 @@ def test_the_locks_are_free_between_the_scan_and_the_roll_forward(plain_r_vault,
 	to_process = rv.ChangeEventQueue(job.monitor)
 	to_process.append(rv.ChangeEvent(time.monotonic(), False, 'full_scan', job.monitor, None))
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event(), monitor_fs_flag),
-		kwargs=dict(only_sync_attributes=False, keep_n_versions=3, backup_size_limit='0'), daemon=True)
+		kwargs=dict(only_sync_attributes=False, keep_n_versions=3, backup_size_limit='0', job=running_job(job.job_name)), daemon=True)
 	thread.start()
 	try:
 		# the monitored path is missing, and the scan has run: a restore goes ahead, and reads exact versions

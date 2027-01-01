@@ -16,7 +16,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import OPTIONS, put_text
-from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
+from tests.harness import flag_up, SeenControl, create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
 from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_first_backup_after_its_commit, cut_in_its_lists_write, done_as_printed, empty_manifest,
 	folder_not_shown, folder_of, kept_versions_wrong, list_of, new_folder, no_change_list, no_version_folder_on_a_pool, not_at_its_name, not_vouched,
@@ -248,7 +248,7 @@ def test_a_timestamp_that_does_not_parse_fails_the_scan_in_either_order(tmp_path
 
 def list_renames(cl):
 	'''Hand renamed change list names that name no folder, as haiku9 p1 made them.'''
-	body = rv.strip_suffix(cl, rv.CONTENT_FILE_EXTENSION_NAME)
+	body = cl.removesuffix(rv.CONTENT_FILE_EXTENSION_NAME)
 	prefix, _, size_inodes = body.rpartition('--')
 	size, _, inodes = size_inodes.rpartition('-')
 	zone = prefix[-6:]
@@ -435,7 +435,7 @@ def test_a_failed_scan_logs_a_failed_marker_and_the_next_attempt_backs_up(tmp_pa
 	attempts = []
 	def start_attempt(control, attempt):
 		attempts.append(attempt)
-		thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag),
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 			kwargs=dict(keep_n_versions=0, job=control), name=f'{job.job_name} backuper', daemon=True)
 		thread.start()
 		return [thread]
@@ -1999,7 +1999,7 @@ def test_the_three_rules_telling_a_versions_change_list_agree(tmp_path):
 		told[name] = (by_scan, by_prune, by_name)
 	assert [name for name, verdicts in told.items() if len(set(verdicts)) != 1] == []
 	assert all(told[name][0] for name in written)
-	# of the odd ones, only these are change lists: forms format_bytes() writes too
+	# of the odd ones, only these are change lists: forms size_text() writes too
 	assert [name for name in odd if told[name][0]] == [f'{folder}--{record}{extension}' for record in ('1.00_KiB-1.00K_ino', '1.00KiB-1.00_ino', '1_B-1_ino')]
 
 

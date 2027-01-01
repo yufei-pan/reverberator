@@ -8,7 +8,7 @@ from collections import Counter, OrderedDict, deque
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import mark_unchecked_by_hand, seed_monitor, run_backup, latest_version
+from tests.harness import compare_folders, rows_without_a_record, seed_monitor, run_backup, latest_version
 
 pytestmark = pytest.mark.unit
 
@@ -88,8 +88,8 @@ def test_trusted_rels_are_not_read_from_the_vault(job, monkeypatch):
 
 def test_it_leaves_the_transaction_open(job, monkeypatch):
 	v0, manifest = backed_up(job, {'a.txt': 'a', 'D/x.txt': 'x'})
-	# copies an older release left unchecked, which the comparison reads back
-	mark_unchecked_by_hand(job)
+	# rows with no record, whose copies the comparison reads back
+	rows_without_a_record(job)
 	open(os.path.join(job.monitor, 'a.txt'), 'w').write('changed')
 	before = rows(manifest)
 	manifest.begin()
@@ -104,7 +104,7 @@ def test_it_leaves_the_transaction_open(job, monkeypatch):
 	assert events(job, entries) == {'a.txt': 'modify'}
 	assert manifest.conn.in_transaction
 	assert manifest.describes(v0)
-	# the unchecked copies were read back and recorded, in the transaction
+	# the copies were read back and recorded, in the transaction
 	assert rows(manifest) != before
 	manifest.rollback()
 	assert rows(manifest) == before

@@ -47,11 +47,10 @@ def test_harness_write_rule_explicit_columns(tmp_path):
 	assert '\tauto\t' not in text
 
 
-def test_slugify_dirty_and_unicode():
+def test_slugify_dirty():
 	assert rv.slugify('My Job Name!') == 'my-job-name'
 	assert rv.slugify('  spaces--and___underscores  ') == 'spaces-and___underscores'
 	assert rv.slugify('über') == 'uber'
-	assert rv.slugify('café', allow_unicode=True) == 'café'
 
 
 def test_get_args_defaults_and_flags():

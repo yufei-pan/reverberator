@@ -12,7 +12,7 @@ import types
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import a_mode_other_than, seed_monitor, run_backup, write_rule, rule_row, event_entry
+from tests.harness import flag_up, a_mode_other_than, seed_monitor, run_backup, write_rule, rule_row, event_entry
 from tests.test_restore import (Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files, snapshot, stopped_during_its_copy, too_many_links,
 	turned_reason)
 from tests.test_status_command import write_state, daemon_record, job_record
@@ -1619,8 +1619,8 @@ def still_root(root):
 def root_now(root):
 	'''
 	The RootMeta of root's own owner, mode, times and extended attributes now, all kept, as a commit's record_root_meta() writes them:
-	a record holds no set (None), and 0.55.7's says whether it left the attributes out, which is for a test to assert: compare with
-	the first six fields ([:6]) where the test holds on the base, or _replace the last two.
+	a record says whether it left the attributes out, which is for a test to assert: compare with
+	the first six fields ([:6]), or _replace the last.
 	'''
 	st = os.lstat(root)
 	xattrs = {name: os.getxattr(root, name, follow_symlinks=False) for name in rv.xattr_names(root)}
@@ -1719,7 +1719,7 @@ def test_a_root_whose_attributes_do_not_fit_gets_a_record_that_says_it_left_them
 		version = a_version_folder(job, f'V{i}')
 		assert rv.record_root_meta(job.monitor, version)
 		got = rv.load_root_meta(version)
-		assert got.xattrs == {} and got.xattrs_left_out is True and got.inner_mounts is None
+		assert got.xattrs == {} and got.xattrs_left_out is True
 		assert 'inner_mounts' not in json.loads(store[os.path.realpath(version)])
 	assert len(trimmed_lines(lines)) == 1 and 'without them' in trimmed_lines(lines)[0]['message']
 	os.removexattr(job.monitor, 'user.big')
@@ -1741,7 +1741,7 @@ def test_a_record_holds_no_set_and_no_marker_and_keeps_the_roots_attributes(job,
 	for _ in range(3):
 		assert rv.record_root_meta(job.monitor, version)
 	got = rv.load_root_meta(version)
-	assert got.xattrs == {'user.small': b'1'} and got.inner_mounts is None and got.xattrs_left_out is False and got.mode == 0o750
+	assert got.xattrs == {'user.small': b'1'} and got.xattrs_left_out is False and got.mode == 0o750
 	assert 'inner_mounts' not in json.loads(store[os.path.realpath(version)])
 	assert len(store[os.path.realpath(version)]) < 300
 	assert lines == []
@@ -1772,33 +1772,15 @@ def test_a_skip_ends_a_failed_state_with_its_line(job, monkeypatch):
 	assert rv.ROOT_META_TROUBLE == {}
 
 
-# ---- D3, item 1: a 0.55.6 root-meta record's inner mounts read back; from 0.55.7 on a record holds none ---------------------
+# ---- a record of 0.55.6 or older: what it says of inner mounts is not read ---------------------
 
-def test_a_0556_record_reads_its_inner_mounts_back_and_none_is_written_from_0557_on():
-	# fails on 8746d84 at its last line (encode_root_meta() still wrote the field when given a set, which no caller gives since Task 12; the
-	# final fix wave's FW9 took that branch out): a record 0.55.6 wrote, by hand, holds the set its commit remembered, each name as the
-	# manifest stores it (storable_name()), so a name that is not UTF-8 reads back as it was, and an empty set reads back empty, not as never
-	# recorded. A record encoded from 0.55.7 on holds no set, whatever the meta given says
-	mounts = ['disk/', 'a b/', 'bad\udcff/']
-	record = {'v': 1, 'uid': 1, 'gid': 2, 'mode': 0o750, 'atime_ns': 3, 'mtime_ns': 4, 'xattrs': {'user.a': 'Yg=='},
-		'inner_mounts': [rv.storable_name(rel) for rel in mounts]}
-	meta = rv.decode_root_meta(json.dumps(record).encode('ascii'))
-	assert meta == rv.RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'b'}, mounts)
-	record['inner_mounts'] = []
-	assert rv.decode_root_meta(json.dumps(record).encode('ascii')).inner_mounts == []
-	assert 'inner_mounts' not in json.loads(rv.encode_root_meta(meta))
-
-
-@pytest.mark.parametrize('field', ['absent', 5, ['disk/', 5], 'disk/', None], ids=['absent', 'a number', 'a list holding a number', 'a string', 'null'])
-def test_a_record_without_the_field_or_with_a_damaged_one_reads_none(field):
-	# fails on main (no field): a record 0.55.5 wrote has none, and a damaged field costs a whole-job restore nothing of the root's
-	# metadata
+@pytest.mark.parametrize('field', ['absent', ['disk/'], [], 5, None], ids=['absent', 'a set', 'an empty set', 'a number', 'null'])
+def test_a_record_reads_the_same_whatever_it_says_of_inner_mounts(field):
+	# [a set] FAILS on 0.56.11, which reads it: 0.55.6 alone wrote one; from 0.55.7 on the set lives in the vault database and the job vault's file
 	record = {'v': 1, 'uid': 1, 'gid': 2, 'mode': 0o750, 'atime_ns': 3, 'mtime_ns': 4, 'xattrs': {'user.a': 'Yg=='}}
 	if field != 'absent':
 		record['inner_mounts'] = field
-	meta = rv.decode_root_meta(json.dumps(record).encode())
-	assert meta.inner_mounts is None
-	assert meta[:6] == (1, 2, 0o750, 3, 4, {'user.a': b'b'})
+	assert rv.decode_root_meta(json.dumps(record).encode()) == rv.RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'b'})
 
 
 PAUSED_LINE = 'Inner mounts not mounted, keeping their last backed-up contents: disk/'
@@ -1919,7 +1901,7 @@ def test_a_failed_record_write_leaves_the_record_the_version_had(job, monkeypatc
 def test_a_record_that_is_there_and_cannot_be_read_stops_the_backup_over_a_lost_manifest(job, monkeypatch, poll_fast, failure):
 	# R24: the vault database lost and the newest version's record unreadable (EIO) or undecodable: no answer for the inner mounts, as an empty one
 	# would commit an unmounted inner disk's folder empty. The attempt fails (JobFailure) naming the version folder and the error, and
-	# commits nothing; with the attribute removed (none there) it goes on. Fails on 102cf04: the record is taken for none, and a version commits.
+	# commits nothing; with the attribute removed (none there) it goes on. One that cannot be decoded is there all the same, which says that the set was in the file. Fails on 102cf04: the record is taken for none, and a version commits.
 	# From 0.55.7 the job vault's file is read first, so it is lost too (spec section 4.1)
 	store, writes = root_meta_store(monkeypatch)
 	a_vault_whose_manifest_is_lost_with_its_inner_disk_unmounted(job, monkeypatch)
@@ -1936,9 +1918,11 @@ def test_a_record_that_is_there_and_cannot_be_read_stops_the_backup_over_a_lost_
 		store[os.path.realpath(v0)] = {'a record that is no JSON': b'{"v": 1,', 'a record that is not ASCII': b'{"v": 1, "uid": "\xff"}', 'a record of another version': b'{"v": 2}'}[failure]
 	with pytest.raises(rv.JobFailure) as stopped:
 		run_backup(job)
-	assert v0 in stopped.value.reason and rv.ROOT_META_XATTR in stopped.value.reason and 'setfattr -x' in stopped.value.reason
 	assert len(versions(job)) == 1
-	if failure == 'EIO':
+	if failure != 'EIO':
+		assert stopped.value.reason == lost_set_text(job)
+	else:
+		assert v0 in stopped.value.reason and rv.ROOT_META_XATTR in stopped.value.reason and 'setfattr -x' in stopped.value.reason
 		monkeypatch.setattr(os, 'getxattr', real_get)
 		# read again, the record (0.55.7's) holds no set: it lived in the file, which is lost too
 		with pytest.raises(rv.JobFailure) as stopped:
@@ -1951,22 +1935,21 @@ def test_a_record_that_is_there_and_cannot_be_read_stops_the_backup_over_a_lost_
 
 @pytest.mark.parametrize('answer', [errno.ENODATA, errno.ENOTSUP], ids=['ENODATA', 'ENOTSUP'])
 def test_no_record_and_no_room_for_one_are_nothing_remembered(job, monkeypatch, answer):
-	# pin: no attribute (ENODATA) and a filesystem with none (ENOTSUP) are the record's own "none": no mounts, no failure. A record with no
-	# field (0.55.5's) reads none too, and the manifest's own key is never overridden by the record
+	# pin: no attribute (ENODATA) and a filesystem with none (ENOTSUP) are the record's own "none": no mounts, no failure. With the manifest
+	# holding the set no record is asked for
 	os.makedirs(job.job_vault, exist_ok=True)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		def refuses(version_path):
+		asked = []
+		def refuses(version_path, name, **kwargs):
+			asked.append((version_path, name))
 			raise OSError(answer, os.strerror(answer), version_path)
-		monkeypatch.setattr(rv, 'load_root_meta', refuses)
-		assert rv.remembered_inner_mounts(manifest, '/v/V0--x') == []
-		monkeypatch.setattr(rv, 'load_root_meta', lambda version_path: rv.RootMeta(1, 2, 0o750, 3, 4, {}))
-		assert rv.remembered_inner_mounts(manifest, '/v/V0--x') == []
-		monkeypatch.setattr(rv, 'load_root_meta', lambda version_path: pytest.fail('the record is read with the manifest holding the set'))
+		monkeypatch.setattr(os, 'getxattr', refuses)
+		assert rv.remembered_inner_mounts(manifest, '/v/V0--x') == [] and asked == [('/v/V0--x', rv.ROOT_META_XATTR)]
 		manifest.begin()
 		manifest.set_inner_mounts(['disk/'])
 		manifest.commit()
-		assert rv.remembered_inner_mounts(manifest, '/v/V0--x') == ['disk/']
+		assert rv.remembered_inner_mounts(manifest, '/v/V0--x') == ['disk/'] and len(asked) == 1
 	finally:
 		manifest.close()
 
@@ -2017,7 +2000,7 @@ def lose_the_file(job):
 
 
 def lost_set_text(job):
-	'''The JobFailure any 0.55.7 record gives over a lost manifest and file (it holds no set): the spec's text, naming the file.'''
+	'''The JobFailure any record gives over a lost manifest and file: the spec's text, naming the file.'''
 	return (f'{inner_mounts_file(job)} is not there and the vault database lost the inner mount points it held: which inner disks are unmounted '
 		'cannot be told; mount the job\'s inner disks, then write {"v": 1, "inner_mounts": []} into it to go on')
 
@@ -2071,7 +2054,7 @@ def test_a_set_of_500_inner_mounts_is_kept_in_the_file_and_the_record_keeps_the_
 	v0 = run_backup(job)[-1]
 	got = rv.load_root_meta(v0)
 	assert got.xattrs == {'user.small': b'1'}
-	assert got.inner_mounts is None and got.xattrs_left_out is False and len(store[os.path.realpath(v0)]) < 300
+	assert got.xattrs_left_out is False and len(store[os.path.realpath(v0)]) < 300
 	assert json.loads(file_bytes(job)) == {'v': 1, 'inner_mounts': mounts}
 	assert rv.read_inner_mounts_file(job.job_vault) == mounts
 
@@ -2307,10 +2290,9 @@ def test_a_stale_file_is_written_again_at_the_next_commit(job, monkeypatch, poll
 	assert file_bytes(job) == EMPTY_SET
 
 
-def test_the_set_is_read_from_the_manifest_then_the_file_then_the_record(job, monkeypatch):
-	# fails on eaae488, which reads the record where the manifest has none: the file comes between them. A 0.55.6 record (no
-	# xattrs_left_out) gives its set, or none with no field; any 0.55.7 one (it has the field), whatever else it holds, says the set
-	# lived in the file, which is not there: JobFailure, the spec's text. A file there that cannot be read or decoded stops it too,
+def test_the_set_is_read_from_the_manifest_then_the_file_and_a_record_tells_that_it_is_lost(job, monkeypatch):
+	# The manifest has none: the file's set, and with no file any record, whatever it holds, says that the set
+	# lived in the file, which is not there (FAILS on 0.56.11 for the first two, which 0.55.6 and 0.55.5 wrote: their set, or none, is taken): JobFailure, the spec's text. A file there that cannot be read or decoded stops it too,
 	# naming the file and the error, whatever the record says. The manifest's set is taken first, whatever the file holds
 	store, writes = root_meta_store(monkeypatch)
 	os.makedirs(job.job_vault, exist_ok=True)
@@ -2328,11 +2310,7 @@ def test_the_set_is_read_from_the_manifest_then_the_file_then_the_record(job, mo
 		by_hand(job, '{"v": 1, "inner_mounts": []}')
 		assert rv.remembered_inner_mounts(manifest, version) == []
 		lose_the_file(job)
-		assert rv.remembered_inner_mounts(manifest, version) == ['r/']
-		record()
-		assert rv.remembered_inner_mounts(manifest, version) == []
-		# a 0.55.7 record is no answer, an empty set in it (0.55.7 writes none) included
-		for fields in ({'xattrs_left_out': False}, {'xattrs_left_out': True}, {'xattrs_left_out': False, 'inner_mounts': []}):
+		for fields in ({'inner_mounts': ['r/']}, {}, {'xattrs_left_out': False}, {'xattrs_left_out': True}, {'xattrs_left_out': False, 'inner_mounts': []}):
 			record(**fields)
 			with pytest.raises(rv.JobFailure) as stopped:
 				rv.remembered_inner_mounts(manifest, version)
@@ -2359,10 +2337,10 @@ def test_the_set_is_read_from_the_manifest_then_the_file_then_the_record(job, mo
 		manifest.close()
 
 
-def test_a_0556_record_with_the_set_pauses_the_disk_and_the_next_commit_writes_the_file(job, monkeypatch, poll_fast):
-	# fails on eaae488 at the file, which it never writes: a vault 0.55.6 committed last (its V0's record holds the set, no file there)
-	# loses its database while disk/ is unmounted: the record's set pauses disk/, the new version keeps its files, and that commit
-	# writes the file with the set and a record of its own, which leaves the set to the file
+def test_a_vault_that_0556_committed_last_stops_over_a_lost_manifest_until_the_set_is_written(job, monkeypatch, poll_fast):
+	# FAILS on 0.56.11, which takes the set from V0's record: a vault 0.55.6 committed last (the record holds the set, no file there)
+	# loses its database while disk/ is unmounted: nothing is committed, so the disk's files are not read as deleted; with the set written by hand, as the line says, disk/ is
+	# paused, the new version keeps its files, and that commit writes a record of its own
 	from tests.test_inner_mounts import _lines
 	store, writes = root_meta_store(monkeypatch)
 	a_vault_whose_manifest_is_lost_with_its_inner_disk_unmounted(job, monkeypatch)
@@ -2372,10 +2350,13 @@ def test_a_0556_record_with_the_set_pauses_the_disk_and_the_next_commit_writes_t
 	old['inner_mounts'] = ['disk/']
 	store[os.path.realpath(v0)] = json.dumps(old, separators=(',', ':')).encode()
 	lose_the_file(job)
+	with pytest.raises(rv.JobFailure) as stopped:
+		run_backup(job)
+	assert stopped.value.reason == lost_set_text(job) and len(versions(job)) == 1
+	by_hand(job, '{"v": 1, "inner_mounts": ["disk/"]}')
 	lines = _lines(monkeypatch)
 	committed = run_backup(job)
 	assert len(committed) == 2 and holds_the_disk(committed[1]) and PAUSED_LINE in lines
-	assert json.loads(file_bytes(job)) == {'v': 1, 'inner_mounts': ['disk/']}
 	new = json.loads(store[os.path.realpath(committed[1])])
 	assert 'inner_mounts' not in new and new['xattrs_left_out'] is False
 
@@ -2483,7 +2464,7 @@ def the_start(job):
 			compared.set()
 	with pytest.MonkeyPatch.context() as patch:
 		patch.setattr(rv, 'do_backup', do_backup)
-		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 			kwargs=dict(job=control), daemon=True)
 		thread.start()
 		try:
@@ -2932,12 +2913,12 @@ def test_a_root_put_back_while_the_locks_are_waited_for_makes_no_version(job, mo
 	os.chmod(job.monitor, a_mode_other_than(job.monitor))
 	lines = _logged_lines(monkeypatch)
 	real_take, takes = rv.BackupLocks.take, []
-	def take(self, running=None):
+	def take(self):
 		# the first wait is the vault scan's; the second is the batch's, after the check before the locks
 		takes.append(1)
 		if len(takes) == 2:
 			os.chmod(job.monitor, was)
-		return real_take(self, running)
+		return real_take(self)
 	monkeypatch.setattr(rv.BackupLocks, 'take', take)
 	assert len(run_backup(job)) == 1 and len(takes) == 2
 	assert ROOT_CHANGED not in lines and 'No differences after delta; skipping new version' in lines
@@ -3081,10 +3062,10 @@ def test_an_attempt_that_ends_with_no_version_logs_no_line_of_a_changed_root(job
 	lines = _logged_lines(monkeypatch)
 	options = dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
 	real_drop, real_take, takes = rv.drop_unmounted_entries, rv.BackupLocks.take, []
-	def take(self, running=None):
+	def take(self):
 		# the first wait is the vault scan's, which a stop there ends before any check; the second is the batch's
 		takes.append(1)
-		return real_take(self, running) if len(takes) == 1 else False
+		return real_take(self) if len(takes) == 1 else False
 	def drop(entries, job_name, monitor_path, root_mount, remembered, table, skip, paused, walk, *args, **kwargs):
 		if walk == 'wait for the locks':
 			raise rv.JobFailure('a disk went while the locks were waited for')

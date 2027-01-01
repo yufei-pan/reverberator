@@ -11,7 +11,7 @@ import pytest
 
 import reverberator as rv
 from tests.folding import Folding
-from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.harness import flag_up, committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_history import needs_unreadable
 from tests.test_jobs import IdleFlag
 
@@ -158,7 +158,7 @@ def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job
 	seed_monitor(job, {f'd/{n}/f': 'f' for n in range(25)})
 	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control), daemon=True)
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()), kwargs=dict(job=control), daemon=True)
 	thread.start()
 	try:
 		wait_until(flag.idle.is_set, message='the backuper never waited for a batch')

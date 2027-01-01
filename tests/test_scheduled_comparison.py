@@ -4,7 +4,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, run_backup, latest_version, wait_until
+from tests.harness import flag_up, seed_monitor, run_backup, latest_version, wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -35,7 +35,7 @@ def start_backuper(job, interval):
 	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control, full_comparison_interval=interval), daemon=True)
 	thread.start()
 	return thread, queue, lock, flag

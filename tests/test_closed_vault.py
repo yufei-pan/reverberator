@@ -16,7 +16,7 @@ import threading
 import pytest
 
 import reverberator as rv
-from tests.harness import change_list_of, create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
+from tests.harness import running_job, change_list_of, create_job, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 
 as_another_user = pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')
 CLOSED = '; it is closed to this user and open to root: run this command as the user the daemon runs as, usually root'
@@ -82,7 +82,7 @@ def test_a_new_job_vault_is_made_for_its_owner_alone(open_job, monkeypatch, poll
 	# FAILS: 0755, as the umask leaves it. The Vault Path above it, made by the start where it is not there, and the version's folder in it keep
 	# the umask's mode
 	if made_by == 'the_wait':
-		assert rv.wait_for_path(None, None, open_job.job_vault, 'job vault not made yet', create=True, vault=True)
+		assert rv.wait_for_path(running_job(), None, open_job.job_vault, 'job vault not made yet', create=True, vault=True)
 	elif made_by == 'a_backup':
 		run_backup(open_job)
 	else:

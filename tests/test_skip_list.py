@@ -69,7 +69,7 @@ def test_load_reads_crlf_and_bom_like_lf(tmp_path):
 	a = rv.SkipList.load(str(tmp_path), str(lf))
 	b = rv.SkipList.load(str(tmp_path), str(crlf))
 	assert a.fingerprint == b.fingerprint
-	assert b.skips('x.tmp') and b.skips('cache/') and b.source == str(crlf)
+	assert b.skips('x.tmp') and b.skips('cache/')
 
 
 def test_load_splits_only_on_newlines(tmp_path):

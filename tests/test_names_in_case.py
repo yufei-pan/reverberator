@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import unicodedata
 from collections import Counter, OrderedDict
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from tests import crash_batches, crash_child, version_view_ground_truth as view_
 from tests.crash_batches import attempt_events
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, run_do_backup
 from tests.folding import MODES, SHARES, by_accents, by_case, by_case_and_accents, by_lower_case, Folding
-from tests.harness import listed_folder, ended_copies, seed_monitor
+from tests.harness import compare_folders, listed_folder, ended_copies, seed_monitor, wants_of_the_batches
 from tests.test_inner_mounts import _fake_disk, _real_table
 from tests.test_job_path_changed import release_0564
 from tests.test_long_links import refuse_copies
@@ -2307,7 +2308,7 @@ def test_a_share_says_that_nothing_is_where_a_queued_rm_removed_and_refuses_the_
 	# finds by that name what stands there in other letters, so a mkdir by it is refused, which has the client ask again
 	Folding(monkeypatch, os.path.realpath(tmp_path), share)
 	os.mkdir(tmp_path / 'Sub')
-	removal = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	removal = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True)
 	removal.run_command(['rm', '-rf', str(tmp_path / 'Sub')])
 	removal.wait()
 	os.mkdir(tmp_path / 'sub')

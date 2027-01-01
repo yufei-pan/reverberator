@@ -4400,7 +4400,7 @@ def test_restore_folder_meta_sets_every_listed_name_and_a_record_holds_the_names
 	os.chmod(held, 0o750)
 	owner = os.geteuid().to_bytes(4, 'little'), os.getegid().to_bytes(4, 'little')
 	store[os.path.realpath(held)] = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.getegid(), 0o710, 1, 2, {'$LXUID': owner[0],
-		'$LXGID': owner[1], '$LXMOD': (stat.S_IFDIR | 0o710).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
+		'$LXGID': owner[1], '$LXMOD': (stat.S_IFDIR | 0o710).to_bytes(4, 'little'), 'user.a': b'1'}, False))
 	calls = ntfs3_names(monkeypatch, str(vault))
 	assert rv.restore_folder_meta(str(held), str(dest), top=source == 'record') is None
 	assert calls['list'] and sorted(name for name, _ in calls['set']) == (['$LXGID', '$LXMOD', '$LXUID'] if source == 'listing' else [])
@@ -4449,10 +4449,10 @@ def test_a_root_record_holding_ntfs3s_names_reads_without_them():
 	# it, without them, is no change, and the upgrade makes no version
 	owner = (1000).to_bytes(4, 'little')
 	record = rv.encode_root_meta(rv.RootMeta(1000, 1000, 0o750, 3, 4, {'$LXUID': owner, '$LXGID': owner, '$LXMOD': b'\xe8A\x00\x00', 'user.a': b'1'},
-		None, False))
+		False))
 	kept = rv.decode_root_meta(record)
 	assert kept.xattrs == {'user.a': b'1'}
-	assert not rv.root_meta_differs(kept, rv.RootMeta(1000, 1000, 0o750, 9, 4, {'user.a': b'1'}, None, False))
+	assert not rv.root_meta_differs(kept, rv.RootMeta(1000, 1000, 0o750, 9, 4, {'user.a': b'1'}, False))
 
 
 @pytest.mark.parametrize('name, value, reads', [('$LXMOD', '5', True), ('$KERNEL.PURGE.ESBCACHE', 'null', True), ('$LXMOD', '"not base64!"', True),
@@ -4542,7 +4542,7 @@ def test_a_size_is_compared_for_a_regular_file_alone(tmp_path, kind):
 		else:
 			write(path, 'abc')
 		st = os.lstat(path)
-	record = rv.ManifestRecord(rv.entry_kind(st.st_mode), 24, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
+	record = rv.ManifestRecord(rv.entry_kind(st.st_mode), 24, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None)
 	assert rv.compare_monitor_entry(path, st, record) == ('modify' if kind == 'regular_file' else None)
 
 
@@ -4600,7 +4600,7 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 	write(str(version / 'f'), 'f')
 	owner = os.geteuid().to_bytes(4, 'little')
 	store[os.path.realpath(version)] = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.geteuid(), 0o750, 1, 2, {'$LXUID': owner, '$LXGID': owner,
-		'$LXMOD': (stat.S_IFDIR | 0o750).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
+		'$LXMOD': (stat.S_IFDIR | 0o750).to_bytes(4, 'little'), 'user.a': b'1'}, False))
 	calls = ntfs3_names(monkeypatch, str(tmp_path / 'vault'))
 	# a host that labels new files lists security.selinux, which a namespace keeps: not a name of ntfs3's
 	assert [name for name, _ in xattrs_of(str(version / 'f')) if name != 'security.selinux'] == [] and calls['list']

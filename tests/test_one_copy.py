@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import threading
 import time
 import types
 import tracemalloc
@@ -199,7 +200,7 @@ def looks_at(monkeypatch, path):
 
 def queued(job, rel, names):
 	'''A copy of the monitored file at rel to its place in V0 of the vault, queued and waited for, then what it left removed: its PendingCopy.'''
-	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	mcae, pending = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True), []
 	writer = rv.TreeWriter(os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800'), vault_names=names)
 	assert rv.copy_entry(os.path.join(job.monitor, rel), rel, mcae, pending, writer) is True and writer.wait(mcae, lambda: None)
 	copy, = pending
@@ -758,7 +759,7 @@ def test_a_moved_file_with_holes_is_compared_on_the_vaults_disk(job, tmp_path, f
 	monkeypatch.setattr(rv, 'no_follow_opener', lambda path, flags: opened.append(path) or no_follow_opener(path, flags))
 	blocks = (bytearray(rv.COMPARE_BLOCK_BYTES), bytearray(rv.COMPARE_BLOCK_BYTES))
 	st = os.lstat(kept)
-	assert rv.same_file(source, kept, blocks, tell=tell) == (st.st_dev, st.st_ino)
+	assert rv.same_file(source, kept, blocks, tell=tell, permits=threading.Semaphore(1)) == (st.st_dev, st.st_ino)
 	assert opened == [source, place]
 
 

@@ -18,7 +18,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.conftest import HANG_SECONDS, note_wait_seconds
-from tests.harness import as_an_older_release_wrote, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, write_tree, create_job, JobPaths
+from tests.harness import running_job, as_an_older_release_wrote, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, write_tree, create_job, JobPaths
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_kept_refusal, a_version_folder_with_no_change_list, checked, committed_unplaced,
 	cut_shape, cut_warning, daemon_refusal, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted,
@@ -2770,7 +2770,9 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 		with real_locks(job_name, state_dir):
 			try:
 				if not taking:
-					taking.append(threading.Thread(target=lambda: rv.BackupLocks(job_name).take(running=lambda: not stop.is_set()), daemon=True))
+					control = running_job(job_name)
+					control.should_run = lambda: not stop.is_set()
+					taking.append(threading.Thread(target=rv.BackupLocks(control).take, daemon=True))
 					taking[0].start()
 					# the thread's take of the backup lock
 					waited = time.monotonic()

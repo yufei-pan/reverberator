@@ -2046,9 +2046,9 @@ def test_the_command_that_removes_an_unreadable_record_is_quoted(tmp_path, monke
 	# gives the command that removes the record: split as a shell splits it, it names the version folder
 	newest = str(tmp_path / 'my vault' / 'job' / 'V0_x')
 	os.makedirs(newest)
-	def unreadable(version_path):
+	def unreadable(version_path, name, **kwargs):
 		raise OSError(errno.EIO, os.strerror(errno.EIO), version_path)
-	monkeypatch.setattr(rv, 'load_root_meta', unreadable)
+	monkeypatch.setattr(os, 'getxattr', unreadable)
 	with pytest.raises(rv.JobFailure) as stopped:
 		rv.remembered_inner_mounts(SimpleNamespace(inner_mounts=None, path=os.path.join(os.path.dirname(newest), 'manifest')), newest)
 	[command] = re.findall(r'\(removing the attribute, (setfattr .*?), lets', stopped.value.reason)

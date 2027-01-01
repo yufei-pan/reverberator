@@ -5,7 +5,7 @@ import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, write_pending, write_scan_leftover, write_incomplete_version, committed_versions, wait_for_committed_count, wait_until
+from tests.harness import running_job, seed_monitor, write_pending, write_scan_leftover, write_incomplete_version, committed_versions, wait_for_committed_count, wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -27,7 +27,7 @@ def _run_backuper(job, startup, monitor_fs_flag=None):
 		monitor_fs_flag = threading.Event()
 		monitor_fs_flag.set()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(),
-		job.monitor, job.vault, 'N/A', threading.Event(), monitor_fs_flag), kwargs=dict(startup=startup), daemon=True)
+		job.monitor, job.vault, 'N/A', threading.Event(), monitor_fs_flag), kwargs=dict(startup=startup, job=running_job(job.job_name)), daemon=True)
 	thread.start()
 	return thread
 
@@ -147,7 +147,7 @@ def test_watcher_exits_without_stopping_others_when_list_failed(job, poll_fast):
 	flag = threading.Event()
 	flag.set()
 	assert rv.watcher(flag, job.monitor, rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(),
-		rv.inotify_resource_manager(), startup=startup) is False
+		startup=startup, job=running_job()) is False
 	assert rv.GREEN_LIGHT.is_set()
 
 
@@ -175,7 +175,7 @@ def test_a_stop_before_the_watches_are_in_place_saves_nothing_and_makes_no_versi
 	flag = threading.Event()
 	flag.set()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A',
-		threading.Event(), flag), kwargs=dict(startup=startup), daemon=True)
+		threading.Event(), flag), kwargs=dict(startup=startup, job=running_job(job.job_name)), daemon=True)
 	thread.start()
 	wait_until(startup.loaded.is_set)
 	# the watcher queued an event, then the daemon stopped before the backuper saw its watches were in place: the next start
@@ -183,7 +183,7 @@ def test_a_stop_before_the_watches_are_in_place_saves_nothing_and_makes_no_versi
 	with lock:
 		queue.append(rv.ChangeEvent(5.0, False, 'create', os.path.join(job.monitor, 'b.txt'), None))
 	_stop(thread)
-	assert not thread.is_alive() and not os.path.lexists(_pending(job))
+	assert not thread.is_alive()
 	assert len(committed_versions(job)) == 1
 
 
@@ -229,7 +229,7 @@ def _start(job, flag):
 	ready = threading.Event()
 	ready.set()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, ready),
-		kwargs=dict(startup=startup), daemon=True)
+		kwargs=dict(startup=startup, job=running_job(job.job_name)), daemon=True)
 	thread.start()
 	return thread, queue, lock
 
@@ -253,10 +253,6 @@ def _logged(monkeypatch):
 		return real(path, message, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', spy)
 	return lines
-
-
-def _pending(job):
-	return os.path.join(job.job_vault, rv.PENDING_TRANSACTIONS_FILE_NAME)
 
 
 def _read(path):
@@ -292,7 +288,6 @@ def test_a_stop_saves_nothing_and_the_start_makes_one_version(job, poll_fast):
 				queue.append(event)
 	finally:
 		_stop(thread)
-	assert not os.path.lexists(_pending(job))
 	# while the daemon is down
 	open(path('new.txt'), 'w').write('new while down')
 	os.remove(path('removed.txt'))
@@ -361,7 +356,7 @@ def test_a_backuper_started_with_a_filled_queue_and_no_startup_compares_the_whol
 	ready = threading.Event()
 	ready.set()
 	flag = IdleFlag()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, ready), daemon=True)
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, ready), daemon=True, kwargs=dict(job=running_job(job.job_name)))
 	thread.start()
 	try:
 		wait_until(flag.idle.is_set, message='the backuper never went idle')

@@ -45,16 +45,14 @@ def test_backup_records_what_the_new_version_holds(job):
 	record = manifest.lookup('a.txt')
 	copy = os.lstat(os.path.join(v0, 'a.txt'))
 	assert (record.kind, record.size, record.mtime_ns, record.hash) == ('f', 5, copy.st_mtime_ns, rv.hash_file(os.path.join(v0, 'a.txt'), 5))
-	# the commit flushed the copy before its commit point, so the record a read right after the copy makes is checked
-	assert record.unchecked == 0
 	manifest.close()
 
 
 @pytest.mark.unit
-def test_a_start_reads_each_copy_an_older_release_left_unchecked_back_once_then_only_the_monitored_side(job, monkeypatch):
+def test_a_start_reads_each_copy_whose_row_has_no_record_back_once_then_only_the_monitored_side(job, monkeypatch):
 	seed_monitor(job, {'a.txt': 'hello', 'sub/b.txt': 'world'})
 	run_backup(job)
-	mark_unchecked_by_hand(job)
+	rows_without_a_record(job)
 	reads = count_vault_reads(monkeypatch)
 	assert len(run_backup(job)) == 1
 	assert sorted(reads) == ['a.txt', 'sub/b.txt']
@@ -104,45 +102,44 @@ def warning_lines(monkeypatch):
 	return lines
 
 
-def unchecked_flags(job):
+def recorded_kinds(job):
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		return {rel: manifest.lookup(rel).unchecked for rel in manifest.files}
+		return {rel: manifest.lookup(rel).kind for rel in manifest.files}
 	finally:
 		manifest.close()
 
 
 @pytest.mark.unit
-def test_a_comparison_makes_no_sync_however_many_copies_it_checks(job, monkeypatch):
+def test_a_comparison_makes_no_sync_however_many_copies_it_reads_back(job, monkeypatch):
 	# every copy a version commits was flushed before its commit through the batch's own handles: a copy read back is recorded
-	# checked with no sync of the comparison's
+	# with no sync of the comparison's
 	seed_monitor(job, {**{f'f{i}.txt': str(i) for i in range(6)}, 'sub/g.txt': 'g'})
 	calls = recording_sync(monkeypatch)
 	run_backup(job)
 	# the commit's flush, of the copies it placed: no comparison ran
-	assert calls == [job.job_vault] and set(unchecked_flags(job).values()) == {0}
+	assert calls == [job.job_vault] and set(recorded_kinds(job).values()) == {'f'}
 	calls.clear()
-	# as an older release left them
-	mark_unchecked_by_hand(job)
+	rows_without_a_record(job)
 	run_backup(job)                                   # the next start reads all seven back
 	assert calls == []
-	assert set(unchecked_flags(job).values()) == {0}
+	assert set(recorded_kinds(job).values()) == {'f'}
 
 
 @pytest.mark.unit
-def test_a_comparison_storing_no_checked_file_record_makes_no_sync(job, monkeypatch):
+def test_a_comparison_storing_no_file_record_makes_no_sync(job, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	run_backup(job)
 	calls = recording_sync(monkeypatch)
-	run_backup(job)                                   # every row is checked: nothing is read back
+	run_backup(job)                                   # every row has its record: nothing is read back
 	assert calls == []
-	# a batch's own new copy, which its commit flushes, is recorded checked
+	# a batch's own new copy, which its commit flushes, is recorded
 	seed_monitor(job, {'b.txt': 'b'})
 	run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]), touched=rv.TouchedScopes(['b.txt/'], ['b.txt']))
 	# the commit's flush alone
 	assert calls == [job.job_vault]
-	assert unchecked_flags(job)['b.txt'] == 0
+	assert recorded_kinds(job)['b.txt'] == 'f'
 
 
 @pytest.mark.privileged
@@ -163,12 +160,12 @@ def test_the_real_sync_succeeds_on_the_test_filesystem(monkeypatch):
 
 
 @pytest.mark.unit
-def test_unchecked_copy_missing_its_bytes_is_copied_again(job):
-	# a crash mid copy can leave the size and mtime in place over space whose bytes never reached the disk: a row an older release
-	# marked unchecked is read back, and its copy is copied again
+def test_a_copy_missing_its_bytes_whose_row_has_no_record_is_copied_again(job):
+	# a crash mid copy can leave the size and mtime in place over space whose bytes never reached the disk: where the row has no
+	# record the copy is read back, and copied again
 	seed_monitor(job, {'a.txt': 'hello'})
 	copy = os.path.join(run_backup(job)[0], 'a.txt')
-	mark_unchecked_by_hand(job, ['a.txt'])
+	rows_without_a_record(job, ['a.txt'])
 	st = os.lstat(copy)
 	with open(copy, 'r+b') as f:
 		f.write(b'\0' * st.st_size)
@@ -363,7 +360,7 @@ def test_a_vault_whose_manifest_cannot_be_opened_says_so_first_and_what_fixes_it
 	monkeypatch.setattr(rv.sqlite3, 'connect', failing)
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event()),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event(), flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 	thread.join(20)
@@ -410,7 +407,7 @@ def first_attempt(job, monkeypatch):
 		if attempt > 1:
 			raise rv.JobFailure('stopped by the test', permanent=True)
 		def backuper():
-			rv.backuper(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, keep_n_versions=0, job=control)
+			rv.backuper(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, flag_up(), keep_n_versions=0, job=control)
 			failures.append(control.failure)
 		thread = threading.Thread(target=backuper, name=f'{job.job_name} backuper', daemon=True)
 		thread.start()
@@ -608,7 +605,7 @@ def test_a_vault_moved_past_the_limit_fails_the_scan_naming_it(job, tmp_path, mo
 	reason = too_long(far.job_vault, 510, 'unable to open database file')
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, far.vault, 'N/A', threading.Event()),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, far.vault, 'N/A', threading.Event(), flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 	thread.join(20)
@@ -769,11 +766,11 @@ def manifest_of_rows(job, rows):
 
 
 def file_row(size):
-	return rv.ManifestRecord('f', size, 1, 0o100644, 0, 0, 'h', None, 0)
+	return rv.ManifestRecord('f', size, 1, 0o100644, 0, 0, 'h', None)
 
 
-LINK_ROW = rv.ManifestRecord('l', None, None, 0o120777, 0, 0, None, 'to', 0)
-FOLDER_ROW = rv.ManifestRecord('d', None, 1, 0o40755, 0, 0, None, None, 0)
+LINK_ROW = rv.ManifestRecord('l', None, None, 0o120777, 0, 0, None, 'to')
+FOLDER_ROW = rv.ManifestRecord('d', None, 1, 0o40755, 0, 0, None, None)
 FOLDER_BYTES = 4096
 
 

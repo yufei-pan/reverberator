@@ -65,7 +65,7 @@ def rm(writer, rel, is_dir=False) -> None:
 	closure of do_reverb_backup(), not callable here), and seen to have worked: an rm that failed or never ran would leave the tree's name,
 	and a case would pass on "the tree still holds it" without reaching the branch it is for.
 	'''
-	mcae, removals = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	mcae, removals = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True), []
 	writer.remove_queued(rel, is_dir, mcae, removals)
 	deadline = time.monotonic() + rv.COPY_STOP_SECONDS
 	while mcae.runningThreads and time.monotonic() < deadline:
@@ -542,13 +542,13 @@ def test_same_file_compares_at_block_boundaries(tmp_path, blocks, extra):       
 	B = rv.COMPARE_BLOCK_BYTES
 	size = blocks * B + extra
 	source, kept = a_pair(str(tmp_path / 'equal'), size)
-	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) == inode_of(kept)
 	# the first and the last byte of every block changed, each in a pair of its own with the mtime set back (of three blocks: 0, B - 1,
 	# B, 2B - 1, 2B and 3B - 1), so a compare that skips a block, the middle one too, or a block's edge fails; size 0 has no byte to change
 	for offset in sorted({edge for start in range(0, size, B) for edge in (start, min(start + B, size) - 1)}):
 		source, kept = a_pair(str(tmp_path / f'at{offset}'), size)
 		poked(source, offset)
-		assert rv.same_file(source, kept, buffers()) is None, offset
+		assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None, offset
 
 
 @pytest.mark.parametrize('blocks,extra', [(0, 0), (1, -1), (1, 0)], ids=['0', 'B-1', 'B'])
@@ -560,7 +560,7 @@ def test_same_file_is_none_for_files_of_unequal_length(tmp_path, blocks, extra, 
 	os.truncate(short_one, size)                                            # the shorter is the longer one's first `size` bytes: only the length tells them apart,
 	st = os.stat(long_one)                                                  # and a compare that stopped at the first short read would link the longer one
 	os.utime(short_one, ns=(st.st_atime_ns, st.st_mtime_ns))
-	assert rv.same_file(source, kept, buffers()) is None
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None
 
 
 def test_same_file_is_none_for_a_source_cut_short_during_the_compare(tmp_path, monkeypatch):
@@ -576,7 +576,7 @@ def test_same_file_is_none_for_a_source_cut_short_during_the_compare(tmp_path, m
 			os.truncate(source, B)
 		return real_read(f, buffer)
 	monkeypatch.setattr(rv, 'read_block', cutting)
-	assert rv.same_file(source, kept, buffers()) is None
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None
 	assert reads.count(source) == 2 and os.path.getsize(source) == B        # the stand-in was reached, and the cut made
 
 
@@ -598,7 +598,7 @@ def test_same_file_opens_each_file_once_and_answers_the_inode_it_opened(tmp_path
 			replace_kept(0o700)                                             # at the path would differ, read through the handle it does not
 		return fd
 	monkeypatch.setattr(rv, 'no_follow_opener', opener)
-	answer = rv.same_file(source, kept, buffers())
+	answer = rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1))
 	assert inode_of(kept) != first and sorted(opened) == sorted([source, kept])      # the replacement happened; one open a path
 	if swap == 'after_the_kept_open':
 		assert stat.S_IMODE(os.stat(kept).st_mode) == 0o700 and answer == first    # the inode of the handle it read, not the one now at the path
@@ -609,13 +609,13 @@ def test_same_file_opens_each_file_once_and_answers_the_inode_it_opened(tmp_path
 @pytest.mark.parametrize('field', ['mode', 'mtime'])
 def test_same_file_compares_the_mode_and_the_mtime_read_through_its_handles(tmp_path, field):     # FAILS: no same_file()
 	source, kept = a_pair(str(tmp_path), 4096)
-	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) == inode_of(kept)
 	if field == 'mode':
 		os.chmod(source, 0o700)                                             # execute bits, which no file open() makes has: never the file's mode, whatever the umask (0o600 is its mode under 077)
 	else:
 		st = os.stat(source)
 		os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
-	assert rv.same_file(source, kept, buffers()) is None
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None
 
 
 def test_same_file_compares_the_user_attributes_read_through_its_handles(tmp_path):     # FAILS: no same_file()
@@ -623,11 +623,11 @@ def test_same_file_compares_the_user_attributes_read_through_its_handles(tmp_pat
 	source, kept = a_pair(str(tmp_path), 4096)
 	user_xattrs_or_skip(source)
 	os.setxattr(source, 'user.x', b'1')
-	assert rv.same_file(source, kept, buffers()) is None                    # on one side only
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None                    # on one side only
 	os.setxattr(kept, 'user.x', b'2')
-	assert rv.same_file(source, kept, buffers()) is None                    # another value
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) is None                    # another value
 	os.setxattr(kept, 'user.x', b'1')
-	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) == inode_of(kept)
 
 
 def test_entry_metadata_and_xattr_names_take_an_open_fd(tmp_path, monkeypatch):     # FAILS: entry_metadata() calls .rstrip() on an int
@@ -671,13 +671,12 @@ def test_read_block_fills_its_buffer_from_short_reads():                      # 
 
 
 def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path, monkeypatch):              # FAILS: no same_file()
-	sem = threading.Semaphore(1)                                            # rv.BACKUP_SEMAPHORE for this test: after each case exactly one permit is free
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
+	sem = threading.Semaphore(1)                                            # the job's permits: after each case exactly one permit is free
 	source, kept = a_pair(str(tmp_path / 'fifo'), 4096)
 	os.remove(source)
 	os.mkfifo(source)                                                       # a FIFO with no writer at the source: a plain open would block for ever
 	outcome = []
-	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers())), daemon=True)   # joined with a timeout, as test_hash_file_refuses_fifo_without_blocking is (tests/test_helpers_cli.py)
+	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers(), permits=sem)), daemon=True)   # joined with a timeout, as test_hash_file_refuses_fifo_without_blocking is (tests/test_helpers_cli.py)
 	worker.start()
 	worker.join(5)
 	assert not worker.is_alive() and outcome == [None]
@@ -688,7 +687,7 @@ def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path, monkeypatch):    
 		path = kept if linked == 'kept' else source
 		os.rename(path, path + '.real')
 		os.symlink(path + '.real', path)
-		assert rv.same_file(source, kept, buffers()) is None, linked
+		assert rv.same_file(source, kept, buffers(), permits=sem) is None, linked
 		assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False, linked     # the permit back after the open that failed (ELOOP), once
 		sem.release()
 
@@ -738,21 +737,20 @@ def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, s
 		read.append(got)
 		return got
 	monkeypatch.setattr(rv, 'read_block', counting)
-	assert rv.same_file(source, kept, buffers()) == (inode_of(kept) if equal else None)
+	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) == (inode_of(kept) if equal else None)
 	assert read                                                             # the stand-in was reached
 	if shape == 'data_at_both_ends':
 		assert sum(read) < 4 * B                                            # the data and the first block of each, not 64 MiB
 
 
 def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # FAILS: no same_file()
-	class Counting(threading.Semaphore):                                    # rv.BACKUP_SEMAPHORE for this test, counting its acquire calls, asked set at each
+	class Counting(threading.Semaphore):                                    # the job's permits, counting its acquire calls, asked set at each
 		calls, asked = 0, threading.Event()
 		def acquire(self, *args, **kwargs):
 			self.calls += 1
 			self.asked.set()
 			return super().acquire(*args, **kwargs)
 	sem = Counting(1)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
 	source, kept = a_pair(str(tmp_path), 3 * rv.COMPARE_BLOCK_BYTES)
 	def held() -> bool:                                                     # whether the permit is held: none is free to take
 		free = sem.acquire(blocking=False)
@@ -783,9 +781,9 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 		try:
 			if outcome is ValueError:
 				with pytest.raises(ValueError):
-					rv.same_file(source, kept, buffers())
+					rv.same_file(source, kept, buffers(), permits=sem)
 			else:
-				assert rv.same_file(source, kept, buffers()) == outcome, how
+				assert rv.same_file(source, kept, buffers(), permits=sem) == outcome, how
 		finally:
 			rv.GREEN_LIGHT.set()
 		assert seen['reads'] > 0 and all(seen['held']), how               # the stand-in was reached, with a permit held while it read
@@ -798,7 +796,7 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 	before, answer = sem.calls, []
 	rv.GREEN_LIGHT.clear()
 	try:
-		worker = threading.Thread(target=lambda: answer.append(rv.same_file(source, kept, buffers())), daemon=True)
+		worker = threading.Thread(target=lambda: answer.append(rv.same_file(source, kept, buffers(), permits=sem)), daemon=True)
 		worker.start()
 		worker.join(5)                                                      # on a thread: a regression that waits for the permit fails here, never hangs the run
 		assert not worker.is_alive() and answer == [None]
@@ -808,7 +806,7 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 	# a stop that comes while the compare waits for the permit the test still holds, GREEN_LIGHT set when the compare started: seen
 	# when the wait's acquire(timeout=0.1) times out next, as multiCMD's dispatcher sees its own
 	outcome = []
-	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers())), daemon=True)
+	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers(), permits=sem)), daemon=True)
 	sem.asked.clear()
 	worker.start()
 	try:
@@ -1510,12 +1508,12 @@ def test_a_file_replaced_after_the_compare_opened_it_is_judged_as_opened(job, mo
 
 
 def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
-	# FAILS: no error line on the base. BACKUP_SEMAPHORE a Semaphore(1), so the copies and the compares share one permit; a read_block()
+	# FAILS: no error line on the base. The job's permits a Semaphore(1), so the copies and the compares share one permit; a read_block()
 	# stand-in raising ValueError for two files: both copied, one error line and one traceback line in all; the batch's later work (c
 	# linked, and z/new, a new file, copied) finishes; one permit there after; committed. The batch runs on a thread joined with a timeout: a compare
 	# whose caller held the one permit would wait for it for ever (carried from Task 3's review: the caller holds none)
 	sem = threading.Semaphore(1)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
+	jobs_take(monkeypatch, sem)
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/b': os.urandom(5000), 'big/c': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
 	put(job.monitor, 'z/new', os.urandom(5000))
@@ -1547,22 +1545,24 @@ def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
 
 
 def test_a_jobs_copies_and_compares_take_permits_of_the_jobs_own(job, monkeypatch):
-	# FAILS: its copies, a first version's and a later one's, and its compare took theirs from the set of all jobs, which holds none here
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(0))
-	control = rv.JobControl(job.job_name, copies=1)
+	# FAILS on 0.56.7: its copies, a first version's and a later one's, and its compare took theirs from a set of all jobs. The one permit of the job's own is there again after each
+	control, taken = rv.JobControl(job.job_name, copies=1), []
 	control.start_attempt()
+	class Counting(threading.Semaphore):
+		def acquire(self, *args, **kwargs):
+			got = super().acquire(*args, **kwargs)
+			taken.extend([1] * got)
+			return got
+	control.copy_permits = Counting(1)
 	monkeypatch.setattr(rv, 'do_backup', functools.partial(rv.do_backup, job=control))
 	compared = compares(monkeypatch)
-	# one that waits for a permit of the other set ends here, uncommitted, in place of never
-	hung = threading.Timer(20, rv.GREEN_LIGHT.clear)
-	hung.start()
-	try:
-		expected = first_version(job, {'big/a': os.urandom(5000)})
-		mv(job, 'big', 'n/big')
-		put(job.monitor, 'z/new', os.urandom(5000))
-		assert batch(job, expected, into_new('big', 'n') + [(True, 'create', 'z', None)])
-	finally:
-		hung.cancel()
+	expected = first_version(job, {'big/a': os.urandom(5000)})
+	assert len(taken) == 1
+	mv(job, 'big', 'n/big')
+	put(job.monitor, 'z/new', os.urandom(5000))
+	assert batch(job, expected, into_new('big', 'n') + [(True, 'create', 'z', None)])
+	# the compare's and the new file's
+	assert len(taken) == 3
 	assert len(compared.calls) == 1 and one_inode(job, 'big/a', 'n/big/a') and control.copy_permits._value == 1
 	assert_right(job, expected)
 
@@ -2560,14 +2560,14 @@ def test_a_stop_before_a_link_is_placed_leaves_no_copy_name(job, monkeypatch):
 
 def test_one_line_a_batch_names_the_files_and_bytes_linked(job, monkeypatch):
 	# FAILS: no such line on the base. A moved folder of three files, 300 KiB in all: exactly one line starting 'Reused 3 files, ', with
-	# format_bytes() of their sum and the version before's path, at info level (no flag)
+	# size_text() of their sum and the version before's path, at info level (no flag)
 	sizes = {'a': 100 * KiB, 'b': 150 * KiB, 'sub/c': 50 * KiB}
 	expected = first_version(job, {f'big/{rel}': os.urandom(size) for rel, size in sizes.items()})
 	before = committed_versions(job)[-1]
 	mv(job, 'big', 'n/big')
 	seen = lines(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
-	total = rv.format_bytes(sum(sizes.values()), use_1024_bytes=True, to_str=True)
+	total = rv.size_text(sum(sizes.values()))
 	line = (f'Reused 3 files, {total}B, from {before} by hard links in place of copies: each had the bytes, mode, owner, group, mtime and '
 		'extended attributes of a file this batch removed from the version')
 	assert reused(seen) == [(line, {'path': job.monitor, 'message': line})]          # path and message alone: no flag, so info level

@@ -6,7 +6,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import committed_versions, seed_monitor, wait_for_committed_count, wait_until, write_fstab
+from tests.harness import running_job, SeenControl, committed_versions, seed_monitor, wait_for_committed_count, wait_until, write_fstab
 
 pytestmark = pytest.mark.unit
 
@@ -621,7 +621,7 @@ def test_a_folder_renamed_while_the_job_waits_for_its_vaults_disk_is_not_copied_
 			return any(what in why for _, _, why, _ in control._waits)
 	# where the locks a scan and a restore share are
 	os.makedirs(rv.state_dir_path(), exist_ok=True)
-	restore = rv.BackupLocks(job.job_name)
+	restore = rv.BackupLocks(running_job(job.job_name))
 	thread = _run_backuper(job, control, queue, lock, flag)
 	try:
 		first = os.lstat(os.path.join(wait_for_committed_count(job, 1)[0], 'big', 'data')).st_ino

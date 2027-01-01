@@ -121,7 +121,7 @@ def test_a_first_backup_too_large_for_its_disk_gives_the_room_back_and_waits(job
 
 
 def test_a_small_backup_beside_one_that_fills_the_disk_does_not_queue_behind_it(tmp_path, small, monkeypatch):
-	# FAILS: the small copy waited for a permit until the large ones had filled the disk, so its job failed too, and waited 24 times as long as they had taken
+	# FAILS where the copies of all jobs take their permits from one set of two: the small copy waited until the large ones had filled the disk, so its job failed too, and waited 24 times as long as they had taken
 	big, little = (create_job(str(tmp_path / name), name)._replace(vault=small, job_vault=os.path.join(small, name)) for name in ('big', 'little'))
 	seed_monitor(little, {'a.txt': 'a'})
 	run_backup(little)

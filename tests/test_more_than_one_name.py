@@ -10,7 +10,7 @@ from collections import Counter, OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import (
+from tests.harness import (flag_up,
 	committed_versions, event_entry, latest_version, run_backup, seed_monitor, wait_for_committed_count, wait_until,
 	write_incomplete_version, write_rule, write_tree,
 )
@@ -121,7 +121,7 @@ def said_by_a_start(job, monkeypatch, capsys, interval=0, skip=None, then=()):
 		queue, flag, startup = rv.ChangeEventQueue(job.monitor), threading.Event(), rv.JobStartup(job.job_name, job.monitor, skip_file)
 		startup.watching.set()
 		queues.append((queue, flag))
-		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 			kwargs=dict(startup=startup, job=control, full_comparison_interval=interval), name=f'{job.job_name} backuper', daemon=True)
 		thread.start()
 		return [thread]

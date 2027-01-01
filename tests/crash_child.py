@@ -186,9 +186,8 @@ def reset_module_state() -> None:
 	rv.is_version_folder_name.cache_clear()
 	rv.FS_SIGNATURE_MONITOR = rv.fs_signature_monitor()
 	rv.STATUS_BOARD = None
-	# no thread of the parent can hold one of these here, but one could have when the fork took the copy
+	# no thread of the parent can hold it here, but one could have when the fork took the copy
 	rv.LOG_LOCK = threading.RLock()
-	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
 def kernel_wait_of(pid: int) -> str:

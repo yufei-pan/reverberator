@@ -13,7 +13,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import stop_fs_signature_monitor
 from tests.folding import Folding
-from tests.harness import committed_versions, event_entry, fstab_escape, latest_version, on_folder_open, opened_path, run_backup, seed_monitor, tracked_manifest, wait_until
+from tests.harness import flag_up, running_job, SeenControl, committed_versions, event_entry, fstab_escape, latest_version, on_folder_open, opened_path, run_backup, seed_monitor, tracked_manifest, wait_until
 from tests.test_moves_into_new_folders import Session, live_view, session, version_view
 from tests.test_r_scan import cut_once_its_list_has_its_name, folder_of, privates, root_records
 from tests.test_restore_lock import _logged_lines as _lines
@@ -469,7 +469,7 @@ def test_events_under_a_paused_mount_are_dropped(job, poll_fast, monkeypatch):
 
 def _run_backuper(job, queue, control, to_process_flag, lock=None):
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock or threading.Lock(), job.monitor, job.vault,
-		'N/A', to_process_flag), kwargs=dict(job=control), daemon=True)
+		'N/A', to_process_flag, flag_up()), kwargs=dict(job=control), daemon=True)
 	thread.start()
 	return thread
 
@@ -1136,7 +1136,7 @@ def _lost_manifest_over_a_real_inner_tmpfs(job, monkeypatch, fail_first):
 		assert holds_the_disk(newest) and disk_inodes(newest) == inodes
 		# the job vault's file names the disk, and the version folder's real trusted.* record leaves the set to it (spec section 4.1)
 		assert rv.read_inner_mounts_file(job.job_vault) == ['disk/']
-		assert rv.load_root_meta(newest).inner_mounts is None and rv.load_root_meta(newest).xattrs_left_out is False
+		assert rv.load_root_meta(newest).xattrs_left_out is False
 	finally:
 		subprocess.call(['umount', disk], stderr=subprocess.DEVNULL)
 		subprocess.call(['umount', store])
@@ -1192,7 +1192,7 @@ def test_a_root_with_2_kib_of_attributes_and_200_inner_mounts_keeps_its_attribut
 			v0 = run_backup(job)[-1]
 			meta = rv.load_root_meta(v0)
 			assert meta.xattrs == {'user.big': b'x' * 2048}
-			assert meta.xattrs_left_out is False and meta.inner_mounts is None
+			assert meta.xattrs_left_out is False
 			assert rv.read_inner_mounts_file(job.job_vault) == mounts
 		finally:
 			for path in reversed(mounted):
@@ -1538,7 +1538,7 @@ class _AJobsTwoThreads:
 				finally:
 					self.done += 1
 			monkeypatch.setattr(rv, 'do_backup', do_backup)
-			self.backuper = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, job.monitor, job.vault, 'N/A', self.flag),
+			self.backuper = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, job.monitor, job.vault, 'N/A', self.flag, flag_up()),
 				kwargs=dict(job=self.control), daemon=True, name=BATCH_THREAD)
 			self.backuper.start()
 			self.wait_for(0, "the start's comparison")
@@ -2299,7 +2299,7 @@ class _AnInnerPoolsJob:
 	def start(self, startup=None):
 		self.control.start_attempt()
 		self.thread = threading.Thread(target=rv.backuper, args=(self.job.job_name, self.queue, self.lock, self.job.monitor, self.job.vault,
-			'N/A', self.flag), kwargs=dict(job=self.control, startup=startup), daemon=True)
+			'N/A', self.flag, flag_up()), kwargs=dict(job=self.control, startup=startup), daemon=True)
 		self.thread.start()
 
 	def stop(self):
@@ -3273,7 +3273,7 @@ class _Mounts:
 		monkeypatch.setattr(rv, 'POLL_WAIT_SECONDS', 0.001)
 
 	def __enter__(self):
-		self.thread, self.queue, self.lock = _start(self.job, skip_list=self.skip_list, watch=functools.partial(Session.watch, job=self.control))
+		self.thread, self.queue, self.lock = _start(self.job, skip_list=self.skip_list, watch=functools.partial(Session.watch, job=self.control or running_job()))
 		return self
 
 	def __exit__(self, *_):

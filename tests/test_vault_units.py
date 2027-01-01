@@ -24,7 +24,7 @@ import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events, put_text
 from tests.errseq import open_folders
-from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, recording_renames, renames_noted, run_backup, skeleton_on_the_disks, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
+from tests.harness import SeenControl, committed_versions, create_job, rows_without_a_record, on_folder_open, recording_renames, renames_noted, run_backup, skeleton_on_the_disks, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import needs_mount, ScratchTmpfs
 from tests.test_pool_guards import KEEP_THE_FOLDER, record_text
 from tests.test_r_scan import cut_as_prepare_change_list_returns, link_on_a_disk, root_records
@@ -138,14 +138,12 @@ def test_the_commit_flush_hears_a_write_error_another_sync_saw_first(r_job, errs
 @pytest.mark.unit
 def test_a_comparison_that_reads_copies_back_makes_no_sync(r_job, errseq):
 	base(r_job)
-	# copies an older release left unchecked
-	mark_unchecked_by_hand(r_job)
-	unchecked = rows(r_job)
-	assert {rel for rel, record in unchecked.items() if record.kind == 'f' and record.unchecked} == {'big.txt', 'small.txt', 'd/inner.txt'}
+	rows_without_a_record(r_job)
+	assert {rel for rel, record in rows(r_job).items() if record.kind is None} == {'big.txt', 'small.txt', 'd/inner.txt'}
 	errseq.events.clear()
-	# the start's full comparison reads every unchecked copy back, finds nothing, and commits no version
+	# the start's full comparison reads each of those copies back, finds nothing, and commits no version
 	run_backup(r_job, **KEPT)
-	assert {rel for rel, record in rows(r_job).items() if record.kind == 'f' and record.unchecked} == set()
+	assert {rel for rel, record in rows(r_job).items() if record.kind is None} == set()
 	assert errseq.synced() == []
 
 

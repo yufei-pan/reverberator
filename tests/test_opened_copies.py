@@ -21,7 +21,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import attempt_events
-from tests.harness import committed_versions, create_job, event_entry, held_by_a_lease, is_a_copy, opened_path, wait_until, write_tree
+from tests.harness import jobs_take, committed_versions, create_job, event_entry, held_by_a_lease, is_a_copy, opened_path, wait_until, write_tree
 
 pytestmark = pytest.mark.unit
 
@@ -875,7 +875,7 @@ def test_a_cp_starts_with_each_descriptor_as_it_was_opened_for_it(tmp_path, monk
 	write_tree(job.monitor, files)
 	entries = OrderedDict(event_entry(job, rel, 'modify') for rel in files)
 	monkeypatch.setattr(rv, 'COPY_FILES', 2)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(1))
+	jobs_take(monkeypatch, threading.Semaphore(1))
 	queued, started, wrong, parts, pause = {}, [], [], [], [0.05]
 	command, popen, finish = rv.copies_command, subprocess.Popen, rv.finish_copies
 	def queueing(folder, given):
@@ -946,7 +946,7 @@ def test_files_that_another_program_holds_leases_on_are_asked_for_at_once(tmp_pa
 	monkeypatch.setattr(rv, 'LEASE_ASK_SECONDS', 0.2)
 	monkeypatch.setattr(rv, 'LEASE_HOLD_SECONDS', 1)
 	monkeypatch.setattr(rv, 'COPY_FILES', 4)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(1))
+	jobs_take(monkeypatch, threading.Semaphore(1))
 	given, done = cp_that_says(monkeypatch, {}), []
 	first = os.listdir(job.monitor)[:4]
 	asked, run = [], rv.multiCMD.run_command
@@ -976,7 +976,7 @@ def test_a_compare_that_waits_for_a_permit_asks_for_the_leases_of_the_cp_that_ho
 	monkeypatch.setattr(rv, 'LEASE_ASK_SECONDS', 0.2)
 	monkeypatch.setattr(rv, 'LEASE_HOLD_SECONDS', 1)
 	monkeypatch.setattr(rv, 'COPY_FILES', 4)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(1))
+	jobs_take(monkeypatch, threading.Semaphore(1))
 	# its own look reads the leased files before anything is copied
 	monkeypatch.setattr(rv, 'entries_all_drop_out', lambda *args, **options: False)
 	compared, same, done = [], rv.same_file, []

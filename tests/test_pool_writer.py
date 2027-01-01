@@ -29,7 +29,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_run, KillPoints, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule, write_tree
+from tests.harness import running_job, committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule, write_tree
 from tests.scratch_images import LoopImage, missing, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
@@ -1573,7 +1573,7 @@ def test_a_new_job_vault_is_closed_on_each_disk_of_a_real_pool_that_gets_it():
 	# entries (NC), the next folder made in it goes to the other disk, where mergerfs first makes the job vault with the mode the pool shows
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
-		assert rv.wait_for_path(None, None, job.job_vault, 'job vault not made yet', create=True, vault=True)
+		assert rv.wait_for_path(running_job(), None, job.job_vault, 'job vault not made yet', create=True, vault=True)
 		parts = [os.path.join(branch, job.job_name) for branch in pool.branches]
 		[first] = [branch for branch, part in zip(pool.branches, parts) if os.path.isdir(part)]
 		set_branch_mode(pool, first, 'NC')

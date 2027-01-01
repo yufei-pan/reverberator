@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
+from tests.harness import (flag_up, jobs_take, committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
 	wait_until, write_committed_version, write_incomplete_version, write_rule)
 from tests.test_pool_record import daemon_start, read_record
 from tests.test_r_scan import root_records
@@ -224,7 +224,7 @@ def test_a_failed_attempt_waits_then_compares_the_whole_tree(job, fake_pool, mon
 	to_process.append(rv.ChangeEvent(time.monotonic(), False, 'create', os.path.join(job.monitor, 'b.txt'), None))
 	lock, flag = threading.Lock(), threading.Event()
 	def start_attempt(control, attempt):
-		thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag),
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 			kwargs=dict(keep_n_versions=0, job=control), name=f'{job.job_name} backuper', daemon=True)
 		thread.start()
 		return [thread]
@@ -357,7 +357,7 @@ def test_copies_stop_while_they_are_waited_for(job, fake_pool, monkeypatch, poll
 	real_command = rv.copy_command
 	monkeypatch.setattr(rv, 'copy_command', lambda source, target: ['sh', '-c', 'echo x >> "$0"; sleep 0.3; exec "$@"', log]
 		+ real_command(source, target))
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(1))
+	jobs_take(monkeypatch, threading.Semaphore(1))
 	# a cp for each file, so that 19 of them are queued behind the one permit
 	monkeypatch.setattr(rv, 'COPY_FILES', 1)
 	a, _ = fake_pool.add(job.vault, ['a', 'b'])

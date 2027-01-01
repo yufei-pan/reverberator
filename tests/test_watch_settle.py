@@ -15,7 +15,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, wait_until, watch_map_errors
+from tests.harness import running_job, run_backup, wait_until, watch_map_errors
 from tests.test_inner_mounts import _mount_line, fake_mount_table  # noqa: F401 (fake_mount_table is the fixture)
 from tests.test_moves_into_new_folders import live_view, session, version_view  # noqa: F401 (session is the fixture)
 
@@ -299,7 +299,7 @@ def test_the_maximum_delay_counts_on_across_overflows(job, monkeypatch, poll_fas
 			i += 1
 			time.sleep(0.02)
 	# a minimum delay never reached while the writes go on, and a maximum delay of 1 s
-	watching = threading.Thread(target=rv.watcher, args=(ready, monitor, queue, lock, flag, rv.inotify_resource_manager(), 30, 1), daemon=True)
+	watching = threading.Thread(target=rv.watcher, args=(ready, monitor, queue, lock, flag, 30, 1), daemon=True, kwargs=dict(job=running_job()))
 	writer = threading.Thread(target=write, daemon=True)
 	writer.start()
 	watching.start()

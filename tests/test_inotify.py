@@ -7,7 +7,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import a_mode_other_than, change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
+from tests.harness import flag_up, running_job, SeenControl, a_mode_other_than, change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
 from tests.test_history import hist, moves
 
 pytestmark = pytest.mark.inotify
@@ -41,7 +41,6 @@ def _consume_batch(to_process, lock, to_process_flag):
 
 def _start_watch(job, to_process, to_process_flag, min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60):
 	lock = threading.Lock()
-	irm = rv.inotify_resource_manager()
 	thread = threading.Thread(
 		target=rv.watchFolder,
 		kwargs=dict(
@@ -49,9 +48,8 @@ def _start_watch(job, to_process, to_process_flag, min_snapshot_delay_seconds=0,
 			to_process=to_process,
 			to_process_lock=lock,
 			to_process_flag=to_process_flag,
-			irm=irm,
 			min_snapshot_delay_seconds=min_snapshot_delay_seconds,
-			max_shapshot_delay_seconds=max_shapshot_delay_seconds,
+			max_shapshot_delay_seconds=max_shapshot_delay_seconds, job=running_job()
 		),
 		daemon=True,
 	)
@@ -954,7 +952,7 @@ def _ready_watch(job, **watch_kwargs):
 	flag = threading.Event()
 	lock = threading.Lock()
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=to_process, to_process_lock=lock,
-		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2, **watch_kwargs), daemon=True)
+		to_process_flag=flag, min_snapshot_delay_seconds=0.2, **{'job': running_job(), **watch_kwargs}), daemon=True)
 	thread.start()
 	try:
 		_wait_watch_ready(job, to_process, lock)
@@ -1209,9 +1207,9 @@ def _a_running_job(job, monkeypatch):
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
 	watcher = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=queue, to_process_lock=lock,
-		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2, watching=watching), name=f'{job.job_name} watcher',
+		to_process_flag=flag, min_snapshot_delay_seconds=0.2, watching=watching, job=running_job()), name=f'{job.job_name} watcher',
 		daemon=True)
-	backuper = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	backuper = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), name=f'{job.job_name} backuper', daemon=True)
 	watcher.start()
 	try:
@@ -2008,7 +2006,7 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 	to_process, lock, flag = rv.ChangeEventQueue(link), threading.Lock(), threading.Event()
 	unwatched = _unwatched(monkeypatch)
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=link, to_process=to_process, to_process_lock=lock,
-		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2), daemon=True)
+		to_process_flag=flag, min_snapshot_delay_seconds=0.2, job=running_job()), daemon=True)
 	thread.start()
 	try:
 		probes = []

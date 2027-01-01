@@ -26,9 +26,8 @@ def start(tmp_path, monkeypatch):
 			monkeypatch.setattr(rv, name, getattr(rv, name))
 		started = {}
 		def stand_in(which):
-			def thread(*args, **kwargs):
-				job = args[-1] if which else args[-2]
-				started.setdefault(job.job_name, {})[which] = args
+			def thread(*args, job, **kwargs):
+				started.setdefault(job.job_name, {})[which] = (*args, job)
 				if sum(len(found) for found in started.values()) == 2 * jobs:
 					rv.GREEN_LIGHT.clear()
 				while rv.GREEN_LIGHT.is_set() and job.should_run():

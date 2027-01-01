@@ -12,7 +12,7 @@ import time
 import pytest
 import reverberator as rv
 from collections import OrderedDict, deque
-from tests.harness import seed_monitor, run_backup, event_entry, write_rule, wait_until
+from tests.harness import running_job, seed_monitor, run_backup, event_entry, write_rule, wait_until
 from tests.test_log_text import alerting_lines
 
 pytestmark = pytest.mark.unit
@@ -117,10 +117,11 @@ WAITING = 'Waiting for a restore of job to finish before backing up'
 
 class WaitReasons:
 	'''
-	A JobControl stand-in for BackupLocks(job=...): the reason of each begin_wait() and update_wait(), in order, in reasons; on_begin, when
+	A JobControl stand-in for BackupLocks(): the reason of each begin_wait() and update_wait(), in order, in reasons; on_begin, when
 	given, called at begin_wait(). should_run() is always True.
 	'''
-	def __init__(self, on_begin=None):
+	def __init__(self, on_begin=None, job_name='job'):
+		self.job_name = job_name
 		self.reasons = []
 		self.on_begin = on_begin
 
@@ -288,9 +289,11 @@ def test_the_lock_files_are_never_opened_through_a_symlink(job, tmp_path, monkey
 	os.remove(rv.job_lock_path('job', 'backup'))
 	os.symlink(elsewhere, rv.job_lock_path('job', 'backup'))
 	lines = _logged_lines(monkeypatch)
-	locks = rv.BackupLocks('job')
+	control = running_job()
+	locks = rv.BackupLocks(control)
 	polls = iter(range(3))
-	assert locks.take(lambda: next(polls, None) is not None) is False
+	control.should_run = lambda: next(polls, None) is not None
+	assert locks.take() is False
 	assert [line for line in lines if line.startswith('Backup postponed')] == [f'Backup postponed: cannot check the backup lock {rv.job_lock_path("job", "backup")}: {os.strerror(errno.ELOOP)}']
 	assert not os.path.lexists(elsewhere)
 
@@ -406,7 +409,7 @@ def test_a_batch_waits_while_a_restore_copies_and_runs_once_it_ends(job, monkeyp
 
 def test_a_batch_never_blocks_history(job, capsys):
 	_state()
-	locks = rv.BackupLocks('job')
+	locks = rv.BackupLocks(running_job())
 	assert locks.take()
 	try:
 		entered = threading.Event()
@@ -431,7 +434,7 @@ def test_a_batch_lets_go_of_the_restore_lock_before_the_backup_lock(job, monkeyp
 	# restore lock held, which is the order of the closes (restore, then backup). From round 0.56.2 (spec 11) the batch holds a third, the
 	# writing lock, closed first (the batch's writes are over), so the closes are writing, restore, backup
 	_state()
-	locks = rv.BackupLocks('job')
+	locks = rv.BackupLocks(running_job())
 	assert locks.take()
 	kinds = {fd: next(kind for kind in ('backup', 'restore', 'writing') if os.fstat(fd).st_ino == os.stat(rv.job_lock_path('job', kind)).st_ino) for fd in locks.fds}
 	assert sorted(kinds.values()) == ['backup', 'restore', 'writing']
@@ -480,12 +483,14 @@ def test_a_batch_that_stops_while_it_waits_for_the_writing_lock_lets_go_of_the_r
 		asked.append(True)
 		return len(asked) == 1
 	look = Held('writing')
-	locks = rv.BackupLocks('job')
+	control = running_job()
+	control.should_run = running
+	locks = rv.BackupLocks(control)
 	try:
 		with monkeypatch.context() as stand_in:
 			stand_in.setattr(rv, 'open_job_lock', open_job_lock)
 			stand_in.setattr(os, 'close', close)
-			assert locks.take(running) is False
+			assert locks.take() is False
 	finally:
 		look.release()
 	assert len(asked) == 2 and locks.fds is None
@@ -520,7 +525,7 @@ def test_a_commands_look_at_the_writing_lock_is_not_taken_for_a_restore(job, mon
 	looking.append(look)
 	look.start()
 	control = WaitReasons(on_begin=let_go.set)
-	locks = rv.BackupLocks('job', job=control)
+	locks = rv.BackupLocks(control)
 	try:
 		assert paused.wait(10), 'the look never reached its close'
 		assert locks.take() is True
@@ -566,7 +571,7 @@ def test_a_stop_while_waiting_returns_at_once_and_saves_nothing(job, monkeypatch
 	stopper = threading.Thread(target=stop, daemon=True)
 	stopper.start()
 	try:
-		rv.backuper('job', to_process, threading.Lock(), job.monitor, job.vault, 'N/A', queued, monitor_fs_flag, keep_n_versions=3)
+		rv.backuper('job', to_process, threading.Lock(), job.monitor, job.vault, 'N/A', queued, monitor_fs_flag, keep_n_versions=3, job=running_job())
 		returned = time.monotonic()
 	finally:
 		rv.GREEN_LIGHT.set()
@@ -576,8 +581,8 @@ def test_a_stop_while_waiting_returns_at_once_and_saves_nothing(job, monkeypatch
 	assert stopped and returned - stopped[0] < 2
 	assert entries == [0, 1]
 	assert _numbers(job) == [0, 1, 2]
-	# the batch that waited held one entry, and it is not handed back, and no pending file is written: the next start compares the whole tree
-	assert len(to_process) == 0 and not os.path.lexists(os.path.join(job.job_vault, rv.PENDING_TRANSACTIONS_FILE_NAME))
+	# the batch that waited held one entry, and it is not handed back: the next start compares the whole tree
+	assert len(to_process) == 0
 	assert _free('backup') and _free('restore')
 
 
@@ -601,7 +606,7 @@ def test_a_job_start_scans_the_vault_under_the_locks(job, monkeypatch):
 	to_process = rv.ChangeEventQueue(job.monitor)
 	to_process.append(rv.ChangeEvent(time.monotonic(), False, 'full_scan', job.monitor, None))
 	try:
-		rv.backuper('job', to_process, threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event(), monitor_fs_flag)
+		rv.backuper('job', to_process, threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event(), monitor_fs_flag, job=running_job())
 	finally:
 		rv.GREEN_LIGHT.set()
 	assert seen == [(False, False)]
@@ -659,11 +664,13 @@ def test_a_lock_that_cannot_be_checked_postpones_the_backup_with_an_hourly_marke
 			return False
 		clock[0] = steps.pop(0)
 		return True
-	locks = rv.BackupLocks('job', clock=lambda: clock[0])
+	control = running_job()
+	control.should_run = running
+	locks = rv.BackupLocks(control, clock=lambda: clock[0])
 	def take_at(*times):
 		capsys.readouterr()
 		steps.extend(times)
-		assert locks.take(running) is False
+		assert locks.take() is False
 		return alerting_lines(capsys.readouterr().out)
 	assert take_at(0, 600, 899) == []
 	markers = take_at(900, 1000, 4499)
@@ -673,7 +680,7 @@ def test_a_lock_that_cannot_be_checked_postpones_the_backup_with_an_hourly_marke
 	# checked again, it starts a new grace when it next fails
 	failing[0] = False
 	steps.append(6000)
-	assert locks.take(running) is True
+	assert locks.take() is True
 	locks.release()
 	failing[0] = True
 	assert take_at(6001, 6900) == [] and len(take_at(6901)) == 1
@@ -791,7 +798,7 @@ def test_a_batch_waiting_for_a_copying_restore_shows_waiting_in_status(job, tmp_
 	import json
 	control = _board(tmp_path, job)
 	copying = Held('restore')
-	locks = rv.BackupLocks('job', job=control)
+	locks = rv.BackupLocks(control)
 	taken = []
 	thread = threading.Thread(target=lambda: taken.append(locks.take()), daemon=True)
 	thread.start()
@@ -825,7 +832,7 @@ def test_a_lock_that_cannot_be_checked_shows_the_job_waiting_with_the_error(job,
 			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
 		return real_open(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', fake_open)
-	locks = rv.BackupLocks('job', job=control)
+	locks = rv.BackupLocks(control)
 	taken = []
 	thread = threading.Thread(target=lambda: taken.append(locks.take()), daemon=True)
 	thread.start()

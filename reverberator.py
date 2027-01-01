@@ -103,14 +103,12 @@ REVERB_RULE_HEADER = ['job_name', 'mon_path','vault_path', 'mon_fs_signature',
 VAULT_ENTRY_HEADER = ['version_number','path','timestamp','size','inode']
 VAULT_INFO_HEADER = ['vault_info_dict', 'tree', 'recorded']
 VAULT_TIMESTAMP_FORMAT = '%Y-%m-%d_%H-%M-%S_%z'
-MANIFEST_RECORD_HEADER = ['kind','size','mtime_ns','mode','uid','gid','hash','link','unchecked']
+MANIFEST_RECORD_HEADER = ['kind','size','mtime_ns','mode','uid','gid','hash','link']
 # what a row keeps of the monitored entry beside what it holds of the copy ( look_of() )
 LOOK_HEADER = ['inode','ctime_ns','born']
 NO_LOOK = (None,) * len(LOOK_HEADER)
 
 CONTENT_FILE_EXTENSION_NAME = '.modified_contents.nsv'
-# a stop of 0.55.4 or older wrote it in the job vault; nothing reads, writes or removes it since 0.55.6 (the tests name it)
-PENDING_TRANSACTIONS_FILE_NAME = '.reverberator_pending_transactions.nsv'
 MANIFEST_FILE_NAME = '.reverberator_manifest.sqlite'
 
 ChangeEvent = namedtuple('ChangeEvent', CHANGED_EVENT_HEADER)
@@ -464,14 +462,14 @@ class ChangeEventQueue:
 			return f'tasks stalled on memory {stall:.0f}% of the last minute'
 		if available is not None and total:
 			if available < total * MEMORY_LOW_FRACTION:
-				return f'only {format_bytes(available,use_1024_bytes=True,to_str=True)}B of memory is available'
+				return f'only {size_text(available)}B of memory is available'
 			load = self._load
 			if load * BATCH_EVENT_BYTES > available * QUEUE_MEMORY_SHARE:
 				# what compacting drops, and a path's further events, are no part of the batch: without that, the same files written over and over are given up though their batch fits
 				load = self.compact()
 			needs = max(load * BATCH_EVENT_BYTES, self._count * EVENT_TIME_BYTES)
 			if needs > available * QUEUE_MEMORY_SHARE:
-				return f'their batch would take {format_bytes(needs,use_1024_bytes=True,to_str=True)}B of {format_bytes(available,use_1024_bytes=True,to_str=True)}B available'
+				return f'their batch would take {size_text(needs)}B of {size_text(available)}B available'
 		return ''
 
 def append_change_event(to_process:ChangeEventQueue, to_process_lock:threading.Lock, event:ChangeEvent):
@@ -486,9 +484,8 @@ class SkipList:
 	'''A gitignore-style list of paths below a monitored folder that are not backed up.
 	Patterns match paths relative to the monitored folder, folders carrying a trailing "/". The monitored folder itself is never skipped.
 	What a restore in place moved aside is skipped where its old name or the new one is: the program chose the new one, so a pattern that says where a folder lies goes on leaving it out.'''
-	def __init__(self, monitor_path:str, lines=(), source:str = ''):
+	def __init__(self, monitor_path:str, lines=()):
 		self.monitor_path = monitor_path
-		self.source = source
 		try:
 			spec = pathspec.GitIgnoreSpec.from_lines(lines)
 			# the last line first, as the last that fits an entry decides
@@ -506,7 +503,7 @@ class SkipList:
 		'''Read a skip list file; OSError and ValueError (bad pattern, bad regex or encoding) propagate.'''
 		with open(path, 'r', encoding='utf-8-sig') as f:
 			# universal newlines already turned CR and CRLF into LF; splitlines() would also split on form feeds and the like
-			return cls(monitor_path, f.read().split('\n'), path)
+			return cls(monitor_path, f.read().split('\n'))
 
 	@staticmethod
 	def _location_dependent(pattern:str) -> bool:
@@ -656,8 +653,7 @@ class JobStartup:
 			ok = True
 			return True
 		except Exception as e:
-			# without a JobControl the backuper stops every job on an error it catches, so anything else fails only this
-			# one here; it is not permanent, as nothing says a config change would fix it
+			# not permanent, as nothing says a config change would fix it
 			import traceback
 			self.failure_reason = f'unexpected error loading skip list file {self.skip_list_path}: {type(e).__name__}: {e}'
 			backuperTeeLogToTl(self.job_name,f'Unexpected error loading skip list file {self.skip_list_path} for job {self.job_name}. Not backing up this job\n{traceback.format_exc()}',error=True)
@@ -1380,8 +1376,7 @@ def own_vault_problem(path:str, job_vault:str) -> 'str | None':
 
 def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False, waits = None) -> bool:
 	'''
-	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
-	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
+	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
 	wait's reason is its problem while there is one, else what the signature monitor's last look at path raised (flag.look_error), else what, cut before its words about the row's cell once flag is set. Every wait, a monitored path's as well as the vault's,
 	needs the disk holding path there (vault_disk_problem()): no fstab mount at or above path unmounted, fstab read (only
 	its absence names nothing), no disk of a mergerfs pool holding it missing, and, in the daemon, no disk that pool's mount
@@ -1412,14 +1407,13 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	has no pool mounted, each "and is not waited for".
 	waits: called once, by the first poll that does not end the wait, before the job is shown as waiting.
 	'''
-	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
 	next_alert = started + DISK_WAIT_GRACE_SECONDS
 	token = None
 	alerted = False
 	polled = False
 	try:
-		while running():
+		while job.should_run():
 			if table is None:
 				try:
 					mount_table = read_mount_table()
@@ -1450,7 +1444,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 				except OSError as e:
 					raise JobFailure(f'vault path {path} does not exist and cannot be created: {e}')
 			ready = reason is None and (flag is None or flag.is_set()) and (inner or os.path.isdir(path))
-			if reason is None and job is not None and (leads := job.own_vault_problem(path)) is not None:
+			if reason is None and (leads := job.own_vault_problem(path)) is not None:
 				# asked after that look, so a link put there between the two is met too, and whatever the flag says, as a link to another filesystem clears it
 				reason = f'{path} {leads}'
 			if reason is None:
@@ -1468,18 +1462,17 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 			if waits is not None:
 				waits()
 				waits = None
-			if job is not None:
-				if token is None:
-					token = job.begin_wait(path, reason)
-				else:
-					job.update_wait(token, reason)
-				# right after the poll, with its reason: once an older wait for path ends, this one only alerts when the
-				# path is still not ready
-				now = clock()
-				if now >= next_alert and job.alerts(token):
-					job_log(job.job_name, f'FAILED: waiting {int((now - started) // 60)} min for {path}: {reason}')
-					alerted = True
-					next_alert = now + DISK_WAIT_REPEAT_SECONDS
+			if token is None:
+				token = job.begin_wait(path, reason)
+			else:
+				job.update_wait(token, reason)
+			# right after the poll, with its reason: once an older wait for path ends, this one only alerts when the
+			# path is still not ready
+			now = clock()
+			if now >= next_alert and job.alerts(token):
+				job_log(job.job_name, f'FAILED: waiting {int((now - started) // 60)} min for {path}: {reason}')
+				alerted = True
+				next_alert = now + DISK_WAIT_REPEAT_SECONDS
 			if flag is None or flag.is_set():
 				# no flag, or the flag is set while the wait goes on: the path is not a folder yet, an fstab mount at or
 				# above it is not mounted, or a disk of its pool is out, so the flag cannot end the wait
@@ -3018,10 +3011,10 @@ def warn_of_entangled_vaults(rules:list, rule_path:str) -> None:
 			tl.teelog(log_text(f'Warning: Jobs {one[0].job_name} and {other[0].job_name} back up each other for good: the vault of each ({one[2]}, {other[2]}) lies in the folder the other watches, so each backup of one wakes the other. '
 				f'Leave one of the two out with a line in a Skip List File: {ways[0]}, or {ways[1]}'),level='warning')
 
-def slugify(value, allow_unicode=False):
+def slugify(value:str) -> str:
 	"""
 	Taken from https://github.com/django/django/blob/master/django/utils/text.py
-	Convert to ASCII if 'allow_unicode' is False. Convert spaces or repeated
+	Convert to ASCII. Convert spaces or repeated
 	dashes to single dashes. Remove characters that aren't alphanumerics,
 	underscores, or hyphens. Convert to lowercase. Also strip leading and
 	trailing whitespace, dashes, and underscores.
@@ -3033,14 +3026,8 @@ def slugify(value, allow_unicode=False):
 		'spaces-and___underscores'
 		>>> slugify('über')
 		'uber'
-		>>> slugify('café', allow_unicode=True)
-		'café'
 	"""
-	value = str(value)
-	if allow_unicode:
-		value = unicodedata.normalize('NFKC', value)
-	else:
-		value = unicodedata.normalize('NFKD', value).encode('ascii', 'ignore').decode('ascii')
+	value = unicodedata.normalize('NFKD', value).encode('ascii', 'ignore').decode('ascii')
 	value = re.sub(r'[^\w\s-]', '', value.lower())
 	return re.sub(r'[-\s]+', '-', value).strip('-_')
 
@@ -3254,12 +3241,11 @@ class WatchNotes:
 		self.outgoing.pop(wd, None)
 
 #%% ---- Watcher ----
-def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,startup:JobStartup = None,job:JobControl = None,monitor_signature:str = None):
-	global GREEN_LIGHT
-	# main monitoring function to deal with one reverb. with a job, a failure stops only that job, and so does the job failing.
+def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,startup:JobStartup = None,*,job:JobControl,monitor_signature:str = None):
+	# main monitoring function to deal with one reverb. a failure stops only that job, and so does the job failing.
 	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
 	# table) or an overflow (the root's own watch gone with a mount in it too) starts a new watch of the folder at the path once it is there, which compares the whole tree
-	running = GREEN_LIGHT.is_set if job is None else job.should_run
+	running = job.should_run
 	root_lost, result = False, None
 	while running():
 		# the backuper can wait for the same path (at its start, with a batch pending, or idle): the older wait alerts
@@ -3273,9 +3259,8 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			if startup.loaded.is_set() and startup.failed:
 				# only this job stops: the other jobs keep running
 				watcherTeeLogToTl(monitor_path,f'Skip list for {monitor_path} failed to load, not watching it',error=True)
-				if job is not None:
-					# the same failure the backuper reports, so whichever thread reports first, the job sees one verdict
-					job.fail(startup.failure_reason, permanent=startup.permanent)
+				# the same failure the backuper reports, so whichever thread reports first, the job sees one verdict
+				job.fail(startup.failure_reason, permanent=startup.permanent)
 				return False
 			skip_list, watching = startup.skip_list, startup.watching
 		if not running():
@@ -3284,14 +3269,10 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 		if result != WATCH_RESULT_OVERFLOW:
 			# a start, or a root that is back, is compared whole: what an attempt or a folder before it left waiting puts no end to that folder's quiet time
 			to_process.waiting_since = None
-		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,irm=irm,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost)
-		if result == WATCH_RESULT_INIT_FAILED or result is False:
-			if job is None:
-				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}; requesting shutdown',error=True)
-				GREEN_LIGHT.clear()
-			else:
-				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}',error=True)
-				job.fail(f'watching {monitor_path} failed')
+		result = watchFolder(monitor_path=monitor_path,to_process=to_process,to_process_lock=to_process_lock,to_process_flag=to_process_flag,min_snapshot_delay_seconds=min_snapshot_delay_seconds,max_shapshot_delay_seconds=max_shapshot_delay_seconds,skip_list=skip_list,watching=watching,job=job,root_returned=root_lost)
+		if result == WATCH_RESULT_INIT_FAILED:
+			watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}',error=True)
+			job.fail(f'watching {monitor_path} failed')
 			return False
 		# the self_destruct event queued for it changes nothing in the vault: the next watch of the root compares it, the
 		# folder now at the path for a root replaced. so after an overflow (or that watch gone): the next watch is a new instance, which takes the
@@ -4579,7 +4560,7 @@ def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:
 	return remove_watches(inotify_obj,wdDic,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
 		and wd_path.rstrip('/') != folder_norm and skips_folder_or_parent(skip_list.skips,skip_list.folder_rel(wd_path))],forget)
 
-def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None, below:str = None):
+def iter_tree_entries(path:str, rel_prefix:str = '', skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None, below:str = None):
 	'''
 	Walk path depth first, yielding (entry_path, rel_path, is_dir) with each folder right before its contents.
 	Folder paths end with /. Symlinks to folders are not followed and come out as files.
@@ -4596,9 +4577,6 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	others when not: a walk from a folder the tree just made, or a scope whose lstat just found a folder. Such a one in the monitored
 	tree is reached through real folders alone, from the monitored folder, which below names (Opened). Without below, a way back into a
 	walk whose root is not followed begins at the folder that holds that root.
-	With list_folders_first, each folder is read in full before its entries are yielded, so the caller can replace
-	entries as it goes: renaming into a folder still being read can make the listing skip an entry (through mergerfs
-	the entry can move to another branch).
 	skip(rel_path) -> bool leaves an entry out; a skipped folder is not descended into.
 	A folder that cannot be read is logged (but for one in quiet: normalized paths the watcher's retry, or the walk of a pool's new disk,
 	found unwatched, whose line came when it was left so, initializeFolderWatchers()), and (its rel_prefix, error) is appended to errors when given:
@@ -4713,7 +4691,7 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 						# the link in /proc to a folder that is opened is followed to it, whatever its name leads to by now
 						fd = frame[4] = os.open(root_name, root_flags) if below is None else os.open(Opened(root_name, below), no_link & ~os.O_NOFOLLOW)
 					listing = frame[2] = os.scandir(fd)
-					entries = frame[3] = iter(list(listing) if list_folders_first else listing if tell is None else whole_listing(listing, folder_path, tell))
+					entries = frame[3] = iter(listing if tell is None else whole_listing(listing, folder_path, tell))
 				except OSError as e:
 					e.filename = root_name if frame is root else folder_path
 					error = e
@@ -7270,15 +7248,12 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	and so does the scan's placement of a cut backup's change list, from the job vault's file, so after a placement over a database that
 	names the version before they are the placed version's where that file is there; with no file the placement keeps the database's
 	set: place_lone_private_list()); else those its job
-	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()); else those the root-meta record of newest_path, the newest
-	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and none in one from 0.55.7 on
-	(it has xattrs_left_out), which leaves the set to the file. So a manifest lost or removed while an inner disk is unmounted
-	still pauses it. None at all is none: no file and no record there (ENODATA, or ENOTSUP on a filesystem with no extended
-	attributes), or a record from before 0.55.7 with no set (0.55.5's, or one 0.55.6 trimmed for room). Where the set is lost,
+	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()). So a manifest lost or removed while an inner disk is unmounted
+	still pauses it. With no file, none where newest_path, the newest committed version's folder, holds no root-meta record
+	(ENODATA, or ENOTSUP on a filesystem with no extended attributes): a vault copied without attributes, or one with no version. Where the set is lost,
 	JobFailure, naming the place and the error, as an empty one would let an inner disk unmounted at that moment read as a folder
-	emptied, its files out of the new version: the file there and unreadable or undecoded (read before any record); the record
-	there and unreadable (EIO) or undecoded; any 0.55.7 record while the file is not there (it holds no set, and none is a marker of
-	an empty one: a commit with no differences moves the set and writes no record). A database made anew and filled by a comparison
+	emptied, its files out of the new version: the file there and unreadable or undecoded; a record there and no
+	file, as the set lived in one, gone since (that of 0.55.6 or older, which wrote none, is refused too), or a record that cannot be asked for (EIO). A database made anew and filled by a comparison
 	is committed with the key absent, so an attempt that fails after it still reads the file.
 	'''
 	remembered = manifest.inner_mounts
@@ -7294,13 +7269,11 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	if newest_path is None:
 		return []
 	try:
-		meta = load_root_meta(newest_path)
-	except (OSError, ValueError) as e:
-		if isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP):
+		os.getxattr(newest_path, ROOT_META_XATTR, follow_symlinks=False)
+	except OSError as e:
+		if e.errno in (errno.ENODATA, errno.ENOTSUP):
 			return []
 		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {shell_word(newest_path)}, lets the backup go on without them)')
-	if meta.xattrs_left_out is None:
-		return [] if meta.inner_mounts is None else meta.inner_mounts
 	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {INNER_MOUNTS_WAY_OUT}')
 
 def skip_paused(skip, paused:set):
@@ -8039,19 +8012,14 @@ def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
 	return why
 
 def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,monitor_path:str,vault_path:str,vault_path_signature:str,
-			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event=None,
+			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event,
 			 only_sync_attributes:bool = DEFAULT_ONLY_SYNC_ATTRIBUTES, keep_n_versions:int = DEFAULT_KEEP_N_VERSIONS, 
 			 backup_size_limit:str = DEFAULT_BACKUP_SIZE_LIMIT, startup:JobStartup = None, *, job:JobControl,
 			 full_comparison_interval:float = 0, scan_only:bool = False):
 	# full_comparison_interval: seconds between whole-tree comparisons, 0 for none (the rule's Full Comparison Interval).
-	global BACKUP_ENTRY_VALUES_HEADER
-	global GREEN_LIGHT
-	# main function for handling the backup for one reverb. with a job, a failure stops only that job, and so does the job failing
-	running = GREEN_LIGHT.is_set if job is None else job.should_run
-	if monitor_fs_flag is None:
-		# no monitor fs gating requested: use an always-set event
-		monitor_fs_flag = threading.Event()
-		monitor_fs_flag.set()
+	# scan_only: the vault is waited for and scanned, and nothing more (job_attempt_starter())
+	# main function for handling the backup for one reverb. a failure stops only that job, and so does the job failing
+	running = job.should_run
 	vault_fs_flag = None
 	manifest = None
 	skip_list = None
@@ -8127,7 +8095,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			return
 		vault_fs_flag = FS_SIGNATURE_MONITOR.register(vault_path,vault_path_signature)
 		wait_for_vault(vault_fs_flag)
-		if job is not None and running() and not job.vault_looked_at:
+		if running() and not job.vault_looked_at:
 			# once a start, over all its attempts, now that the vault is there. A daemon that is not root's has a vault of its own to share
 			job.vault_looked_at = True
 			if os.geteuid() == 0:
@@ -8143,8 +8111,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# from here on, as the scan prepared a cut batch's roll-forward (prepare_roll_forward()). None when the job stops
 			# while it waits for them
 			nonlocal scan_refusal
-			locks = BackupLocks(job_name, job=job)
-			if not locks.take(running):
+			locks = BackupLocks(job)
+			if not locks.take():
 				return None
 			try:
 				try:
@@ -8152,13 +8120,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				except VaultScanError as e:
 					# [Q129] the refusal kept in the job's status record for history and restore to repeat, before the locks go, so a restore
 					# that waited for them sees it at its check (round 0.56.2, spec section 12), as the failure below reports it
-					if job is not None:
-						scan_refusal = job_failure_reason(e, job_vault)
-						job.keep_vault_refusal(scan_refusal)
+					scan_refusal = job_failure_reason(e, job_vault)
+					job.keep_vault_refusal(scan_refusal)
 					raise
-				if job is not None:
-					# [Q129] a scan that read the vault: a refusal kept from an earlier attempt goes, under the locks too
-					job.keep_vault_refusal(None)
+				# [Q129] a scan that read the vault: a refusal kept from an earlier attempt goes, under the locks too
+				job.keep_vault_refusal(None)
 				return vault_info
 			finally:
 				locks.release()
@@ -8166,7 +8132,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		pool_guard = PoolGuard([job_vault], vault=job_vault)
 		waited = False
 		scanned = scan() if running() else None
-		if scanned is not None and job is not None and not job.limits_told:
+		if scanned is not None and not job.limits_told:
 			job.limits_told = True
 			say_limits_passed(job_name,job_vault,scanned,keep_n_versions,backup_size_limit)
 		wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY)
@@ -8183,8 +8149,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				recorded = manifest.skip_fingerprint
 			if not startup.load(recorded):
 				# only this job stops: its watcher sees the failure and exits too
-				if job is not None:
-					job.fail(startup.failure_reason, permanent=startup.permanent)
+				job.fail(startup.failure_reason, permanent=startup.permanent)
 				return
 			skip_list = startup.skip_list
 			# every change made while the start's comparison walks must come as an event: it waits for the watches
@@ -8209,8 +8174,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# the inner mounts the monitor's tables show the job from here on, the look whose table the batch takes among them: one seen and
 			# gone before it no walk of the batch can meet ( JobControl.inner_mounts_seen(), do_backup() ). Emptied before the look rather
 			# than after it, so no mount can come between the two
-			if job is not None:
-				job.clear_inner_mounts_seen()
+			job.clear_inner_mounts_seen()
 			# the look the batch's waits read last (a Look: the mount table and the fstab points read with it): one look checks
 			# the vault's disk, the monitored path's, the pools and the batch's inner mounts, a wait that polls again reading both
 			# live ( wait_for_path() ), so no table the batch takes was read before a wait, and fstab is read once a batch
@@ -8261,7 +8225,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					to_process.take()
 				to_process_flag.clear()
 				continue
-			if job is not None and not full_comparison_interval and (shares := shares_in(table[0].mount_table, monitor_path, None if skip_list is None else skip_list.skips) - job.shares_told):
+			if not full_comparison_interval and shares_table != (shares_table := table[0].mount_table) and (shares := shares_in(table[0].mount_table, monitor_path, None if skip_list is None else skip_list.skips) - job.shares_told):
 				job.shares_told |= shares
 				backuperTeeLogToTl(job_name,f'On a network share: {", ".join(sorted(shares))}. What another machine changes there is backed up only at the next start or full comparison, and on a Windows or Samba share now and then what this one changes too. '
 					'This job has no Full Comparison Interval: with one (column 13 of its rule, 1d say) it compares that often',warning=True)
@@ -8298,8 +8262,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				elif not backupEntries and touched is None:
 					backuperTeeLogToTl(job_name,'Compared paths match the vault; no new version for this batch',ok=True)
 					# done, as a full comparison finding no differences is
-					if job is not None:
-						job.mark_committed()
+					job.mark_committed()
 			else:
 				# do_backup compares the whole tree for an empty batch, and only what its events touched for a batch whose
 				# events collapsed to no entry
@@ -8315,28 +8278,23 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if not committed:
 					# a stop, or the job's own failure, is no failure to commit
 					if running():
-						if job is None:
-							backuperTeeLogToTl(job_name,'Backup did not commit while daemon is running; requesting shutdown',error=True)
-							GREEN_LIGHT.clear()
-						else:
-							backuperTeeLogToTl(job_name,'Backup did not commit while daemon is running',error=True)
-							job.fail('backup did not commit')
+						backuperTeeLogToTl(job_name,'Backup did not commit while daemon is running',error=True)
+						job.fail('backup did not commit')
 					break
 				# not while a link stands above it (link_on_the_way())
-				for rel in () if job is None else sorted(rel for rel in job.inner_mounts_left() if not link_on_the_way(os.path.join(monitor_path,rel.rstrip('/')),monitor_path)):
+				for rel in sorted(rel for rel in job.inner_mounts_left() if not link_on_the_way(os.path.join(monitor_path,rel.rstrip('/')),monitor_path)):
 					# out and back while the batch ran, and left out of it ( drop_unmounted_entries() ), or a paused folder that is one as others now ( told_paused() ): compared in a batch of its own, as the watcher queues no scan of
 					# one whose watches held, nor of a folder retired by its fstab line
 					with to_process_lock:
 						to_process.append(ChangeEvent(time.monotonic(),True,'scan',os.path.join(monitor_path,rel.rstrip('/')),None))
 				if full_comparison:
 					last_full_comparison = time.monotonic()
-					if not full_comparison_interval and job is not None and not job.many_names_told and manifest is not None and manifest.many_names:
+					if not full_comparison_interval and not job.many_names_told and manifest is not None and manifest.many_names:
 						job.many_names_told = True
 						backuperTeeLogToTl(job_name,f'Files with more than one name (hard links) in {monitor_path}: {manifest.many_names}, each name counted. A change made through one name, '
 							'inside the folder or outside it, is backed up under the others only at the next start or full comparison. This job has no Full Comparison Interval: '
 							'with one (column 13 of its rule, 1d say) it compares that often',warning=True)
-				if job is not None:
-					job.mark_committed()
+				job.mark_committed()
 			# what this batch could not read joins the set, after a comparison of scans alone too, so a retried folder that read at its
 			# look and failed again in its scan keeps its key; a full comparison's is the set from now on
 			for key in told:
@@ -8357,8 +8315,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			full_comparison = False
 			# once a batch ( one that comes here committed or matched the vault, as every other way out leaves the loop ), after all of it is let go:
 			# Python gives back no MiB in which one object of it still lies
-			if job is not None:
-				release_idle_memory(manifest)
+			release_idle_memory(manifest)
 			# a batch whose events collapsed to no entry is backed up too, as what they touched can differ from the vault
 			while not backupEntries and not full_comparison and not scan_folders and touched is None and running():
 				while running() and not to_process_flag.is_set() and not comparison_due() and not (compare_whole and not folder_renamed()):
@@ -8391,9 +8348,6 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					scan_folders = [event.path for event in to_process_temp if event.event == 'scan']
 					touched = batch_scopes(to_process_temp)
 					backuperTeeLogToTl(job_name,f'Converted {len(to_process_temp)} events to {len(backupEntries)} backup entries and {len(scan_folders)} folders to compare')
-			if log_journal:
-				journalPath = os.path.join(vault_path,job_name,'journal.tsv')
-				log_events_to_journal(backupEntries,journalPath)
 	except StepStopped as e:
 		# the next start goes on
 		backuperTeeLogToTl(job_name, f'Stopping: {e.reason}')
@@ -8403,15 +8357,12 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# a database started over is said, whatever the scan made of the damaged page that it met
 		reason = damaged or (scan_refusal if scan_refusal is not None else job_failure_reason(e, os.path.join(vault_path, job_name))) + (NO_ROOM_WAY_OUT if out_of_room(e) else '')
 		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
-		if job is None:
-			GREEN_LIGHT.clear()
-		else:
-			if isinstance(e, VaultScanError) and scan_refusal is None:
-				# [Q129] a refusal a batch raised, kept for history and restore a moment after its locks are free (the next attempt's scan,
-				# under them, keeps its own where the vault is still refused, and clears it where it reads the vault); the scan's own is kept
-				# already. PoolNotReady is no refusal of the vault
-				job.keep_vault_refusal(reason)
-			job.fail(reason, e.permanent)
+		if isinstance(e, VaultScanError) and scan_refusal is None:
+			# [Q129] a refusal a batch raised, kept for history and restore a moment after its locks are free (the next attempt's scan,
+			# under them, keeps its own where the vault is still refused, and clears it where it reads the vault); the scan's own is kept
+			# already. PoolNotReady is no refusal of the vault
+			job.keep_vault_refusal(reason)
+		job.fail(reason, e.permanent)
 	except Exception as e:
 		# one plain line, no traceback: [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4), what says all by SQLite's own code, and a full disk
 		job_vault = os.path.join(vault_path, job_name)
@@ -8425,10 +8376,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		else:
 			import traceback
 			backuperTeeLogToTl(job_name, traceback.format_exc(), error=True)
-		if job is None:
-			GREEN_LIGHT.clear()
-		else:
-			job.fail(line or f'{type(e).__name__}: {e}')
+		job.fail(line or f'{type(e).__name__}: {e}')
 	finally:
 		if manifest is not None:
 			manifest.close()
@@ -8999,20 +8947,7 @@ def entry_row(path:str, values:'BackupEntryValues') -> list:
 	source = values.source_path
 	return [storable_name(path), values.iso_time, values.event, source if source is None else storable_name(source)]
 
-def log_to_journal(journal_path:str, at_path:str, event:str, source_path:str):
-	'''Add a row for one step of a backup to the journal, its paths as entry_row() writes them. It is made only where nothing is there: an older tsvz takes a look that failed for that, and would begin it anew.'''
-	TSVZ.appendTabularFile(journal_path,[storable_name(at_path),datetime.datetime.now().isoformat(),event,storable_name(source_path)],teeLogger=tl,header=BACKUP_JOURNAL_HEADER,createIfNotExist=not monitored_there(journal_path),verifyHeader=True,strict=False)
-
-def log_events_to_journal(backup_entries:dict,journal_path:str):
-	# this function will log the journal of the changes
-	# the journal will be a nsv file with the following fields:
-	# monotonic_time, event, type, path
-	# this will be used to recover the changes in the case of a crash
-	global tl
-	lines = [entry_row(path,entry) for path,entry in backup_entries.items()]
-	TSVZ.appendLinesTabularFile(journal_path,lines,header = BACKUP_JOURNAL_HEADER,createIfNotExist = not monitored_there(journal_path),verifyHeader = True,strict=False,teeLogger=tl)
-
-def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', job:'JobControl' = None) -> tuple:
+def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', job:'JobControl') -> tuple:
 	'''
 	After a walk of the monitored tree, or the wait for the job's locks that follows a comparison (named by walk in the
 	log): a disk unmounted meanwhile was walked as the empty folder it left, or is gone now, so what the batch found under
@@ -9021,7 +8956,7 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	the walk, remembered_mounts the inner mounts the manifest recorded. With first_version, after a first version's walk,
 	which copied as it went and keeps no last copy under such a disk: backup_entries is empty, and the line says the walk
 	left out what it had not reached under it. pool, the batch's pool_state() of monitor_path, brings in the mounts under
-	the pool's disks (inner_mount_points()). The inner mounts the monitor's tables showed job (None outside the daemon)
+	the pool's disks (inner_mount_points()). The inner mounts the monitor's tables showed job
 	since the batch's waits (JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither table.
 	One that left meanwhile and is mounted again (JobControl.inner_mounts_left()) is paused too, for this batch: the walk may have met its bare folder, and what it holds is compared after
 	the batch (backuper()).
@@ -9029,14 +8964,13 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	'''
 	walked_table = current_mount_table()
 	check_monitored_mount(monitor_path,walked_table,root_mount)
-	seen, left = (set(), set()) if job is None else (job.inner_mounts_seen(), job.inner_mounts_left())
+	seen, left = job.inner_mounts_seen(), job.inner_mounts_left()
 	known = {*remembered_mounts,*inner_mount_rels(mount_table,monitor_path,skip,pool=pool)}
 	unmounted = paused_inner_mounts(monitor_path,sorted(known | seen),walked_table,skip,pool=pool,alone=seen - known) - paused
 	if unmounted or left:
 		mounted = inner_mount_rels(walked_table,monitor_path,skip,pool=pool)
-		if job is not None:
-			# mounted, and its device does not answer: compared once it does ( told_paused() )
-			job.unread_mounts.update(unmounted & mounted - left)
+		# mounted, and its device does not answer: compared once it does ( told_paused() )
+		job.unread_mounts.update(unmounted & mounted - left)
 		unmounted |= left & mounted - paused
 	if unmounted:
 		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted if not rel.startswith('/')])
@@ -9095,7 +9029,7 @@ def do_backup(backup_entries:dict,
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
 	# a pool is gone, and nothing is committed unless they are whole and never mounted again since: PoolNotReady fails the
 	# attempt. it does not see a pool that appears after the batch began: a path it found on no pool stays one for this batch
-	# job: the job's JobControl, None outside the daemon: the wait for the locks shows in its status and ends when it stops running
+	# job: the job's JobControl: the wait for the locks shows in its status and ends when it stops running. One of the job's name where none is given, as for a backup made by hand
 	# mount_table: the mount table the batch takes ( backuper(): its waits' last read, or one read after its scans walk ), read
 	# here when None, and read again here after the locks: those a vault with no version takes first, and those a later version
 	# takes after its comparison ( drop_unmounted_entries() )
@@ -9114,7 +9048,9 @@ def do_backup(backup_entries:dict,
 	# a batch with no entries and no touched scopes compares the whole tree; taken before any entry drops out
 	came_empty = not backup_entries
 	job_vault = os.path.join(vault_path,job_name)
-	permits = BACKUP_SEMAPHORE if job is None else job.copy_permits
+	if job is None:
+		job = JobControl(job_name)
+		job.start_attempt()
 	if pool_guard is None:
 		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault, mounts=set())
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
@@ -9147,7 +9083,7 @@ def do_backup(backup_entries:dict,
 	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), taken at the vault scan below where
 	# this backup is given no versions, else after its comparison, and held until the old versions that go have gone (its span: job_lock_path()), so no restore reads the
 	# versions while they change
-	locks = BackupLocks(job_name, job=job)
+	locks = BackupLocks(job)
 	# [Q105] the private folder of the change list, made before the copies' flush (the commit below) and None until then
 	private_folder = None
 	# when this backup began to write its version, under the locks; None until then
@@ -9161,8 +9097,7 @@ def do_backup(backup_entries:dict,
 			vaultInfo = get_vault_info(job_vault_path=job_vault,manifest=manifest)
 			# the table read here is the batch's look: what the monitor's tables showed before it, seen and gone during the wait for the
 			# locks or the scan, no walk of this backup can meet ( JobControl.inner_mounts_seen() )
-			if job is not None:
-				job.clear_inner_mounts_seen()
+			job.clear_inner_mounts_seen()
 			mount_table = current_mount_table()
 		# inner mounts the backup has seen and that are unmounted now are paused: every walk below leaves them out, and
 		# they keep what the vault holds for them
@@ -9184,7 +9119,7 @@ def do_backup(backup_entries:dict,
 		# inner mounts from, as no copy follows its walk. a commit reads the table again, after its copies
 		walked_table = None
 		check_monitored_mount(monitor_path,mount_table,root_mount)
-		# a manifest with none of its own takes those of the job vault's file, or with none the newest version's record
+		# a manifest with none of its own takes those of the job vault's file
 		newest = next(reversed(vaultInfo.vault_info_dict), None)
 		were_remembered = remembered_inner_mounts(manifest,None if newest is None else vaultInfo.vault_info_dict[newest].path)
 		remembered_mounts = carried_along(were_remembered,backup_entries,monitor_path,mount_table,pool_guard.pools)
@@ -9201,11 +9136,10 @@ def do_backup(backup_entries:dict,
 		if paused:
 			backuperTeeLogToTl(job_name,f'Inner mounts not mounted, keeping their last backed-up contents: {", ".join(sorted(paused))}')
 		report_paused_places(job_name,monitor_path,alerts)
-		if job is not None:
-			# the table is asked what is mounted only where a folder is paused, or was told before: usually none
-			# only a folder that fstab names, or named while it has stayed paused since: any other's pause ends with a file in its folder, which a program can have written, and its disk's files stay in the versions until the whole tree is compared
-			named = {rel for rel, (_, why) in alerts.items() if isinstance(why,str)} | job.paused_told & paused
-			job.told_paused(named, paused, inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if paused or job.paused_told else set())
+		# the table is asked what is mounted only where a folder is paused, or was told before: usually none
+		# only a folder that fstab names, or named while it has stayed paused since: any other's pause ends with a file in its folder, which a program can have written, and its disk's files stay in the versions until the whole tree is compared
+		named = {rel for rel, (_, why) in alerts.items() if isinstance(why,str)} | job.paused_told & paused
+		job.told_paused(named, paused, inner_mount_rels(mount_table,monitor_path,skip,pool=pool) if paused or job.paused_told else set())
 		walk_skip = skip_paused(skip,paused)
 		def to_remember(*tables) -> list:
 			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
@@ -9215,7 +9149,7 @@ def do_backup(backup_entries:dict,
 			# batch keeps by pausing its empty folder. one no walk met (a stick in and out during a wait) has no rows, and is not paused
 			# for good; and rows alone are no proof, as they can be the folder's own or, on a pool, another
 			# disk's: a folder with entries now is no disk gone, and is backed up as what it is
-			seen = set() if job is None else job.inner_mounts_seen()
+			seen = job.inner_mounts_seen()
 			lone = (seen | paused) - set(remembered_mounts)
 			if lone:
 				for table in tables:
@@ -9232,12 +9166,9 @@ def do_backup(backup_entries:dict,
 			# the next batch's guard asks these alone: a place that was retired is a folder as others, once the pool makes it again
 			pool_guard.mounts = {place for place in remember if place.startswith('/')}
 			return remember
-		if log_journal:
-			journalPath = os.path.join(job_vault,'journal.tsv')
-			log_to_journal(journalPath,monitor_path,f'start_reverb_backup_{len(backup_entries)}_enties',job_vault)
 		backuperTeeLogToTl(job_name,'-'* 60)
 		backuperTeeLogToTl(job_name,f'Backing up {monitor_path} to {job_vault}')
-		# NOTE: intentionally not holding one of permits here: the AsyncExecutors below
+		# NOTE: intentionally not holding one of the job's permits here: the AsyncExecutors below
 		# acquire permits from the same semaphore per command, and holding a permit while
 		# waiting for them deadlocks when permits are exhausted (e.g. --threads 1).
 		# The no-copy move's compare ( same_file() ) takes one of its own on the replay's thread, which holds none when it calls
@@ -9247,8 +9178,6 @@ def do_backup(backup_entries:dict,
 		# do the actual backup
 		# get the latest current version path
 		vault_info_dict = vaultInfo.vault_info_dict
-		vault_size = vaultInfo.vault_size
-		vault_inodes = vaultInfo.vault_inodes
 		# a batch cut after its hand-over, which this backup finishes
 		tree = vaultInfo.tree
 		# what the verification of the replay fixed, written after the batch's own rows, and last the monitored root's own row where the version names it
@@ -9299,7 +9228,7 @@ def do_backup(backup_entries:dict,
 			backuperTeeLogToTl(job_name,f'Creating a complete backup of {monitor_path} to {backup_folder}',ok=True)
 			manifest.reset(backup_folder)
 			first = TreeWriter(backup_folder,manifest=manifest,vault_names=vault_names)
-			mcae = multiCMD.AsyncExecutor(semaphore=permits,quiet=True)
+			mcae = multiCMD.AsyncExecutor(semaphore=job.copy_permits,quiet=True)
 			pending = []
 			try:
 				# the walk yields each folder before its contents
@@ -9559,7 +9488,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied,growth=growth,names=names,vault_names=vault_names,permits=permits)
+				applied=applied,names=names,vault_names=vault_names,permits=job.copy_permits)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -9773,6 +9702,8 @@ def do_backup(backup_entries:dict,
 					# backup too large for its disk writes to it some 4% of the time (one that fills 400 GB in 44 minutes: about 0.5 TB a day, where trying within the hour made about 5.5, reckoned at 150 MB/s).
 					# A day at most, the longest that a change waits for its backup by default, so one that copies for over an hour writes a larger share
 					job.least_delay = min(24 * (time.monotonic() - began), DEFAULT_MAX_DELAY)
+		if full:
+			job.no_room = True
 		if opened_manifest:
 			manifest.close()
 		raise
@@ -10203,7 +10134,7 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but {held} and it has no staging folder there: read as design R, staging made again', warning=True)
 
 # what a change list's name holds after its version folder's name and --: the size and inodes it records, as
-# change_list_path() writes them (format_bytes(), its spaces as _ or left out), and the change list extension
+# change_list_path() writes them (size_text(), its spaces as _ or left out), and the change list extension
 CHANGE_LIST_RECORD = re.compile(r'([0-9]+(?:\.[0-9]+)?)_?((?:[KMGTP]i)?)B-([0-9]+(?:\.[0-9]+)?)([KMGTP]?)_ino' + re.escape(CONTENT_FILE_EXTENSION_NAME))
 
 def change_list_names(name:str, folder_name:str) -> bool:
@@ -10234,7 +10165,7 @@ def change_list_record(rest:str):
 	if match is None:
 		return None
 	size_number, size_unit, inodes_number, inodes_unit = match.groups()
-	return format_bytes(size_number + size_unit, to_int=True), format_bytes(inodes_number + inodes_unit, use_1024_bytes=False, to_int=True)
+	return size_of(size_number, size_unit), size_of(inodes_number, inodes_unit)
 
 # what read_job_vault() found in a job vault: versions, {number: VaultEntry} with the size and inodes its change list
 # records; change_lists, {number: that list's path}; orphans, the paths of the version folders without a change list (one
@@ -10470,21 +10401,12 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 		return link is None
 	return link != name and (recorded == newest or link == newest)
 
-def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it:bool, skeleton:bool, tree:bool, pool:bool) -> str:
+def folder_not_vouched(job_vault:str, folder:str, *, link_names_it:bool, skeleton:bool, tree:bool, pool:bool) -> str:
 	'''
 	T-C (spec section 1.1 step 3): the refusal of the version folder named folder in job_vault, which has no change list and which neither the
 	vault database nor current_version vouches for as a backup cut off (orphan_is_cut()): a version whose list is lost and a backup cut off look
 	alike there, so the scan removes and rolls forward nothing, and the step keeps the folder under every reading the records leave open. Its
-	variant, by the first that holds: (i) private (the paths of the lists of it in private folders, named only where link_names_it: those of
-	0.56's prefix, as the commit's own swap of the link comes after its commit point, which every release from 0.44 on fsynced its list before
-	(0.55.9 and 0.56 the file, not its folder's entry: a power cut can lose its name, which then reads as (ii)), but for 0.56 or an older release rolling the folder forward with the link already naming it and cut inside that list's write, which leaves part of
-	one, a known limitation [Q108] (a); the scan placed any whole list of the write's mark before this rule (place_lone_private_list(), round
-	0.56.2's spec section 1, Q113 (a)), so one of that mark is named only where a disk of a mergerfs pool was listed again between the placement's
-	own look (place_lone_private_list()) and this rule's look (read_job_vault_r()); private_change_lists() [Q105]) holds one: it is
-	moved to its name in the job vault (a list in a folder of 0.56's prefix, which may be part of one, is not named where current_version does
-	not name the folder, and it then reads by (iii) or (iv) as if no list showed); several (lists of 0.56's prefix) are each named, and their
-	folders moved out, keeping them, by the step of the variant below (whose opening, "its change list is lost" where no list shows, says "is
-	not at its name" where lists are named); (ii) link_names_it: current_version names it, so it was committed:
+	variant, by the first that holds ((i), a list of it in a private folder without the write's mark, is refused before this: read_job_vault()): (ii) link_names_it: current_version names it, so it was committed:
 	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
 	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
 	skeleton (empty, or only links naming their own place or with no text: nothing reads through it): moved out, the text saying what the folder holds
@@ -10493,26 +10415,17 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	logged before the placement's steps, so it shows that the list was whole, the batch's tree complete, not that the steps finished): either
 	makes it a version, which the empty file keeps once its list is lost (the versions before read short wherever they led into it, where tree:
 	versions show), else the empty file. Each step ends "and the next attempt goes on, or names what is next", as T-A's does (round 0.56.2, Task 13's second fix round):
-	true in every state, as another refusal can follow it. Each step keeps the private lists the opening names (else the next scan's removal of the private folders takes
-	them); a list it does not name, one in a folder of 0.56's prefix where current_version does not name the folder, goes with its folder at
-	that removal. pool: job_vault is on a
+	true in every state, as another refusal can follow it.
+	A whole list of the folder in a private folder was placed before this (place_lone_private_list()). pool: job_vault is on a
 	mergerfs pool, where every step is taken once every disk is listed; current_version, read there on each disk
 	(current_version_on_disks()), is a record as off a pool, so the opening is the same [Q106] (a).
 	'''
 	# [Q106] (a): one opening, on a pool as off one, as current_version is read on each disk there
 	text = f'{folder} in {job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
 	first = 'list every disk of the pool; if it is still refused with every disk listed, ' if pool else ''
-	if len(private) == 1:
-		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(job_vault, os.path.basename(private[0]))}, and the next attempt goes on, or names what is next'
-	if private:
-		folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in private))
-		text += f'; private folders hold {len(private)} lists of it, {", ".join(private)}, and which is its own cannot be told'
-		first += f'move {", ".join(folders)} out of the job vault, keeping {"them" if len(folders) > 1 else "it"}; then '
 	zero = change_list_path(os.path.join(job_vault, folder), 0, 0)
-	# "lost" only where no list shows: where private lists are named, lists of it show, so the text says no more than that its own is not at its name
-	lost = 'is not at its name' if private else 'is lost'
 	if link_names_it:
-		text += f', but current_version names it, so it was committed and its change list {lost}.'
+		text += ', but current_version names it, so it was committed and its change list is lost.'
 		step = (f'make an empty file {zero}, which keeps it as the version it is (history then shows of {folder} only what the version folders '
 			'tell), and the next attempt goes on, or names what is next')
 	elif skeleton:
@@ -10527,7 +10440,7 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		# folder a version, which the empty file keeps once its list is lost; it would keep a cut batch's tree unfinished). The placement's line
 		# is logged before the placement's steps (place_lone_private_list()), so it does not show that they finished, nor a commit: it shows
 		# that the list was whole, the batch's tree complete, which is what keeping the folder as the version it is needs
-		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
+		text += ': it is a version whose change list is lost, or a backup cut off, and nothing in the vault tells which.'
 		step = (f'unless you know it was committed or its change list found whole and its placement begun (the log holds Created new backup at {os.path.join(job_vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it'
 			+ (' (the versions before read short wherever they led into it)' if tree else '')
@@ -10536,27 +10449,6 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
-def unplaced_change_list(unfinished:list, list_name:str) -> 'str | None':
-	'''
-	The path of a regular file named list_name, a change list's own name, in a private folder of unfinished (one whose name begins with
-	CHANGE_LIST_FOLDER_PREFIX, of the write's mark or not: the database names the version, and every release from 0.44 on fsynced its list before the commit
-	point [Q105]; whole, but for a 0-byte one that an older release's failed header write left, which it committed with no rows: docs/deps.md's tsvz
-	entry), as a commit cut off before its placement leaves it, the first in unfinished's order (the job vault's
-	scandir order, read_job_vault()); None where none holds one. One lstat a folder: a folder gone, or an entry of that name that is no
-	regular file, passes; any other failed look raises its OSError, as it is no evidence of an absence.
-	'''
-	for path in unfinished:
-		if not os.path.basename(path).startswith(CHANGE_LIST_FOLDER_PREFIX):
-			continue
-		listed = os.path.join(path, list_name)
-		try:
-			st = os.lstat(listed)
-		except (FileNotFoundError, NotADirectoryError):
-			continue
-		if stat.S_ISREG(st.st_mode):
-			return listed
-	return None
-
 def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool = False, tell = None) -> list:
 	'''
 	The paths, sorted, of every regular file in a private folder of unfinished (one whose name begins with CHANGE_LIST_FOLDER_PREFIX, not an
@@ -10564,12 +10456,9 @@ def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool =
 	with folder_name None, of any version folder (parse_change_list_name()): what the refusals name for a person to keep. With whole, only those in a private folder of WHOLE_LIST_FOLDER_PREFIX, whose list at its
 	name is whole [Q105]: where no record names the version (the placement of a private list, place_lone_private_list(), which takes a list
 	by its folder's name alone, whatever the records name: round 0.56.2, Q113 (a)), a list a folder of 0.56's
-	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where a record names the version (the
-	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as every release from 0.44 on fsynced it before its commit point
-	(its write leaves one case: a 0-byte list, where its header write failed, which an older release committed with no rows: docs/deps.md's tsvz entry),
-	but for current_version where 0.56 or an older release rolled the folder forward with the link already naming it and was cut inside that
-	list's write, which leaves part of one, a known limitation [Q108] (a): the link tells that a commit of the folder passed its commit
-	point, not that this list is that commit's. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it
+	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where the database names the version
+	(T-A and T-B), a list of either kind is whole, as every release from 0.44 on fsynced it before its commit point
+	(its write leaves one case: a 0-byte list, where its header write failed, which an older release committed with no rows: docs/deps.md's tsvz entry). One listing a folder: a folder gone passes; any other failed look raises its OSError, as it
 	is no evidence of an absence. tell: whole_listing()'s, for a caller that places or keeps a list by the answer.
 	'''
 	found = []
@@ -10602,7 +10491,9 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 	is the folder's, --, and the record change_list_record() reads.
 
 	A version folder without a change list, an orphan, is listed for design R's scan to judge by its own rules
-	(read_job_vault_r()), as a listing can leave a list out with no error. A change list that names no folder there is
+	(read_job_vault_r()), as a listing can leave a list out with no error. One whose list waits in a private folder without the write's mark
+	(CHANGE_LIST_FOLDER_PREFIX alone: a backup by 0.56.0 or an older release, cut) is refused here, before any other step names the folder: what is there can be part of a
+	list, and 0.56.11 is the last release that tells which. A change list that names no folder there is
 	stale, to be deleted, only when it is a regular file, its folder's name is well formed, that folder is not there, no
 	folder there carries its number, and its number is below the oldest committed version (what a removal cut short
 	leaves, as the prune removes the folder first), and only off a pool: on one such a list is kept, listed nowhere, and the scan goes
@@ -10710,6 +10601,12 @@ def read_job_vault(job_vault_path:str, pool:bool, tell = None) -> VaultListing:
 				# a user's folder named V…--…, which claims no folder and is no change list: left alone, as ever
 				continue
 			kept.append(name)
+		# (looked for only where a version folder has no list: one that cannot be read, beside versions that all have theirs, stops no backup)
+		for path in () if all(own.values()) else private_change_lists([path for path in unfinished if not os.path.basename(path).startswith(WHOLE_LIST_FOLDER_PREFIX)], None, tell=tell):
+			name = os.path.basename(path).rpartition('--')[0]
+			if name in own and not own[name]:
+				raise VaultScanError(f'a backup by reverberator 0.56.0 or older was cut in {job_vault_path}: {name} has no change list, and what that release wrote of it waits in {os.path.dirname(path)}. '
+					f'Nothing in the vault is removed. Run reverberator 0.56.11 once{", with every disk of the pool listed," if pool else ""} until the job backs up, then this release')
 		# two or more folders of a number (what a disk out of a pool's list held, back beside what was made meanwhile): every such number is refused
 		# in one line, with one step. Which folder stays is told from the lowest number up: of those that the version kept before it leads into, the
 		# first made, as the first hand-over took every entry that had not changed and a later one can only take what that version still held
@@ -11797,8 +11694,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	(private_change_lists(whole=True)): the write gives a list its name there only once it is whole and fsynced (the folder's flush follows
 	the rename, and makes it durable), before the commit point (prepare_change_list()), so it describes the tree whether the commit happened
 	or not; its temporary name is no list. A list in a folder of 0.56's prefix alone may be part of one (0.56 wrote it at its name: a kill
-	inside that write) and counts for none here; the rule that follows (orphan_is_cut(), T-C) meets it as before, and the scan's removal
-	takes its folder. False where no such list shows. Several such lists (a disk out of the pool's list at an earlier start hid the first
+	inside that write), and has the vault refused before this (read_job_vault()). False where no such list shows. Several such lists (a disk out of the pool's list at an earlier start hid the first
 	while a roll-forward wrote the second, Q114's state one cut further; off a pool only a person's copy, with the same rows): the first by
 	path is placed (the paths come sorted; no time is read), as no list then describes the tree better on a pool (what the first attempt
 	wrote on the disk that was out was never reverted) and a copy has the same rows; the WARNING says how many, and the others' folders,
@@ -12296,22 +12192,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		except (OSError, VersionLookError) as e:
 			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}{KEEP_CUT_FOLDER}')
 		if not cut:
-			try:
-				# [Q105] T-C names a list of a folder of 0.56's prefix alone (which may hold part of one, a kill inside its write) only where
-				# current_version names the folder: the commit's own swap of the link comes after its commit point, which every release from 0.44 on fsynced its
-				# list before, the evidence T-A and T-B take through the database; but where 0.56 or an older release rolled the folder forward
-				# with the link already naming it and was cut inside that list's write, the list named is part of one: a known limitation [Q108]
-				# (a). A whole list of the write's mark was placed above, whatever the records name (Q113 (a)), so where the link does not name the
-				# folder no list is left to name; where it does, one of the write's mark shows here only where this look, which reads the pool
-				# again, meets a disk that the listing did not: (i) one out of the pool's list when the scan began and listed again after the
-				# guard above (which fails the scan for one listed again before it), or (ii) one in the list when the scan began, taken out and
-				# listed again with its mount id unchanged between two looks, which no look flags. T-C then names the list, and its step keeps
-				# it. This branch always refuses, so it never reaches the removal below (whose two windows are in its docstring,
-				# remove_unfinished_change_lists())
-				private = private_change_lists(listing.unfinished, orphan_name) if link == orphan_name else []
-			except OSError as e:
-				raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
-			raise VaultScanError(folder_not_vouched(job_vault, orphan_name, private=private, link_names_it=link == orphan_name, skeleton=bare,
+			raise VaultScanError(folder_not_vouched(job_vault, orphan_name, link_names_it=link == orphan_name, skeleton=bare,
 				tree=not bare and newest is not None, pool=pooled))
 		if bare:
 			skeleton = orphan
@@ -13123,19 +13004,19 @@ def remove_entry(path:str, tell = None):
 	except FileNotFoundError:
 		pass
 
-def kind_at(path:str, follow:bool = False) -> 'str | None':
+def kind_at(path:str) -> 'str | None':
 	'''
-	entry_kind() of what is at path, not followed, or with follow of what a link there leads to; None for nothing there (ENOENT,
-	ENOTDIR: a folder on the way is gone, or a file). Other errors are raised.
+	entry_kind() of what is at path, not followed; None for nothing there (ENOENT, ENOTDIR: a folder on the way is gone, or a file).
+	Other errors are raised.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
 		...     os.symlink(folder, os.path.join(folder, 'link'))
-		...     [kind_at(os.path.join(folder, name)) for name in ('.', 'link', 'gone', 'link/gone/x')], kind_at(os.path.join(folder, 'link'), follow=True)
-		(['d', 'l', None, None], 'd')
+		...     [kind_at(os.path.join(folder, name)) for name in ('.', 'link', 'gone', 'link/gone/x')]
+		['d', 'l', None, None]
 	'''
 	try:
-		return entry_kind((os.stat if follow else os.lstat)(path).st_mode)
+		return entry_kind(os.lstat(path).st_mode)
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
@@ -15889,120 +15770,31 @@ def copy_file_meta(source_file:'str | Opened',backup_file_path:str,failed:list =
 		import traceback
 		backuperTeeLogToTl(path=source_file,error=True,message=traceback.format_exc())
 		return False
-	finally:
-		# an error that is kept holds this call's frame, and with it what was opened of source, until Python collects: the monitored disk stays busy that long
-		refused = None
 
-def format_bytes(size, use_1024_bytes=None, to_int=False, to_str=False,str_format='.2f'):
-	"""
-	Format the size in bytes to a human-readable format or vice versa.
-	From hpcp: https://github.com/yufei-pan/hpcp
-
-	Args:
-		size (int or str): The size in bytes or a string representation of the size.
-		use_1024_bytes (bool, optional): Whether to use 1024 bytes as the base for conversion. If None, it will be determined automatically. Default is None.
-		to_int (bool, optional): Whether to convert the size to an integer. Default is False.
-		to_str (bool, optional): Whether to convert the size to a string representation. Default is False.
-		str_format (str, optional): The format string to use when converting the size to a string. Default is '.2f'.
-
-	Returns:
-		int or str: The formatted size based on the provided arguments.
+def size_text(size:float, power:int = 1024) -> str:
+	'''
+	size in the largest unit it holds one of (power 1024: Ki to Pi; 1000: K to P), to two decimals, a space before the unit, which is '' below the first.
 
 	Examples:
-		>>> format_bytes(1500, use_1024_bytes=False)
-		'1.50 K'
-		>>> format_bytes('1.5 GiB', to_int=True)
-		1610612736
-		>>> format_bytes('1.5 GiB', to_str=True)
-		'1.50 Gi'
-		>>> format_bytes(1610612736, use_1024_bytes=True, to_str=True)
-		'1.50 Gi'
-		>>> format_bytes(1610612736, use_1024_bytes=False, to_str=True)
-		'1.61 G'
-		>>> format_bytes('500M', to_int=True)
-		500000000
-		>>> format_bytes('512Mi', to_int=True)
-		536870912
-		>>> format_bytes(2 ** 60, to_str=True), format_bytes(5 * 10 ** 18, use_1024_bytes=False, to_str=True)
-		('1024.00 Pi', '5000.00 P')
-		>>> format_bytes(0, to_str=True)
-		'0.00 '
-	"""
-	if to_int or isinstance(size, str):
-		if isinstance(size, int):
-			return size
-		elif isinstance(size, str):
-			# Use regular expression to split the numeric part from the unit, handling optional whitespace
-			match = re.match(r"(\d+(\.\d+)?)\s*([a-zA-Z]*)", size)
-			if not match:
-				if to_str:
-					return size
-				backuperTeeLogToTl(path='format_bytes',error=True,message="Invalid size format. Expected format: 'number [unit]', e.g., '1.5 GiB' or '1.5GiB'")
-				backuperTeeLogToTl(path='format_bytes',message=f"Got: {size}")
-				return 0
-			number, _, unit = match.groups()
-			number = float(number)
-			unit = unit.strip().lower()
-			unit = strip_suffix(unit, 'b')
-			# Define the unit conversion dictionary
-			if unit.endswith('i'):
-				# this means we treat the unit as 1024 bytes if it ends with 'i'
-				use_1024_bytes = True
-			elif use_1024_bytes is None:
-				use_1024_bytes = False
-			unit = strip_suffix(unit, 'i')
-			if use_1024_bytes:
-				power = 2**10
-			else:
-				power = 10**3
-			unit_labels = {'': 0, 'k': 1, 'm': 2, 'g': 3, 't': 4, 'p': 5}
-			if unit not in unit_labels:
-				if to_str:
-					return size
-				backuperTeeLogToTl(path='format_bytes',error=True,message=f"Invalid unit '{unit}'. Expected one of {list(unit_labels.keys())}")
-				return 0
-			if to_str:
-				return format_bytes(size=int(number * (power ** unit_labels[unit])), use_1024_bytes=use_1024_bytes, to_str=True, str_format=str_format)
-			# Calculate the bytes
-			return int(number * (power ** unit_labels[unit]))
-		else:
-			try:
-				return int(size)
-			except Exception as _:
-				return 0
-	elif to_str or isinstance(size, int) or isinstance(size, float):
-		if isinstance(size, str):
-			try:
-				size = strip_suffix(strip_suffix(size.lower().strip(), 'b'), 'B')
-				size = float(size)
-			except Exception as _:
-				return size
-		# size is in bytes
-		if use_1024_bytes or use_1024_bytes is None:
-			power = 2**10
-			n = 0
-			power_labels = {0 : '', 1: 'Ki', 2: 'Mi', 3: 'Gi', 4: 'Ti', 5: 'Pi'}
-			while size >= power and n < max(power_labels):
-				size /= power
-				n += 1
-			return f"{size:{str_format}}{' '}{power_labels[n]}"
-		else:
-			power = 10**3
-			n = 0
-			power_labels = {0 : '', 1: 'K', 2: 'M', 3: 'G', 4: 'T', 5: 'P'}
-			while size >= power and n < max(power_labels):
-				size /= power
-				n += 1
-			return f"{size:{str_format}}{' '}{power_labels[n]}"
-	else:
-		try:
-			return format_bytes(float(size), use_1024_bytes)
-		except Exception as e:
-			import traceback
-			backuperTeeLogToTl(path='format_bytes',error=True,message=f"Error: {e}")
-			backuperTeeLogToTl(path='format_bytes',message=traceback.format_exc())
-			backuperTeeLogToTl(path='format_bytes',error=True,message="Invalid size: {size}")
-		return 0
+		>>> size_text(1610612736), size_text(1610612736, 1000), size_text(0), size_text(2 ** 60), size_text(5 * 10 ** 18, 1000)
+		('1.50 Gi', '1.61 G', '0.00 ', '1024.00 Pi', '5000.00 P')
+	'''
+	units = ['', *(unit + 'i' * (power == 1024) for unit in 'KMGTP')]
+	while size >= power and len(units) > 1:
+		size /= power
+		del units[0]
+	return f'{size:.2f} {units[0]}'
+
+def size_of(number:str, unit:str) -> int:
+	'''
+	What a number and its unit come to: a unit as SIZE_LIMIT_PART or CHANGE_LIST_RECORD reads it, in any case, with or without a last b, a power of 1024 with an i and else of 1000.
+
+	Examples:
+		>>> size_of('1.5', 'GiB'), size_of('500', 'M'), size_of('.5', 'mi'), size_of('7', 'b'), size_of('7', '')
+		(1610612736, 500000000, 524288, 7, 7)
+	'''
+	unit = unit.lower().removesuffix('b')
+	return int(float(number) * (1024 if unit.endswith('i') else 1000) ** ' kmgtp'.index(unit[:1] or ' '))
 
 # a name os.fsdecode() gives with a lone surrogate for each byte that is not UTF-8 cannot go into sqlite or TSVZ as it
 # is: it is stored with each such byte as NAME_ESCAPE and one of U+10FF80..U+10FFFF, and NAME_ESCAPE itself doubled.
@@ -16240,8 +16032,8 @@ class VaultManifest:
 	version, before its changes commit. kind is d (folder), f (regular file), o (other file type), l (symlink, its
 	target in link) or r (a referenced backup's link to the monitored file itself). A folder, file or 'o' row whose own metadata
 	copy failed holds META_RETRY_MODE as its mode (mark_meta_retry(); a link's row never does) until a comparison meets the entry and
-	its metadata is copied again. A file copied by a backup is recorded checked at its commit, which flushed it first; a row an older release
-	marked unchecked is read back by the next delta generation that walks it, and recorded checked.
+	its metadata is copied again. The column unchecked says nothing here: each record is stored with 0 in it, as the releases up to 0.56.11
+	read a row's copy back where it is not.
 	Paths and link targets are stored through storable_name() and read back through stored_name(), so a name that is
 	not UTF-8 is tracked like any other; rows sort by stored path, in which a folder still comes right before the paths
 	under it.
@@ -16447,8 +16239,7 @@ class VaultManifest:
 	def inner_mounts(self) -> 'list | None':
 		'''
 		The inner mount points (as paused_inner_mounts() takes them) recorded with the last committed state, None when never recorded:
-		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead, or
-		with none the newest version's record (remembered_inner_mounts()). A commit records them, and so does the scan's
+		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead (remembered_inner_mounts()). A commit records them, and so does the scan's
 		placement of a cut backup's change list, from the job vault's file, which held the set that commit had ready
 		(place_lone_private_list()): over a database naming the version before, the placed version's set, not that version's, where the
 		file is there (with no file the placement keeps the database's set).
@@ -16460,51 +16251,6 @@ class VaultManifest:
 		'''Record the inner mount points (as paused_inner_mounts() takes them), those below a pool's disk in a key of their own, which releases up to 0.56.9 do not read; the caller holds the transaction.'''
 		self._set_meta('inner_mounts', json.dumps([storable_name(rel) for rel in rels if rel[0] != '/']))
 		self._set_meta('inner_places', json.dumps([storable_name(rel) for rel in rels if rel[0] == '/']))
-
-	# rule_count, JSON [version number, bytes]: the number of the version the last version commit committed, and the length in bytes
-	# the length rule counted that batch's writes in ( length_rule_bytes(): the path of the version after it, and a pool's surplus ).
-	# written only in the transaction of do_backup()'s version commits, a first version's, a later one's and a roll-forward's; a
-	# comparison that finds nothing to back up writes none ( spec section 1 ). 0.55.7 recorded the path as spelled, without the surplus,
-	# under rule_bytes, which this release neither reads nor writes nor removes ( Q39 (a) ): a vault 0.55.7 wrote has no count here, so its
-	# first batch that replays scans once, and a downgraded 0.55.7 finds its rule_bytes naming the version it last committed, older than
-	# the newest once this release committed one, and scans once too
-	def rule_count(self) -> 'tuple | None':
-		'''
-		(version number, bytes) the rule_count key records, or None when it is absent or not two whole numbers. 0.55.7's rule_bytes is
-		not read.
-
-		Examples:
-			>>> with tempfile.TemporaryDirectory() as job_vault:
-			...     manifest = VaultManifest(job_vault)
-			...     manifest.begin()
-			...     _ = manifest.conn.execute("INSERT INTO meta VALUES ('rule_bytes', '[9, 4040]')")
-			...     before = manifest.rule_count()
-			...     manifest.set_rule_count(9, 4045)
-			...     manifest.commit()
-			...     after = manifest.rule_count(), manifest.conn.execute("SELECT value FROM meta WHERE key = 'rule_bytes'").fetchone()[0]
-			...     broken = []
-			...     for value in ('[9, true]', '[9, -1]', '[9, 4040.0]', '[9]', '9', 'x'):
-			...         _ = manifest.conn.execute("UPDATE meta SET value = ? WHERE key = 'rule_count'", (value,))
-			...         broken.append(manifest.rule_count())
-			...     manifest.close()
-			>>> # 0.55.7's key alone reads as none, and stays as it was
-			>>> before, after, broken
-			(None, ((9, 4045), '[9, 4040]'), [None, None, None, None, None, None])
-		'''
-		row = self.conn.execute("SELECT value FROM meta WHERE key = 'rule_count'").fetchone()
-		if row is None:
-			return None
-		try:
-			number, path_bytes = json.loads(row[0])
-		except (TypeError, ValueError):
-			return None
-		if not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in (number, path_bytes)):
-			return None
-		return number, path_bytes
-
-	def set_rule_count(self, number:int, path_bytes:int):
-		'''Record rule_count: number, the version committed, and path_bytes, the length the length rule counted its writes in (length_rule_bytes()); the caller holds the transaction.'''
-		self._set_meta('rule_count', json.dumps([number, path_bytes]))
 
 	def _meta_json(self, key:str):
 		'''The JSON meta value at key, or None when there is none.'''
@@ -16715,7 +16461,7 @@ class VaultManifest:
 
 	def lookup(self, rel:str):
 		'''The record for rel (all None when unverified), or None when rel is not tracked.'''
-		row = self.conn.execute('SELECT kind, size, mtime_ns, mode, uid, gid, hash, link, unchecked, inode, ctime_ns, born FROM entries WHERE path = ?', (storable_name(rel),)).fetchone()
+		row = self.conn.execute('SELECT kind, size, mtime_ns, mode, uid, gid, hash, link, inode, ctime_ns, born FROM entries WHERE path = ?', (storable_name(rel),)).fetchone()
 		if row is None:
 			return None
 		record = ManifestRecord(*row)
@@ -16739,7 +16485,7 @@ class VaultManifest:
 	def mark_vouched(self, rel:str):
 		'''
 		Mark the row rel dirty and keep its record and look. A folder's record is read anew all the same. A file's: the replay synced an attribute change onto the file, and the record
-		vouches for what is there, so the commit takes its hash and unchecked flag from the record
+		vouches for what is there, so the commit takes its hash from the record
 		(take_dirty_records()) and reads only the new metadata. A dirty row that has a record is one the replay vouched
 		for: a later add() for rel wipes the record by itself, and a move_file() or move_tree() of it leaves the row
 		unverified, to be read back at its new path. An untracked rel is left alone.
@@ -16810,15 +16556,6 @@ class VaultManifest:
 				break
 		return '/'.join(parts)
 
-	def paths_longer_than(self, min_bytes:int) -> list:
-		'''
-		The rels of the rows whose stored path is more than min_bytes bytes long in UTF-8, sorted by stored path, so a folder comes
-		right before what is under it: one scan of the table, for the growth scan's prefilter (growth_selection()). A stored path is
-		never shorter than the bytes of the path it stands for, as storable_name() only lengthens a name, so every row whose path is
-		longer than min_bytes is among them; a folder's counts its trailing /.
-		'''
-		return [stored_name(path) for (path,) in self.conn.execute('SELECT path FROM entries WHERE length(CAST(path AS BLOB)) > ? ORDER BY path', (min_bytes,))]
-
 	def iter_under(self, folder:str):
 		'''Tracked paths strictly under folder (which ends with /), sorted.'''
 		folder = storable_name(folder)
@@ -16828,7 +16565,7 @@ class VaultManifest:
 	def move_tree(self, src_folder:str, dst_folder:str):
 		'''
 		Track src_folder and everything under it as dst_folder instead, replacing what dst_folder held. A row the version
-		holds from before this backup keeps its record and unchecked flag, as a rename keeps the inode, its bytes and its
+		holds from before this backup keeps its record, as a rename keeps the inode, its bytes and its
 		metadata, so its record still describes the entry at its new path. A row this backup wrote (dirty) loses its record
 		and mark and is read back at its new place, as the copy it recorded may hold the monitored file of its old place, and
 		the verification trusts a dirty row for presence only. Called only once the version's rename is made: a fallback to
@@ -16848,7 +16585,7 @@ class VaultManifest:
 	def move_file(self, src:str, dst:str):
 		'''
 		Track the file src as dst instead, replacing what dst held, as move_tree() does for a folder: a row the version holds
-		keeps its record and unchecked flag, one this backup wrote is read back at dst. dst is tracked even when src is not.
+		keeps its record, one this backup wrote is read back at dst. dst is tracked even when src is not.
 		'''
 		self.discard(dst)
 		stored_src = storable_name(src)
@@ -16869,7 +16606,7 @@ class VaultManifest:
 				recorded.append((*record[:len(MANIFEST_RECORD_HEADER)], storable_name(rel)))
 		self.conn.executemany(f'UPDATE entries SET {self.UNVERIFIED} WHERE path = ?', unverified)
 		self.conn.executemany('UPDATE entries SET kind = ?, size = ?, mtime_ns = ?, mode = ?, uid = ?, gid = ?, hash = ?, link = ?, '
-			'unchecked = ?, dirty = 0 WHERE path = ?', recorded)
+			'unchecked = 0, dirty = 0 WHERE path = ?', recorded)
 
 	def set_folder_mtimes(self, pairs):
 		'''Record the mtime of each folder row of (mtime_ns, folder rel ending with /) pairs that holds a record; the caller holds the transaction.'''
@@ -16887,7 +16624,7 @@ class VaultManifest:
 	def take_dirty_records(self, limit:int) -> list:
 		'''The rels of the dirty rows, each with its record, as (rel, record or None): the record is kept only for a row mark_vouched() marked.'''
 		rows = []
-		for rel, *fields in self.conn.execute('SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link, unchecked FROM entries WHERE dirty LIMIT ?', (limit,)):
+		for rel, *fields in self.conn.execute('SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link FROM entries WHERE dirty LIMIT ?', (limit,)):
 			record = None if fields[0] is None else ManifestRecord(*fields)
 			if record is not None and record.link is not None:
 				record = record._replace(link=stored_name(record.link))
@@ -17192,7 +16929,7 @@ def same_contents(source_path:'str | Opened', path:str, unit:int = 1, record:'Ma
 
 def record_vouches(record:'ManifestRecord', source_path:'str | Opened', path:str = None, unit:int = 1) -> bool:
 	'''
-	Whether a row's record (checked or unchecked) says the copy at path holds the monitored file at source_path (or as it was opened): the
+	Whether a row's record says the copy at path holds the monitored file at source_path (or as it was opened): the
 	monitored file has the recorded size, mtime and tail, its mtime compared at unit, the vault's time unit (1, exact, by default), as the record
 	holds the copy's time, and the copy (not checked when path is None) still has exactly the
 	recorded size and mtime. An mtime moved into another bucket of the unit (t // unit) never vouches, even by 1 ns across a boundary (one that stays
@@ -17216,70 +16953,11 @@ def record_vouches(record:'ManifestRecord', source_path:'str | Opened', path:str
 	except OSError:
 		return False
 
-def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, version_path:str) -> set:
-	'''
-	The paths of the file attrib entries of backup_entries that the replay copies under only_sync_attributes, read before
-	it from version_path, the latest version: the entry holds other contents than the monitored file (same_contents()), and the row's record
-	does not vouch for it (record_vouches()), both judged at the manifest's time unit (VaultManifest.time_unit). An entry a move of the batch before it lands on or under is read where the
-	latest version has it, with that row's record, as the row travels with the inode to where the attrib applies: back
-	through each such move, the last first, as the replay makes the moves in their order in backup_entries before the
-	changes after them (mv d x; mv x/m a reads a/big at d/m/big). The size limit counts these copies.
-	'''
-	# each move by where it lands, with its place among the entries
-	moved_from = {path: (index, values.source_path) for index, (path, values) in enumerate(backup_entries.items())
-		if values.event == 'move' and values.source_path}
-	root = len(monitor_path.rstrip('/'))
-	def moved_before(path, bound):
-		# the last move before the entry at bound that landed on path or a folder above it, as (index, destination,
-		# source), or None. path and each folder above it, so it costs the path's depth
-		last = None
-		while True:
-			found = moved_from.get(path)
-			if found is not None and found[0] < bound and (last is None or found[0] > last[0]):
-				last = (found[0], path, found[1])
-			parent = path.rstrip('/').rpartition('/')[0]
-			if len(parent) <= root:
-				return last
-			path = parent + '/'
-	def latest_place(path, bound):
-		# where the latest version has the entry at path and bound
-		while moved_from:
-			hop = moved_before(path, bound)
-			if hop is None:
-				break
-			bound, landed, source = hop
-			path = source + path[len(landed):]
-		return path
-	copied = set()
-	for index, (path, values) in enumerate(backup_entries.items()):
-		if not GREEN_LIGHT.is_set():
-			# a file's tail is read for each: minutes for a chown of a large tree, and what they are for is not made any more
-			break
-		if values.event != 'attrib' or path.endswith('/'):
-			continue
-		rel = os.path.relpath(latest_place(path, index), monitor_path)
-		record = manifest.lookup(rel)
-		if record_vouches(record, path, unit=manifest.time_unit):
-			continue
-		entry = os.path.join(version_path, rel)
-		try:
-			entry_mode = os.lstat(entry).st_mode
-			live_is_link = stat.S_ISLNK(os.lstat(path).st_mode)
-		except OSError:
-			continue
-		# the replay refuses a folder, and a link where the monitored entry is none is of a kind it refuses too
-		if stat.S_ISDIR(entry_mode) or (stat.S_ISLNK(entry_mode) and not live_is_link):
-			continue
-		if not same_contents(path, entry, unit=manifest.time_unit, record=record):
-			copied.add(path)
-	return copied
-
 def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 	'''
 	Record what the tree version_path holds at rel. It holds no daemon link, so a link there is a user's, recorded with the text it has there (stored_link_text()).
 	known, the row's record when the replay vouched for it, spares the read of the data: a file with known's size and mtime
-	is recorded with known's hash and unchecked flag, and its new mode and owner. A file it hashes itself is recorded checked:
-	every copy a version commits is flushed before its commit (do_backup()). Returns None when there is nothing readable there.
+	is recorded with known's hash, and its new mode and owner. Returns None when there is nothing readable there.
 	'''
 	entry = os.path.abspath(os.path.join(version_path, rel))
 	try:
@@ -17289,25 +16967,25 @@ def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 			if not stat.S_ISDIR(st.st_mode):
 				return None
 			# its mtime, which full comparisons compare ( compare_monitor_entry() )
-			return ManifestRecord('d', None, mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
+			return ManifestRecord('d', None, mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None)
 		if stat.S_ISLNK(st.st_mode):
-			return ManifestRecord('l', None, None, st.st_mode, st.st_uid, st.st_gid, None, os.readlink(entry), 0)
+			return ManifestRecord('l', None, None, st.st_mode, st.st_uid, st.st_gid, None, os.readlink(entry))
 		kind = entry_kind(st.st_mode)
 		if kind == 'f' and known is not None and known.kind == 'f' and (st.st_size, mtime_ns) == (known.size, known.mtime_ns):
-			return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None, known.unchecked)
+			return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, known.hash, None)
 		file_hash = hash_file(entry, st.st_size) if kind == 'f' else None
-		return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None, 0)
+		return ManifestRecord(kind, st.st_size, mtime_ns, st.st_mode, st.st_uid, st.st_gid, file_hash, None)
 	except OSError:
 		return None
 
 def record_dirty_entries(manifest:VaultManifest, version_path:str):
 	'''
 	Record what version_path, the tree this backup is writing, holds for the rows it wrote, reading them on a compare pool
-	(read_vault_record()), each checked: the commit flushes every copy, and every link put in place beside them (TreeWriter.link_kept(),
+	(read_vault_record()): the commit flushes every copy, and every link put in place beside them (TreeWriter.link_kept(),
 	whose old file may hold bytes no flush has written yet), before its commit point (do_backup()), through handles opened before the copy
 	was written, so a read-back could find nothing that flush did not. A row the replay vouched for
-	(VaultManifest.mark_vouched()) is recorded from its kept record without reading the copy's data, and keeps that record's
-	unchecked flag (its new metadata is read from the file), but only while the file keeps the record's size and mtime:
+	(VaultManifest.mark_vouched()) is recorded from its kept record without reading the copy's data (its new metadata is
+	read from the file), but only while the file keeps the record's size and mtime:
 	otherwise the row is hashed, as any other.
 	'''
 	with ThreadPoolExecutor(max_workers=COMPARE_THREADS) as pool:
@@ -17377,8 +17055,7 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 	compared by its lstat alone, and nothing of it is opened. Of any other file the last HASH_SIZE bytes are compared with the row's (compare_monitor_entry()). One that shows a change time that is not the row's has its
 	first bytes compared with the copy's too (same_start()), and any entry that does its extended attributes (xattrs_differ(): an attrib where they alone differ). A user's symlink, which keeps none here, and a row of
 	a 0.54 referenced backup's link have neither compared, and keep no look. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
-	unit the monitored entry's times are compared with the record's at (1, exact, by default). A row marked unchecked is compared with its copy,
-	both the vault's, exactly. many_names, when given (an itertools.count()), takes one step for a regular file with more than one name: a step is one call in C, so the threads of the pool
+	unit the monitored entry's times are compared with the record's at (1, exact, by default). many_names, when given (an itertools.count()), takes one step for a regular file with more than one name: a step is one call in C, so the threads of the pool
 	share it with no lock. Returns (event or None, a record read from the vault to store or None, the look to keep of an entry found the same or None: look_of()).
 	'''
 	found = None
@@ -17388,13 +17065,6 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 			backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Cannot read {os.path.join(version_path, rel)} from the vault, treating as create')
 			return 'create', None, None
 		record = found
-	elif record.unchecked:
-		# a row an older release marked unchecked, to have its copy read back once: a crash soon after a backup could leave a
-		# copy at the right size and mtime over bytes that never reached the disk
-		found = read_vault_record(version_path, rel)
-		if found is None or (found.size, found.mtime_ns, found.hash) != (record.size, record.mtime_ns, record.hash):
-			backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Vault copy at {os.path.join(version_path, rel)} does not match its record, copying again')
-			return 'modify', None, None
 	try:
 		monitor_stat = os.lstat(monitor_entry)
 	except OSError:
@@ -17704,11 +17374,10 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	What a pass adds shares one time, its start, and one record (BackupEntryValues) for each kind of change.
 
 	The vault is read, at version_path only: the first bytes and the extended attributes of the copy of an entry that changed
-	since its row's look (compare_entry()), and the unverified rows and the copies an older release left unchecked, and what
-	is read of those is recorded, as delta_generate_backup_entries() describes. The trusted rels are rows this backup wrote from the
+	since its row's look (compare_entry()), and the unverified rows, and what is read of those is recorded, as delta_generate_backup_entries() describes. The trusted rels are rows this backup wrote from the
 	monitored tree and has not recorded yet: they are compared for presence, and for kind as far as their rel tells a folder
 	from a file, and never read back, as the commit records them (record_dirty_entries()). A file read back is recorded
-	checked with no sync of its own: every copy a version commits was flushed through its batch's handles before its commit
+	with no sync of its own: every copy a version commits was flushed through its batch's handles before its commit
 	(do_backup()), and a cut batch's tree holds version n's entries again before anything is compared (prepare_roll_forward()),
 	its files trusted and copied again by its roll-forward (roll_forward_entries()).
 	The extended attributes of an entry that changed since
@@ -18091,8 +17760,7 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 
 	Unchanged entries are recognised by their row's look, else from the recorded size, mtime, mode, owner and tail hash
 	(compare_entry()). The vault is read for the first bytes and the extended attributes of the copy of an entry that
-	changed since its row's look, for unverified rows, which then get recorded, and for copies an older release left
-	unchecked, which a crash before it flushed them may have left without their bytes.
+	changed since its row's look, and for unverified rows, which then get recorded.
 	A folder that cannot be read keeps its tracked entries and is logged as UNREADABLE; when the monitored root itself
 	cannot be read, JobFailure is raised before anything is recorded as deleted.
 	With scope_rel, a folder rel ending with /, only that folder is compared: it is looked up like any entry, and only
@@ -18203,8 +17871,7 @@ def hash_file(path,size:int,start=False):
 
 def tail_digest(data:bytes) -> str:
 	'''
-	The digest hash_file() gives a file whose last HASH_SIZE bytes are data ('' when HASH_SIZE is 0 or less, as it hashes nothing
-	then): hash_file()'s own tail read hashes through it, so a caller that read a file's tail through a handle of its own
+	The digest hash_file() gives a file whose last HASH_SIZE bytes are data: hash_file()'s own tail read hashes through it, so a caller that read a file's tail through a handle of its own
 	( entries_all_drop_out() ) cannot hash alike bytes apart from it.
 
 	Examples:
@@ -18215,8 +17882,6 @@ def tail_digest(data:bytes) -> str:
 		>>> tail_digest(b'') == xxhash.xxh64().hexdigest()
 		True
 	'''
-	if HASH_SIZE <= 0:
-		return ''
 	return xxhash.xxh64(data).hexdigest()
 
 # same_file()'s block: coreutils' read size (its IO_BUFSIZE: coreutils 9.7's cat reads 262,144 bytes at a time), so the compare
@@ -18237,27 +17902,26 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:'str | Opened', kept:str, blocks:tuple, unit:int = 1, tell = None, permits:threading.Semaphore = None, waiting = lambda: None) -> 'tuple | None':
+def same_file(source:'str | Opened', kept:str, blocks:tuple, unit:int = 1, tell = None, *, permits:threading.Semaphore, waiting = lambda: None, job_name:str = '') -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
-	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
+	kind, mode, owner and extended attributes, as a comparison asks them, the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
 	None, as at any OSError (a file gone, not a regular file, a link, one
 	that cannot be read) and when the daemon is stopping (GREEN_LIGHT clear, looked at before the permit's wait, after each of
 	its tenth-of-a-second timeouts and before each block). Any other exception goes up. blocks is two bytearrays of
 	COMPARE_BLOCK_BYTES, the caller's to reuse.
 
-	Each file is opened once, and its metadata and then its bytes are read through that handle, as cp reads a file: a change
+	Each file is opened once, and its stat and then its bytes are read through that handle, as cp reads a file (metadata_matches() reads the extended attributes by path): a change
 	after the open is one after the take, and a file replaced at its path after the open is not read. One of permits
-	(do_backup()'s; None: BACKUP_SEMAPHORE) is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
+	(the job's: JobControl.copy_permits) is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
 	copies, and it is given back before this returns; waiting is called at each timeout of its wait for one, as the cp that hold the permits can need it (CopyGroup.ask_for_leases()). Where both files are sparse, a range that is a hole in both is skipped,
 	as cp --sparse=always copies by data. tell: PoolGuard.vault_tell, for a kept file with holes on a pool to be read on its disk (read_where()), where one more look finds what the pool shows: its number is the pool's then.
 	'''
-	permit = permits or BACKUP_SEMAPHORE
 	if not GREEN_LIGHT.is_set():
 		return None
 	# waited for as multiCMD's dispatcher waits for a copy's permit (acquire(timeout=0.1) in a loop, looking at its stop between),
 	# so a stop is seen within a tenth of a second however long the commands holding the permits run
-	while not permit.acquire(timeout=0.1):
+	while not permits.acquire(timeout=0.1):
 		if not GREEN_LIGHT.is_set():
 			return None
 		waiting()
@@ -18273,7 +17937,7 @@ def same_file(source:'str | Opened', kept:str, blocks:tuple, unit:int = 1, tell 
 				# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on to reads
 				fcntl.fcntl(f.fileno(), fcntl.F_SETFL, fcntl.fcntl(f.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
 				stats.append(st)
-			if stats[0].st_size != stats[1].st_size or not metadata_matches(entry_metadata(a.fileno()), entry_metadata(b.fileno()), unit):
+			if stats[0].st_size != stats[1].st_size or not metadata_matches(source, kept, stats, unit, job_name):
 				return None
 			sparse = all(st.st_blocks * 512 < st.st_size for st in stats)
 			def next_data(f, pos:int) -> int:
@@ -18311,7 +17975,7 @@ def same_file(source:'str | Opened', kept:str, blocks:tuple, unit:int = 1, tell 
 	except OSError:
 		return None
 	finally:
-		permit.release()
+		permits.release()
 
 def inside_folders(path:str, folders:set) -> bool:
 	'''
@@ -18386,7 +18050,7 @@ def get_path_fs_info(path:str):
 		backuperTeeLogToTl(path=path,error=True,message=f'Error getting filesystem info for {path}: {e}')
 	return 0,0
 
-# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point (one it ends in says nothing), and %, a unit format_bytes() knows, or nothing
+# one part of a Backup Size Limit cell, in lower case: i for inodes, a number with a decimal point (one it ends in says nothing), and %, a unit size_of() knows, or nothing
 SIZE_LIMIT_PART = re.compile(r'(i?)\s*([0-9]*\.?[0-9]+)\.?\s*(%|(?:[kmgtp]i?)?b?)')
 
 def read_size_limits(cell:str) -> 'list | None':
@@ -18448,7 +18112,7 @@ def get_backup_limits_from_str(backup_size_limit:str,vault_fs_size:int,vault_fs_
 				# a share too small to hold one byte or inode is a limit all the same: 0 is none
 				limit = max(limit, 1)
 		else:
-			limit = format_bytes('0' + number + unit,to_int=True)
+			limit = size_of(number, unit)
 		if limit > 0 and inodes:
 			rtn_inode_limit = min(limit, rtn_inode_limit or limit)
 		elif limit > 0:
@@ -18516,15 +18180,15 @@ def prune_to_limits(vault_info_dict:OrderedDict, job_name:str, job_vault:str, ke
 
 def change_list_path(version_path:str, size:int, inodes:int) -> str:
 	'''
-	The change list of the version at version_path whose name records size bytes and inodes, rounded as format_bytes()
+	The change list of the version at version_path whose name records size bytes and inodes, rounded as size_text()
 	writes them (parse_change_list_name() reads them back).
 
 	Examples:
 		>>> change_list_path('/v/job/V1--2021-01-01_00-00-00_-0800', 12288, 4)
 		'/v/job/V1--2021-01-01_00-00-00_-0800--12.00_KiB-4.00_ino.modified_contents.nsv'
 	'''
-	size_str = format_bytes(size,use_1024_bytes=True,to_str=True).replace(' ','_')
-	inode_str = format_bytes(inodes,use_1024_bytes=False,to_str=True).replace(' ','')
+	size_str = size_text(size).replace(' ','_')
+	inode_str = size_text(inodes, 1000).replace(' ','')
 	return f'{version_path}--{size_str}B-{inode_str}_ino{CONTENT_FILE_EXTENSION_NAME}'
 
 def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
@@ -18642,38 +18306,33 @@ class BackupLocks:
 	it changes its version or private folders, and history and restore can tell a batch that writes from one that waits (the
 	writing lock, round 0.56.2, spec section 11); when a batch or a scan holds them is said in job_lock_path(). take()
 	waits for them without ever blocking in flock, and release() lets them go; a missing state folder means no restore or
-	command can hold one, so the batch goes on without it. With job (a JobControl), the wait is the job's own: it shows
+	command can hold one, so the batch goes on without it. The wait is the job's own: it shows
 	as waiting in status with its reason, and ends when the job stops running (should_run) as well as on a daemon stop.
 	'''
-	def __init__(self, job_name:str, clock = time.monotonic, job:JobControl = None):
-		self.job_name = job_name
+	def __init__(self, job:JobControl, clock = time.monotonic):
+		self.job, self.job_name = job, job.job_name
 		self.clock = clock
-		self.job = job
 		# the open lock files while held (backup, restore, writing: those a state folder holds), None while not
 		self.fds = None
 
-	def take(self, running = None) -> bool:
+	def take(self) -> bool:
 		'''
 		Hold the three locks, trying every POLL_WAIT_SECONDS. First the backup and restore locks, while a restore holds one or one
 		cannot be checked (an error line once, then job_lock_unchecked()'s marker), saying once that it waits; the backup lock, once
 		held, is kept while it waits for the restore lock, so restores starting meanwhile wait for this batch. Then, once both are
 		held, the writing lock, a step of its own (round 0.56.2, spec section 11), the other two kept while it waits: a command's look
 		holds it for two system calls (backup_is_running()), which is no restore, so that wait logs no line and shows its own reason;
-		one that cannot be checked is said as above. True once all three are held (at once when held already), False when running()
-		(the job's should_run, else GREEN_LIGHT.is_set, by default) turns false first, holding none: those it held are closed in
+		one that cannot be checked is said as above. True once all three are held (at once when held already), False when the job
+		stops running first (should_run), holding none: those it held are closed in
 		release()'s order, the restore lock before the backup lock. The job's status shows it waiting, with the reason, from the first
 		failed try to the return.
 		'''
 		if self.fds is not None:
 			return True
-		if running is None:
-			running = GREEN_LIGHT.is_set if self.job is None else self.job.should_run
 		token = None
 		def waiting(reason):
 			# the reason alone: the lock file's path is no disk the job waits for, and status shows the detail as it is
 			nonlocal token
-			if self.job is None:
-				return
 			if token is None:
 				token = self.job.begin_wait(None, reason)
 			else:
@@ -18703,7 +18362,7 @@ class BackupLocks:
 		held = {}
 		said = set()
 		try:
-			while running():
+			while self.job.should_run():
 				path = None
 				try:
 					for kind in ('backup', 'restore'):
@@ -19031,21 +18690,16 @@ ROOT_META_XATTR = 'trusted.reverberator.root'
 XATTR_SIZE_MAX = 65536
 ROOT_META_PREFIX = 'trusted.reverberator.'
 
-# what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
-# inner mount points the record holds ( folder rels ending with /, inner_mounts_to_remember() ), None when it has none: a record
-# 0.55.6 wrote holds the set its commit remembered, one from 0.55.7 on none, as the set lives in the vault database and the job
-# vault's file ( keep_inner_mounts_file() ); and xattrs_left_out, whether the root's extended attributes were left out for room
-# ( True ) or kept ( False ), None in a record from before 0.55.7, which says no such thing. A record holding it is 0.55.7's
-# ( remembered_inner_mounts() )
-RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns', 'xattrs', 'inner_mounts', 'xattrs_left_out'], defaults=(None, None))
+# what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); and
+# xattrs_left_out, whether the root's extended attributes were left out for room ( True ) or kept ( False ), None in a record from before
+# 0.55.7, which says no such thing
+RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns', 'xattrs', 'xattrs_left_out'], defaults=(None,))
 
 def encode_root_meta(meta:RootMeta) -> bytes:
 	'''
 	The value of ROOT_META_XATTR: one line of JSON, ASCII, {"v": 1, "uid", "gid", "mode", "atime_ns", "mtime_ns" (whole
 	numbers), "xattrs": {name: base64 of the value}}, then "xattrs_left_out": true or false when meta says. A name that is not
-	UTF-8 is written as Python's surrogateescape reads it (a \\udcXX escape). meta's inner mounts are not written: from 0.55.7 the
-	set lives in the vault database and the job vault's file (keep_inner_mounts_file()); decode_root_meta() still reads the
-	"inner_mounts" a record 0.55.6 wrote. Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
+	UTF-8 is written as Python's surrogateescape reads it (a \\udcXX escape). Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
 
 	Examples:
 		>>> meta = RootMeta(1, 2, 0o2750, 3, 4, {'user.a': b'\\x00b'})
@@ -19066,8 +18720,7 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	'''
 	The RootMeta a ROOT_META_XATTR value holds (encode_root_meta()); ValueError when it is not one of version 1, or its
 	xattrs_left_out is there (null included) and neither true nor false: a record that says it is 0.55.7's must not read as one
-	from before, which says nothing of what it left out. Its inner mounts are None unless the field is a list of names: one that
-	is damaged costs only itself, not the root's metadata. Its xattrs_left_out is None when the field is not there (a record
+	from before, which says nothing of what it left out. Its xattrs_left_out is None when the field is not there (a record
 	from before 0.55.7). Its extended attributes are those of the kernel's namespaces (XATTR_NAMESPACES) alone: a record 0.56.1 wrote of
 	a root on ntfs3 holds ntfs3's own $LXUID, $LXGID and $LXMOD (V-LX), which hold what the record's owner and mode fields hold, so
 	root_meta_differs() (through load_root_meta()) and a whole-job restore's names (restore_folder_meta(), through version_root_record())
@@ -19075,7 +18728,7 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	is not read at all, so a value under one that is not base64, or not even a string, costs nothing.
 
 	Examples:
-		>>> held = RootMeta(1, 2, 0o750, 3, 4, {'$LXMOD': b'\\xe8A\\x00\\x00', 'user.a': b'1'}, None, False)
+		>>> held = RootMeta(1, 2, 0o750, 3, 4, {'$LXMOD': b'\\xe8A\\x00\\x00', 'user.a': b'1'}, False)
 		>>> decode_root_meta(encode_root_meta(held)) == held._replace(xattrs={'user.a': b'1'})
 		True
 	'''
@@ -19100,12 +18753,7 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	left_out = record.get('xattrs_left_out')
 	if 'xattrs_left_out' in record and not isinstance(left_out, bool):
 		raise ValueError('its xattrs_left_out is neither true nor false')
-	mounts = record.get('inner_mounts')
-	if isinstance(mounts, list) and all(isinstance(rel, str) for rel in mounts):
-		mounts = [stored_name(rel) for rel in mounts]
-	else:
-		mounts = None
-	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items()}, mounts, left_out)
+	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items()}, left_out)
 
 def load_root_meta(version_path:str) -> RootMeta:
 	'''The monitored root's metadata version_path holds (record_root_meta()); OSError when it cannot be read, ValueError (or UnicodeDecodeError) when it is not a record.'''
@@ -19197,7 +18845,7 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 		if e.errno != errno.E2BIG:
 			raise
 		found, room = {}, -1
-	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, room < 0)
+	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, room < 0)
 
 def root_meta_to_record(now:RootMeta, monitor_path:str, version_path:str, pool_guard:'PoolGuard', reported:set) -> RootMeta:
 	'''
@@ -19221,7 +18869,7 @@ def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	not read whole (now.xattrs_left_out), differ from those a record holds. Never the atime, which relatime moves.
 
 	Examples:
-		>>> kept = RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'1'}, None, False)
+		>>> kept = RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'1'}, False)
 		>>> [root_meta_differs(kept, kept._replace(**change)) for change in ({}, {'atime_ns': 9}, {'uid': 2}, {'gid': 3}, {'mode': 0o700}, {'mtime_ns': 5}, {'xattrs': {}})]
 		[False, False, True, True, True, True, True]
 		>>> root_meta_differs(kept, kept._replace(mtime_ns=5), mtime=False)
@@ -19295,16 +18943,13 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 	Keep on version_path, the folder of a version being written, the monitored root's owner, mode, times and extended attributes
 	as the batch read them (meta, its one reading of the root under the locks, root_meta_now(), taken at its look, or at its commit
 	when the look could not read it; read now when None: a first version, or a batch that could read it at neither), from the folder
-	monitor_path names (a link to it is followed), so a whole job restored gets its top folder's own back (restore_folder_meta()). No
-	inner mount points: the set the version's commit remembers is in the vault database and the job vault's file
-	(keep_inner_mounts_file()), whatever its size, and a record of 0.55.7 says nothing of it over a lost database
-	(remembered_inner_mounts()). Every record says whether it left the root's extended attributes out (xattrs_left_out). version_path
+	monitor_path names (a link to it is followed), so a whole job restored gets its top folder's own back (restore_folder_meta()). Every record says whether it left the root's extended attributes out (xattrs_left_out). version_path
 	itself keeps the daemon's owner, mode and times.
 
 	A root whose extended attributes do not fit in one attribute of a folder (they take about 1.4 times their size in the record,
 	and a folder holds about 4 KiB of attributes on ext4 and f2fs, so about 2.9 KiB of them) gets a record without them,
-	xattrs_left_out true, saying so in one line: its owner, mode and times are kept. Nothing else is ever left out: the set is
-	not in the record, so the two never trade room, and the record without the attributes (about 150 bytes) fits wherever one fits at
+	xattrs_left_out true, saying so in one line: its owner, mode and times are kept. Nothing else is ever left out:
+	the record without the attributes (about 150 bytes) fits wherever one fits at
 	all.
 
 	One that cannot be written at all, or whose root cannot be read when meta is None, logs an error line. The version then keeps the
@@ -21830,7 +21475,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			count += 1
 			size += bytes_
 		if count:
-			backuperTeeLogToTl(path=monitor_path,message=f'Reused {count} files, {format_bytes(size,use_1024_bytes=True,to_str=True)}B, from {writer.previous} by hard links in place of copies: '
+			backuperTeeLogToTl(path=monitor_path,message=f'Reused {count} files, {size_text(size)}B, from {writer.previous} by hard links in place of copies: '
 				'each had the bytes, mode, owner, group, mtime and extended attributes of a file this batch removed from the version')
 	# nothing more is written into the version: its folders the batch wrote into or changed take the monitored ones'
 	# metadata, the times among it, and so do those whose times the batch's events moved, at their places now. one whose
@@ -22563,29 +22208,25 @@ def vault_numbers(rule:ReverbRule, versions:list = None) -> VaultNumbers:
 	size_limit, inode_limit = get_backup_limits_from_str(rule.backup_size_limit, *get_path_fs_info(job_vault if present else rule.vault_path))
 	return VaultNumbers(present, sum(v.size for v in versions), sum(v.inodes for v in versions), size_limit, inode_limit)
 
-def show_size(size:int, limit:int = None) -> str:
+def show_size(size:int) -> str:
 	'''
-	A byte count for people, or 'no limit' when limit is 0; below 1 KiB as a whole number.
-	>>> show_size(1536), show_size(0, 0), show_size(0), show_size(512)
-	('1.50 KiB', 'no limit', '0 B', '512 B')
+	A byte count for people; below 1 KiB as a whole number.
+	>>> show_size(1536), show_size(0), show_size(512)
+	('1.50 KiB', '0 B', '512 B')
 	'''
-	if limit == 0:
-		return 'no limit'
 	if size < 1024:
 		return f'{size} B'
-	return format_bytes(size, use_1024_bytes=True, to_str=True).rstrip() + 'B'
+	return size_text(size) + 'B'
 
-def show_count(count:int, limit:int = None) -> str:
+def show_count(count:int) -> str:
 	'''
-	A count for people, or 'no limit' when limit is 0; below 1000 as a whole number.
-	>>> show_count(126750), show_count(5, 0), show_count(4)
-	('126.75 K', 'no limit', '4')
+	A count for people; below 1000 as a whole number.
+	>>> show_count(126750), show_count(4)
+	('126.75 K', '4')
 	'''
-	if limit == 0:
-		return 'no limit'
 	if count < 1000:
 		return str(count)
-	return format_bytes(count, use_1024_bytes=False, to_str=True).strip()
+	return size_text(count, 1000)
 
 def show_time(epoch:float, clock_only:bool = False) -> str:
 	'''A local time for people: date and minute, or only the minute of the day.'''

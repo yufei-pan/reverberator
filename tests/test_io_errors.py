@@ -14,7 +14,7 @@ import time
 from collections import OrderedDict, deque
 import pytest
 import reverberator as rv
-from tests.harness import FakeTask, children_running, ended_copies, held_by_a_lease, on_folder_open, opened_path, run_backup, seed_monitor, committed_versions, event_entry, wait_until
+from tests.harness import jobs_take, flag_up, SeenControl, backups_of, counted, met_a_full_disk, FakeTask, children_running, ended_copies, held_by_a_lease, on_folder_open, opened_path, run_backup, seed_monitor, committed_versions, event_entry, wait_until
 from tests.test_long_paths import name_limited_vault, name_lines  # noqa: F401
 from tests.vault_oracle import landing, rows_match_vault, version_number
 
@@ -156,7 +156,7 @@ def test_successful_async_copy_replaces_the_link(job):
 	dest = os.path.join(version, 'a.txt')
 	os.symlink('../V0--x/a.txt', dest)
 	pending = []
-	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	mcae = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True)
 	writer = rv.TreeWriter(version, vault_names=rv.VaultNames(job.job_vault, False, job_name=job.job_name, monitor_path=job.monitor))
 	assert rv.copy_entry(src, 'a.txt', mcae, pending, writer) is True
 	assert writer.wait(mcae, lambda: None) and not mcae.runningThreads
@@ -176,7 +176,7 @@ def _partial_files(root):
 def test_failed_backup_leaves_no_copy_running(job, poll_fast, monkeypatch, first_backup):
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	semaphore = threading.Semaphore(4)
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', semaphore)
+	jobs_take(monkeypatch, semaphore)
 	entries = None
 	if not first_backup:
 		_backup(job)[1].close()
@@ -303,7 +303,7 @@ def test_every_copy_runs_cp_by_the_same_rules(job):
 	version = os.path.join(job.job_vault, 'V1--x')
 	os.makedirs(version)
 	pending = []
-	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	mcae = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True)
 	task = rv.cp_af_copy_path(src, os.path.join(version, 'a.txt'), mcae, pending)
 	while mcae.runningThreads:
 		mcae.wait(timeout=0.1)
@@ -469,7 +469,7 @@ def test_stopped_copies_lose_their_partial_files_by_default(job):
 	temp = os.path.join(version, '.a.txt.reverberator-partial')
 	open(temp, 'w').write('part')
 	pending = [rv.PendingCopy(_DoneTask(), os.path.join(job.monitor, 'a.txt'), temp, os.path.join(version, 'a.txt'), new=True)]
-	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	mcae = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True)
 	rv.stop_copies(mcae, pending, version)
 	assert pending == [] and not os.path.lexists(temp)
 
@@ -642,7 +642,7 @@ def test_a_scanned_folder_meeting_only_an_unreadable_file_makes_no_version_and_o
 	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
 	control = SeenControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 	try:
@@ -2506,7 +2506,7 @@ def test_a_roll_forward_keeps_a_folders_mark(tmp_path):
 		os.rmdir(os.path.join(tree, 'G'))
 		open(os.path.join(tree, 'G'), 'w').close()
 		rv.read_rows_from_tree(manifest, tree)
-		assert manifest.lookup('C/') == rv.ManifestRecord('d', None, st.st_mtime_ns - 10 ** 9, rv.META_RETRY_MODE, st.st_uid, st.st_gid, None, None, 0)
+		assert manifest.lookup('C/') == rv.ManifestRecord('d', None, st.st_mtime_ns - 10 ** 9, rv.META_RETRY_MODE, st.st_uid, st.st_gid, None, None)
 		assert manifest.lookup('G/').kind is None
 	finally:
 		manifest.close()
@@ -3370,7 +3370,7 @@ def test_a_clean_up_that_fails_is_logged_not_raised_over_the_first_error(job, mo
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'rmdir', rmdir)
-	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	mcae = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True)
 	capsys.readouterr()
 	with pytest.raises(rv.JobFailure, match='the first error') if on_its_way_up else contextlib.nullcontext():
 		try:
@@ -4747,7 +4747,7 @@ class _Batches:
 		self.queue, self.lock, self.flag = rv.ChangeEventQueue(self.monitor), threading.Lock(), threading.Event()
 		self.control = SeenControl(job.job_name)
 		self.control.start_attempt()
-		self.thread = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, self.monitor, job.vault, 'N/A', self.flag),
+		self.thread = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, self.monitor, job.vault, 'N/A', self.flag, flag_up()),
 			kwargs=dict(job=self.control, **kwargs), daemon=True)
 		self.thread.start()
 		try:

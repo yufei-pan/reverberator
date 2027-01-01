@@ -221,7 +221,7 @@ def test_the_name_of_a_version_reads_back_whatever_it_counts(tmp_path, size, ino
 	(tmp_path / 'job' / folder).mkdir(parents=True)
 	(tmp_path / 'job' / name).touch()
 	assert [(version.size, version.inodes) for version in rv.list_versions(str(tmp_path / 'job'))] == [read]
-	assert rv.format_bytes(read[0], use_1024_bytes=True, to_str=True) == f'{size / 2 ** 50:.2f} Pi'
+	assert rv.size_text(read[0]) == f'{size / 2 ** 50:.2f} Pi'
 
 
 @pytest.mark.parametrize('lengths', [[EIB], [2 ** 63 - 1] * 2], ids=['1 EiB', '16 EiB in two files'])

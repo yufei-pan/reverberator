@@ -10,7 +10,9 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 import signal
-from tests.harness import seed_monitor, wait_until, committed_versions, create_job, rule_row, run_backup, write_rule, wait_for_committed_count, write_fstab
+from tests.harness import flag_up, running_job, SeenControl, signatures_of, seed_monitor, wait_until, committed_versions, create_job, rule_row, run_backup, write_rule, wait_for_committed_count, write_fstab
+from tests.test_inner_mounts import _mount_line, fake_mount_table  # noqa: F401 (fake_mount_table is the fixture)
+from tests.test_history import a_commit_cut_before_its_placement
 from tests.test_log_text import alerting_lines
 
 
@@ -917,7 +919,11 @@ def test_watcher_invalidates_its_signature_on_self_destruct_for_an_ordinary_job(
 	flag = threading.Event()
 	flag.set()
 	started = []
-	monkeypatch.setattr(rv, 'backuper', lambda *a, **k: a[-2].loaded.set())
+	def backuper(*args, job):
+		args[-1].loaded.set()
+		while job.should_run():
+			time.sleep(0.01)
+	monkeypatch.setattr(rv, 'backuper', backuper)
 	real_watcher = rv.watcher
 	monkeypatch.setattr(rv, 'watcher', lambda *a, **k: started.append(real_watcher(*a, **k)))
 	starter = rv.job_attempt_starter('j', ('j', path), (flag, path, rv.ChangeEventQueue(path), None, None, 1, 1), ('j', None, None, path, 'v', 'N/A', None, flag), 'UUID-RULE')
@@ -939,7 +945,7 @@ def test_job_attempt_starter_passes_the_backuper_keywords(monkeypatch):
 	control.start_attempt()
 	for thread in starter(control, 1):
 		thread.join(timeout=5)
-	assert got == [dict(full_comparison_interval=3600.0)]
+	assert got == [dict(full_comparison_interval=3600.0, job=control)]
 
 
 @pytest.mark.unit
@@ -970,7 +976,7 @@ def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast, tm
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)
-	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
+	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), job=running_job())
 	rv.GREEN_LIGHT.set()
 	# its loop read the events, then the read that stops it
 	assert FakeINotify.reads == 2
@@ -999,27 +1005,6 @@ def _fake_inotify_with(events_first, monkeypatch):
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda inotify, path, watches, *args, **kwargs: watches.setdefault(42, path) and 42)
 	return FakeINotify
-
-
-@pytest.mark.unit
-def test_delete_self_for_an_unmapped_watch_does_not_decrement(monkeypatch, poll_fast, tmp_path):
-	class FakeEvent:
-		def __init__(self, wd, mask):
-			self.wd, self.mask, self.cookie, self.name = wd, mask, 0, ''
-	flags = rv.inotify_simple.flags
-	fake = _fake_inotify_with([FakeEvent(77, flags.DELETE_SELF)], monkeypatch)
-	irm = rv.inotify_resource_manager()
-	decreased = []
-	monkeypatch.setattr(irm, 'decreaseUserWatches', lambda count=1: decreased.append(count))
-	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda *args, **kwargs: None)
-	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
-	monitor = str(tmp_path)
-	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), irm)
-	rv.GREEN_LIGHT.set()
-	# its loop read the DELETE_SELF, then the read that stops it
-	assert fake.reads == 2
-	# the watcher releases its own count (0 here) on exit; a DELETE_SELF decrement would be 1
-	assert 1 not in decreased
 
 
 @pytest.mark.unit
@@ -1153,7 +1138,7 @@ def test_unmount_of_an_already_removed_watch_logs_only_in_debug(monkeypatch, pol
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)
-	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
+	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), job=running_job())
 	rv.GREEN_LIGHT.set()
 	# its loop read the unmounts, then the read that stops it
 	assert FakeINotify.reads == 2
@@ -1300,7 +1285,7 @@ def one_batch_through_the_backuper(job, monkeypatch, make_events, counts=None, b
 				# the handles it opened, which its close() empties
 				seen['unit'] = (self.pool, len(self.handles))
 	monkeypatch.setattr(rv, 'VaultUnit', Unit)
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), daemon=True, name=BATCH_THREAD)
 	thread.start()
 	try:

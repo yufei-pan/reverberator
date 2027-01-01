@@ -5,7 +5,7 @@ import threading
 
 import reverberator as rv
 import pytest
-from tests.harness import committed_versions, copy_alone, create_job, run_backup, seed_monitor, tracked_manifest
+from tests.harness import running_job, committed_versions, copy_alone, create_job, run_backup, seed_monitor, tracked_manifest
 
 pytestmark = pytest.mark.unit
 
@@ -65,20 +65,14 @@ def test_a_lone_orphan_that_is_no_v0_is_kept(tmp_path):
 
 # --- the watcher when its watch cannot start ---
 
-def test_watcher_clears_green_light_when_watchfolder_fails(tmp_path, monkeypatch):
+def test_a_watcher_whose_watch_fails_fails_its_job_alone(tmp_path, monkeypatch):
 	rv.GREEN_LIGHT.set()
 	monitor_fs_flag = threading.Event()
 	monitor_fs_flag.set()
 	monkeypatch.setattr(rv, 'watchFolder', lambda *a, **k: 'init_failed')
-	rv.watcher(
-		monitor_fs_flag,
-		str(tmp_path),
-		rv.ChangeEventQueue(str(tmp_path)),
-		threading.Lock(),
-		threading.Event(),
-		rv.inotify_resource_manager(),
-	)
-	assert not rv.GREEN_LIGHT.is_set()
+	control = running_job()
+	rv.watcher(monitor_fs_flag, str(tmp_path), rv.ChangeEventQueue(str(tmp_path)), threading.Lock(), threading.Event(), job=control)
+	assert control.failure.reason == f'watching {tmp_path} failed' and rv.GREEN_LIGHT.is_set()
 
 
 def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypatch, tmp_path):
@@ -111,8 +105,7 @@ def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypa
 		monitor,
 		rv.ChangeEventQueue(monitor),
 		threading.Lock(),
-		threading.Event(),
-		rv.inotify_resource_manager(),
+		threading.Event(), job=running_job()
 	)
 	assert len(reads) == 1
 	assert result == 'self_destruct'
@@ -121,7 +114,7 @@ def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypa
 
 # --- the backuper when a batch does not commit ---
 
-def test_uncommitted_backup_while_green_light_set_clears_green_light_and_requeues_nothing(tmp_path, monkeypatch):
+def test_a_backup_that_does_not_commit_fails_its_job_alone_and_requeues_nothing(tmp_path, monkeypatch):
 	tmp = str(tmp_path)
 	rv.GREEN_LIGHT.set()
 	os.makedirs(os.path.join(tmp, 'monitor'))
@@ -134,11 +127,12 @@ def test_uncommitted_backup_while_green_light_set_clears_green_light_and_requeue
 			# the first batch, the whole tree's comparison (no entries), commits; a change queued meanwhile is the next batch's entry
 			to_process.append(rv.ChangeEvent(1, False, 'modify', os.path.join(tmp, 'monitor', 'f.txt'), None))
 			flag.set()
-			return rv.VaultInfo({}, 0, 0), None, True
+			return rv.VaultInfo({}), None, True
 		return None, None, False
 	monkeypatch.setattr(rv, 'do_backup', uncommitted)
 	monitor_fs_flag = threading.Event()
 	monitor_fs_flag.set()
+	control = running_job()
 	rv.backuper(
 		'job',
 		to_process,
@@ -147,14 +141,13 @@ def test_uncommitted_backup_while_green_light_set_clears_green_light_and_requeue
 		os.path.join(tmp, 'vault'),
 		'N/A',
 		flag,
-		monitor_fs_flag,
+		monitor_fs_flag, job=control
 	)
 	# the first batch was the whole tree's comparison (no entries), the second the queued change, one entry: it did not commit
 	assert calls == [0, 1]
 	# its entry is not handed back: the next start compares the whole tree
 	assert len(to_process) == 0
-	assert not os.path.lexists(os.path.join(tmp, 'vault', 'job', rv.PENDING_TRANSACTIONS_FILE_NAME))
-	assert not rv.GREEN_LIGHT.is_set()
+	assert control.failure.reason == 'backup did not commit' and rv.GREEN_LIGHT.is_set()
 
 
 # --- do_backup() commits nothing once the green light is cleared ---
@@ -213,7 +206,6 @@ def test_no_new_version_when_delta_empty(tmp_path, monkeypatch):
 		only_sync_attributes=True,
 		keep_n_versions=0,
 		backup_size_limit='0',
-		log_journal=False,
 		vaultInfo=vault_info,
 	)
 	assert committed

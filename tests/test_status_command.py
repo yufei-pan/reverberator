@@ -410,9 +410,9 @@ def test_status_shows_an_unreadable_vault_and_the_other_jobs(job, tmp_path, caps
 @pytest.mark.unit
 def test_show_size_and_count_below_a_thousand_are_plain():
 	assert [rv.show_size(n) for n in (0, 5, 1023)] == ['0 B', '5 B', '1023 B']
-	assert rv.show_size(1536) == '1.50 KiB' and rv.show_size(0, 0) == 'no limit'
+	assert rv.show_size(1536) == '1.50 KiB'
 	assert [rv.show_count(n) for n in (0, 4, 999)] == ['0', '4', '999']
-	assert rv.show_count(1000) == '1.00 K' and rv.show_count(5, 0) == 'no limit'
+	assert rv.show_count(1000) == '1.00 K'
 
 
 @pytest.mark.unit

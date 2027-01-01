@@ -2,12 +2,13 @@ import os
 import shutil
 import stat
 import sys
+import threading
 import time
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import committed_versions, create_job, ended_copies, header_counter, mark_unchecked_by_hand, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
+from tests.harness import flag_up, SeenControl, committed_versions, create_job, ended_copies, header_counter, rows_without_a_record, seed_monitor, run_backup, latest_version, reads_the_file_before, write_tree as write_plain_tree
 from tests.vault_oracle import compared, read_view, rows_match_vault
 
 pytestmark = pytest.mark.unit
@@ -391,17 +392,6 @@ def test_verification_handles_non_utf8_names(tmp_path):
 	assert fixes | {(f'D/{BAD}', 'delete')} <= set(changes(job, version))
 
 
-def test_fresh_copies_are_recorded_checked(tmp_path):
-	# the commit flushed the copy before its commit point, so its row says so (L9)
-	before, after, events_spec, _ = SEQUENCES['a']
-	job, version = replay_sequence(tmp_path, before, after, events_spec)
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.lookup('D/new.txt').unchecked == 0
-	finally:
-		manifest.close()
-
-
 def reading_back(monkeypatch):
 	'''The rels read back from the vault from now on: every read_vault_record() but a commit's record of its own copies (record_dirty_entries()).'''
 	reads = []
@@ -415,9 +405,10 @@ def reading_back(monkeypatch):
 
 
 def unchecked_rows(job):
+	'''The rels of the rows with a record whose copies a release up to 0.56.11, come back to, reads back.'''
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		return {rel for rel in manifest.files if manifest.lookup(rel).unchecked}
+		return {rv.stored_name(rel) for (rel,) in manifest.conn.execute('SELECT path FROM entries WHERE kind IS NOT NULL AND unchecked IS NOT 0')}
 	finally:
 		manifest.close()
 
@@ -440,19 +431,20 @@ def test_a_batchs_copies_are_recorded_checked_and_never_read_back(job, monkeypat
 	assert [rel for rel in written if rel in names] == []
 
 
-def test_a_row_an_older_release_marked_unchecked_is_read_back_once(job, monkeypatch):
-	# pin: a row marked unchecked by hand, as 0.55.4 marked every new copy: the next full comparison reads its copy back and records
-	# it checked, and the one after reads nothing
+def test_a_row_that_an_older_release_marked_unchecked_is_taken_as_any_other(job, monkeypatch):
+	# FAILS on 0.56.11, which reads the copy back: 0.55.4 and older marked every new copy so, and each release from 0.55.5 on ended that at its first start.
+	# The mark stays until the row's record is written again, with 0 in the column, which an older release come back to reads
 	seed_monitor(job, {'a.txt': 'a' * 100000, 'b.txt': 'b'})
 	run_backup(job)
-	run_backup(job)
-	mark_unchecked_by_hand(job, ['a.txt'])
+	manifest = rv.VaultManifest(job.job_vault)
+	manifest.conn.execute("UPDATE entries SET unchecked = 1 WHERE kind = 'f'")
+	manifest.close()
 	reads = reading_back(monkeypatch)
-	run_backup(job)
-	assert reads == ['a.txt'] and unchecked_rows(job) == set()
-	reads.clear()
-	run_backup(job)
-	assert reads == []
+	assert len(run_backup(job)) == 1
+	assert reads == [] and unchecked_rows(job) == {'a.txt', 'b.txt'}
+	seed_monitor(job, {'a.txt': 'changed'})
+	backup_events(job, [(False, 'modify', 'a.txt', None)])
+	assert reads == [] and unchecked_rows(job) == {'b.txt'}
 
 
 def test_the_verification_syncs_attributes_the_replay_missed(tmp_path):
@@ -654,7 +646,7 @@ def test_backuper_passes_what_each_batch_touched(job, monkeypatch):
 	flag = threading.Event()
 	control = SeenControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 	try:
@@ -859,7 +851,7 @@ def start_backuper(job, queue):
 	flag = threading.Event()
 	control = SeenControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()),
 		kwargs=dict(job=control), daemon=True)
 	thread.start()
 	return thread, lock, flag
@@ -1251,7 +1243,7 @@ def test_nothing_behind_a_link_is_removed_for_a_copy(job, how):
 		if how == 'failed':
 			rv.finish_copies(copies, manifest, version, job.job_name)
 		else:
-			rv.stop_copies(rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), copies, version)
+			rv.stop_copies(rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(4), quiet=True), copies, version)
 	finally:
 		manifest.rollback()
 		manifest.close()
@@ -1471,7 +1463,7 @@ def test_version_folders_stay_the_daemons_and_keep_the_monitored_roots_metadata_
 	run_backup(job)
 	# with no set (the vault database and the job vault's file hold it), and all of the root's attributes kept
 	root_meta = lambda path: (lambda st: rv.RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns,
-		{name: os.getxattr(path, name) for name in os.listxattr(path)}, None, False))(os.lstat(path))
+		{name: os.getxattr(path, name) for name in os.listxattr(path)}, False))(os.lstat(path))
 	v0_meta = root_meta(job.monitor)
 	assert rv.load_root_meta(rv.list_versions(job.job_vault)[0].path) == v0_meta
 	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
@@ -1662,11 +1654,9 @@ def test_a_collapsed_batch_with_no_difference_commits_nothing(job):
 
 
 def test_a_collapsed_batch_reading_a_copy_back_commits_its_record(job):
-	# pin: a row set unchecked by hand in the touched scope: the comparison reads the copy back, and its record commits
+	# pin: a row in the touched scope that has no record: the comparison reads the copy back, and its record commits
 	all_checked(job)
-	manifest = rv.VaultManifest(job.job_vault)
-	manifest.conn.execute("UPDATE entries SET unchecked = 1 WHERE path = 'a.txt'")
-	manifest.close()
+	rows_without_a_record(job, ['a.txt'])
 	before = header_counter(job.job_vault)
 	tmp = os.path.join(job.monitor, 'a.txt.tmp')
 	open(tmp, 'w').write('t')
@@ -1675,7 +1665,7 @@ def test_a_collapsed_batch_reading_a_copy_back_commits_its_record(job):
 	assert header_counter(job.job_vault) != before
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		assert manifest.lookup('a.txt').unchecked == 0
+		assert manifest.lookup('a.txt').kind == 'f'
 	finally:
 		manifest.close()
 

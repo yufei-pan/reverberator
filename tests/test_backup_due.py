@@ -9,7 +9,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import run_backup, scripted_watch, seed_monitor, wait_until
+from tests.harness import running_job, run_backup, scripted_watch, seed_monitor, wait_until
 from tests.test_verify_replay import start_backuper, stop_backuper
 
 pytestmark = pytest.mark.unit
@@ -220,7 +220,7 @@ def test_the_maximum_delay_counts_anew_at_a_start_and_once_a_lost_root_is_back(j
 			return [rv.WATCH_RESULT_SELF_DESTRUCT, rv.WATCH_RESULT_OVERFLOW, rv.WATCH_RESULT_ROOT_REPLACED][len(seen) - 1]
 		rv.GREEN_LIGHT.clear()
 	monkeypatch.setattr(rv, 'watchFolder', watch)
-	rv.watcher(ready, job.monitor, queue, lock, threading.Event(), rv.inotify_resource_manager(), 60, DAY)
+	rv.watcher(ready, job.monitor, queue, lock, threading.Event(), 60, DAY, job=running_job())
 	# at the start, and after the disk that went: none; after the overflow, whose full scan covers what waited before it: that; after the folder that was replaced: none
 	assert seen == [None, None, 20.0, None]
 

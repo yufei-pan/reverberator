@@ -3,7 +3,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import latest_version, listed_folder, run_backup, seed_monitor, wait_until
+from tests.harness import running_job, compare_folders, latest_version, listed_folder, run_backup, seed_monitor, wait_until
 
 pytestmark = pytest.mark.inotify
 
@@ -618,7 +618,7 @@ def test_a_skipped_file_that_is_written_all_the_time_holds_no_backup_back(job, p
 	to_process, lock, flag, stop = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
 	watching = threading.Event()
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=to_process, to_process_lock=lock, to_process_flag=flag,
-		irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=1, max_shapshot_delay_seconds=60, skip_list=rv.SkipList(job.monitor, ['*.log']), watching=watching), daemon=True)
+		min_snapshot_delay_seconds=1, max_shapshot_delay_seconds=60, skip_list=rv.SkipList(job.monitor, ['*.log']), watching=watching, job=running_job()), daemon=True)
 	def write():
 		while not stop.wait(0.1):
 			with open(os.path.join(job.monitor, 'a.log'), 'a') as f:

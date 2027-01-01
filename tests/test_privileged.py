@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import reverberator as rv
 from tests.conftest import REAL_LOOK_SETTLED_SECONDS
-from tests.harness import (JobPaths, a_mode_other_than, create_job, is_a_copy, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
+from tests.harness import (running_job, JobPaths, a_mode_other_than, create_job, is_a_copy, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
 	reads_the_file_before, write_rule, write_tree)
 from tests.scratch_images import attach_loop, flush_scratch, LoopImage, missing, MKFS, MOUNT_OPTIONS, needs_mount, PulledDisk, SambaShare, SCRATCH, ScratchTmpfs
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
@@ -57,7 +57,6 @@ def test_unmount_self_destruct_does_not_delete_vault(job, poll_fast, tmp_path):
 		to_process = rv.ChangeEventQueue()
 		lock = threading.Lock()
 		flag = threading.Event()
-		irm = rv.inotify_resource_manager()
 		result = []
 
 		def run():
@@ -66,9 +65,8 @@ def test_unmount_self_destruct_does_not_delete_vault(job, poll_fast, tmp_path):
 				to_process=to_process,
 				to_process_lock=lock,
 				to_process_flag=flag,
-				irm=irm,
 				min_snapshot_delay_seconds=0,
-				max_shapshot_delay_seconds=60,
+				max_shapshot_delay_seconds=60, job=running_job()
 			))
 
 		t = threading.Thread(target=run, daemon=True)
@@ -1419,7 +1417,7 @@ def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upg
 		assert {'$LXGID', '$LXMOD', '$LXUID'} <= set(names)
 		st = os.lstat(job.monitor)
 		record = rv.encode_root_meta(rv.RootMeta(st.st_uid, st.st_gid, st.st_mode & 0o7777, st.st_atime_ns, st.st_mtime_ns,
-			{name: os.getxattr(job.monitor, name, follow_symlinks=False) for name in names if not name.startswith(rv.ROOT_META_PREFIX)}, None, False))
+			{name: os.getxattr(job.monitor, name, follow_symlinks=False) for name in names if not name.startswith(rv.ROOT_META_PREFIX)}, False))
 		os.setxattr(versions[-1], rv.ROOT_META_XATTR, record, follow_symlinks=False)
 		now = full_comparison(job)
 		t9('ntfs3', 'V5: the full comparison after the record was written as 0.56.1 writes it made', len(now) - len(versions), 'versions',

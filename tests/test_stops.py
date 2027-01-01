@@ -12,7 +12,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, event_entry, run_backup, seed_monitor, wait_until
+from tests.harness import flag_up, backups_of, met_a_full_disk, committed_versions, event_entry, run_backup, seed_monitor, wait_until
 from tests.test_jobs import IdleFlag
 from tests.vault_oracle import read_view
 
@@ -103,7 +103,7 @@ def one_batch_of_a_backuper(job, arm, event):
 	'''A backuper that has made its start's comparison takes one batch of the one event, with arm() called right before it comes. The job's control, once the backuper has ended.'''
 	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag(), rv.JobControl(job.job_name)
 	control.start_attempt()
-	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag), kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, flag_up()), kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
 	thread.start()
 	wait_until(flag.idle.is_set, message='the backuper never waited for a batch')
 	arm()

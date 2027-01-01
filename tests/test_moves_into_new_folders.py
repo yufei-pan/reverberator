@@ -19,7 +19,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import get_path_size, committed_versions, latest_version, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.harness import running_job, compare_folders, get_path_size, committed_versions, latest_version, on_folder_open, run_backup, seed_monitor, wait_until, wants_of_the_batches
 from tests.test_inotify import _unwatched
 from tests.test_no_copy_move import raising
 from tests.vault_oracle import paths_sharing_an_inode, read_view, snapshot_tree
