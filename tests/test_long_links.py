@@ -466,27 +466,14 @@ def test_real_a_full_comparison_meeting_only_a_link_the_vault_refuses_makes_no_v
 	assert warned(out.out + out.err, link) == 1
 
 
-def test_a_full_comparison_meeting_a_link_in_a_4041_byte_folder_makes_no_version(job, capsys, monkeypatch):
-	# fails before the mend of the removal of a copy that was not made (on main too): the removal of the link's partial copy raised ENAMETOOLONG,
-	# which fails every batch; and before round 0.55.6's length rule (spec section 5) each comparison committed a version that
-	# changed nothing, the link left out by its copy, as the probe sits in staging, at a short path, and passes. Now the check takes
-	# the rule first, with no syscall: the copy's temporary name (54 bytes after its slash) passes Linux's 4,095 bytes in a folder
-	# whose path in the vault reaches 4,041 bytes, so the link drops out with its line, unprobed, and no version is made
+def test_a_full_comparison_meeting_a_link_that_is_too_long_makes_no_version(job, capsys, monkeypatch):
+	# the check asks the name rule first, with no syscall: a link whose path below the monitored folder is 3,527 bytes drops out with its line, unprobed, and no version is made
+	from tests.test_long_paths import long_folder
 	seed_monitor(job, {'a': 'a'})
-	versions = run_backup(job)
-	# the version folder's name keeps its length from V0 to V9
-	version = versions[-1]
-	grow = len(version) - len(job.monitor)
-	folder, depth = job.monitor, 0
-	while 4041 - (len(folder) + grow) > 250:
-		folder = os.path.join(folder, f'{depth:03d}' + 'n' * 196)
-		depth += 1
-	folder = os.path.join(folder, 'n' * (4041 - len(folder) - grow - 1))
-	assert len(folder) + grow == 4041
-	os.makedirs(folder)
+	folder = long_folder(job)
 	# the folders are in the vault before the link comes
 	versions = run_backup(job)
-	link = os.path.join(folder, 'l')
+	link = os.path.join(folder, 'l' * 100)
 	made(link, 'short')
 	# the probes made, as the check meets the link
 	probes = []

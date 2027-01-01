@@ -2863,15 +2863,14 @@ def chain_of_length(start, length):
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('reached', ['as_spelled', 'through_a_shorter_link', 'branch_given_as_a_link'])
-def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(reached):
-	# the fix wave's FW12: the I6 probe of Task 9's review, run as a test (the length rule's pool clause was reasoned, not run on a real
-	# pool: docs/limitations.md, "A path the vault can't hold is left out"). mergerfs writes <branch>/<the path below its
+def test_a_real_pool_refuses_a_path_past_the_limit_by_the_length_of_its_branch(reached):
+	# why the longest path that a version holds (rv.LONGEST_REL) leaves 55 bytes free: mergerfs writes <branch>/<the path below its
 	# mount point>, so on a pool whose branch path is S bytes longer than its mount point, a pool path of 4,095 - S bytes is 4,095 on the
-	# branch and is made, and one of 4,095 - S + 1 is refused (ENAMETOOLONG), where S is pool_surplus(): the branch's length over the
+	# branch and is made, and one of 4,095 - S + 1 is refused (ENAMETOOLONG), where S is the branch's length over the
 	# mount point's, plus what a shorter link into the pool leaves out of the vault's path (through_a_shorter_link), with the branch as
 	# the guard resolves it (branch_given_as_a_link: mergerfs is given a link 120 bytes long to a folder of about 60, so a mergerfs
-	# that writes through the link as given refuses a path the rule takes). Fails, saying so, when mergerfs refuses nothing past the
-	# limit (then pool_surplus() and its reference clause can go), or refuses at another length than S says
+	# that writes through the link as given refuses a path that S takes). Fails, saying so, when mergerfs refuses nothing past the
+	# limit, or refuses at another length than S says
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-surplus-', dir=SCRATCH)
 	try:
@@ -2889,20 +2888,20 @@ def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(r
 				job_vault = os.path.join(root, 'l')
 				os.symlink(vault, job_vault)
 				assert len(os.fsencode(os.path.realpath(job_vault))) > len(os.fsencode(job_vault))
-			surplus = rv.pool_surplus(rv.PoolGuard([job_vault]), job_vault)
-			assert surplus > 0, f'pool_surplus() finds no surplus for {job_vault} on {mount} over {branch}'
+			surplus = len(os.fsencode(real_branch)) - len(os.fsencode(mount)) + len(os.fsencode(vault)) - len(os.fsencode(job_vault))
+			assert surplus > 0
 			fits = chain_of_length(job_vault, rv.PATH_LIMIT - surplus)
 			try:
 				os.mkdir(fits)
 			except OSError as e:
-				pytest.fail(f'mergerfs refused a path of {rv.PATH_LIMIT - surplus} bytes through the pool, {rv.PATH_LIMIT} on its branch as pool_surplus() counts it ({surplus} bytes more): {e}; it writes a longer path than the rule counts')
+				pytest.fail(f'mergerfs refused a path of {rv.PATH_LIMIT - surplus} bytes through the pool, {rv.PATH_LIMIT} on its branch ({surplus} bytes more): {e}; it writes a longer path than the branch and the rest of it')
 			refused = chain_of_length(job_vault, rv.PATH_LIMIT - surplus + 1)
 			try:
 				os.mkdir(refused)
 			except OSError as e:
 				assert e.errno == errno.ENAMETOOLONG, e
 			else:
-				pytest.fail(f'mergerfs made a folder whose path is {rv.PATH_LIMIT - surplus + 1} bytes through the pool and {rv.PATH_LIMIT + 1} on its branch as pool_surplus() counts it: it refuses no such path, so the rule counts a surplus mergerfs does not have (pool_surplus() and its reference clause can go)')
+				pytest.fail(f'mergerfs made a folder whose path is {rv.PATH_LIMIT - surplus + 1} bytes through the pool and {rv.PATH_LIMIT + 1} on its branch: it refuses no such path, and the longest path of a version needs no room for it')
 	finally:
 		shutil.rmtree(root)
 
@@ -2965,7 +2964,7 @@ def staging_left_on_disks(staging, vault, disks):
 def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	'''
 	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
-	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
+	path on its disk is within 10 bytes of the 4,095-byte limit, as a release before 0.56.12 stored one,
 	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
 	left in staging, V0--<timestamp> holding such a file, made on a disk, which the scan removes: on a pool renamed through the pool to a
 	name used once (rv.once_only_name(), 32 hex), then removed on its disk under that name; off a pool by its own name, with no rename.
@@ -2983,8 +2982,10 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	# a version's folder: the job vault's path, a slash, and 29 bytes (V<n>-- and a 25-byte timestamp) up to V9
 	version_bytes = len(os.fsencode(job.job_vault)) + 30
 	on_disk_extra = len(os.fsencode(disks[0])) - len(os.fsencode(job.vault))
-	folder = chain_of_length(job.monitor, len(os.fsencode(job.monitor)) + rv.PATH_LIMIT - rv.PARTIAL_COPY_EXTRA - on_disk_extra - version_bytes)
+	folder = chain_of_length(job.monitor, len(os.fsencode(job.monitor)) + rv.PATH_LIMIT - 55 - on_disk_extra - version_bytes)
 	os.mkdir(folder)
+	# as a release before 0.56.12 stored it
+	monkeypatch.setattr(rv, 'LONGEST_REL', rv.PATH_LIMIT)
 	rel = os.path.relpath(os.path.join(folder, 'f' * 50), job.monitor)
 	with open(os.path.join(job.monitor, rel), 'wb') as f:
 		f.write(b'Z' * NEAR_LIMIT_BYTES)
@@ -3259,9 +3260,9 @@ def test_a_batch_deleting_a_deep_folder_of_the_newest_version_just_looked_at_com
 def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkeypatch):
 	# M1 (the prune fix's re-review), run to see whether it is real: NOT REPRODUCED, 3 runs of 3 on both trees (the test VM, 2026-12-08, on
 	# 5913a03 and on 618b333): a pin, which both pass. A folder moved to where a location-dependent Skip List pattern skips
-	# part of it (recheck_moved_folder()) has that part removed through the pool in the same batch (delete_path(), TreeWriter.remove_queued()),
-	# right after TreeWriter.rename() moved it there through the pool. The record of the move read each folder of it first (copy_file_meta()'s
-	# stat, after the hand-over), so the kernel might hold their numbers from before the move's rename for the pool's cache time, and the part
+	# part of it has that part removed through the pool in the same batch (delete_path(), TreeWriter.remove_queued()): in those runs
+	# right after TreeWriter.rename() moved it there through the pool, since 0.56.12 right before it, at the old place; the second folder here is removed right after it (both orders pass on a real pool). The record of the move reads each folder of it first (copy_file_meta()'s
+	# stat, after the hand-over), so the kernel might hold their numbers from before a rename for the pool's cache time, and the part
 	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt. It does not (the run shows only that the
 	# removal passes; reasoned why: a read after the rename refreshes the numbers, as the hand-over pin's does). The move is checked to be a rename here (the "Moved" line, and
 	# no "Not renaming" warning, which a failed rename's copy fallback logs, at warning level for a rename that fails or answers EXDEV, which errors == [] cannot see, and at error level for a folder the version has none of), so a pass means
@@ -3270,6 +3271,8 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 		job = create_job(pool.root)
 		chain = [f'd{i}' for i in range(CHAIN_DEPTH)]
 		put_text(job.monitor, os.path.join('archive', 'foo', 'build', *chain, 'f'), 'x')
+		# and a folder as deep that is removed right after the move, in the same batch: the version is renamed first, and the comparison after the replay has this one removed at its new place
+		put_text(job.monitor, os.path.join('archive', 'foo', 'gone', *chain, 'f'), 'g')
 		put_text(job.monitor, os.path.join('archive', 'foo', 'src.c'), 's')
 		os.makedirs(os.path.join(job.monitor, 'projects'))
 		skip_list = rv.SkipList(job.monitor, ['projects/*/build/'])
@@ -3277,20 +3280,24 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 		run_backup(job, only_sync_attributes=False, skip_list=skip_list)
 		newest = committed_versions(job)[-1]
 		for depth in range(CHAIN_DEPTH + 1):
-			os.lstat(os.path.join(newest, 'archive', 'foo', 'build', *chain[:depth]))
+			for folder in ('build', 'gone'):
+				os.lstat(os.path.join(newest, 'archive', 'foo', folder, *chain[:depth]))
 		source, target = os.path.join(job.monitor, 'archive', 'foo'), os.path.join(job.monitor, 'projects', 'foo')
 		os.rename(source, target)
+		shutil.rmtree(os.path.join(target, 'gone'))
 		errors, lines = [], []
 		real_log = rv.backuperTeeLogToTl
 		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), (errors.append(message) if kwargs.get('error') else None), real_log(path, message, **kwargs))[2])
-		run_backup(job, OrderedDict({target + '/': rv.BackupEntryValues('t', 'move', source + '/')}), only_sync_attributes=False, skip_list=skip_list)
+		backup_events(job, [(True, 'move', 'projects/foo', 'archive/foo'), (True, 'delete', 'projects/foo/gone', None)], only_sync_attributes=False, skip_list=skip_list)
 		# the move was renamed in the version: a failed rename's copy fallback logs a warning ("Not renaming ...") that errors == [] does not see
 		assert [line for line in lines if line.startswith('Not renaming')] == [] and any(line.startswith('Moved ') for line in lines), lines
 		before, after = committed_versions(job)
-		assert not os.path.lexists(os.path.join(after, 'projects', 'foo', 'build'))
+		assert not os.path.lexists(os.path.join(after, 'projects', 'foo', 'build')) and not os.path.lexists(os.path.join(after, 'projects', 'foo', 'gone'))
 		assert os.path.isfile(os.path.join(after, 'projects', 'foo', 'src.c'))
 		with open(os.path.join(before, 'archive', 'foo', 'build', *chain, 'f')) as f:
 			assert f.read() == 'x'
+		with open(os.path.join(before, 'archive', 'foo', 'gone', *chain, 'f')) as f:
+			assert f.read() == 'g'
 		assert errors == []
 
 

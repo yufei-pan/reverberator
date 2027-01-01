@@ -1378,41 +1378,26 @@ def test_a_file_made_and_removed_in_the_root_makes_no_version(job, poll_fast, mo
 	assert len(committed_versions(job)) == 1 and ROOT_CHANGED not in lines
 
 
-def _a_pool_vault_whose_disk_is_longer(job, fake_pool, surplus):
-	'''
-	job's vault on a mergerfs pool of the fake_pool fixture whose one disk's path is surplus bytes longer than the vault's: the length rule
-	counts them in every path of the version (pool_surplus()), as mergerfs writes there, while the vault's database keeps its short path.
-	'''
-	length = len(os.fsencode(os.path.realpath(job.vault))) + surplus
-	disk = os.path.join(job.root, 'disks')
-	while length - len(os.fsencode(disk)) - 1 > 200:
-		disk = os.path.join(disk, 'd' * 200)
-	disk = os.path.join(disk, 'd' * (length - len(os.fsencode(disk)) - 1))
-	assert fake_pool.add(job.vault, [disk]) == [disk] and len(os.fsencode(disk)) == length
-
-
-def test_a_file_in_the_root_the_length_rule_leaves_out_makes_no_version(job, poll_fast, monkeypatch, fake_pool):
-	# pin: a file of a 150-byte name made in the top folder, on a vault whose pool's disk has a path long enough that the version's paths
-	# there are 4,000 bytes before the name (pool_surplus(): a version's own path that long the vault database could not open), passes the
-	# length rule's limit (4,095): its create is left out with its NOT BACKED UP line, and the batch, whose root moved its mtime and raised
+def test_a_file_in_the_root_that_the_name_rule_leaves_out_makes_no_version(job, poll_fast, monkeypatch):
+	# pin: a file made in the top folder, of a name that the vault does not take, is left out with its NOT BACKED UP line, and the batch, whose root moved its mtime and raised
 	# no event of its own, makes no version
-	from tests.test_long_paths import version_bytes
+	from tests.test_long_paths import refusing
 	from tests.test_restore_in_place import root_meta_store
 	from tests.test_restore_lock import _logged_lines
 	root_meta_store(monkeypatch)
-	_a_pool_vault_whose_disk_is_longer(job, fake_pool, 4000 - version_bytes(job, 1))
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
-	name = 'n' * 150
+	real = rv.VaultNames.refused
+	monkeypatch.setattr(rv.VaultNames, 'refused', lambda self, rel, held=None, itself=False: refusing('new').refused(rel) or real(self, rel, held, itself))
 	lines = _logged_lines(monkeypatch)
 	told, job_log = [], rv.job_log
 	monkeypatch.setattr(rv, 'job_log', lambda job_name, text: (told.append(text), job_log(job_name, text))[1])
 	with _a_running_job(job, monkeypatch) as backups:
-		with open(os.path.join(job.monitor, name), 'w') as f:
+		with open(os.path.join(job.monitor, 'new'), 'w') as f:
 			f.write('n')
 		wait_until(lambda: len(backups) == 2, message='the batch was not backed up')
 	assert backups[1] is not None and not _the_roots_batch(backups)
-	assert [text for text in told if text.startswith('NOT BACKED UP: ')] == [f'NOT BACKED UP: {job.monitor}/{name}: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this version']
+	assert [text.split(': ')[:2] for text in told if text.startswith('NOT BACKED UP: ')] == [['NOT BACKED UP', f'{job.monitor}/new']]
 	assert len(committed_versions(job)) == 1 and ROOT_CHANGED not in lines
 
 

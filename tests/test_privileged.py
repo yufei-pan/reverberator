@@ -298,7 +298,7 @@ def test_e1_a_long_name_beside_a_sibling_on_the_real_pool(tmp_path, capsys):
 @pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('mkfs.ext4') or not os.path.exists('/dev/fuse'), reason='needs mergerfs, mkfs.ext4 and /dev/fuse')
 @pytest.mark.parametrize('policy', ['pfrd', 'epmfs'])
 def test_c_m_a_held_long_name_through_a_pool_reporting_a_shorter_limit(tmp_path, policy):
-	# pin: C-m's premise, which the sweep and the growth scan rest on, as they stay path-only (spec section 5): a name a version holds past a
+	# pin: C-m's premise, which the sweep rests on, as it asks no name: a name a version holds past a
 	# pool's limit is reached on the disk that holds it. A pool of an ext4 disk holding a 200-byte name, a minix v3 disk of 60-byte names added
 	# to its list at runtime, so the pool reports 60: under pfrd and under epmfs an lstat, a link and a rename (and back) within its folder,
 	# and an unlink, reach the ext4 disk and work; a link and a rename into a folder only the short disk holds work on the held name's disk

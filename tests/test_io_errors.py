@@ -3005,8 +3005,9 @@ def test_an_o_row_whose_copy_reports_a_metadata_line_is_marked_and_retried_once(
 def test_a_marked_row_a_rule_now_refuses_makes_no_version(job, fake_pool, name_limited_vault, poll_fast, capsys, kind):
 	# pin. A row holding the mark (META_RETRY_MODE, written by hand: 0.55.9 marks folder rows alone) whose 60-byte name a rule now
 	# refuses (the pool's reported limit lowered to 50, as a pool's limit falls when a disk of shorter names joins it): each full comparison
-	# finds it by its mark, and entries_all_drop_out()'s pass 1 leaves it out with its NOT BACKED UP line before any version: no version,
-	# its line at each full comparison, the row still marked (the spec's §17, Not an issue)
+	# finds it by its mark, and entries_all_drop_out()'s pass 1 drops it before any version: no version, the row still marked (the spec's §17,
+	# Not an issue). The file has its NOT BACKED UP line at each; the folder, whose copy in the version differs from it in nothing, has none, as
+	# one of which the times alone changed
 	from tests.test_long_paths import LIMIT_50_LINE, lines_of
 	fake_pool.add(job.vault, ['a', 'b'])
 	held = 'h' * 60
@@ -3025,7 +3026,7 @@ def test_a_marked_row_a_rule_now_refuses_makes_no_version(job, fake_pool, name_l
 	for _ in range(2):
 		capsys.readouterr()
 		assert run_backup(job) == versions
-		assert name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, held), cause=LIMIT_50_LINE)
+		assert name_lines(capsys, name_limited_vault) == ({} if kind == 'folder' else lines_of(os.path.join(job.monitor, held), cause=LIMIT_50_LINE))
 	assert _marked_rows(job) == [rel]
 
 

@@ -2077,19 +2077,9 @@ def test_a_copy_that_fails_after_the_looks_fails_the_attempt(job, monkeypatch, e
 	assert_right(job, expected)
 
 
-@pytest.mark.parametrize('case', ['kept_by_the_length_rule', 'deleted_symlink_at_the_name'])
-def test_an_old_place_with_no_file_is_copied(job, monkeypatch, case):
-	# pin: the old place holds no file the copy step can link, copied as on the base: a delete the length rule keeps (its place in the
-	# version before a forward link after the hand-over; kept_by_the_0556_length_rule()), and a user's symlink big deleted, where the new
+def test_an_old_place_with_no_file_is_copied(job, monkeypatch):
+	# pin: the old place holds no file the copy step can link, copied as on the base: a user's symlink big deleted, where the new
 	# path's name big then leads to no real folder in the version before
-	if case == 'kept_by_the_length_rule':
-		file, new = kept_by_the_0556_length_rule(job, monkeypatch)
-		seen = compares(monkeypatch)
-		assert attempt_events(job, into_new(os.path.relpath(file, job.monitor), 'n', is_dir=False), **BATCH)
-		assert len(committed_versions(job)) == 11
-		assert_a_copy(job, new)
-		assert seen.calls == []
-		return
 	put(job.monitor, 't/a', os.urandom(5000))
 	os.symlink('t', at(job, 'big'))                       # a user's link, which the first version holds as a link
 	expected = first_version(job, {})
@@ -2103,27 +2093,26 @@ def test_an_old_place_with_no_file_is_copied(job, monkeypatch, case):
 
 
 def test_a_move_into_a_new_folder_past_the_path_limit_is_left_out_and_not_linked(job, monkeypatch, capsys):
-	# pin: a link goes through 0.55.7's length rule as the copy it replaces. rm -r big; mkdir <deep>/n; big's files under <deep>/n/big, <deep>
-	# a folder whose vault path puts n/big/a past the limit (tests/test_long_paths.py's deep_folder()): n/big/a left out with its NOT BACKED
+	# pin: a link goes through the length rule as the copy it replaces. rm -r big; mkdir <deep>/n; big's files under <deep>/n/big, where a's path below the monitored folder is one of 3,527 bytes: left out with its NOT BACKED
 	# UP line, no row for it, no link to a copy name, the batch commits
-	from tests.test_long_paths import LEFT_OUT, deep_folder, not_backed_up
-	expected = first_version(job, {'big/a': os.urandom(5000)})
-	deep = deep_folder(job, 4095 - 60, number=1)          # n/big/a 4,043 bytes there, its copy name in n/big 4,096: past the limit
+	from tests.test_long_paths import LEFT_OUT, long_folder, not_backed_up
+	name = 'a' * 94
+	expected = first_version(job, {f'big/{name}': os.urandom(5000)})
+	deep = long_folder(job)                               # 3,426 bytes, n/big/ and the name 100 more, with the slash between
 	os.makedirs(os.path.join(deep, 'n'))
 	os.rename(at(job, 'big'), os.path.join(deep, 'n/big'))
 	made = linking(monkeypatch)
 	capsys.readouterr()
 	top = os.path.relpath(deep, job.monitor).split('/')[0]
 	assert attempt_events(job, into_new('big', top), **BATCH)
-	moved = os.path.join(deep, 'n/big/a')
-	assert not_backed_up(capsys).get(moved) == [LEFT_OUT]
+	moved = os.path.join(deep, 'n/big', name)
+	assert len(os.path.relpath(moved, job.monitor)) == 3527 and not_backed_up(capsys) == {moved: [LEFT_OUT]}
 	assert made == []
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		assert manifest.lookup(os.path.relpath(moved, job.monitor)) is None
 	finally:
 		manifest.close()
-	# and the newest version's n/big holds nothing: no a, no name of it (the folder's own path fits; only a's copy name passes the limit)
 	assert os.listdir(os.path.join(committed_versions(job)[-1], os.path.relpath(os.path.join(deep, 'n/big'), job.monitor))) == []
 
 

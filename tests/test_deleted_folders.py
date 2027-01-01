@@ -245,27 +245,27 @@ def test_a_file_moved_out_of_a_deleted_folder_is_renamed_not_copied(job):
 # --- what a rule keeps out of the replay ---
 
 def test_a_row_past_the_path_limit_under_a_deleted_folder_goes_with_it_and_has_no_line(job, monkeypatch, capsys):
-	# pin: passes on 0.56.4. A row whose path in the vault Linux refuses, as a vault moved to a longer path leaves it, is not replayed by itself, so the list does not
-	# name it, and goes with its folder
+	# a row longer than a version takes now, as an older release left it, goes with its folder, and the list names it as every other
 	long = 'd/s/' + 'n' * 200
 	seed_monitor(job, {**TREE, long: 'long'})
 	first = run_backup(job)[0]
-	monkeypatch.setattr(rv, 'PATH_LIMIT', len(os.fsencode(first)) + 100)
+	monkeypatch.setattr(rv, 'LONGEST_REL', 100)
 	capsys.readouterr()
 	shutil.rmtree(os.path.join(job.monitor, 'd'))
 	versions = batch(job, [(False, 'delete', long, None)] + RM_D)
 	assert not_backed_up(capsys) == {}
 	assert held(job, versions[1]) == monitored(job) and held(job, first)[long][0] == 'f'
-	assert listed(job, versions[1]) == dict.fromkeys(GONE, 'delete')
+	assert listed(job, versions[1]) == dict.fromkeys({long, *GONE}, 'delete')
 	assert not {long, *GONE} & tracked(job)
 
 
-def test_a_deleted_folder_past_the_path_limit_stays_with_all_under_it_and_the_list_names_none(job, monkeypatch, capsys):
+def test_a_deleted_folder_that_the_name_rule_keeps_stays_with_all_under_it_and_the_list_names_none(job, monkeypatch, capsys):
 	# pin: passes on 0.56.4, and fails where the deletes under the folder are left to it whatever a rule says of it: the list then names each as gone
 	folder = 'n' * 200
 	seed_monitor(job, {**TREE, f'{folder}/a': 'a', f'{folder}/s/b': 'b'})
-	first = run_backup(job)[0]
-	monkeypatch.setattr(rv, 'PATH_LIMIT', len(os.fsencode(first)) + 100)
+	run_backup(job)
+	real = rv.VaultNames.refused
+	monkeypatch.setattr(rv.VaultNames, 'refused', lambda self, rel, held=None, itself=False: rv.NAME_UNSTORED if rel.split('/')[0] == folder else real(self, rel, held, itself))
 	capsys.readouterr()
 	shutil.rmtree(os.path.join(job.monitor, folder))
 	os.remove(os.path.join(job.monitor, 'x'))

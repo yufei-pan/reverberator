@@ -15,7 +15,7 @@ import reverberator as rv
 from tests.crash_batches import backup_events
 from tests.harness import a_mode_other_than, as_an_older_release_wrote, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
 from tests import version_view_ground_truth as view_truth
-from tests.test_long_paths import deep_folder, rel_of, spelled_longer
+from tests.test_long_paths import an_older_release, long_folder, refusing, rel_of
 from tests.test_r_scan import (a_prune_cut_after_its_rename, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
 	folder_of, held_history_lock, list_of, root_records, three_versions, v4_cut_beside_v3_removed)
 
@@ -997,25 +997,21 @@ def listed_changes(job, rel):
 	return rv.path_changes(versions(job)[-1].change_list, os.path.join(job.monitor, rel))
 
 
-def moved_into_a_folder_at_4041_bytes(job):
-	'''
-	V0 of a and x, then V1, which renames x into a folder whose path in the version is 4,041 bytes (a rename writes no temporary name, so
-	its own path, which fits, is all the length rule measures): the monitored path of the file there, whose copy's temporary path passes
-	the limit, so a later copy of it is left out.
-	'''
+def moved_past_the_limit_before(job, monkeypatch):
+	'''V0 of a and x, then V1 of a release before 0.56.12, which renames x to a place of 3,600 bytes: the monitored path of the file there, a later change of which is left out.'''
 	seed_monitor(job, {'a': 'a', 'x': 'x'})
-	folder = deep_folder(job, 4041)
-	run_backup(job)
-	target = os.path.join(folder, 'r' * 20)
-	os.rename(os.path.join(job.monitor, 'x'), target)
-	assert len(backup(job, (rel_of(job, target), 'move', 'x'))) == 2
+	target = os.path.join(long_folder(job), 'r' * 173)
+	with an_older_release(monkeypatch):
+		run_backup(job)
+		os.rename(os.path.join(job.monitor, 'x'), target)
+		assert len(backup(job, (rel_of(job, target), 'move', 'x'))) == 2
 	return target
 
 
-def test_a_modify_the_length_rule_leaves_out_reads_as_no_change(job):
+def test_a_modify_the_length_rule_leaves_out_reads_as_no_change(job, monkeypatch):
 	# fails on 2eb0edd: the list is written from every entry of the batch, so V2's names the modify of a file whose copy the length rule
 	# left out (the replay's flag says so): V2 keeps V1's copy, and history said "modified". The list names only what the replay applied
-	target = moved_into_a_folder_at_4041_bytes(job)
+	target = moved_past_the_limit_before(job, monkeypatch)
 	rel = rel_of(job, target)
 	write(job, rel, 'x2')
 	write(job, 'a', 'a2')
@@ -1043,9 +1039,9 @@ def test_a_move_whose_target_the_rule_leaves_out_reads_as_the_delete_of_its_sour
 	# rule leaves out; V1's list said x moved to a place V1 lacks. A move not applied whose copy fallback removed a row at its source is the
 	# delete of its source: history says deleted, and names no "moved to"
 	seed_monitor(job, {'a': 'a', 'x': 'x'})
-	folder = deep_folder(job, 4000)
+	folder = long_folder(job)
 	run_backup(job)
-	target = os.path.join(folder, 'm' * 95)
+	target = os.path.join(folder, 'm' * 100)
 	os.rename(os.path.join(job.monitor, 'x'), target)
 	assert len(backup(job, (rel_of(job, target), 'move', 'x'))) == 2
 	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
@@ -1054,10 +1050,10 @@ def test_a_move_whose_target_the_rule_leaves_out_reads_as_the_delete_of_its_sour
 	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False)
 
 
-def test_a_batch_of_only_left_out_entries_makes_no_version(job):
+def test_a_batch_of_only_left_out_entries_makes_no_version(job, monkeypatch):
 	# pin: a modify the length rule leaves out, beside a create it leaves out in the same folder, changes nothing, so the check before the
 	# replay drops the batch and no version is made (no list to write)
-	target = moved_into_a_folder_at_4041_bytes(job)
+	target = moved_past_the_limit_before(job, monkeypatch)
 	write(job, rel_of(job, target), 'x2')
 	write(job, rel_of(job, target) + 'n', 'n')
 	before = versions(job)
@@ -1282,9 +1278,9 @@ def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete
 	# file made and moved away before any version saw it): the delete of x was listed ( Call 2: asked after the fallback, its source had no row ).
 	# The fallback removed no row, so nothing is listed for it, and history of x says nothing
 	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4000)
+	folder = long_folder(job)
 	run_backup(job)
-	target = os.path.join(folder, 'm' * 95)
+	target = os.path.join(folder, 'm' * 100)
 	write(job, rel_of(job, target), 'x')
 	write(job, 'a', 'a2')
 	assert len(backup(job, ('a', 'modify'), (rel_of(job, target), 'move', 'x'))) == 2
@@ -1292,54 +1288,44 @@ def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete
 	assert hist(job, 'x') == [] and listed_changes(job, 'x').row is None
 
 
+def refuse(monkeypatch, rel):
+	'''The vault takes the name rel no more, though its newest version holds it.'''
+	real = rv.VaultNames.refused
+	monkeypatch.setattr(rv.VaultNames, 'refused', lambda self, asked, held=None, itself=False: refusing(rel).refused(asked) or real(self, asked, held, itself))
+
+
 def test_a_move_applied_by_the_fallback_from_a_source_the_rule_keeps_reads_as_a_create(job, monkeypatch):
-	# fails on 88228ae: x ( a file the version holds at 4,095 bytes, put there by a rename: a copy's temporary name would pass the limit ) is
-	# moved to y in a version whose path is 2 bytes longer, so its row is past the limit at the version written: renamed_in_place() refuses
+	# fails on 88228ae: x, whose name the vault does not take any more, is moved to y: renamed_in_place() refuses
 	# it and the fallback's delete keeps its row and file. y's copy lands, so the move was judged applied and listed as x -> y, while the
 	# version still holds x. The fallback removed no row at the source, so the list names the create of y: history of y says created
 	seed_monitor(job, {'a': 'a', 'x': 'x'})
-	folder = deep_folder(job, 4093)
 	run_backup(job)
-	held = os.path.join(folder, 'x')
-	os.rename(os.path.join(job.monitor, 'x'), held)
-	assert len(backup(job, (rel_of(job, held), 'move', 'x'))) == 2
-	assert row_there(job, rel_of(job, held))
-	longer = spelled_longer(job, 2)
-	target = os.path.join(job.monitor, 'y')
-	os.rename(held, target)
-	# the version view oracle reads the longer version's paths, past what the system takes: it stands aside for this batch
-	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
-	assert len(backup(longer, ('y', 'move', rel_of(job, held)))) == 3
-	# x is where it was, in the version's real folder ( 4,095 bytes ), which the link's spelling cannot name
-	assert os.path.lexists(os.path.join(versions(job)[-1].path, rel_of(job, held))) and os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
-	assert row_there(longer, rel_of(job, held)) and row_there(longer, 'y')
-	assert listed_rows(longer) == [('create', target)]
-	assert labels(hist(longer, 'y')) == [(2, 'created')]
+	os.rename(os.path.join(job.monitor, 'x'), os.path.join(job.monitor, 'y'))
+	refuse(monkeypatch, 'x')
+	assert len(backup(job, ('y', 'move', 'x'))) == 2
+	assert all(os.path.lexists(os.path.join(versions(job)[-1].path, name)) and row_there(job, name) for name in 'xy')
+	assert listed_rows(job) == [('create', os.path.join(job.monitor, 'y'))]
+	assert labels(hist(job, 'y')) == [(1, 'created')]
 
 
 def test_a_move_not_applied_whose_folder_source_the_rule_keeps_lists_no_delete_of_it(job, monkeypatch):
-	# pin, probe D of the re-read of 88228ae: m ( a folder the version holds at 4,095 bytes ) is moved to q, which is removed before the batch,
-	# in a version whose path is 2 bytes longer: the fallback's delete keeps m ( past the limit ), the move is not applied ( q is gone ), and
+	# pin, probe D of the re-read of 88228ae: m, a folder whose name the vault does not take any more, is moved to q, which is removed before the batch: the fallback's delete keeps m, the move is not applied ( q is gone ), and
 	# the list names the modify of a only: the fallback removed no row at m, asked at the move. It fails when the lookup after the delete is removed (the
 	# row asked only before it, as held): the delete of m would be listed
 	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4093)
-	m = os.path.join(folder, 'm')
+	m, q = os.path.join(job.monitor, 'm'), os.path.join(job.monitor, 'q')
 	os.mkdir(m)
 	run_backup(job)
-	longer = spelled_longer(job, 2)
-	q = os.path.join(job.monitor, 'q')
 	os.rename(m, q)
 	os.rmdir(q)
 	write(job, 'a', 'a2')
-	# the version view oracle reads the longer version's paths, past what the system takes: it stands aside for this batch
-	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	refuse(monkeypatch, 'm')
 	now = time.monotonic()
 	raw = [rv.ChangeEvent(now, False, 'modify', os.path.join(job.monitor, 'a'), None), rv.ChangeEvent(now + 0.001, True, 'move', q, m)]
 	entries = rv.change_events_to_backup_entries(deque(raw), job.monitor)
-	assert len(run_backup(longer, entries, touched=rv.touched_scopes(raw, job.monitor))) == 2
-	assert row_there(longer, rel_of(job, m) + '/')
-	assert listed_rows(longer) == [('modify', os.path.join(job.monitor, 'a'))]
+	assert len(run_backup(job, entries, touched=rv.touched_scopes(raw, job.monitor))) == 2
+	assert row_there(job, 'm/')
+	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
 
 
 @needs_unreadable

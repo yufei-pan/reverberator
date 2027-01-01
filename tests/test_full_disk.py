@@ -218,11 +218,11 @@ def test_a_version_that_is_whole_and_had_no_room_for_its_commit_alone_is_kept_an
 	run_backup(job)
 	seed_monitor(job, {'b.txt': 'b'})
 	def full(*args, **kwargs):
-		monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', real)
+		monkeypatch.setattr(rv.VaultManifest, 'set_layout', real)
 		raise no_room_for_its_database()
-	real = rv.VaultManifest.set_rule_count
-	monkeypatch.setattr(rv.VaultManifest, 'set_rule_count', full)
-	clock[0], control = 3600, rv.JobControl(job.job_name)
+	real = rv.VaultManifest.set_layout
+	monkeypatch.setattr(rv.VaultManifest, 'set_layout', full)
+	clock[0], control = 3600, SeenControl(job.job_name)
 	assert full_disk(attempt(job, control)) and control.least_delay == 0 and len(committed_versions(job)) == 2
 
 

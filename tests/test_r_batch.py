@@ -786,14 +786,16 @@ def test_the_plugin_lets_a_dangling_link_go_and_nothing_else(tmp_path):
 
 
 @pytest.mark.parametrize('spare', [1, 12, 22])
-def test_a_folder_holding_a_path_near_the_limit_moves_as_one_row(r_job, spare):
+def test_a_folder_holding_a_path_near_the_limit_moves_as_one_row(r_job, monkeypatch, spare):
 	# the moved folder's subtree is built in staging, whose own names must be shorter than a version's: a path of 4073 to 4094 bytes
-	# fits in a version, and its staging name must not make it too long
+	# (an older release stored such) fits in a version, and its staging name must not make it too long
+	from tests.test_long_paths import an_older_release
 	name = 'V0--2026-11-06_04-58-06_-0800'
 	rel = 'd/' + long_rel(4095 - len(os.path.join(r_job.job_vault, name, 'd', '')) - spare)
 	put_long(r_job.monitor, rel, 'long')
 	put_text(r_job.monitor, 'z', 'z')
-	run_backup(r_job)
+	with an_older_release(monkeypatch):
+		run_backup(r_job)
 	assert 4073 <= len(os.path.join(r_job.job_vault, name, rel)) <= 4094
 	os.rename(at(r_job.monitor, 'd'), at(r_job.monitor, 'e'))
 	backup_events(r_job, [(True, 'move', 'e', 'd')], **KEPT)
