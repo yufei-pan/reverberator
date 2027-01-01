@@ -1,8 +1,10 @@
 '''An extended attribute that the vault can never hold makes no version, whatever moves the entry's change time; one that it can hold does. The vault's refusal is the kernel's own: no Linux filesystem but HFS+ keeps osx.*, and none but NFS an NFSv4 list. What is
 made up is the monitored side's listing, or a label's, which take a filesystem of their own, or root.'''
+import contextlib
 import errno
 import os
 import sqlite3
+import stat
 import threading
 import time
 from collections import OrderedDict, deque
@@ -222,6 +224,37 @@ def test_a_moved_file_with_such_a_list_keeps_its_copy(job, xfs):
 	assert number(job, 'b') == before and os.getxattr(os.path.join(latest_version(job).path, 'b'), 'system.posix_acl_access') == LIST
 
 
+@pytest.mark.parametrize('beside', [False, True], ids=['alone', 'beside a name that the vault never keeps'])
+@pytest.mark.parametrize('vault', ['one that kept the name', 'one that did not', 'one of an earlier release'])
+@pytest.mark.parametrize('told', ['a move', 'a delete and a create'])
+def test_a_moved_file_with_the_second_name_alone_keeps_its_copy(job, monkeypatch, shown, vault, beside, told):
+	# rsync -X brought XFS's second name of a list to a filesystem where it says nothing. FAILS where a move asks other than a comparison does, with Only Sync Attributes off: [did not] the file is copied whole and not renamed, and
+	# [beside] so is one with a name that no copy can have; [did not, a delete and a create] it is copied where it could be linked. FAILS [earlier release] where a second name that both hold alike is dropped before the two are held against each other: the copy is made again. FAILS [beside] where a second name that both hold alike counts once something else differs. The names
+	# are stand-ins: root alone sets the true ones, and cp leaves them out by /etc/xattr.conf, which the call of give_left_out() stands in for
+	user_xattrs_or_skip(job.monitor)
+	twice, give = {'user.second': 'user.first'}, rv.give_left_out
+	def after_cp(source, copy, *args, **kwargs):
+		if vault != 'one that kept the name':
+			with contextlib.suppress(OSError):
+				os.removexattr(copy, 'user.second')
+		return give(source, copy, *args, **kwargs)
+	monkeypatch.setattr(rv, 'give_left_out', after_cp)
+	# (an earlier release gave the copy every name that cp had left out)
+	monkeypatch.setattr(rv, 'LISTED_TWICE', {} if vault == 'one of an earlier release' else twice)
+	path = put(job, 'a')
+	os.setxattr(path, 'user.second', b'list')
+	if beside:
+		shown(path, osx__k=b'v')
+	run_backup(job, only_sync_attributes=False)
+	monkeypatch.setattr(rv, 'LISTED_TWICE', twice)
+	before = number(job, 'a')
+	assert os.listxattr(os.path.join(latest_version(job).path, 'a')) == ([] if vault == 'one that did not' else ['user.second'])
+	os.rename(path, os.path.join(job.monitor, 'b'))
+	events = [rv.ChangeEvent(1.0, False, 'move', os.path.join(job.monitor, 'b'), path)] if told == 'a move' else [rv.ChangeEvent(1.0, False, event, at, None) for event, at in (('delete', path), ('create', os.path.join(job.monitor, 'b')))]
+	run_backup(job, rv.change_events_to_backup_entries(deque(events), job.monitor), touched=rv.touched_scopes(events, job.monitor), only_sync_attributes=False)
+	assert number(job, 'b') == before and rest(job, False, 'b')
+
+
 @pytest.mark.parametrize('rel', ['a', 'd'])
 def test_a_list_that_the_vault_keeps_by_its_second_name_alone(job, shown, sync, monkeypatch, rel):
 	# a monitored folder on XFS as root sees it, the vault on a filesystem that keeps trusted names and no access lists: there the second name alone tells the list. FAILS where it counts for nothing beside no first name too: a list
@@ -380,3 +413,73 @@ def test_a_copy_that_cannot_be_read_is_asked_no_further(job, monkeypatch):
 	monkeypatch.setattr(os, 'getxattr', failing)
 	monkeypatch.setattr(os, 'setxattr', lambda *args, **kwargs: sets.append(args))
 	assert rv.never_kept(path, 'system.posix_acl_access') is False and sets == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root sets an attribute on an entry that nobody can write: this runs unprivileged (the container)')
+def test_the_attributes_are_given_before_the_mode(tmp_path):
+	# a user other than root sets an attribute of his own only on an entry that he can write. FAILS where the mode is given first: an entry that it makes read-only loses the attribute, with no line
+	user_xattrs_or_skip(str(tmp_path))
+	source, dest = str(tmp_path / 'source'), str(tmp_path / 'dest')
+	for path in (source, dest):
+		open(path, 'w').close()
+	os.setxattr(source, 'user.note', b'x')
+	os.chmod(source, 0o444)
+	assert rv.copy_file_meta(source, dest) is True
+	assert (os.getxattr(dest, 'user.note'), stat.S_IMODE(os.lstat(dest).st_mode)) == (b'x', 0o444)
+
+
+@pytest.fixture
+def named_again(xfs, job, monkeypatch):
+	'''A vault on XFS (xfs) that takes the list's second name too, by which it sets the list.'''
+	setxattr, first = os.setxattr, {second: first for first, second in SECOND.items()}
+	monkeypatch.setattr(os, 'setxattr', lambda path, name, value, flags=0, *, follow_symlinks=True: setxattr(path, first.get(name, name) if os.path.realpath(f'/proc/self/fd/{path}' if isinstance(path, int) else os.fspath(path)).startswith(os.path.realpath(job.vault) + '/') else name, value, flags, follow_symlinks=follow_symlinks))
+
+
+@pytest.mark.parametrize('by', ['a comparison', 'an event'])
+def test_a_second_name_that_came_along_as_an_attribute_gives_no_list(job, named_again, shown, sync, by):
+	# rsync -X takes XFS's second name of a list along to another filesystem as an attribute like any other. FAILS where a copy on XFS gets the list that it holds: with no list beside it (the first version), and in place of the one that was
+	# set since; and where it counts in a comparison, as the copy can then never be like the entry
+	put(job, 'a'), put(job, 'd/b')
+	entries = {'a': 'system.posix_acl_access', 'd': 'system.posix_acl_default'}
+	def lists():
+		return {rel: os.getxattr(copy, name) if name in os.listxattr(copy) else None for rel, name in entries.items() for copy in [os.path.join(latest_version(job).path, rel)]}
+	for rel, name in entries.items():
+		shown(os.path.join(job.monitor, rel), **{SECOND[name].replace('.', '__'): LIST})
+	run_backup(job, only_sync_attributes=sync)
+	assert lists() == dict.fromkeys(entries) and rest(job, sync, *entries)
+	# nor does the record of the monitored folder itself take it: a restore of the whole job would give the list that it holds
+	shown(job.monitor, **{SECOND['system.posix_acl_default'].replace('.', '__'): LIST})
+	assert not set(SECOND.values()) & set(rv.root_meta_now(job.monitor).xattrs)
+	for value in (OTHER, None):
+		for rel, name in entries.items():
+			path = os.path.join(job.monitor, rel)
+			os.removexattr(path, name) if value is None else os.setxattr(path, name, value)
+		events = [rv.ChangeEvent(1.0, rel == 'd', 'attrib', os.path.join(job.monitor, rel) + '/' * (rel == 'd'), None) for rel in entries]
+		more = {} if by == 'a comparison' else {'touched': rv.touched_scopes(events, job.monitor)}
+		run_backup(job, *([] if by == 'a comparison' else [OrderedDict(event_entry(job, rel + '/' * (rel == 'd'), 'attrib') for rel in entries)]), only_sync_attributes=sync, **more)
+		assert lists() == dict.fromkeys(entries, value) and rest(job, sync, *entries)
+
+
+@pytest.mark.parametrize('by', ['a sync', 'a copy between versions', 'a restore', 'the copy of a FIFO'])
+@pytest.mark.parametrize('listed', [False, True], ids=['the first name first', 'the second name first'])
+def test_the_first_name_of_a_list_is_the_last_one_given(job, monkeypatch, tmp_path, by, listed):
+	# an entry off XFS holds both, and its list was set since the second name came: XFS takes both for the one list. FAILS where the second is given after the first: the copy, or what is restored, has the older list. The names are
+	# stand-ins: root alone sets the true ones
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'LISTED_TWICE', {'user.second': 'user.first'})
+	source, dest = tmp_path / 'source', tmp_path / 'dest'
+	source.mkdir(), dest.mkdir()
+	os.setxattr(source, 'user.second', b'older'), os.setxattr(source, 'user.first', b'newer')
+	setxattr, listxattr = os.setxattr, os.listxattr
+	monkeypatch.setattr(os, 'listxattr', lambda path, **more: sorted(listxattr(path, **more), reverse=listed))
+	monkeypatch.setattr(os, 'setxattr', lambda path, name, value, *flags, **more: setxattr(path, 'user.first' if name == 'user.second' else name, value, *flags, **more))
+	if by == 'a restore':
+		assert rv.restore_folder_meta(str(source), str(dest)) is None
+	elif by == 'the copy of a FIFO':
+		# (a folder's handle that says it is a FIFO's: a FIFO takes no name of the user's own)
+		opened = rv.Opened(str(source), str(tmp_path))
+		opened.st = os.stat_result((opened.st.st_mode ^ 0o040000 | 0o010000, *opened.st[1:]))
+		assert rv.give_left_out(opened, str(dest), set()) == ({}, None)
+	else:
+		assert rv.copy_file_meta(rv.Opened(str(source), str(tmp_path)) if by == 'a sync' else str(source), str(dest)) is True
+	assert os.getxattr(dest, 'user.first') == b'newer'

@@ -40,7 +40,7 @@ def refuse_at(monkeypatch, job, rel, call, err, once=False) -> list:
 	'''
 	os.<call> stood in: a call on the vault's entry at rel (in_the_vault()) raises err, every time, or with once the first time alone.
 	Every other call goes to the function current here. Returns the paths it refused, for a test to show the stand-in was reached.
-	os.setxattr's is under the real copystat(), whose shutil._copyxattr() sets each attribute so.
+	os.setxattr's is under the real give_xattrs().
 	'''
 	real = getattr(os, call)
 	refused = []
@@ -56,7 +56,7 @@ def refuse_at(monkeypatch, job, rel, call, err, once=False) -> list:
 def refuse_listing_in_copies(monkeypatch, job, rel, err) -> list:
 	'''
 	os.listxattr stood in inside a copy_file_meta() onto the vault's entry at rel alone: there a listing of that entry raises err, as a vault
-	that refuses it with EPERM or EACCES does (drop_xattrs_missing_from()'s xattr_names() of it raises: it swallows ENOTSUP and ENOSYS
+	that refuses it with EPERM or EACCES does (give_xattrs()'s xattr_names() of it raises: it swallows ENOTSUP and ENOSYS
 	alone), while the comparisons' own listings (xattrs_differ(), matches_row()) and a copy whose destination is elsewhere, the entry its
 	source (a folder's record into the version before, TreeWriter.copy_folder_meta_onto(): its destination is a staged folder, no version's)
 	see no refusal. A copy whose destination is the entry in a version folder is refused: the flag is set by the destination's rel alone,
@@ -104,7 +104,7 @@ def capture_errors(monkeypatch):
 
 
 def test_a_failed_metadata_copy_marks_the_file(job, monkeypatch):
-	# FAILS: 0.55.9 marks no file row. The copystat() stand-in raises EIO at the call, before any of its steps, for every call on a until the test puts
+	# FAILS: 0.55.9 marks no file row. The stand-in for give_xattrs() raises EIO at the call, before any of its steps, for every call on a until the test puts
 	# the real one back: the attrib's batch marks a's row (META_RETRY_MODE); the next full comparison makes one version holding user.x, its row no longer marked, and the one
 	# after none
 	user_xattrs_or_skip(job.monitor)
@@ -112,18 +112,18 @@ def test_a_failed_metadata_copy_marks_the_file(job, monkeypatch):
 	run_backup(job)
 	a = os.path.join(job.monitor, 'a.txt')
 	os.setxattr(a, 'user.x', b'1')
-	real = rv.copystat
+	real = rv.give_xattrs
 	calls = []
-	def copystat(src, dst, *args, **kwargs):
+	def give(src, dst):
 		if getattr(src, 'name', src) == a:
 			calls.append(dst)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
-		return real(src, dst, *args, **kwargs)
-	monkeypatch.setattr(rv, 'copystat', copystat)
+		return real(src, dst)
+	monkeypatch.setattr(rv, 'give_xattrs', give)
 	v1 = run_backup(job, entry_event(job, 'a.txt'))[-1]
 	assert len(calls) == 1
 	assert row_of(job, 'a.txt').mode == rv.META_RETRY_MODE
-	monkeypatch.setattr(rv, 'copystat', real)
+	monkeypatch.setattr(rv, 'give_xattrs', real)
 	v2 = run_backup(job)[-1]
 	assert v2 != v1 and os.getxattr(os.path.join(v2, 'a.txt'), 'user.x') == b'1'
 	assert row_of(job, 'a.txt').mode == os.lstat(a).st_mode
@@ -133,7 +133,7 @@ def test_a_failed_metadata_copy_marks_the_file(job, monkeypatch):
 def test_a_file_copy_that_fails_every_time_is_tried_once_more_and_then_left(job, monkeypatch, capsys):
 	# FAILS: 0.55.9 marks no file row, and each full comparison
 	# reads a's extended attributes again, finds user.x missing from its copy, syncs it, is refused again and makes a version, for good. ENOSPC
-	# at each set of an attribute on the vault's a under the real copystat(), Only Sync Attributes on: the attrib's batch makes its version,
+	# at each set of an attribute on the vault's a under the real give_xattrs(), Only Sync Attributes on: the attrib's batch makes its version,
 	# a's row marked; the first full comparison makes one version and one try (its ERROR line), and the row then
 	# holds the version's mode, not the mark (the lookup before add(), and unmarked); the second makes none, with no ERROR line. The copy in
 	# the version keeps a's mode and mtime, without user.x
@@ -200,7 +200,7 @@ def test_a_roll_forward_keeps_a_files_and_an_o_rows_mark(job, monkeypatch):
 
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 def test_a_failure_that_happens_once_is_mended_by_the_mark(job, monkeypatch, kind):
-	# pin. The entry's user.x refused once (ENOSPC under the real copystat()), in its attrib's batch: the next full comparison
+	# pin. The entry's user.x refused once (ENOSPC under the real give_xattrs()), in its attrib's batch: the next full comparison
 	# makes one version holding user.x, the one after none
 	user_xattrs_or_skip(job.monitor)
 	rel = 'a.txt' if kind == 'file' else 'd'
@@ -218,7 +218,7 @@ def test_a_failure_that_happens_once_is_mended_by_the_mark(job, monkeypatch, kin
 @pytest.mark.parametrize('error', ['EPERM', 'ENODATA', 'EINVAL', 'EACCES'])
 def test_a_swallowed_error_leaves_the_attribute_out_silently(job, monkeypatch, capsys, error):
 	# pin. The
-	# ENOTSUP has its own rule: a batch of such an attribute alone makes no version (tests/test_refused.py). The real copystat() swallows these four of a set, and ENOTSUP (CPython 3.13's shutil._copyxattr()), so copy_file_meta() works: no line, no mark, no
+	# ENOTSUP has its own rule: a batch of such an attribute alone makes no version (tests/test_refused.py). The real give_xattrs() passes over these four of a set, and ENOTSUP (XATTR_PASSED), so copy_file_meta() works: no line, no mark, no
 	# later version, the attribute left out silently (the spec's Q76)
 	user_xattrs_or_skip(job.monitor)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -268,7 +268,7 @@ def test_a_refused_listing_of_the_vault_entry_marks_a_file(job, monkeypatch, cap
 	# FAILS: 0.55.9 logs the line and marks no file row. Q76's loud case: the vault refuses the listing of the entry's own attributes inside a copy_file_meta() onto it alone
 	# (refuse_listing_in_copies()), so the comparisons see no refusal and the counts are the mark's: the attrib's batch makes the failing
 	# version (an ERROR line, the row marked; since round 0.56's step 4 the copy holds user.x all the same, as a
-	# failed removal of attributes does not skip copystat(): spec section 17, Call 18), the next full comparison one retry, the one after
+	# failed removal of attributes does not skip what comes after it: spec section 17, Call 18), the next full comparison one retry, the one after
 	# none. The file's retry is its sync again, refused again (an ERROR again, no new mark); the folder's finds only its times to give the
 	# version's d (only_times_differ(): owner, mode and attributes already right), so no copy_file_meta() is tried and no ERROR comes
 	user_xattrs_or_skip(job.monitor)

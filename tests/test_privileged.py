@@ -1287,7 +1287,7 @@ def test_ntfs3s_own_names_make_no_version_while_an_entry_is_young(tmp_path, monk
 
 def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_path, monkeypatch):
 	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison, and copies n/a (spec section 7's outcome (5), reasoned from the code
-	# and V-LX steps 8 and 9: the monitored entries list ntfs3's own names, which the ext4 copies refuse, cp -a and copystat() silently). Run on
+	# and V-LX steps 8 and 9: the monitored entries list ntfs3's own names, which the ext4 copies refuse, cp -a and give_xattrs() silently). Run on
 	# 0.56.1 in the test VM, 2026-12-20: it fails at the full comparison's assertion, now == after_batch (the batch's own count holds, 2 == 1 + 1;
 	# the full comparison after it made one version more, of attribute rows), so the copy of n/a
 	# is not reached there and stays reasoned; on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5).
@@ -1942,7 +1942,7 @@ def test_a_mergerfs_root_keeps_its_device_and_inode_across_tables(tmp_path, poll
 # ---- round 0.56, spec section 17 (the tests file's section 17, VM): an extended attribute the vault refuses, on real filesystems. Not run in
 # the container: the VM gate's (Task 24), each run on 0.55.9 first. A batch is the
 # backup of its entry's event, as the container tests of section 17 run one. The big attribute is 6,000 bytes of user.big, which ext4 holds
-# only with ea_inode: on ext4 without it a set raises ENOSPC, which copystat() lets out (Step 0 of round 0.56's Task 17, the test VM,
+# only with ea_inode: on ext4 without it a set raises ENOSPC, which give_xattrs() raises (Step 0 of round 0.56's Task 17, the test VM,
 # 2026-12-13)
 BIG_XATTR = b'v' * 6000
 # the line the test VM recorded (Step 0, 2026-12-13, coreutils 9.7) for a file with an ACL copied by the daemon's cp onto a vault mounted
@@ -2010,7 +2010,7 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 	# (0.55.9's) the [folder] and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18).
 	# 0.55.9 marks no file row, so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. On a vault on
-	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d
+	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s give_xattrs(): (folder) a batch creating d
 	# with it; (file) setfattr on a.txt and the batch of its attrib, Only Sync Attributes on. An ERROR line; the version's entry with the
 	# entry's mode and mtime and without user.big, its row marked; the first full comparison makes one version,
 	# its ERROR line again (the mark's one retry), the row then the entry's own; the second makes none, with no ERROR line

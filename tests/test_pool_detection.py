@@ -231,6 +231,20 @@ def test_a_pool_unmounted_during_a_step_is_a_problem(fake_pool, pool):
 
 
 @pytest.mark.unit
+def test_a_pool_that_goes_from_inside_another_is_the_one_that_is_named(fake_pool, pool):
+	# FAILS where the pool that the path is on by then, the one that it was mounted in, is named with each of its disks as mounted again during the step
+	vault, _, _ = pool
+	inner = os.path.join(os.path.realpath(vault), 'media')
+	fake_pool.add(inner, ['c', 'd'])
+	guard = rv.PoolGuard([vault, inner])
+	assert guard.problem() is None
+	fake_pool.drop(inner)
+	assert guard.problem() == f'pool {inner} is not mounted'
+	fake_pool.mount(inner)
+	assert guard.problem() == f'pool {inner} was mounted again during this step'
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('same_id', [False, True])
 def test_a_pool_mounted_again_during_a_step_is_a_problem(fake_pool, pool, same_id):
 	vault, _, _ = pool

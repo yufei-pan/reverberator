@@ -6391,14 +6391,14 @@ def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab
 	(state, problem): pool_state() of one look at the pool holding path, and pool_problem()'s answer for it (the arguments are
 	pool_problem()'s). A caller that goes on over the pool's disks when there is no problem, a flush, takes them from that state,
 	so it works over the list the look judged whole and not over one read again after it. With since and no problem, state is a
-	PoolState of a pool, each branch listed with its mount id. state is None when path is on no pool, and when since's own problem
-	is the answer: no look is taken then.
+	PoolState of a pool, each branch listed with its mount id. state is None when path is on no pool; when since's own problem is the
+	answer, as no look is taken then; and when since's pool is gone and path is on the pool that it was mounted in.
 	'''
 	if since is not None and since.problem:
 		return None, since.problem
 	state = pool_state(path, mount_table, fstab, record=record, vault=vault)
-	if state is None:
-		# a lazy umount of the pool leaves the path on its empty mount folder
+	if state is None or since is not None and len(state.pool or since.pool) < len(since.pool):
+		# a lazy umount of the pool leaves the path on its empty mount folder, which can be on another pool, the one it was mounted in
 		return None, (None if since is None else f'pool {since.pool} is not mounted')
 	if state.pool is None:
 		return state, state.problem
@@ -7646,7 +7646,7 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, tell = None, r
 	the link (or file) as the entry it is, follows nothing through it and finds the rows of the folder it replaced gone. Else each path's
 	quiet_look(): 'refused' stays, and the parent is asked once whether it can be searched (os.access()): when not, its other paths are
 	skipped for the batch, so a folder the daemon cannot search costs one failed lstat a batch and that question (C-k); when it can (a
-	refusal of that name alone), the others are looked at; 'folder' joins the folders; 'other' (a file, a link) joins the files, the path
+	refusal of that name alone), the others are looked at; 'folder' joins the folders; 'other' (a file, a link, but one whose text cannot be read, which stays) joins the files, the path
 	itself and never its parent, compared alone (compare_scanned_folders()); 'gone' leaves; 'failing' stays. folder_gone()'s listing of a
 	parent is read once for its paths, and let go at the next parent. On a mergerfs pool what the pool shows is compared, whatever another of its disks cannot tell. A path that the pool shows nothing of, and that a disk holds or cannot look at (tell, the batch's PoolGuard.tell; untold_by()),
 	leaves the set for ('untold', path) in reported, the batch's, or stays where that disk's word has no number (feed_unread()). The monitored root is in the set only where a disk of its mergerfs pool holds what the pool did not show in it (held_by_a_disk()), as a walk error at the root
@@ -7710,6 +7710,13 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set, tell = None, r
 					if not searchable:
 						break
 					continue
+				if answer == 'other':
+					try:
+						os.readlink(path)
+					except OSError:
+						# a link stays, whatever its text answered: a filesystem can answer EINVAL, as readlink does for what is no link
+						if os.path.islink(path):
+							continue
 				if answer != 'failing':
 					paths.discard(path)
 				if answer == 'folder':
@@ -15016,22 +15023,13 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	return a != b and max(a, b) != EARLIEST_KEPT and min(a, b) != LATEST_KEPT and row_time(a) // unit != row_time(b) // unit
 
-def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
+def metadata_matches(source:'str | Opened', copy:str, stats:tuple, unit:int, job_name:str = '') -> bool:
 	'''
-	Whether two entry_metadata() answers, a monitored entry's and a vault entry's, are equal but for the mtime, which times_differ() compares at
-	unit, the vault's time unit: the mtime is the fourth field of both shapes, a link's and any other entry's. Equal answers cost one tuple
-	compare, as before the unit (about 17 ns in the build's container; the fields apart about 200 ns).
-
-	Examples:
-		>>> a = (0o100644, 0, 0, 1797234351784360917, ())
-		>>> metadata_matches(a, a[:3] + (1797234351784360900, ()), 100), metadata_matches(a, a[:3] + (1797234351784360900, ()), 1)
-		(True, False)
-		>>> metadata_matches(a, (0o100600,) + a[1:], 100), metadata_matches(a, a[:4] + ((('user.x', b'1'),),), 100)
-		(False, False)
-		>>> metadata_matches(('link', 0, 0, 5), ('link', 0, 0, 5), 1), metadata_matches(('link', 0, 0, 5), a, 100)
-		(True, False)
+	Whether copy, a vault entry, has the kind, mode, owner, mtime and extended attributes of source, a monitored one, as a comparison asks it: the mtime by times_differ() at unit, the vault's time unit, and the attributes, which a link has none
+	of here, by xattrs_differ(). stats are their lstats, source's first. Raises OSError.
 	'''
-	return a == b or (a[:3] == b[:3] and a[4:] == b[4:] and not times_differ(a[3], b[3], unit))
+	shown, held = (('link' if stat.S_ISLNK(st.st_mode) else st.st_mode, st.st_uid, st.st_gid) for st in stats)
+	return shown == held and not times_differ(stats[0].st_mtime_ns, stats[1].st_mtime_ns, unit) and (shown[0] == 'link' or not xattrs_differ(source, copy, job_name))
 # [Q60] the classes of name NTFS refuses on a mount with windows_names (ntfs3's option, ntfs-3g's -o windows_names), as (the class's pattern, the
 # name VaultNames.probe() asks the vault about for every name of the class): a reserved character, " * : < > ? |; a backslash, reserved too but
 # asked on its own, as a Windows share mounted without posix refuses it and takes the others; a control character, 0x01 to
@@ -15861,16 +15859,17 @@ def give_left_out(source:Opened, copy:str, passed:set, gives_list:bool = False) 
 	on another of its disks with staging's or the job folder's default list again, and cp takes no list from a copy that its folder gave one. Returns what is refused, {(a kind, attribute_kind()'s, and an errno): [how many, up to three of the names]}, and why one could not be read, None as a rule and where
 	source is gone by now. passed holds those that the vault keeps nothing of (ENOTSUP), which are looked for no more, and gets those this finds. The access list of a regular file is cp's to say.
 
-	What the copy of a file or of a folder has already is left alone, as cp or copystat() gave it. A link's, a FIFO's, a socket's and a device node's copy gets each of source's over what its filesystem made it with, such
+	What the copy of a file or of a folder has already is left alone, as cp or give_xattrs() gave it. A link's, a FIFO's, a socket's and a device node's copy gets each of source's over what its filesystem made it with, such
 	as a label of the vault's own.
 
 	A regular file whose change time has moved since it was opened is given nothing and loses nothing: what it has now may belong to other contents, so its copy keeps what cp gave it, list and mode, and its own event has it copied again.
+	One that its open file says has no name left was removed, and no such event is to come: it is given nothing all the same, but an access list that its copy's folder gave goes as from any other copy.
 	'''
 	refused, answered = {}, {}
 	try:
-		names = xattr_names(source)
-		# a file that changed since it was opened may have had the list when cp read it, so its copy keeps what cp gave it
-		if gives_list and ACCESS_LIST not in names and not stat.S_ISLNK(source.st.st_mode) and not (stat.S_ISREG(source.st.st_mode) and os.fstat(source.fd).st_ctime_ns != source.st.st_ctime_ns):
+		names = told_names(xattr_names(source))
+		# a file that changed since it was opened may have had the list when cp read it, so its copy keeps what cp gave it. one with no name left was removed: that moved its change time too, and nothing has it copied again
+		if gives_list and ACCESS_LIST not in names and not stat.S_ISLNK(source.st.st_mode) and not (stat.S_ISREG(source.st.st_mode) and (now := os.fstat(source.fd)).st_nlink and now.st_ctime_ns != source.st.st_ctime_ns):
 			try:
 				os.removexattr(copy, ACCESS_LIST, follow_symlinks=False)
 			except OSError as e:
@@ -15950,9 +15949,10 @@ def copy_link(source:Opened, temp:str, tell = None) -> tuple:
 		given = os.readlink('', dir_fd=source.fd)
 	except OSError as e:
 		seen = monitored_look(source.name, tell)
-		if seen is False or seen is True:
-			return 'unanswered' if seen else 'gone', e
-		return 'replaced' if e.errno in GONE_ERRNOS and gone_by(seen, source.st) else 'source', e
+		if seen is False:
+			return 'gone', e
+		# no event comes once its text can be read, so it is looked at again ( finish_copies() )
+		return 'replaced' if e.errno in GONE_ERRNOS and gone_by(seen, source.st) else 'unanswered', e
 	text = stored_link_text(given)
 	try:
 		os.symlink(text, temp)
@@ -16195,7 +16195,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	A copy that is made takes its destination's place, also where cp says that it lacks some of its metadata, which is a WARNING: its source is appended to unsynced, when given, as copy_file_meta() appends to failed,
 	and the commit marks its row for one retry ( do_backup(), VaultManifest.mark_meta_retry(), [Q69] ). An extended attribute that the vault does not take, which cp leaves out without a word, is a WARNING alone
 	(give_left_out(), say_left_out()). One whose source could not be read leaves the destination as it was, keeping the last backed-up copy, with an
-	UNREADABLE line (once per backup, with reported; unreadable_end() says what stays; of a file, in a version with one before it, that line, and what stays, is the end of the batch's to settle, by writer.unread), silently where it went after it was opened, or another entry took its place; one that could not even be opened, whose path does not answer after a copy that failed, or that was replaced as it was
+	UNREADABLE line (once per backup, with reported; unreadable_end() says what stays; of a file, in a version with one before it, that line, and what stays, is the end of the batch's to settle, by writer.unread), silently where it went after it was opened, or another entry took its place; one that could not even be opened, whose path does not answer after a copy that failed, a link whose text could not be read, or that was replaced as it was
 	copied, also puts ('unread', its path) in reported, for the backuper to look at it again before each batch, as feed_unread() says. A destination holding nothing then stops being tracked in manifest, whose paths are relative to version_path. Each copy put in place is
 	recorded in manifest as held by version_path, in the transaction committing that version, and returned (as its path relative to version_path). When writing into the vault is what failed, JobFailure is raised once
 	every copy is dealt with, except for what the vault's filesystem does not take: a file longer than it takes is left out with its line, the version keeping what it holds of it, and a symlink that it refuses, or
@@ -16292,7 +16292,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 					backuperTeeLogToTl(path=copy.source_path,debug=True,message=f'Not copying {copy.source_path}: it no longer exists; keeping its last backed-up copy')
 				else:
 					if reported is not None and (copy.opened is None or side == 'unanswered'):
-						# one that cannot be opened ( under a folder the daemon can list but not search ), or whose disk or share does not answer: the backuper looks at it again before each batch ( feed_unread(), spec 11 ).
+						# one that cannot be opened ( under a folder the daemon can list but not search ), a link with no text, or whose disk or share does not answer: the backuper looks at it again before each batch ( feed_unread(), spec 11 ).
 						# one that can is not: a chmod that makes it readable is its own attrib event. a disk's word says more than its pool's, which is that nothing is there
 						word = untold_by(copy.source_path, writer.monitored_tell) if monitored_stat(copy.source_path) is False else None
 						error = word or error
@@ -16414,14 +16414,14 @@ def xattr_told(value:bytes, name:str = '') -> 'bytes | tuple':
 # 2026-12-19 in Linux 6.12.122's copy of the header, and the same eight in Linux's master by a summary of it; os2. is JFS's, which lists an OS/2
 # attribute under it, from memory of its source, not read). A listed name is compared, recorded and removed only where it starts with one of them
 # (round 0.56.2, spec §7: xattr_names(), and through it entry_metadata(), copy_new_folder_meta()'s look at its vault folder, root_meta_now() and
-# drop_xattrs_missing_from()'s look at the vault entry; xattrs_differ() and extended_attributes(), which keep errno rules of their own;
+# give_xattrs()'s look at the vault entry; xattrs_differ() and extended_attributes(), which keep errno rules of their own;
 # decode_root_meta()). A name without one is a driver's own, which no call by a namespace's rules wrote: ntfs3 lists an
 # NTFS entry's raw extended attributes so, $LXUID, $LXGID and $LXMOD, which hold the entry's owner, group and mode, which lstat shows, and $LXDEV
 # a device node's number (V-LX, the test VM, 2026-12-17; on Linux 7.0.14 ntfs3 does not read $LXDEV back, V-LX2: spec §7, "Device nodes"),
 # and, from memory of its source (it lists every name of the entry's $EA; not read), any other a Windows or WSL1 system wrote there, such as
 # $KERNEL.PURGE.ESBCACHE or LXATTRB. Compared as the entry's own, ntfs3's made a version that changes nothing at a comparison of an ntfs3
 # vault's entry, or of a monitored ntfs3 entry against a vault that refuses them, and a move was copied, not linked. What is copied is not limited
-# by it (the main session's ruling R7-4): copystat() and cp -a copy every name where a filesystem takes it, and so do copy_new_folder_meta()
+# by it (the main session's ruling R7-4): give_xattrs() and cp -a copy every name where a filesystem takes it, and so do copy_new_folder_meta()
 # (its fast path only where its source folder lists no name at all) and restore_folder_meta() (every name its vault folder lists; a record's, read by
 # decode_root_meta(), are the namespaces' alone). A FUSE program's data of its own under a name without a namespace is passed over the same way
 # in a compare (none is known: spec §7, point (e)). A namespace joins as the header gains one
@@ -16429,6 +16429,23 @@ XATTR_NAMESPACES = ('btrfs.', 'gnu.', 'os2.', 'osx.', 'security.', 'system.', 't
 # XFS lists to root an access list a second time, under the name it keeps it by. Beside its first name, which tells the list, it counts for nothing in a comparison (entry_metadata(), xattrs_differ()). A vault that keeps
 # no access lists can hold the second name alone, which is then what tells the list
 LISTED_TWICE = {'trusted.SGI_ACL_FILE': 'system.posix_acl_access', 'trusted.SGI_ACL_DEFAULT': 'system.posix_acl_default'}
+# what an extended attribute that a filesystem or this user cannot read, take or lose answers: it is passed over without a word, as cp and shutil.copystat() do
+XATTR_PASSED = (errno.EPERM, errno.ENOTSUP, errno.ENODATA, errno.EINVAL, errno.EACCES)
+
+def given_order(names) -> list:
+	'''names, extended attributes to give one after the other, with XFS's second name of an access list (LISTED_TWICE) before all others: XFS takes both for the one list, which is then the first name's.'''
+	return sorted(names, key=lambda name: name not in LISTED_TWICE)
+
+def told_names(names:list) -> list:
+	'''
+	What a monitored entry that lists names is told by, in given_order(): XFS's second name of an access list only beside the first. rsync -X takes that name along to another filesystem as an attribute like any other, where it says nothing,
+	and a copy on XFS would get the list that it holds.
+
+	Examples:
+		>>> told_names(['user.a', 'trusted.SGI_ACL_FILE']), told_names(['user.a', 'system.posix_acl_access', 'trusted.SGI_ACL_FILE'])
+		(['user.a'], ['trusted.SGI_ACL_FILE', 'user.a', 'system.posix_acl_access'])
+	'''
+	return [name for name in given_order(names) if LISTED_TWICE.get(name, name) in names]
 
 def xattr_names(path:'str | int | Opened', whole:bool = False) -> list:
 	'''
@@ -16447,41 +16464,51 @@ def xattr_names(path:'str | int | Opened', whole:bool = False) -> list:
 		return []
 	return names if whole else [name for name in names if name.startswith(XATTR_NAMESPACES)]
 
-def drop_xattrs_missing_from(source:'str | Opened', dest:str):
-	'''
-	Remove from dest, never followed, the extended attributes of the kernel's namespaces (xattr_names()) that source lacks: copystat() only
-	sets those source has, so without this an attribute removed from the monitored entry (setfattr -x, or an ACL by setfacl -b, which is
-	system.posix_acl_access) would stay on the vault's entry and come back on a restore. Every one of the kernel's namespaces is treated as
-	copystat() treats it, security.* and system.* too, and one this filesystem or user cannot remove is left as copystat() leaves one it
-	cannot set. A name without a namespace, a driver's own, is never removed: ntfs3's hold the entry's owner, group and mode, which a removal
-	would turn to the mount's 0755 root:root at the next load had copystat()'s chmod not written them again (V-LX). Source is listed whole, as
-	a name it holds is one dest keeps. A source whose filesystem keeps none (ENOTSUP, as a mergerfs pool switched to xattr=nosys answers
-	through the kernel; ENOSYS) says nothing of which it lacks, so dest keeps them all, as copystat() leaves them. Raises OSError otherwise.
-	'''
-	names = xattr_names(dest)
-	if not names:
-		return
+def each_tried(steps, passed:tuple = ()) -> None:
+	'''Take each of steps, functions of no argument, also after one that failed, and then raise the first OSError of theirs whose errno is not in passed.'''
+	refused = None
 	try:
-		kept = set(os.listxattr(source, follow_symlinks=not isinstance(source, str)))
+		for step in steps:
+			try:
+				step()
+			except OSError as e:
+				if e.errno not in passed:
+					refused = refused or e
+		if refused is not None:
+			raise refused
+	finally:
+		# an error that is kept holds the calls that it went through, and with them what was opened of the monitored disk, until Python collects: that disk stays busy so long
+		refused = None
+
+def give_xattrs(source:'str | Opened', dest:str) -> None:
+	'''
+	Make the extended attributes of dest, never followed, those of source: a monitored entry that was opened, by told_names(), or an entry of a version by its path, all that it lists. First those of the kernel's namespaces (xattr_names())
+	that source lacks go from dest: an attribute removed from the monitored entry (setfattr -x, or an access list by setfacl -b, which is system.posix_acl_access) would else stay in the version and come back on a restore. A name
+	without a namespace, a driver's own, never goes: ntfs3's hold the entry's owner, group and mode, which a removal would turn to the mount's 0755 root:root at the next load had copy_file_meta()'s chmod not written them again (V-LX).
+	Then each of source's is given, a driver's own too. One that a filesystem or this user cannot keep is passed over (XATTR_PASSED); another refusal ends none of the others, and the first is raised at the end. A source whose filesystem keeps
+	none (ENOTSUP, as a mergerfs pool switched to xattr=nosys answers through the kernel; ENOSYS) says nothing of which it lacks, so dest keeps them all. Raises OSError.
+	'''
+	follow = {'follow_symlinks': not isinstance(source, str)}
+	try:
+		names = os.listxattr(source, **follow)
 	except OSError as e:
 		if e.errno in (errno.ENOTSUP, errno.ENOSYS):
 			return
 		raise
-	for name in names:
-		if name in kept:
-			continue
-		try:
-			os.removexattr(dest, name, follow_symlinks=False)
-		except OSError as e:
-			if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENODATA, errno.EINVAL, errno.EACCES):
-				raise
+	names = given_order(names) if isinstance(source, str) else told_names(names)
+	def drop(name):
+		os.removexattr(dest, name, follow_symlinks=False)
+	def give(name):
+		os.setxattr(dest, name, os.getxattr(source, name, **follow), follow_symlinks=False)
+	each_tried((lambda: each_tried([functools.partial(drop, name) for name in xattr_names(dest) if name not in names], XATTR_PASSED),
+		lambda: each_tried([functools.partial(give, name) for name in names], XATTR_PASSED)))
 
 def copy_new_folder_meta(source_folder:'str | Opened', backup_folder_path:str, st, failed:list = None) -> 'bool | str':
 	'''
 	copy_file_meta() of the folder source_folder onto the folder backup_folder_path of a version being written, st being
 	source_folder's lstat (False or None when there is none): its owner, mode and times by a
 	request each, from st, when neither has extended attributes (a filesystem that keeps none has none): source_folder none at all, a name
-	a driver lists of its own counting as one, as copy_file_meta()'s copystat() copies it where the vault takes it (the main session's ruling
+	a driver lists of its own counting as one, as copy_file_meta() copies it where the vault takes it (the main session's ruling
 	R7-4); backup_folder_path none of the kernel's namespaces (xattr_names(): a name a driver lists of its own there is none, and on an ntfs3
 	vault the chmod writes ntfs3's again, V-LX step 4), as copy_file_meta() would set them. Each request is made on backup_folder_path itself, never followed: a link
 	there (the precondition is a real folder) fails the mode's, and copy_file_meta() then gives the link only its
@@ -16506,14 +16533,14 @@ def copy_new_folder_meta(source_folder:'str | Opened', backup_folder_path:str, s
 def copy_file_meta(source_file:'str | Opened',backup_file_path:str,failed:list = None):
 	'''
 	Copy source_file's mode, times, owner and extended attributes onto backup_file_path, which keeps none of the kernel's namespaces that
-	source_file lacks (drop_xattrs_missing_from(); a name a driver lists of its own, ntfs3's, stays as the driver keeps it, and copystat()
-	copies every name source_file lists where backup_file_path's filesystem takes it). A symlink at backup_file_path is never followed, even named with a trailing / as
+	source_file lacks (give_xattrs(); a name a driver lists of its own, ntfs3's, stays as the driver keeps it, and
+	every name source_file lists is copied where backup_file_path's filesystem takes it). A symlink at backup_file_path is never followed, even named with a trailing / as
 	a folder's rel is: it gets only its own owner and times, from source_file's own (by lstat), as a link has no mode or
 	extended attributes of its own here. A symlink source_file onto anything else is refused, with an error line: what
 	it leads to is another entry, whose metadata is not its own. Returns whether it worked; an error line says why not.
-	An extended attribute refused (a removal or a set failing with an error copystat() lets out: ENOSPC where the vault
-	has no room for it, EIO) still lets the rest be copied: copystat() runs after a failed removal, and the mode and times
-	are set after a failed copystat(), so the copy reads as source_file does but for what was refused; the first error is
+	An extended attribute refused (a removal or a set failing with an error that give_xattrs() raises: ENOSPC where the vault
+	has no room for it, EIO) still lets the rest be copied, the other attributes and the mode and times,
+	so the copy reads as source_file does but for what was refused; the first error is
 	the one reported. source_file is appended to failed, when given, when an error may have left backup_file_path without
 	its extended attributes: the commit marks its row (a file's or folder's; a link's is never marked, and an 'o' row, copied whole by cp, is marked from
 	finish_copies()'s cp lines, never from here), so the next comparison that
@@ -16522,7 +16549,6 @@ def copy_file_meta(source_file:'str | Opened',backup_file_path:str,failed:list =
 	'''
 	# what is read: the entry as it was opened, or by its path
 	source, source_file = (source_file, source_file.name) if isinstance(source_file, Opened) else (source_file.rstrip('/') or source_file, source_file)
-	refused = None
 	try:
 		# a trailing / makes the kernel follow a link to a folder
 		entry = backup_file_path.rstrip('/') or backup_file_path
@@ -16545,7 +16571,7 @@ def copy_file_meta(source_file:'str | Opened',backup_file_path:str,failed:list =
 			backuperTeeLogToTl(path=source_file,error=True,message=f'Not copying the metadata of {source_file} onto {backup_file_path}: it is a symlink, and {backup_file_path} is not one')
 			return False
 		# copy the file metadata, the owner first: a chown clears S_ISUID and S_ISGID of a file, even for root (and its
-		# security.capability), so copystat's mode and extended attributes come after it. a chown that fails (EPERM on a
+		# security.capability), so the mode and extended attributes come after it. a chown that fails (EPERM on a
 		# filesystem that keeps no owners, say) still lets the mode, times and extended attributes be copied, as before
 		# 0.44, and the whole is reported failed
 		owned = True
@@ -16554,33 +16580,9 @@ def copy_file_meta(source_file:'str | Opened',backup_file_path:str,failed:list =
 		except OSError as e:
 			owned = False
 			backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
-		# before copystat's mode, which can make the entry read-only. an attribute refused is kept, not raised at once (spec
-		# section 17, step 4): copystat() sets the times, then the extended attributes, then the mode, so its error would skip
-		# the chmod and leave the copy at the mode it was made with (mkdir's, for a new folder), unlike its row at every
-		# comparison. a failed removal still lets copystat() set each attribute the vault takes
-		try:
-			drop_xattrs_missing_from(source,backup_file_path)
-		except OSError as e:
-			refused = e
-		try:
-			copystat(source,backup_file_path)
-		except OSError as e:
-			if refused is None:
-				refused = e
-		if refused is not None:
-			# the mode and times all the same, one chmod more on a failed copy alone; an error of either leaves the first one
-			# the one raised
-			try:
-				os.chmod(backup_file_path, stat.S_IMODE(st.st_mode))
-			except OSError:
-				pass
-			try:
-				os.utime(backup_file_path, ns=(st.st_atime_ns, st.st_mtime_ns))
-			except OSError:
-				pass
-			raise refused
-		# to the nanosecond, as copystat set them: times passed as floats come back up to a few hundred ns off
-		os.utime(backup_file_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+		# the attributes before the mode, which can make the entry read-only and is the last word on what a list gives the group. each is tried whatever the others were refused: a copy left at the mode it was made with
+		# (mkdir's, for a new folder) would be unlike its row at every comparison. the times in ns: passed as floats they come back up to a few hundred ns off
+		each_tried((lambda: give_xattrs(source, backup_file_path), lambda: os.chmod(backup_file_path, stat.S_IMODE(st.st_mode)), lambda: os.utime(backup_file_path, ns=(st.st_atime_ns, st.st_mtime_ns))))
 		return owned
 	except Exception as _:
 		if failed is not None:
@@ -18206,8 +18208,8 @@ def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str, job_name:str = 
 	$LXGID and $LXMOD hold what lstat shows, which compare_monitor_entry() compares, and on one side alone (an ntfs3 vault's copy, or a
 	monitored ntfs3 entry whose vault refuses them) made an attrib that changes nothing (V-LX). One whose filesystem keeps none (ENOTSUP,
 	ENOSYS) differs from nothing: copy_file_meta() could not make the two agree. A name listed whose value reads as ENODATA (gone since the
-	listing, or mergerfs with security_capability=false, which lists security.capability and gives no value) is left out, as copystat()
-	leaves it. Raises OSError.
+	listing, or mergerfs with security_capability=false, which lists security.capability and gives no value) is left out, as give_xattrs()
+	leaves it. Of monitor_entry the names of told_names() count, and any other that the copy holds with the same value: a second name that cp kept, or that an earlier release gave the copy, is no difference. Raises OSError.
 
 	Two kinds of difference count for nothing, as no sync could end them: a name that the vault never keeps (never_kept()), which is job_name's WARNING (say_never_kept()), and one that the vault gives each entry by itself
 	(OWN_ATTRIBUTES). Asked only once something differs, so where the vault keeps all of them it costs nothing.
@@ -18236,6 +18238,8 @@ def xattrs_differ(monitor_entry:'str | Opened', vault_entry:str, job_name:str = 
 	kept = attributes(vault_entry, False)
 	if kept is None or live == kept:
 		return False
+	told = told_names([name for name, _ in live])
+	live = [pair for pair in live if pair[0] in told or pair in kept]
 	live, kept = dict(live), dict(kept)
 	differ, never = False, []
 	for name in live | kept:
@@ -20062,7 +20066,7 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	st = os.lstat(real)
 	found, room = {}, XATTR_SIZE_MAX
 	try:
-		for name in xattr_names(real) if xattrs else ():
+		for name in told_names(xattr_names(real)) if xattrs else ():
 			if name.startswith(ROOT_META_PREFIX):
 				continue
 			try:
@@ -21628,7 +21632,7 @@ class TreeWriter:
 
 	def folder_meta(self, source:'str | Opened', rel:str, unsynced:list) -> bool:
 		'''
-		All of the monitored folder source's metadata, opened or by its path, onto the folder at rel (copy_new_folder_meta()). An extended attribute that the vault does not take, which copystat() passes over
+		All of the monitored folder source's metadata, opened or by its path, onto the folder at rel (copy_new_folder_meta()). An extended attribute that the vault does not take, which give_xattrs() passes over
 		without a word, is a WARNING (give_left_out()).
 		'''
 		self.ensure_real(rel)
@@ -22061,7 +22065,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its own of permits, which this thread does not hold when it calls it ( do_backup()'s note )
 			# (a permit can be held by a cp that waits for leased files, whose holders nobody else asks while this thread waits)
 			kept = None if source is None else same_file(opened_where(source,vault_names),writer.kept_path(old),blocks,unit=manifest.time_unit,tell=writer.tell,permits=permits,
-				waiting=lambda: [group.ask_for_leases() for group in writer.started])
+				waiting=lambda: [group.ask_for_leases() for group in writer.started],job_name=job_name or monitor_path)
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -22266,27 +22270,16 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		except OSError:
 			return None
 	def only_attributes_differ(source_path,path):
-		# same_contents(), with other metadata ( entry_metadata() ): the moved entry takes it. one with other contents
-		# takes nothing, and the verification copies it. both compare the mtime at the vault's time unit ( metadata_matches() ), so a copy
-		# whose time the vault cut is neither other metadata nor other contents
+		# same_contents(), with another kind, mode, owner or mtime, or other extended attributes ( xattrs_differ(), which the comparison asks too ): the moved
+		# entry takes it. one with other contents takes nothing, and the verification copies it. both compare the mtime at the vault's time unit
+		# ( metadata_matches() ), so a copy whose time the vault cut is neither other metadata nor other contents
 		try:
-			if metadata_matches(entry_metadata(source_path),entry_metadata(path),manifest.time_unit):
+			if metadata_matches(source_path,path,(source_path.st,os.lstat(path)),manifest.time_unit,job_name or monitor_path):
 				return False
 		except OSError:
 			# one that cannot be looked at is taken to differ
 			pass
 		return same_contents(source_path,path,unit=manifest.time_unit,record=manifest.lookup(os.path.relpath(path,backup_folder)))
-	def only_times_differ(source_path,folder_path):
-		# whether the folder folder_path of the version has the owner, mode and extended attributes of the monitored folder
-		# source_path, so only its times can differ. one that cannot be looked at is taken to differ in more
-		try:
-			source = Opened(source_path,monitor_path)
-			source_st, folder_st = source.st, os.lstat(folder_path.rstrip('/'))
-			if not stat.S_ISDIR(folder_st.st_mode) or (source_st.st_mode, source_st.st_uid, source_st.st_gid) != (folder_st.st_mode, folder_st.st_uid, folder_st.st_gid):
-				return False
-			return not xattrs_differ(source,folder_path.rstrip('/'),job_name or monitor_path)
-		except OSError:
-			return False
 	def wait_for_async_commands(mcae):
 		# the copies it puts in place leave queued
 		if not writer.wait(mcae,poll_pools):
@@ -22308,33 +22301,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			return False
 		wait_for_async_commands(mcae)
 		return True
-	def recheck_moved_folder(folder_rel,mcae):
-		# a location-dependent pattern may judge the moved contents differently at the new place
-		under = list(manifest.iter_under(folder_rel))
-		newly_skipped = []
-		for rel in under:
-			if newly_skipped and rel.startswith(newly_skipped[-1]) and newly_skipped[-1].endswith('/'):
-				# inside a folder already collected, removing that folder removes this too
-				continue
-			if skip_list.skips(rel):
-				newly_skipped.append(rel)
-		for rel in newly_skipped:
-			delete_path(isDir=rel.endswith('/'),vault_real_path=os.path.join(backup_folder,rel),relative_path=rel.rstrip('/'),mcae=mcae)
-		wait_for_async_commands(mcae)
-		copied = None
-		walk_errors = []
-		for sub_real_path,sub_rel,sub_is_dir in iter_tree_entries(os.path.join(monitor_path,folder_rel),folder_rel,skip=skip_list.skips,errors=walk_errors,follow_root=False,below=monitor_path):
-			settle_a_part(mcae)
-			if not GREEN_LIGHT.is_set():
-				break
-			if copied is not None and sub_rel.startswith(copied):
-				continue
-			if manifest.lookup(sub_rel) is None:
-				copy_path(isDir=sub_is_dir,monitor_path=monitor_path,source_real_path=sub_real_path,
-				  source_relative_path=sub_rel.rstrip('/'),mcae=mcae)
-				# a copied folder took everything below it along; a copied file has nothing below it
-				copied = sub_rel if sub_is_dir else None
-		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 	def replay(entries):
 		# entries as prepare_backup_entries_for_replay() orders them. returns the paths of those it did not apply ( any other was applied ): a create
 		# or modify whose source is gone, or whose place in the version lies behind a link, a delete whose row stays, a move whose copy fallback
@@ -25556,7 +25522,7 @@ def narrow_a_copy(source:str, copy:str) -> None:
 def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, reached:bool = False):
 	'''
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner as the very last step:
-	its own, all of them as it holds them, every name it lists as copystat() and cp -a copy them (the main session's ruling R7-4): a name a
+	its own, all of them as it holds them, every name it lists as give_xattrs() and cp -a copy them (the main session's ruling R7-4): a name a
 	driver lists of its own, ntfs3's $LXUID, $LXGID and $LXMOD on an ntfs3 vault's folder, is tried like any other and passed where dest's
 	filesystem takes none, and where it takes one the mode and owner given after write it again (V-LX). An access list is given after the mode, which is narrowed for it first (mode_without_list()): where it is taken it sets the mode anew, and where it is not the narrower mode stays, and that is told. With reached, a mergerfs pool's own call once dest's parts on its disks were given it all, no mode is given where there is a list: each part has its own by then, and one given
 	through the pool goes to every disk. A part that was not reached beside one that was (its folder closed to a user other than root, a disk that joined meanwhile) then has the list's mode, without a setgid bit, where its disk takes the list, and else stays as the restore made it, 0700. Where the mode has the sticky bit too that call gives no list either, and such a part stays 0700 whatever its disk takes. Where no part was reached (a container that has the pool but not its disks) reached is not set. With top, dest is a whole job's top folder and source
@@ -25590,9 +25556,6 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 		raise
 	except OSError as e:
 		return str(e)
-	# what copystat() lets go too (CPython 3.13's shutil._copyxattr, read at its source): an attribute this filesystem or user cannot read or
-	# set, as the backup's own copy passes it over (copy_file_meta()), so a restore says nothing of one either
-	passed = (errno.EPERM, errno.ENOTSUP, errno.ENODATA, errno.EINVAL, errno.EACCES)
 	# the first error of dest's own steps, by its handle: the rest of the steps still run (a restored folder keeps the mode it was made with,
 	# and its owner, where one attribute's write failed with ENOSPC or EIO), the owner last, and the first error is the warning's reason
 	first = None
@@ -25610,11 +25573,11 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 			# a version folder's own attributes, its access list among them, are the vault's, not the monitored folder's
 			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode) & (0o700 if top else 0o7777), held.st_atime_ns, held.st_mtime_ns, {} if top else None)
 		mode, access = meta.mode, None
-		for name in names if meta.xattrs is None else meta.xattrs:
+		for name in given_order(names if meta.xattrs is None else meta.xattrs):
 			try:
 				value = os.getxattr(source, name, follow_symlinks=False) if meta.xattrs is None else meta.xattrs[name]
 			except OSError as e:
-				if e.errno not in passed:
+				if e.errno not in XATTR_PASSED:
 					return str(e)
 				continue
 			if name == ACCESS_LIST:
@@ -25626,7 +25589,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None, rea
 			except FileNotFoundError:
 				raise
 			except OSError as e:
-				if e.errno not in passed and first is None:
+				if e.errno not in XATTR_PASSED and first is None:
 					first = e
 		# with reached, each part has its own mode by now: one given here would go to them all. where the mode has the sticky bit, no list either: a part that was not reached stays closed
 		for step in (lambda: reached and access is not None or os.chmod(fd, mode), lambda: access is None or reached and mode & stat.S_ISVTX or os.setxattr(fd, ACCESS_LIST, access), lambda: os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns)), lambda: os.chown(fd, meta.uid, meta.gid)):

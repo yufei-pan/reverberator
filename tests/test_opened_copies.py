@@ -1265,6 +1265,36 @@ def test_a_copy_whose_file_changed_after_it_was_opened_keeps_what_cp_gave_it(tmp
 	assert (os.getxattr(copy, 'system.posix_acl_access'), stat.S_IMODE(os.stat(copy).st_mode)) == (held, mode)
 
 
+@pytest.mark.parametrize('own', [False, True], ids=['no list', 'a list of its own'])
+def test_a_copy_of_a_file_removed_after_it_was_opened_keeps_no_list_of_the_vault_folders(tmp_path, monkeypatch, own):
+	# the job folder gives a default list, and the folder that the copy is made in has it, as where a pool makes it on another disk. FAILS where a file that was removed counts as one that changed: its copy keeps the folder's
+	# list, and no event has it copied again. A list of the file's own is cp's and stays
+	job = create_job(str(tmp_path))
+	os.makedirs(job.job_vault, exist_ok=True)
+	given = acl((1, 7, 0xffffffff), (2, 5, 4242), (4, 5, 0xffffffff), (16, 5, 0xffffffff), (32, 0, 0xffffffff))
+	os.setxattr(job.job_vault, 'system.posix_acl_default', given)
+	write_tree(job.monitor, {'f': 'f'})
+	path = os.path.join(job.monitor, 'f')
+	os.chmod(path, 0o640)
+	if own:
+		os.setxattr(path, 'system.posix_acl_access', LIST)
+	held = [os.getxattr(path, name) for name in os.listxattr(path)], stat.S_IMODE(os.stat(path).st_mode)
+	real = rv.CopyGroup.start
+	def starting(group, mcae):
+		os.setxattr(group.folder, 'system.posix_acl_default', given)
+		# past the tick of the filesystem's change time, which the removal then moves
+		time.sleep(0.05)
+		os.remove(path)
+		real(group, mcae)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.CopyGroup, 'start', starting)
+		assert backup(job)
+	# (removed as the copy was made, or nothing is shown here)
+	assert not os.path.exists(path)
+	copy = os.path.join(committed_versions(job)[-1], 'f')
+	assert ([os.getxattr(copy, name) for name in os.listxattr(copy)], stat.S_IMODE(os.stat(copy).st_mode)) == held
+
+
 def test_a_copy_that_lacks_other_metadata_has_its_refused_attributes_said_too(tmp_path, monkeypatch, capsys):
 	job, entries = seeded(tmp_path)
 	os.setxattr(os.path.join(job.monitor, 'proc/self/fd/g'), 'user.finder', b'1')
@@ -1278,7 +1308,7 @@ def test_a_copy_that_lacks_other_metadata_has_its_refused_attributes_said_too(tm
 
 @pytest.mark.parametrize('event', ['a first version', 'its create', 'its attribute'])
 def test_an_attribute_of_a_folder_that_the_vault_refuses_is_said(tmp_path, monkeypatch, capsys, event):
-	# copystat() passes over what the vault does not take without a word, of a folder too
+	# give_xattrs() passes over what the vault does not take without a word, of a folder too
 	job = create_job(str(tmp_path))
 	write_tree(job.monitor, {'k': 'k'})
 	if event != 'a first version':

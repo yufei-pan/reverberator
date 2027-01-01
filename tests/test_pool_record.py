@@ -253,6 +253,8 @@ def test_a_write_that_blocks_holds_no_look(job, fake_pool, tmp_path, poll_fast):
 		c = fake_pool.add_mount(str(tmp_path / 'disk_c'))
 		fake_pool.come_back(job.vault, c)
 		started = time.monotonic()
+		# (seen once with the list whole: one that joins while another is out is taken in when that one is back)
+		assert rv.vault_disk_problem(job.vault) is None
 		fake_pool.leave(job.vault, b)
 		assert rv.vault_disk_problem(job.vault) == left_text(pool, b)
 		assert time.monotonic() - started < 1
@@ -364,3 +366,5 @@ def test_the_daemons_start_reads_the_record(job, run_reverberator, tmp_path):
 	wait_until(lambda: len(committed_versions(job)) == 1, timeout=10, message='the daemon did not back up')
 	output = ''.join(proc._out_buf + proc._err_buf)
 	assert output.count(line) == 1 and "; starting with no record of the pools' disks" in output
+
+

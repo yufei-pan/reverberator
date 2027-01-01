@@ -6003,7 +6003,7 @@ def test_a_new_folders_fast_path_judges_its_source_by_the_whole_listing_and_its_
 	# (the main session's ruling R7-4). pin: [vault_folder_a_driver_name] and [neither] take the fast path on both.
 	# The folder-copy half of spec section 7's test 3, by R7-4's rule: copy_new_folder_meta() of a monitored folder onto its new folder in a version
 	# being written, the entries of one of the two roots listing ntfs3's own names (ntfs3_names(), $LXUID, $LXGID and $LXMOD on a folder):
-	# [source_a_driver_name] (a monitored folder on ntfs3) goes to copy_file_meta(), whose copystat() tries a set of each of the three on the vault
+	# [source_a_driver_name] (a monitored folder on ntfs3) goes to copy_file_meta(), whose give_xattrs() tries a set of each of the three on the vault
 	# folder (refused as ext4 refuses them, a failure it passes); [vault_folder_a_driver_name] (a vault on ntfs3, whose chmod writes the three
 	# again, V-LX step 4) and [neither] take the fast path, and copy_file_meta() is not called (asserted, with the final mode and mtime: the
 	# fast path's requests for the owner and the times are not counted here, nor is a vault folder holding a name of a namespace, which the

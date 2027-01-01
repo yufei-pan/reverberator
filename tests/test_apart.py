@@ -28,7 +28,6 @@ def vault(request, job, monkeypatch):
 			raise OSError(ERRORS[request.param], 'x')
 		return setxattr(path, name, value, flags, **more)
 	def listing(path, **more):
-		# a sync ends at the first set that fails (copystat()), so what is listed before it is given
 		return sorted(name for name in listxattr(path, **more) if request.param not in ERRORS or not there(path, name))
 	def reading(path, name, **more):
 		value = getxattr(path, name, **more)
@@ -63,22 +62,23 @@ def test_it_makes_a_version_after_its_change_time_moved_and_is_then_at_rest(job,
 		assert made(job, sync) == [1, int(vault['kind'] == 'no room' and (sync or rel == 'd')), 0]
 
 
+@pytest.mark.parametrize('beside', ['user.a', 'user.z'])
 @pytest.mark.parametrize('rel', ['a', 'd'])
-def test_what_changes_beside_it_is_in_the_next_version(job, vault, sync, rel):
-	# there and back: the same two values again and again, with an event and without
+def test_what_changes_beside_it_is_in_the_next_version(job, vault, sync, rel, beside):
+	# there and back: the same two values again and again, with an event and without. [user.z] FAILS where a sync ends at the first attribute that is refused: what is listed after it is not given
 	put(job, 'a'), put(job, 'd/b')
 	path = os.path.join(job.monitor, rel)
 	os.setxattr(path, 'user.big', b'v')
 	made(job, sync)
 	for n, value in enumerate((b'1', b'0', b'1', b'0', None, b'1', None)):
-		os.removexattr(path, 'user.a') if value is None else os.setxattr(path, 'user.a', value)
+		os.removexattr(path, beside) if value is None else os.setxattr(path, beside, value)
 		if n % 3 == 1:
 			run_backup(job, OrderedDict([event_entry(job, rel + '/' * (rel == 'd'), 'attrib')]), touched=rv.touched_scopes([rv.ChangeEvent(1.0, rel == 'd', 'attrib', path + '/' * (rel == 'd'), None)], job.monitor), only_sync_attributes=sync)
 		else:
 			run_backup(job, only_sync_attributes=sync)
-		assert held(job, rel, 'user.a') == value
+		assert held(job, rel, beside) == value
 		moved(job, rel), made(job, sync)
-		assert held(job, rel, 'user.a') == value
+		assert held(job, rel, beside) == value
 
 
 @pytest.mark.parametrize('rel', ['a', 'd'])

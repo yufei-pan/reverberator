@@ -2149,8 +2149,8 @@ def test_an_unreadable_file_under_a_folder_over_a_lost_manifest_still_makes_no_v
 ACL_DEFAULT = 'system.posix_acl_default'
 DEFAULT_ACL = (2).to_bytes(4, 'little') + b''.join(tag.to_bytes(2, 'little') + perm.to_bytes(2, 'little') + (0xFFFFFFFF).to_bytes(4, 'little')
 	for tag, perm in ((0x01, 7), (0x04, 5), (0x20, 5)))
-# copy_file_meta()'s steps after the owner, in its order: drop_xattrs_missing_from(), then copystat()'s times, extended attributes and
-# mode (Python 3.13's order). A step named here is the one the stand-in fails at: everything before it is done
+# copy_file_meta()'s steps after the owner, in its order: give_xattrs()'s look at what the copy lists, to take away what the entry lacks, then the attributes that it gives, then the mode and the times. A step named here is the one
+# the stand-in fails at: everything before it is done
 FOLDER_COPY_STEPS = ('drop_missing', 'copy_xattrs', 'before_chmod')
 
 
@@ -2158,8 +2158,7 @@ def fail_folder_copy_once(monkeypatch, vault_rel:str, step:str, every:bool = Fal
 	'''
 	rv.copy_new_folder_meta() and rv.copy_file_meta() replaced so that the first copy onto any version's folder at vault_rel
 	(<job vault>/V<n>--<time>/<vault_rel>; never one into staging, on its way into the previous version) runs the real
-	copy_file_meta() with its steps after the owner done for real up to step, one of FOLDER_COPY_STEPS, where an EIO skips this stand-in's own
-	steps after it (copy_file_meta() itself still runs copystat() after a failed removal, and sets the mode and times after a failed copystat()):
+	copy_file_meta() with its steps after the owner done for real but for step, one of FOLDER_COPY_STEPS, which answers EIO (what comes after it is done all the same: the attributes after a failed look, the mode and times after either):
 	copy_file_meta()'s own except then writes its ERROR line and traceback, appends the source to failed and returns False.
 	Every later call is the real one; with every, each such copy fails so, a failure that hits every time. Both are replaced, as
 	copy_new_folder_meta()'s fast path falls back to copy_file_meta(), which would mend a single failed request at once. Returns
@@ -2167,7 +2166,7 @@ def fail_folder_copy_once(monkeypatch, vault_rel:str, step:str, every:bool = Fal
 	'''
 	assert step in FOLDER_COPY_STEPS
 	parts = vault_rel.strip('/').split('/')
-	real_new_folder_meta, real_file_meta, real_drop, real_copystat = rv.copy_new_folder_meta, rv.copy_file_meta, rv.drop_xattrs_missing_from, rv.copystat
+	real_new_folder_meta, real_file_meta, real_give = rv.copy_new_folder_meta, rv.copy_file_meta, rv.give_xattrs
 	failed_at = []
 
 	def first_at_place(dest:str) -> bool:
@@ -2177,29 +2176,25 @@ def fail_folder_copy_once(monkeypatch, vault_rel:str, step:str, every:bool = Fal
 		failed_at.append(dest)
 		return True
 
-	def fail_at(here:str, path:str):
-		if here == step:
+	def give(source:str, dest:str):
+		def refuse(path, *args, **kwargs):
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-
-	def drop(source:str, dest:str):
-		fail_at('drop_missing', dest)
-		real_drop(source, dest)
-
-	def copystat(src:str, dst:str):
-		# shutil.copystat() of 3.13 on a folder, step by step, as copy_file_meta() calls it
-		st = os.stat(src)
-		os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
-		fail_at('copy_xattrs', dst)
-		shutil._copyxattr(src, dst)
-		fail_at('before_chmod', dst)
-		os.chmod(dst, stat.S_IMODE(st.st_mode))
+		listxattr = os.listxattr
+		with monkeypatch.context() as once:
+			if step == 'drop_missing':
+				once.setattr(os, 'listxattr', lambda path, **kwargs: (refuse if path == dest else listxattr)(path, **kwargs))
+			elif step == 'copy_xattrs':
+				once.setattr(os, 'setxattr', refuse)
+			real_give(source, dest)
+		if step == 'before_chmod':
+			refuse(dest)
 
 	def failing_copy(source:str, dest:str, failed:list):
-		rv.drop_xattrs_missing_from, rv.copystat = drop, copystat
+		rv.give_xattrs = give
 		try:
 			return real_file_meta(source, dest, failed)
 		finally:
-			rv.drop_xattrs_missing_from, rv.copystat = real_drop, real_copystat
+			rv.give_xattrs = real_give
 
 	def copy_new_folder_meta(source_folder, backup_folder_path, st, failed=None):
 		if first_at_place(backup_folder_path):
@@ -2256,10 +2251,10 @@ def healed_at(job, versions:list, steps:list, case:str, monitored:str, rel:str):
 
 
 CASES = {
-	# P setgid, C without (uid 65534 sets both on its own folders); copystat() fails before its chmod. At settle C inherited the bit
+	# P setgid, C without (uid 65534 sets both on its own folders); the copy fails right before its chmod. At settle C inherited the bit
 	# from the vault's P (at first_version it inherits none), and at attrib the bit is the one the test's _give() gave the monitored C
 	# before the batch that reports its attrib, which the vault's C lacks. Since round 0.56 (spec section 17, step 4) copy_file_meta()
-	# sets the mode after a failed copystat() all the same, so the failing version already reads as the monitored C at every place: at
+	# sets the mode after a failed step all the same, so the failing version already reads as the monitored C at every place: at
 	# settle the inherited bit cleared, at attrib the given one set. A folder with no extended attributes on either side is copied first
 	# by copy_new_folder_meta()'s fast path (a request each for the owner, mode and times), and one failed request there falls back to
 	# copy_file_meta(); fail_folder_copy_once() sends the copy straight to copy_file_meta() with its stand-ins. (V0's walk copies each
@@ -2269,16 +2264,16 @@ CASES = {
 	# single-failure case: at settle the vault's C holds the inherited ACL and at attrib the monitored C has one, so
 	# copy_new_folder_meta() sends the copy straight to copy_file_meta(), which has no fallback (V0's walk calls it itself). The
 	# removal is real only at settle: at first_version and attrib the vault's C has no extended attributes at that step, so the real
-	# drop_xattrs_missing_from() lists the destination's attributes (xattr_names(dest), a listxattr) and returns before any removal.
-	# The stand-in fails before that listing, as an EIO from the listing would at first_version and attrib. Since round 0.56 (spec
-	# section 17, step 4, and its Call 18: a failed removal does not skip copystat()) copystat() runs after the failed step, copying the
-	# times, the monitored C's attributes and its mode: at settle the inherited ACL stays (its removal failed), which the mark heals;
-	# at attrib copystat() copies the ACL the monitored C was given, so the failing version already reads right; at first_version
+	# give_xattrs() lists the destination's attributes (xattr_names(dest), a listxattr) and removes none.
+	# The stand-in fails that listing with EIO. A failed removal skips nothing after it (since round 0.56, spec
+	# section 17, step 4, and its Call 18): the monitored C's attributes, its mode and
+	# times are given: at settle the inherited ACL stays (its removal failed), which the mark heals;
+	# at attrib the ACL the monitored C was given is copied, so the failing version already reads right; at first_version
 	# there is nothing to heal
 	'default_acl': 'drop_missing',
-	# C with user.note = b'x'; copystat()'s attribute step fails, after the times. The single-failure case: the monitored C has an
+	# C with user.note = b'x'; the set of each attribute fails. The single-failure case: the monitored C has an
 	# attribute, so copy_new_folder_meta() sends the copy straight to copy_file_meta(), which has no fallback (V0's walk calls it
-	# itself). Since round 0.56 (spec section 17, step 4) copy_file_meta() sets the mode and times after the failed copystat(), so a C
+	# itself). Since round 0.56 (spec section 17, step 4) copy_file_meta() sets the mode and times after the failed set, so a C
 	# that is new gets the monitored C's mode, which mkdir gives both under umask 022 (umask_022) anyway, as the test asserts: only
 	# user.note differs, which the attribute check or the mark finds
 	'own_xattr': 'copy_xattrs',
@@ -2302,10 +2297,10 @@ HEALS = {
 	# nothing to heal: V0's walk makes every folder before it copies any folder's metadata, so the vault's C inherits nothing from P and reads as the monitored C does
 	('setgid', 'first_version'): 'failing',
 	('default_acl', 'first_version'): 'failing',
-	# copy_file_meta() sets the mode after the failed copystat() (round 0.56, spec section 17, step 4), so the failing version already reads as the monitored C (see CASES)
+	# copy_file_meta() sets the mode after the failed step (round 0.56, spec section 17, step 4), so the failing version already reads as the monitored C (see CASES)
 	('setgid', 'settle'): 'failing',
 	('setgid', 'attrib'): 'failing',
-	# copystat() copies the ACL that the monitored C was given after the failed removal (its Call 18), so the failing version already holds it
+	# the ACL that the monitored C was given is copied after the failed removal (its Call 18), so the failing version already holds it
 	('default_acl', 'attrib'): 'failing',
 	('default_acl', 'settle'): 'full',
 	# the failed copy sets the times and the mode all the same, so only user.note differs
@@ -2453,7 +2448,7 @@ def _marked_rows(job) -> list:
 def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left(umask_022, job, poll_fast, monkeypatch, capsys, place):
 	# the full comparison after the failing version finds
 	# C by its mark and tries the copy once more, which fails again: one more version, which changes nothing of C, its row recorded from
-	# that version with no mark; the next full comparison finds nothing. The stand-in fails every copy onto C, at copystat()'s attribute
+	# that version with no mark; the next full comparison finds nothing. The stand-in fails every copy onto C, at give_xattrs()'s set of an attribute
 	# step (own_xattr), with its ERROR line and traceback each time
 	parent, folder, failed_at, failing = _failing_version(job, monkeypatch, 'own_xattr', place, every=True)
 	# the failing version's commit marked C's row, which the row oracle passes over (its mode alone)
@@ -3042,7 +3037,7 @@ def test_a_new_folder_of_mode_0700_with_a_refused_attribute_keeps_its_mode(umask
 	# FAILS: 0.55.9 (and the base) give the new folder mkdir's 0755 in the version, and leave the file at its old 0644: copystat() sets the
 	# times, then the extended attributes, then the mode, so the refusal it raises skips its chmod, the copy keeps the mode it was made with,
 	# its row differs from the source's and every full comparison copies it again, a version each. user.x refused at each set on
-	# the vault's entry (ENOSPC under the real copystat(), as a vault with no room for the attribute refuses it): (folder) a batch creating d
+	# the vault's entry (ENOSPC under the real give_xattrs(), as a vault with no room for the attribute refuses it): (folder) a batch creating d
 	# at mode 0700 with user.x; (file) a batch of a.txt's attrib, its chmod to 0600 and user.x in one sync, Only Sync Attributes on. The
 	# version's entry has the source's mode and mtime, without user.x; its row is marked; the first full
 	# comparison makes one version (the mark's retry, refused again with its ERROR line), the row then holding the source's mode; the second
@@ -5392,6 +5387,48 @@ def test_a_file_unreadable_at_its_create_is_copied_by_its_chmods_batch(job, poll
 		backuper.stop()
 	assert looks == []
 	assert _read(committed_versions(job)[-1], 'u.txt') == 'u'
+
+
+@pytest.mark.parametrize('code', [errno.EIO, errno.EINVAL], ids=['EIO', 'EINVAL'])
+@pytest.mark.parametrize('answers', [True, False], ids=['its path answers', 'its path does not answer'])
+def test_a_link_whose_text_cannot_be_read_is_looked_at_again(job, poll_fast, monkeypatch, capsys, answers, code):
+	# a link whose disk or share dies between its open and the read of its text, or whose filesystem cannot make the text out. FAILS where it is looked at again only if its path does not answer either: from the kernel's memory it
+	# can, and no event comes as the text can be read again. FAILS [EINVAL] where that answer is taken for one of what is no link: it is compared, fails and is fed again, a version at each batch. While it cannot be read, each batch
+	# looks, with no line, and makes no version for it alone
+	seed_monitor(job, {'a.txt': 'a'})
+	path = os.path.join(job.monitor, 'l')
+	os.symlink('old', path)
+	_settled(job)
+	backuper = _Batches(job)
+	lstat, readlink, failed = _lstat_fails(monkeypatch, path, errno.EIO), os.readlink, []
+	lstat['on'] = dead = False
+	def reading(at, *args, **kwargs):
+		if dead and (at == path or at == '' and readlink(f'/proc/self/fd/{kwargs["dir_fd"]}') == path):
+			failed.append(at)
+			lstat['on'] = not answers
+			raise OSError(code, os.strerror(code), at)
+		return readlink(at, *args, **kwargs)
+	monkeypatch.setattr(os, 'readlink', reading)
+	try:
+		os.remove(path), os.symlink('new', path)
+		dead = True
+		capsys.readouterr()
+		backuper.batch((False, 'create', 'l'))
+		assert failed and _lines(capsys, 'UNREADABLE', path) == 1
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		held = committed_versions(job)
+		assert _read(held[-1], 'a.txt') == 'a1' and readlink(os.path.join(held[-1], 'l')) == 'old'
+		for _ in range(4):
+			backuper.batch((True, 'attrib', None))
+		said = ''.join(capsys.readouterr())
+		assert committed_versions(job) == held and f'UNREADABLE: {path}: ' not in said and 'Error comparing' not in said
+		dead = lstat['on'] = False
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert readlink(os.path.join(committed_versions(job)[-1], 'l')) == 'new'
 
 
 def test_a_retried_path_whose_folder_became_a_link_backs_up_the_link_alone(job, tmp_path, poll_fast, monkeypatch, capsys):

@@ -216,20 +216,19 @@ def test_copy_file_meta_still_copies_mode_times_and_xattrs_when_the_chown_fails(
 	assert os.strerror(errno.EPERM) in capsys.readouterr().out
 
 
-def test_copy_file_meta_fails_when_copystat_fails_after_the_chown(tmp_path, monkeypatch, capsys):
-	# the owner is set first, then copystat: one that fails is reported, and since round 0.56 (spec section 17, step 4) the mode and the
-	# times are set all the same, to the nanosecond, so the copy differs from the source only by what copystat() did not copy (here, as
-	# the stand-in fails before any of its steps, the extended attributes)
+def test_copy_file_meta_fails_when_an_attribute_is_refused_after_the_chown(tmp_path, monkeypatch, capsys):
+	# the owner is set first, then the extended attributes: a refusal is reported, and since round 0.56 (spec section 17, step 4) the mode and the
+	# times are set all the same, to the nanosecond, so the copy differs from the source only by the attributes
 	source, dest = metadata_pair(tmp_path)
 	owners = []
 	real_chown = os.chown
 	def chown(path, uid, gid, *args, **kwargs):
 		owners.append((os.fspath(path), uid, gid))
 		return real_chown(path, uid, gid, *args, **kwargs)
-	def copystat(*args, **kwargs):
+	def give(*args):
 		raise OSError(errno.EIO, os.strerror(errno.EIO))
 	monkeypatch.setattr(rv.os, 'chown', chown)
-	monkeypatch.setattr(rv, 'copystat', copystat)
+	monkeypatch.setattr(rv, 'give_xattrs', give)
 	capsys.readouterr()
 	assert rv.copy_file_meta(source, dest) is False
 	monkeypatch.undo()

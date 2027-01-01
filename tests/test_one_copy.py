@@ -876,7 +876,7 @@ def test_two_entries_with_large_attributes_are_compared_in_little_memory(job, mo
 	holding_attributes(monkeypatch, a, b, differs=None if same else b)
 	differ, taken = peak_of(lambda: rv.xattrs_differ(a, b))
 	assert differ is not same and taken < 1 << 20
-	matches, taken = peak_of(lambda: rv.metadata_matches(rv.entry_metadata(a), rv.entry_metadata(b), 1))
+	matches, taken = peak_of(lambda: rv.metadata_matches(a, b, (os.lstat(a), os.lstat(b)), 1))
 	assert matches is same and taken < 1 << 20
 
 
