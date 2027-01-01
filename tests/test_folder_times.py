@@ -375,13 +375,10 @@ def test_a_full_comparison_gives_a_folder_whose_mtime_alone_moved_its_times(tmp_
 		settled.append(dict(self.whole))
 		return real(self, *args, **kwargs)
 	monkeypatch.setattr(rv.WrittenFolders, 'settle', spy)
-	sized = []
-	real_size = rv.get_unskipped_size_inodes
-	monkeypatch.setattr(rv, 'get_unskipped_size_inodes', lambda path, *args, **kwargs: sized.append(path) or real_size(path, *args, **kwargs))
 	versions = run_backup(job)
 	assert len(versions) == 2
-	# its times only, and nothing sized or copied for it
-	assert settled == [{'D': False}] and sized == []
+	# its times only
+	assert settled == [{'D': False}]
 	assert version_folders_of(versions[-1]) == folders_of(job.monitor)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:

@@ -253,15 +253,16 @@ def test_files_whose_lengths_sum_past_an_eib_are_backed_up_listed_pruned_and_res
 	assert (code, err) == (0, '') and f'{lengths[0] / 2 ** 50:.2f} PiB' in stdout
 	assert os.lstat(os.path.join(out, '0')).st_size == lengths[0]
 
-	# a limit of bytes looks at what the copies take, nothing here, so it prunes for the others' room alone
-	write(job, 'keep', '1')
-	assert len(run_backup(job, backup_size_limit='1Mi')) == len(versions) + 1
-	assert rv.list_versions(job.job_vault)[-1].size < 1 << 20
+	# a limit of bytes looks at what the copies take, nothing here, so it prunes for the others' room alone; the version made after that look is named by it
+	for text in '12':
+		write(job, 'keep', text)
+		versions = run_backup(job, backup_size_limit='1Mi')
+	assert os.path.basename(versions[0]).startswith('V0--') and rv.list_versions(job.job_vault)[-1].size < 1 << 20
 	with open(os.path.join(job.monitor, 'keep'), 'wb') as f:
 		f.write(os.urandom(2 << 20))
 	# a change past the limit by itself: every version goes but the newest before it, which is never removed
 	run_backup(job, backup_size_limit='1Mi')
-	assert [version.number for version in rv.list_versions(job.job_vault)] == [len(versions), len(versions) + 1]
+	assert [version.number for version in rv.list_versions(job.job_vault)] == [len(versions) - 1, len(versions)]
 
 
 @pytest.mark.unit
@@ -270,7 +271,7 @@ def test_the_sums_of_the_rows_are_exact_past_what_64_bits_hold(job):
 	longest = (1 << 63) - 1
 	manifest = manifest_of_rows(job, {'a': file_row(longest), 'd/': FOLDER_ROW, 'd/b': file_row(longest), 'd/c': file_row(3)})
 	total = 2 * longest + 3 + FOLDER_BYTES
-	assert manifest.totals(lengths=True) == manifest.totals() == (total, 4)
+	assert manifest.totals() == (total, 4, 0)
 	assert manifest.size_under('d/') == (longest + 3, 2)
 	manifest.close()
 

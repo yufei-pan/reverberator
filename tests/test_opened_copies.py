@@ -1620,16 +1620,18 @@ def test_a_folder_whose_owner_the_vault_refuses_has_its_refused_attributes_said(
 	assert 'without its extended attributes user.finder, which the vault does not take' in out
 
 
-def test_the_estimate_does_not_walk_through_a_link_above_a_folder(tmp_path):
-	# the estimate counts what the copies take
+def test_what_a_batch_wants_is_not_walked_through_a_link_above_a_folder(tmp_path):
+	# what counts is what the copies take
 	monitor, elsewhere = tmp_path / 'monitor', tmp_path / 'elsewhere'
 	write_tree(str(monitor), {'box/folder/a': 'a'})
 	write_tree(str(elsewhere), {'folder/big': 'x' * (1 << 20)})
 	folder = str(monitor / 'box' / 'folder') + '/'
-	whole = rv.get_unskipped_size_inodes(folder, None, 4096, str(monitor), 100, vault_names=None)
+	def wants():
+		return rv.batch_wants({folder: rv.BackupEntryValues('t', 'create', None)}, True, str(monitor), rv.VaultNames(str(tmp_path), False), {}, str(tmp_path), 1, None, 4096)
+	whole = wants()
 	os.rename(monitor / 'box', tmp_path / 'aside')
 	os.symlink(elsewhere, monitor / 'box')
-	assert whole[1] == 2 and rv.get_unskipped_size_inodes(folder, None, 4096, str(monitor), 100, vault_names=None)[1] == 1
+	assert whole == (4096 + 4096, 2) and wants() == (4096, 1)
 
 
 @pytest.mark.parametrize('how', ['gone', 'a link on the way', 'a link in its place', 'a file in its place', 'refused'])

@@ -1112,6 +1112,17 @@ def held_past_linux_limit(job, monkeypatch, state):
 	return job, rel_of(job, file)
 
 
+def takes_links_past_1023_bytes(folder) -> bool:
+	'''XFS ends a link's text at 1,023 bytes; ext4 and tmpfs take longer ones.'''
+	probe = os.path.join(folder, 'long-link-probe')
+	try:
+		os.symlink('p' * 1024, probe)
+	except OSError as e:
+		if e.errno != errno.ENAMETOOLONG:
+			raise
+		return False
+	os.remove(probe)
+	return True
 
 
 @pytest.mark.parametrize('two_renames', [False, True], ids=['', 'two_renames'])
@@ -1623,8 +1634,8 @@ def test_a_batch_whose_only_change_is_a_long_named_file(job, name_limited_vault,
 @pytest.mark.parametrize('setup', SETUPS)
 def test_a_long_named_file_beside_a_sibling_change(job, name_limited_vault, monkeypatch, capsys, setup):
 	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
-	# In 'limit' the sibling alone is backed up and the long file has its line, the estimate charging nothing for it; in 'probe' both are
-	# backed up and charged, with no line
+	# In 'limit' the sibling alone is backed up and the long file has its line, and the batch wants nothing for it; in 'probe' both are
+	# backed up and counted, with no line
 	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
@@ -1635,14 +1646,11 @@ def test_a_long_named_file_beside_a_sibling_change(job, name_limited_vault, monk
 	write(sibling, 'a2')
 	# the 'probe' setup's long file is backed up, and charged as the sibling is
 	charged = [sibling] if setup == 'limit' else [sibling, long_file]
-	expected = (sum(rv.vault_charge(os.lstat(path), os.statvfs(job.job_vault).f_frsize) for path in charged), len(charged))
-	estimates = []
-	real = rv.get_backup_size_inode
-	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda *args, **kwargs: estimates.append(real(*args, **kwargs)) or estimates[-1])
+	wants = wants_of_the_batches(job, monkeypatch)
 	capsys.readouterr()
 	versions = watched(job, ('modify', sibling), ('create', long_file))
 	assert len(versions) == 2 and version_names(job, 1) == sorted(rel_of(job, path) for path in charged) and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
-	assert estimates == [expected]
+	assert wants == [counted(*charged)]
 	assert name_lines(capsys, name_limited_vault) == (lines_of(long_file) if setup == 'limit' else {})
 	assert probes(name_limited_vault) == ['f' * size]
 
@@ -3496,7 +3504,7 @@ def failed_with(job, monkeypatch, capsys, error):
 		raise error
 	with monkeypatch.context() as stand_in:
 		stand_in.setattr(rv, 'do_backup', do_backup)
-		stand_in.setattr(rv, 'get_vault_info', lambda job_vault: rv.VaultInfo({}, 0, 0))
+		stand_in.setattr(rv, 'get_vault_info', lambda job_vault: rv.VaultInfo({}))
 		result = an_attempt(job, capsys)
 	assert raised == [error]
 	return result
@@ -4739,14 +4747,10 @@ def test_a_device_nodes_line_is_true_where_the_version_keeps_what_was_at_its_pat
 
 
 @pytest.mark.parametrize('fstype', ['ntfs3', 'xfs'])
-def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out(job, fake_pool, monkeypatch, fstype):
-	# [Q126] FAILS: [ntfs3] on dcf997a get_unskipped_size_inodes() charges each node an inode (and its blocks, which the stand-in's FIFO has none
-	# of: here only the inode count tells a charged node from one left out) though copy_entry() leaves it out, so against an inode
-	# limit a batch's estimate can prune an older version the copy did not need ('assert (<bytes>, 4) == (<bytes>, 2)').
-	# pin: [xfs] the nodes are copied, and charged, on both. The batch's name rule as do_backup() makes it (a VaultNames of the job vault over the
-	# mount table, here the stand-in's, typing the vault ntfs3 or xfs; its devices set on ntfs3 alone, asserted), and the estimate of the creates
-	# of dev/ (a folder holding a.txt and n) and of m, n and m FIFOs device_nodes() answers as character device nodes at 1:3 and 1:5 (asserted
-	# reached): on ntfs3 dev/ and dev/a.txt alone are charged, the walk's node and the entry's nothing
+def test_a_batch_wants_nothing_for_a_device_node_the_copy_leaves_out(job, fake_pool, monkeypatch, fstype):
+	# [Q126] The batch's name rule as do_backup() makes it (a VaultNames of the job vault over the mount table, here the stand-in's, typing the vault ntfs3 or xfs; its devices set on ntfs3 alone, asserted), and
+	# the creates of dev/ (a folder holding a.txt and n) and of m, n and m FIFOs that device_nodes() answers as character device nodes at 1:3 and 1:5 (asserted reached): on ntfs3 dev/ and dev/a.txt alone
+	# are counted
 	fake_pool.add_mount(job.vault, fstype)
 	os.makedirs(job.job_vault, exist_ok=True)
 	os.makedirs(at(job, 'dev'))
@@ -4757,13 +4761,9 @@ def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out
 	names = rv.VaultNames(job.job_vault, False, mount_table=rv.current_mount_table())
 	assert (names.devices is not None) == (fstype == 'ntfs3'), names.devices
 	entries = OrderedDict((path, rv.BackupEntryValues('t', 'create', None)) for path in (at(job, 'dev') + '/', at(job, 'm')))
-	estimate = rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, version_bytes=0, vault_names=names)
-	# what the estimate's own call reached, taken before the test's lstat below, which goes through the stand-in too
+	wants = rv.batch_wants(entries, False, job.monitor, names, {}, job.job_vault, 1, None, os.statvfs(job.job_vault).f_frsize)
 	reached = set(answered)
-	block = os.statvfs(job.job_vault).f_frsize
-	charged = [rv.vault_charge(os.lstat(at(job, rel)), block) for rel in ('dev', 'dev/a.txt', 'dev/n', 'm')]
-	expected = (sum(charged[:2]), 2) if fstype == 'ntfs3' else (sum(charged), 4)
-	assert estimate == expected
+	assert wants == (4096 + 4096, 2 if fstype == 'ntfs3' else 4)
 	assert {at(job, 'dev/n'), at(job, 'm')} <= reached
 
 

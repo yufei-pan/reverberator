@@ -72,6 +72,8 @@ def test_a_stop_before_the_prunes_costs_no_version(job, monkeypatch, options):
 		seed_monitor(job, {'a.txt': str(n) * n})
 		run_backup(job)
 	before = folders(job), views(job)
+	# they come before the batch in a job that has met a full disk
+	backups_of(met_a_full_disk(job), monkeypatch)
 	seed_monitor(job, {'a.txt': 'last'})
 	real = rv.get_path_fs_info
 	def stop(path):

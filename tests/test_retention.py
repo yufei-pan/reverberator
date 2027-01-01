@@ -49,7 +49,7 @@ def test_keep_n_versions_2_steps_before_v2(job):
 def test_tiny_size_limit_still_creates_version_if_stepper_cannot_free(job, monkeypatch):
 	seed_monitor(job, {'a.txt': 'hello'})
 	run_backup(job)
-	monkeypatch.setattr(rv, 'prune_tree_version', lambda d, *args, **kwargs: (0, 0))
+	monkeypatch.setattr(rv, 'prune_tree_version', lambda d, *args, **kwargs: False)
 	entries = _modify(job, 'hello2')
 	info = rv.get_vault_info(job.job_vault)
 	rv.do_backup(
@@ -131,23 +131,23 @@ HALF_MIB = 1 << 19
 
 @pytest.mark.parametrize('limit,taken', [
 	('600Ki', '1.00 MiB (limit 600.00 KiB)'),
-	('i2', '4 inodes (limit 2)'),
-	('600Ki,i2', '1.00 MiB (limit 600.00 KiB), 4 inodes (limit 2)'),
+	('i2', '6 inodes (limit 2)'),
+	('600Ki,i2', '1.00 MiB (limit 600.00 KiB), 6 inodes (limit 2)'),
 ], ids=['size', 'inodes', 'both'])
 def test_a_job_that_outgrew_its_limit_warns_once_a_backup(job, monkeypatch, limit, taken):
 	# FAILS: no warning: a job whose newest version and new backup pass the limit alone loses every older version at each backup with lines
 	# at the default level alone. V0 to V2, three files and the newest's half MiB written anew by each batch: at each backup every version but
-	# the newest goes, and one WARNING names that version, what it and the backup take, the limit, and what helps
+	# the newest two goes, and one WARNING names these, what they take, the limit, and what helps
 	seed_monitor(job, {'a.txt': '0' * HALF_MIB, 'b.txt': 'b', 'c.txt': 'c'})
 	run_backup(job)
 	for n in (1, 2):
 		run_backup(job, _modify(job, str(n) * HALF_MIB))
 	said = _warnings(monkeypatch)
 	for n in (3, 4):
-		newest = os.path.basename(committed_versions(job)[-1])
 		run_backup(job, _modify(job, str(n) * HALF_MIB), backup_size_limit=limit)
-		assert [os.path.basename(path).partition('--')[0] for path in committed_versions(job)] == [f'V{n - 1}', f'V{n}']
-		assert said == [f'No older version is left within the Backup Size Limit: {newest} and this backup alone take {taken}. '
+		left = [os.path.basename(path) for path in committed_versions(job)]
+		assert [name.partition('--')[0] for name in left] == [f'V{n - 1}', f'V{n}']
+		assert said == [f'No older version is left within the Backup Size Limit: {" and ".join(left)} alone take {taken}. '
 			'To keep older versions, raise the limit or leave folders out (Skip List File)'], n
 		said.clear()
 
@@ -164,7 +164,7 @@ def test_a_job_that_keeps_older_versions_within_its_limit_warns_of_nothing(job, 
 	options, left = {'one_old_version_goes_for_size': (dict(backup_size_limit='1700Ki'), 3), 'keep_n': (dict(keep_n_versions=3), 3),
 		'postponed': (dict(backup_size_limit='1'), 4), 'one_version_within_its_limit': (dict(backup_size_limit='1700Ki'), 2)}[case]
 	if case == 'postponed':
-		monkeypatch.setattr(rv, 'prune_oldest', lambda *args, **kwargs: (0, 0))
+		monkeypatch.setattr(rv, 'prune_oldest', lambda *args, **kwargs: False)
 	said = _warnings(monkeypatch)
 	run_backup(job, _modify(job, '3' * HALF_MIB), **options)
 	assert len(committed_versions(job)) == left and said == []

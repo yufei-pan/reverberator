@@ -1089,7 +1089,7 @@ def _lost_manifest_over_a_real_inner_tmpfs(job, monkeypatch, fail_first):
 	'''
 	disk/, an inner tmpfs (bound from one kept aside, so it comes back with what it held) holding f.txt and sub/g.txt, with real
 	trusted.* records: V0, the vault database removed, disk/ unmounted and a.txt changed, then a start (with fail_first, after an
-	attempt that fails at the estimate once its comparison committed the rebuilt manifest, which leaves the key absent). The
+	attempt that fails at the hand-over once its comparison committed the rebuilt manifest, which leaves the key absent). The
 	new version keeps disk/'s files and "Inner mounts not mounted" is logged; mounted again, nothing is copied.
 	'''
 	from tests.test_restore_in_place import PAUSED_LINE, disk_inodes, holds_the_disk, remove_the_manifest
@@ -1112,9 +1112,9 @@ def _lost_manifest_over_a_real_inner_tmpfs(job, monkeypatch, fail_first):
 		lines = _lines(monkeypatch)
 		if fail_first:
 			def failing(*args, **kwargs):
-				raise rv.JobFailure('the estimate stood in for fails')
-			with monkeypatch.context() as estimating:
-				estimating.setattr(rv, 'get_backup_size_inode', failing)
+				raise rv.JobFailure('the hand-over stood in for fails')
+			with monkeypatch.context() as patched:
+				patched.setattr(rv, 'hand_over', failing)
 				with pytest.raises(rv.JobFailure, match='stood in for'):
 					run_backup(job)
 			manifest = rv.VaultManifest(job.job_vault)

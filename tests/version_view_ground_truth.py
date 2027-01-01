@@ -29,7 +29,7 @@ import os
 import tracemalloc
 import pytest
 import reverberator as rv
-from tests.vault_oracle import STAGING, VERSION_LIST, compared, ntfs_judged, read_view, sizes_by_newest_holder, version_number
+from tests.vault_oracle import STAGING, VERSION_LIST, compared, ntfs_judged, read_view, wrong_lists, version_number
 
 ENABLED = os.environ.get('REVERB_VIEW_GROUND_TRUTH', '1') != '0'
 MAX_ENTRIES = 5000
@@ -84,21 +84,6 @@ def differences(job_vault: str, before: dict, only_sync_attributes: bool) -> lis
 					== compared(ntfs_judged(held, disk, rel in held_now), True, only_sync_attributes))
 			if not same:
 				lines.append(f'{name}:{rel!r}: read {was} before the batch, {held} after it')
-	return lines
-
-
-def wrong_lists(job_vault: str) -> list:
-	'''The kept versions whose change list does not name what the oracle counts, as lines.'''
-	sizes = sizes_by_newest_holder(job_vault)
-	names = os.listdir(job_vault)
-	lines = []
-	for name in names:
-		number = version_number(name)
-		if number is None:
-			continue
-		wanted = os.path.basename(rv.change_list_path(os.path.join(job_vault, name), *sizes[number]))
-		if wanted not in names:
-			lines.append(f'{name}: its list should be {wanted}, the lists are {sorted(listed for listed in names if listed.startswith(name + "--"))}')
 	return lines
 
 

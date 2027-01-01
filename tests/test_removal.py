@@ -41,9 +41,10 @@ REMOVED_MANIFEST_METHODS = {
 	'migrated', 'add_migrated', 'begin_migration', 'version_times', 'monitor_paths', 'note_monitor_path', '_upgrade', '_upgrade_from_schema_1',
 	'conversion_unfinished',
 }
-# what stays of it: design R's prune and the scan's removal of an orphan, same_inode() (same_landing(), which path_history() calls), and
-# parse_chain_text(), which the layout check's walk reads the chain form by (spec section 1.1)
-KEPT = {'remove_orphan', 'same_inode', 'prune_oldest', 'parse_chain_text'}
+# what told a vault of 0.54 by its links before the change lists were asked first
+REMOVED |= {'parse_chain_text', 'first_version_link'}
+# what stays of it: design R's prune and the scan's removal of an orphan, and same_inode() (same_landing(), which path_history() calls)
+KEPT = {'remove_orphan', 'same_inode', 'prune_oldest'}
 
 
 def module_names() -> set:

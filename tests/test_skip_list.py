@@ -751,25 +751,24 @@ def _project_with_skipped_cache(job, cache_files=3, cache_file_size=1 << 20):
 	return proj
 
 
-def test_size_estimate_walks_around_skipped_content(job):
-	# the estimate reads the block size of the vault's filesystem
+def test_what_a_batch_wants_walks_around_skipped_content(job):
 	os.makedirs(job.job_vault)
 	proj = _project_with_skipped_cache(job)
 	entries = OrderedDict({proj + '/': rv.BackupEntryValues('t', 'create', None)})
-	full_size, full_inodes = rv.get_backup_size_inode(entries, True, job.job_vault, job.monitor, version_bytes=0, vault_names=None)
+	full_size, full_inodes = wanted(job, entries, True)
 	assert full_size >= 3 << 20 and full_inodes == 6
-	size, inodes = rv.get_backup_size_inode(entries, True, job.job_vault, job.monitor, rv.SkipList(job.monitor, ['node_modules/']), version_bytes=0, vault_names=None)
+	size, inodes = wanted(job, entries, True, rv.SkipList(job.monitor, ['node_modules/']))
 	# proj/ and proj/src.c only
 	assert inodes == 2
 	assert 0 < size < 1 << 20
-	assert size == sum(charge(path, job.job_vault) for path in (proj, os.path.join(proj, 'src.c')))
+	assert (size, inodes) == counted(proj, os.path.join(proj, 'src.c'))
 	# a folder modify is sized by the same walk, its inodes too; a folder attrib copies nothing, so it is not sized
 	for event, sized in (('modify', (size, inodes)), ('attrib', (0, 0))):
 		entries = OrderedDict({proj + '/': rv.BackupEntryValues('t', event, None)})
-		assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, rv.SkipList(job.monitor, ['node_modules/']), version_bytes=0, vault_names=None) == sized
+		assert wanted(job, entries, False, rv.SkipList(job.monitor, ['node_modules/'])) == sized
 	entries = OrderedDict({proj + '/': rv.BackupEntryValues('t', 'modify', None)})
 	# no patterns: the same walk, nothing left out
-	assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, rv.SkipList(job.monitor, []), version_bytes=0, vault_names=None) == (full_size, full_inodes)
+	assert wanted(job, entries, False, rv.SkipList(job.monitor, [])) == (full_size, full_inodes)
 
 
 def test_skipped_content_does_not_prune_history(job, poll_fast):
@@ -792,11 +791,6 @@ def test_skipped_content_does_not_prune_history(job, poll_fast):
 	assert not os.path.lexists(os.path.join(versions[-1], 'proj', 'node_modules'))
 
 
-def _usage(paths, vault):
-	'''Bytes and inodes of paths as the replay copies them into vault: each name on its own.'''
-	return sum(charge(path, vault) for path in paths), len(paths)
-
-
 def _nested_tree(root, depth=6):
 	leaf = os.path.join(root, *[f'd{i}' for i in range(depth)])
 	_write_random(os.path.join(leaf, 'big.bin'), 1 << 20)
@@ -813,23 +807,21 @@ def _tree_entries(root, sl, event):
 	return entries
 
 
-def test_size_estimate_counts_nested_creates_once(job):
-	# the estimate reads the block size of the vault's filesystem
+def test_what_a_batch_wants_counts_nested_creates_once(job):
 	os.makedirs(job.job_vault)
 	proj = os.path.join(job.monitor, 'proj')
 	_nested_tree(proj)
 	sl = rv.SkipList(job.monitor, ['node_modules/'])
 	entries = _tree_entries(proj, sl, 'create')
 	assert len(entries) == 10
-	expected = _usage([proj] + [path for path, _, _ in rv.iter_tree_entries(proj, 'proj/', skip=sl.skips)], job.job_vault)
+	expected = counted(*[proj] + [path for path, _, _ in rv.iter_tree_entries(proj, 'proj/', skip=sl.skips)])
 	assert expected[0] >= 1 << 20 and expected[1] == 10
-	assert rv.get_backup_size_inode(entries, True, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == expected
+	assert wanted(job, entries, True, sl) == expected
 	single = OrderedDict({proj + '/': rv.BackupEntryValues('t', 'create', None)})
-	assert rv.get_backup_size_inode(single, True, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == expected
+	assert wanted(job, single, True, sl) == expected
 
 
-def test_size_estimate_counts_nested_folder_attribs_once(job):
-	# the estimate reads the block size of the vault's filesystem
+def test_what_a_batch_wants_counts_nested_folder_attribs_once(job):
 	os.makedirs(job.job_vault)
 	proj = os.path.join(job.monitor, 'proj')
 	_nested_tree(proj)
@@ -837,17 +829,16 @@ def test_size_estimate_counts_nested_folder_attribs_once(job):
 	# chmod -R: an attrib for every folder and file, each file copied, so sized and a new inode, when attributes are not only
 	# synced (a folder's attrib copies nothing)
 	entries = _tree_entries(proj, sl, 'attrib')
-	expected = _usage([path for path, _, is_dir in rv.iter_tree_entries(proj, 'proj/', skip=sl.skips) if not is_dir], job.job_vault)
-	assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == expected
+	expected = counted(*[path for path, _, is_dir in rv.iter_tree_entries(proj, 'proj/', skip=sl.skips) if not is_dir])
+	assert wanted(job, entries, False, sl) == expected
 	# without patterns the same size: nested entries are counted once
 	no_cache = OrderedDict((path, values) for path, values in entries.items() if 'node_modules' not in path)
 	import shutil
 	shutil.rmtree(os.path.join(proj, 'd0', 'node_modules'))
-	assert rv.get_backup_size_inode(no_cache, False, job.job_vault, job.monitor, version_bytes=0, vault_names=None) == expected
+	assert wanted(job, no_cache, False) == expected
 
 
-def test_size_estimate_counts_creates_inside_a_sized_folder(job):
-	# the estimate reads the block size of the vault's filesystem
+def test_what_a_batch_wants_counts_creates_inside_a_folder_of_the_batch(job):
 	os.makedirs(job.job_vault)
 	proj = os.path.join(job.monitor, 'proj')
 	write_tree(proj, {'old.txt': 'o', 'new/f.txt': 'f'})
@@ -858,12 +849,11 @@ def test_size_estimate_counts_creates_inside_a_sized_folder(job):
 		(os.path.join(proj, 'new', 'f.txt'), rv.BackupEntryValues('t', 'create', None)),
 	])
 	# the folder's attrib copies nothing: the new folder and its file are its bytes and its new inodes
-	size = _usage([os.path.join(proj, 'new'), os.path.join(proj, 'new', 'f.txt')], job.job_vault)[0]
-	assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == (size, 2)
+	size = counted(*[os.path.join(proj, 'new'), os.path.join(proj, 'new', 'f.txt')])[0]
+	assert wanted(job, entries, False, sl) == (size, 2)
 
 
-def test_size_estimate_counts_each_hard_link_name(job):
-	# the estimate reads the block size of the vault's filesystem
+def test_what_a_batch_wants_counts_each_hard_link_name(job):
 	os.makedirs(job.job_vault)
 	# the replay copies each name with its own cp, so a file with four names takes four copies in the new version
 	new = os.path.join(job.monitor, 'new')
@@ -871,13 +861,13 @@ def test_size_estimate_counts_each_hard_link_name(job):
 	for i in range(1, 4):
 		os.link(os.path.join(new, 'n0.bin'), os.path.join(new, f'n{i}.bin'))
 	sl = rv.SkipList(job.monitor, ['*.tmp'])
-	expected = _usage([new] + [os.path.join(new, f'n{i}.bin') for i in range(4)], job.job_vault)
+	expected = counted(*[new] + [os.path.join(new, f'n{i}.bin') for i in range(4)])
 	assert expected[0] >= 4 << 20 and expected[1] == 5
 	entries = _tree_entries(new, sl, 'create')
 	assert len(entries) == 5
-	assert rv.get_backup_size_inode(entries, True, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == expected
+	assert wanted(job, entries, True, sl) == expected
 	single = OrderedDict({new + '/': rv.BackupEntryValues('t', 'create', None)})
-	assert rv.get_backup_size_inode(single, True, job.job_vault, job.monitor, sl, version_bytes=0, vault_names=None) == expected
+	assert wanted(job, single, True, sl) == expected
 
 
 @pytest.mark.parametrize('patterns', [None, ['*.tmp']])

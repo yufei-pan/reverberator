@@ -4,7 +4,7 @@ copy is linked from its old copy only while the version before alone holds it, i
 copied as before. These are the writer's and the size books' side of it (spec section 5): BatchSizes.alone() and linked(),
 TreeWriter.link_kept(), finish_copies() placing a link already made; which old copy is looked at (spec section 2): released_names()
 and old_copy(); and the full compare (spec section 4): same_file() and its seams, no_follow_opener() and read_block(). Then the whole
-move through do_backup() with raw events (spec sections 3 to 6): the estimate leaves out what the copy step will link, the copy step
+move through do_backup() with raw events (spec sections 3 to 6): what a batch wants leaves out what the copy step will link, the copy step
 links (copy_or_link() in do_reverb_backup()), the size books after it, and the line.
 '''
 import errno, functools, os, shutil, stat, subprocess, threading, time
@@ -927,16 +927,6 @@ def reused(seen) -> list:
 	return [(message, kwargs) for message, kwargs in seen if message.startswith('Reused')]
 
 
-def estimates(monkeypatch) -> list:
-	'''A spy on rv.get_backup_size_inode: each (bytes, inodes) it returned from now on.'''
-	seen, real = [], rv.get_backup_size_inode
-	def spy(*args, **kwargs):
-		seen.append(real(*args, **kwargs))
-		return seen[-1]
-	monkeypatch.setattr(rv, 'get_backup_size_inode', spy)
-	return seen
-
-
 def compares(monkeypatch) -> list:
 	'''A spy on rv.same_file() that calls it: the paths (source, kept) of each call from now on; .blocks, the buffers each was given.'''
 	seen, real = [], rv.same_file
@@ -1001,22 +991,14 @@ def at(job, rel) -> str:
 	return os.path.join(job.monitor, rel)
 
 
-def block_of(job) -> int:
-	return os.statvfs(job.job_vault).f_frsize
-
-
 def charge(job, rel) -> tuple:
-	'''What the estimate charges for the monitored entry at rel on its own: (bytes, 1).'''
-	return rv.vault_charge(os.lstat(at(job, rel)), block_of(job)), 1
+	'''What a batch wants for the monitored entry at rel on its own: (bytes, 1).'''
+	return counted(at(job, rel))
 
 
 def folders_charge(job, rel) -> tuple:
-	'''(bytes, inodes) the estimate charges for the monitored folder at rel and each folder below it, nothing else.'''
-	size = count = 0
-	for folder, _, _ in os.walk(at(job, rel)):
-		size += os.lstat(folder).st_blocks * 512
-		count += 1
-	return size, count
+	'''(bytes, inodes) that a batch wants for the monitored folder at rel and each folder below it, nothing else.'''
+	return counted(*(folder for folder, _, _ in os.walk(at(job, rel))))
 
 
 def plus(*charges) -> tuple:
@@ -1054,43 +1036,37 @@ def linking(monkeypatch, answer=None) -> list:
 	return made
 
 
+def taken(job_vault) -> int:
+	'''What the version folders take on the disk, each inode once: 4 KiB a folder and a file its blocks.'''
+	found = {}
+	for name in os.listdir(job_vault):
+		if rv.is_version_folder_name(name):
+			for folder, folders, files in os.walk(os.path.join(job_vault, name)):
+				for entry in folders + files:
+					st = os.lstat(os.path.join(folder, entry))
+					found[st.st_ino] = 4096 if stat.S_ISDIR(st.st_mode) else st.st_blocks * 512
+	return sum(found.values())
+
+
 def grown(before, after) -> tuple:
 	'''What the vault grew by in all, by sizes_by_newest_holder() before and after.'''
 	return tuple(sum(sizes[i] for sizes in after.values()) - sum(sizes[i] for sizes in before.values()) for i in (0, 1))
 
 
-def charges_held(job) -> int:
-	'''
-	What the committed versions take in the estimate's own units: rv.vault_charge() of each inode below a version's folder, once (the
-	version's folder itself left out, as sizes_by_newest_holder() leaves it). A folder takes its blocks, as the estimate charges a monitored
-	folder, whatever the filesystem gives it (XFS none for a small folder, ext4 one block); a file the smaller of its blocks and its size
-	rounded up to the block.
-	'''
-	block, seen, total = block_of(job), set(), 0
-	for version in committed_versions(job):
-		for folder, folders, files in os.walk(version, onerror=raising):
-			for name in folders + files:
-				st = os.lstat(os.path.join(folder, name))
-				if (st.st_dev, st.st_ino) not in seen:
-					seen.add((st.st_dev, st.st_ino))
-					total += rv.vault_charge(st, block)
-	return total
-
-
-# -- the estimate (spec section 3)
+# -- what a batch wants, asked in a job that has met a full disk
 
 @pytest.mark.parametrize('where', ['top', 'below'])
-def test_the_estimate_charges_no_file_of_an_unchanged_move_into_a_new_folder(job, renames, monkeypatch, where):
-	# FAILS: the base charges every file of big, 4 MiB among them, and its prune makes room for them: of the five small versions before
-	# the move it keeps only the newest. Here n's folders alone are charged (a hard link adds a name, no inode or data block), and all stay
+def test_a_batch_wants_nothing_for_an_unchanged_move_into_a_new_folder(job, renames, monkeypatch, where):
+	# FAILS where every file of big is counted, 4 MiB among them: the prune makes room for them, and of the five small versions before
+	# the move only the newest is kept. n's folders alone are counted (a hard link adds a name, no inode or data block), and all stay
 	P = '' if where == 'top' else 'P/'
 	expected = first_version(job, {f'{P}big/a': os.urandom(4 << 20), f'{P}big/sub/b': b'b' * 5000})
 	for i in range(1, 6):
 		put(job.monitor, f's{i}', os.urandom(KiB))
 		assert batch(job, expected, [(False, 'create', f's{i}', None)])
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	mv(job, f'{P}big', f'{P}n/big')
-	limit = rv.get_vault_info(job.job_vault).vault_size + (1 << 20)
+	limit = sum(entry.size for entry in rv.get_vault_info(job.job_vault).vault_info_dict.values()) + (1 << 20)
 	assert batch(job, expected, into_new(f'{P}big', f'{P}n'), backup_size_limit=str(limit))
 	assert seen[-1] == folders_charge(job, f'{P}n')
 	assert len(committed_versions(job)) == 7                # V0, the five small ones and the move's: none pruned
@@ -1098,11 +1074,10 @@ def test_the_estimate_charges_no_file_of_an_unchanged_move_into_a_new_folder(job
 	assert_right(job, expected)
 
 
-def test_the_estimate_charges_a_file_changed_in_the_move(job, monkeypatch):
-	# pin: big/a appended in the batch, so its size and mtime are not its old copy's: charged its size, as on the base, whose estimate
-	# charges every file (big holds a alone, so both estimates are the same)
+def test_a_batch_wants_a_file_changed_in_the_move(job, monkeypatch):
+	# big/a appended in the batch, so its size and mtime are not its old copy's
 	expected = first_version(job, {'big/a': b'a' * 5000})
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	mv(job, 'big', 'n/big')
 	with open(at(job, 'n/big/a'), 'ab') as f:
 		f.write(b'more')
@@ -1112,10 +1087,10 @@ def test_the_estimate_charges_a_file_changed_in_the_move(job, monkeypatch):
 	assert_right(job, expected)
 
 
-def test_the_estimate_charges_a_file_chmodded_in_the_move(job, monkeypatch):
-	# pin: n/big/a's mode, chmodded in the batch, is not its old copy's: charged, as on the base (big holds a alone)
+def test_a_batch_wants_a_file_chmodded_in_the_move(job, monkeypatch):
+	# n/big/a's mode, chmodded in the batch, is not its old copy's
 	expected = first_version(job, {'big/a': b'a' * 5000})
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	mv(job, 'big', 'n/big')
 	os.chmod(at(job, 'n/big/a'), 0o600)
 	assert batch(job, expected, into_new('big', 'n'))
@@ -1124,27 +1099,12 @@ def test_the_estimate_charges_a_file_chmodded_in_the_move(job, monkeypatch):
 	assert_right(job, expected)
 
 
-def test_an_attrib_copy_is_charged_whatever_its_path(job, monkeypatch):
-	# pin: with Only Sync Attributes off a file's attrib is copied in the replay's attrib branch, which never links: charged, though its
-	# path holds a name (big, deleted) and, after its chmod, its key is the old copy's (big/a: same bytes, size, mtime and now mode). The
-	# batch has a create too, so it has names; on the base the same charges
-	expected = first_version(job, {'big/a': b'a' * 5000, 'n/big/a': (b'a' * 5000, 0o600)})
-	seen = estimates(monkeypatch)
-	shutil.rmtree(at(job, 'big'))
-	os.chmod(at(job, 'n/big/a'), 0o644)
-	put(job.monitor, 'x', b'x' * 5000)
-	assert batch(job, expected, [(True, 'delete', 'big', None), (False, 'attrib', 'n/big/a', None), (False, 'create', 'x', None)])
-	assert seen[-1] == plus(charge(job, 'n/big/a'), charge(job, 'x'))
-	assert not one_inode(job, 'n/big/a', 'n/big/a')
-	assert_right(job, expected)
-
-
 @pytest.mark.parametrize('beside', ['nothing', 'another_delete'])
-def test_a_renamed_move_is_charged_where_it_is_copied(job, monkeypatch, beside):
+def test_a_batch_wants_a_renamed_move_where_it_is_copied(job, monkeypatch, beside):
 	# mkdir n; mv f n/g: no part of n/g is the deleted name f. FAILS [nothing]: charged, and copied: f, the batch's one delete, is n/g's old copy
 	# whatever n/g is called, so it is linked and n alone is charged. pin [another_delete]: rm o too: two names, neither in n/g: charged, and copied
 	expected = first_version(job, {'f': b'f' * 5000, 'o': b'o'})
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	mv(job, 'f', 'n/g')
 	events = into_new('f', 'n', is_dir=False)
 	if beside == 'another_delete':
@@ -1159,23 +1119,16 @@ def test_a_renamed_move_is_charged_where_it_is_copied(job, monkeypatch, beside):
 
 @pytest.mark.parametrize('case', ['from_the_top', 'from_below', 'renamed', 'full_comparison', 'its_own_old_place', 'outrun_by_a_folder_move',
 	'delete_behind_a_move', 'two_creates_one_old_file', 'two_deletes_one_name'])
-def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeypatch, case):
-	# marked case by case. FAILS: from_the_top, from_below, renamed, full_comparison (every file of the moved folder) and two_creates_one_old_file
-	# (one file): a copy is another inode on the base, where each also asserts one_inode(). pin: its_own_old_place,
-	# outrun_by_a_folder_move, delete_behind_a_move and two_deletes_one_name (the spec's), whose files no name reaches, or which the
-	# replay renames: the estimate is at most what the vault grew by, on the base too. Its bytes against the growth in its own units
-	# (charges_held(): blocks, a folder's as its filesystem gives them), its inodes against sizes_by_newest_holder()'s; against that
-	# one's bytes (a file's size, a folder 4 KiB) the bound holds only where small folders take no block (XFS): on ext4 a 5000-byte
-	# copy is charged 8 KiB and each new folder 4 KiB, over a growth of 5000 and 4 KiB, and its_own_old_place and
-	# delete_behind_a_move then fail (16384 against 13192 bytes)
+def test_a_batch_wants_no_more_than_it_writes(job, renames, monkeypatch, case):
+	# what it wants against what the versions grew by on the disk, over moves whose files a name reaches, or no name does, or which the replay renames: old versions go for what it wants, so in doubt it counts nothing
 	five = b'x' * 5000
 	seed = {'from_the_top': {'big/a': five, 'big/sub/b': five}, 'from_below': {'P/big/a': five, 'P/big/sub/b': five},
 		'renamed': {'big/a': five}, 'full_comparison': {'big/a': five, 'big/sub/b': five}, 'its_own_old_place': {'D/x': five},
 		'outrun_by_a_folder_move': {'d/f': five, 'x': five}, 'delete_behind_a_move': {'d/g': five, 'd/h': five},
 		'two_creates_one_old_file': {'big/a': five}, 'two_deletes_one_name': {'x/src': five, 'y/src': b'y' * 5000}}[case]
 	expected = first_version(job, seed)
-	before, held = sizes_by_newest_holder(job.job_vault), charges_held(job)
-	seen = estimates(monkeypatch)
+	before, taken_before = sizes_by_newest_holder(job.job_vault), taken(job.job_vault)
+	seen = wants_of_the_batches(job, monkeypatch)
 	linked = []                                           # (old, new) of each file the case must link
 	if case == 'from_the_top':
 		mv(job, 'big', 'n/big')
@@ -1221,9 +1174,9 @@ def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeyp
 		expected[1] = tree
 	else:
 		assert batch(job, expected, events)
-	est_bytes, est_inodes = seen[-1]
-	grown_bytes, grown_inodes = charges_held(job) - held, grown(before, sizes_by_newest_holder(job.job_vault))[1]
-	assert est_bytes <= grown_bytes and est_inodes <= grown_inodes, (seen[-1], (grown_bytes, grown_inodes))
+	(size, inodes), grown_inodes = seen[-1], grown(before, sizes_by_newest_holder(job.job_vault))[1]
+	grown_bytes = taken(job.job_vault) - taken_before
+	assert size <= grown_bytes and inodes <= grown_inodes, (seen[-1], (grown_bytes, grown_inodes))
 	for old, new in linked:
 		assert one_inode(job, old, new), new
 	if case == 'two_creates_one_old_file':
@@ -1231,20 +1184,21 @@ def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeyp
 	assert_right(job, expected)
 
 
-# Q25's four causes (spec section 3), each: the estimate leaves the file out, and the replay copies it
+# four causes, each: what the batch wants leaves the file out, and the replay copies it
 
-def test_a_predicted_link_whose_bytes_differ_is_copied_uncharged(job, monkeypatch):
-	# FAILS: the base charges it. cpp() of the monitored n/big/a from a wrapper of the estimate, after the real call returns: the file is
-	# then another than the estimate's walk saw (other bytes under the same size and mtime), so the compare tells it apart and it is
+def test_a_predicted_link_whose_bytes_differ_is_copied_and_not_wanted(job, monkeypatch):
+	# cpp() of the monitored n/big/a from a wrapper of batch_wants(), after the real call returns: the file is
+	# then another than its walk saw (other bytes under the same size and mtime), so the compare tells it apart and it is
 	# copied, while n/big/sub/b is linked
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
-	seen, real = [], rv.get_backup_size_inode
-	def estimating(*args, **kwargs):
-		seen.append(real(*args, **kwargs))
+	seen = wants_of_the_batches(job, monkeypatch)
+	wants = rv.batch_wants
+	def wanting(*args, **kwargs):
+		answer = wants(*args, **kwargs)
 		cpp(at(job, 'n/big/a'))
-		return seen[-1]
-	monkeypatch.setattr(rv, 'get_backup_size_inode', estimating)
+		return answer
+	monkeypatch.setattr(rv, 'batch_wants', wanting)
 	assert batch(job, expected, into_new('big', 'n'))
 	expected[1] = snapshot_tree(job.monitor)              # the copy read what cpp() left
 	assert seen == [folders_charge(job, 'n')]
@@ -1252,60 +1206,12 @@ def test_a_predicted_link_whose_bytes_differ_is_copied_uncharged(job, monkeypatc
 	assert_right(job, expected)
 
 
-def kept_by_the_0556_length_rule(job, monkeypatch) -> tuple:
-	'''
-	A vault made by 0.55.6's length rule (tests/test_long_paths.py's as_0556()) up to V9, holding a file of a 100-byte name at 4,095 bytes in
-	V0 to V9, 4,096 in V10; then mkdir n; mv <the file> n/: (its monitored path before the move, the rel of its new place). The ground-truth
-	plugin is set aside from here on (V10 holds an entry no path names). The batch that makes V10 under the rules as built deletes the file,
-	a delete V10 keeps (its path there is past the limit: removing it by path would fail), so the version before holds no file there after
-	the hand-over, though its look before it (V9, where the path fits) found the file the estimate leaves out.
-	'''
-	from tests.test_long_paths import as_0556, deep_folder, drop_rule_count
-	with monkeypatch.context() as patch:
-		as_0556(patch)
-		put(job.monitor, 'a', 'a')
-		folder = deep_folder(job, 4095 - 101)
-		file = put(folder, 'f' * 100, os.urandom(5000))
-		run_backup(job)
-		for number in range(1, 10):
-			put(job.monitor, 'a', f'a{number}')
-			attempt_events(job, [(False, 'modify', 'a', None)], **BATCH)
-	drop_rule_count(job)
-	assert len(committed_versions(job)) == 10
-	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
-	os.mkdir(at(job, 'n'))
-	os.rename(file, at(job, 'n/' + 'f' * 100))
-	return file, 'n/' + 'f' * 100
-
-
-def assert_a_copy(job, rel) -> None:
-	'''
-	The newest version's rel is a copy of the monitored file at rel, where check_vault() cannot run (kept_by_the_0556_length_rule()'s V10
-	holds an entry no path names): a name of its own inode, the monitored file's bytes, mode and mtime.
-	'''
-	copy, monitored = os.path.join(committed_versions(job)[-1], rel), at(job, rel)
-	with open(copy, 'rb') as a, open(monitored, 'rb') as b:
-		assert a.read() == b.read()
-	st, want = os.lstat(copy), os.lstat(monitored)
-	assert (st.st_nlink, stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (1, stat.S_IMODE(want.st_mode), want.st_mtime_ns)
-
-
-@pytest.mark.parametrize('case', ['kept_by_the_length_rule', 'folder_where_a_file_was', 'file_where_a_folder_was'])
-def test_a_predicted_link_whose_delete_removes_nothing_is_copied_uncharged(job, monkeypatch, case):
-	# FAILS: the base charges it. The estimate, before the hand-over, finds the old copy where the batch's delete names it; the replay's
-	# delete then removes nothing there, so the version before holds a forward link at that place and the copy step finds no file: the
-	# length rule keeps the delete (its path past the limit in the version written), or its place holds the other kind (a delete of a file
-	# where the version holds a folder, of a folder where it holds a file)
-	seen = estimates(monkeypatch)
-	if case == 'kept_by_the_length_rule':
-		file, new = kept_by_the_0556_length_rule(job, monkeypatch)
-		events = into_new(os.path.relpath(file, job.monitor), 'n', is_dir=False)
-		assert attempt_events(job, events, **BATCH)
-		assert seen[-1] == folders_charge(job, 'n')
-		# a copy: a name of its own inode, where a link would share the version before's, and the monitored file's bytes, mode and mtime
-		assert len(committed_versions(job)) == 11
-		assert_a_copy(job, new)
-		return
+@pytest.mark.parametrize('case', ['folder_where_a_file_was', 'file_where_a_folder_was'])
+def test_a_predicted_link_whose_delete_removes_nothing_is_copied_and_not_wanted(job, monkeypatch, case):
+	# batch_wants(), before the hand-over, finds the old copy where the batch's delete names it; the replay's
+	# delete then removes nothing there, so the version before holds a forward link at that place and the copy step finds no file:
+	# its place holds the other kind (a delete of a file where the version holds a folder, of a folder where it holds a file)
+	seen = wants_of_the_batches(job, monkeypatch)
 	if case == 'folder_where_a_file_was':                 # the version and the tree hold the folder big; the batch says a file big was deleted
 		expected = first_version(job, {'big/a': os.urandom(5000)})
 		shutil.copytree(at(job, 'big'), at(job, 'n/big'))
@@ -1321,26 +1227,26 @@ def test_a_predicted_link_whose_delete_removes_nothing_is_copied_uncharged(job, 
 	assert_right(job, expected)
 
 
-def test_a_second_file_that_pairs_with_one_old_file_is_copied_uncharged(job, monkeypatch):
-	# FAILS: the base charges both. n1/big/a and n2/big/a, each a cp -p of the deleted big/a: the estimate leaves both out, and the replay
+def test_a_second_file_that_pairs_with_one_old_file_is_copied_and_not_wanted(job, monkeypatch):
+	# n1/big/a and n2/big/a, each a cp -p of the deleted big/a: batch_wants() leaves both out, and the replay
 	# links one and copies the other, as the version before no longer holds big/a alone once the first is linked
 	expected = first_version(job, {'big/a': os.urandom(5000)})
 	for n in ('n1', 'n2'):
 		os.makedirs(at(job, f'{n}/big'))
 		shutil.copy2(at(job, 'big/a'), at(job, f'{n}/big/a'))
 	shutil.rmtree(at(job, 'big'))
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	assert batch(job, expected, [(True, 'delete', 'big', None), (True, 'create', 'n1', None), (True, 'create', 'n2', None)])
 	assert seen[-1] == plus(folders_charge(job, 'n1'), folders_charge(job, 'n2'))
 	assert [one_inode(job, 'big/a', 'n1/big/a'), one_inode(job, 'big/a', 'n2/big/a')].count(True) == 1
 	assert_right(job, expected)
 
 
-def test_a_predicted_link_the_vault_refuses_is_copied_uncharged(job, monkeypatch):
-	# FAILS: the base charges it. os.link answers EPERM for the copy names, as a vault with no hard links does: every file copied
+def test_a_predicted_link_the_vault_refuses_is_copied_and_not_wanted(job, monkeypatch):
+	# os.link answers EPERM for the copy names, as a vault with no hard links does: every file copied
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
-	seen, made = estimates(monkeypatch), linking(monkeypatch, errno.EPERM)
+	seen, made = wants_of_the_batches(job, monkeypatch), linking(monkeypatch, errno.EPERM)
 	assert batch(job, expected, into_new('big', 'n'))
 	assert seen[-1] == folders_charge(job, 'n')
 	assert made                                           # the stand-in was reached
@@ -1366,15 +1272,14 @@ def monkeypatch_context():
 	return pytest.MonkeyPatch.context()
 
 
-def test_a_roll_forward_charges_every_copy(job, monkeypatch):
-	# pin: a roll-forward has no names. The batch is cut after its hand-over (its estimate the first estimates() saw), and the next attempt
-	# rolls it forward: its estimate, the last one, charges n's files, and its replay copies them
+def test_a_roll_forward_wants_no_copy_of_what_was_moved(job, monkeypatch):
+	# the batch is cut after its hand-over, and the next attempt rolls it forward: it wants n's folders alone, as its replay links the files
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
-	seen = estimates(monkeypatch)
+	seen = wants_of_the_batches(job, monkeypatch)
 	cut_then_rolled_forward(job, expected, into_new('big', 'n'))
-	assert len(seen) == 2 and seen[-1] == plus(folders_charge(job, 'n'), charge(job, 'n/big/a'), charge(job, 'n/big/sub/b'))
-	assert not one_inode(job, 'big/a', 'n/big/a') and not one_inode(job, 'big/sub/b', 'n/big/sub/b')
+	assert len(seen) == 2 and seen[-1] == folders_charge(job, 'n')
+	assert one_inode(job, 'big/a', 'n/big/a') and one_inode(job, 'big/sub/b', 'n/big/sub/b')
 	assert_right(job, expected)
 
 
@@ -2151,9 +2056,8 @@ def test_a_stop_during_the_compare_links_nothing(job, monkeypatch):
 
 def test_a_failed_look_at_the_version_before_is_a_copy(job, monkeypatch):
 	# FAILS: the stand-in is never reached on the base. EIO from an os.lstat stand-in on the old path, for old_copy()'s look alone
-	# (old_place(), its caller's frame), armed by a wrapper of the estimate and off once do_reverb_backup() returns, so the ground-truth plugin's reads of
-	# that version around do_backup() never meet it: copied, committed; the estimate charges the file its size (leaving() answers False on
-	# the failed look)
+	# (old_place(), its caller's frame), armed by a wrapper of the hand-over and off once do_reverb_backup() returns, so the ground-truth plugin's reads of
+	# that version around do_backup() never meet it: copied, committed
 	import sys
 	expected = first_version(job, {'f.bin': os.urandom(5000)})
 	old = os.path.join(committed_versions(job)[-1], 'f.bin')
@@ -2165,21 +2069,19 @@ def test_a_failed_look_at_the_version_before_is_a_copy(job, monkeypatch):
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real_lstat(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'lstat', lstat)
-	seen, real_estimate, real_replay = [], rv.get_backup_size_inode, rv.do_reverb_backup
-	def estimate(*args, **kwargs):
+	real_hand_over, real_replay = rv.hand_over, rv.do_reverb_backup
+	def hand_over(*args, **kwargs):
 		armed.append(True)
-		seen.append(real_estimate(*args, **kwargs))
-		return seen[-1]
+		return real_hand_over(*args, **kwargs)
 	def replay(*args, **kwargs):
 		try:
 			return real_replay(*args, **kwargs)
 		finally:
 			armed.clear()
-	monkeypatch.setattr(rv, 'get_backup_size_inode', estimate)
+	monkeypatch.setattr(rv, 'hand_over', hand_over)
 	monkeypatch.setattr(rv, 'do_reverb_backup', replay)
 	assert batch(job, expected, into_new('f.bin', 'n', is_dir=False))
-	assert len(failed) == 2                               # the estimate's look and the copy step's
-	assert seen == [plus(folders_charge(job, 'n'), charge(job, 'n/f.bin'))]
+	assert len(failed) == 1
 	assert not one_inode(job, 'f.bin', 'n/f.bin')
 	assert_right(job, expected)
 
@@ -2227,15 +2129,77 @@ def test_a_batch_that_only_deletes_links_what_the_verification_copies(job, monke
 	assert_right(job, expected)
 
 
-def test_a_roll_forward_links_nothing(job, monkeypatch):
-	# pin: a roll-forward has no names. Cut as in test_a_roll_forward_charges_every_copy: n's files copied, with no compare
+def test_a_roll_forward_links_what_the_cut_batch_moved(job, monkeypatch):
+	# FAILS where a roll-forward has no names: n's files copied whole. Cut as in test_a_roll_forward_wants_no_copy_of_what_was_moved: each compared once, and linked
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
 	seen = compares(monkeypatch)
 	cut_then_rolled_forward(job, expected, into_new('big', 'n'))
-	assert seen.calls == []
-	assert not one_inode(job, 'big/a', 'n/big/a') and not one_inode(job, 'big/sub/b', 'n/big/sub/b')
+	assert len(seen.calls) == 2
+	assert one_inode(job, 'big/a', 'n/big/a') and one_inode(job, 'big/sub/b', 'n/big/sub/b')
 	assert_right(job, expected)
+
+
+def test_a_roll_forward_tells_files_of_one_size_and_time_apart_by_their_names(job):
+	# FAILS where size and time alone say which file moved, as the parts of a large file unpacked from an archive have the same: one of them is linked, and the others are copied whole. No name of the folder is left here
+	expected = first_version(job, {f'old/part{n}': os.urandom(5000) for n in range(4)})
+	mv(job, 'old', 'new')
+	cut_then_rolled_forward(job, expected, into_new('old', 'new'))
+	assert all(one_inode(job, f'old/part{n}', f'new/part{n}') for n in range(4))
+	assert_right(job, expected)
+
+
+	assert_right(job, expected)
+
+
+def test_a_roll_forward_links_no_file_that_its_tree_still_holds(job, renames, monkeypatch):
+	# FAILS where the roll-forward asks the books alone, which know nothing of what the cut batch recorded: a and c are one inode. The batch is cut once its replay made the delete of a, so
+	# the scan gives a back to the tree; the roll-forward then leaves that delete out (the name rule, here a stand-in), so the tree keeps a as c comes
+	from tests.test_r_scan import Cut
+	first_version(job, {'a': os.urandom(5000), 'k': 'k'})
+	shutil.copy2(at(job, 'a'), at(job, 'c'))
+	os.remove(at(job, 'a'))
+	def cut(*args, **kwargs):
+		raise Cut()
+	with monkeypatch_context() as cutting:
+		cutting.setattr(rv, 'flush_copies', cut)
+		with pytest.raises(Cut):
+			attempt_events(job, [(False, 'delete', 'a', None), (False, 'create', 'c', None)], **BATCH)
+	refused = rv.VaultNames.refused
+	monkeypatch.setattr(rv.VaultNames, 'refused', lambda names, rel, held=None, itself=False: 'a stand-in' if held is not None and rel == 'a' else refused(names, rel, held, itself))
+	newest = run_backup(job, **BATCH, only_sync_attributes=False)[-1]
+	assert os.lstat(os.path.join(newest, 'a')).st_ino != os.lstat(os.path.join(newest, 'c')).st_ino
+	assert paths_sharing_an_inode(job.job_vault, os.path.basename(newest)) == []
+
+
+def test_over_a_lost_database_on_a_pool_a_roll_forward_links_nothing(job, monkeypatch, fake_pool):
+	# FAILS where the files that a roll-forward deletes are linked from whatever the database says: there the tree keeps what the cut batch made, so the file that it moved from a to b is still at b as c, its
+	# twin, asks for the old copy of a; b cannot be read now and keeps that copy, and c would be one inode with it
+	from tests.test_r_scan import Cut
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, job.job_name), exist_ok=True)
+	put(job.monitor, 'a', 'x' * 5000)
+	put(job.monitor, 'k', 'k')
+	run_backup(job)
+	os.rename(at(job, 'a'), at(job, 'b'))
+	def cut(*args, **kwargs):
+		raise Cut()
+	with monkeypatch.context() as cutting:
+		cutting.setattr(rv, 'flush_copies', cut)
+		with pytest.raises(Cut):
+			attempt_events(job, [(False, 'move', 'b', 'a')], **BATCH)
+	os.truncate(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 0)
+	# the pool's disks are asked for the link, which vouches for the cut
+	os.symlink(os.readlink(os.path.join(job.job_vault, 'current_version')), os.path.join(branches[0], job.job_name, 'current_version'))
+	shutil.copy2(at(job, 'b'), at(job, 'c'))
+	os.chmod(at(job, 'b'), 0)
+	if os.access(at(job, 'b'), os.R_OK):
+		pytest.skip('root reads every file')
+	run_backup(job)
+	newest = max((name for name in os.listdir(job.job_vault) if rv.is_version_folder_name(name)), key=rv.vault_version_number)
+	held = {name: os.lstat(os.path.join(job.job_vault, newest, name)).st_ino for name in os.listdir(os.path.join(job.job_vault, newest))}
+	assert set(held) == {'b', 'c', 'k'} and len(set(held.values())) == 3, held
 
 
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatch):

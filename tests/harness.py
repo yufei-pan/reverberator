@@ -7,6 +7,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
@@ -433,16 +434,47 @@ def path_inodes(*paths: str) -> int:
 	return int(last) if last.isdigit() else 0
 
 
-def charge(path: str, vault: str) -> int:
-	'''
-	What the size estimate charges for the entry at path, copied into vault: a regular file the smaller of its blocks and
-	its size rounded up to the vault filesystem's block, anything else its blocks.
-	'''
-	st = os.lstat(path)
-	if not os.path.isfile(path) or os.path.islink(path):
-		return st.st_blocks * 512
-	block = os.statvfs(vault).f_frsize
-	return min(st.st_blocks * 512, (st.st_size + block - 1) // block * block)
+def counted(*paths: str) -> tuple:
+	'''(bytes, inodes) that rv.batch_wants() counts for copies of the entries at paths: 4 KiB for a folder; for a file what a version counts for it (rv.vault_room()), rounded up to the filesystem's block; for anything else its blocks.'''
+	size = 0
+	for path in paths:
+		st = os.lstat(path)
+		block = os.statvfs(os.path.dirname(path)).f_frsize
+		if stat.S_ISDIR(st.st_mode):
+			size += 4096
+		elif stat.S_ISREG(st.st_mode):
+			size += -(-rv.vault_room(st) // block) * block
+		else:
+			size += st.st_blocks * 512
+	return size, len(paths)
+
+
+def met_a_full_disk(job: JobPaths) -> 'rv.JobControl':
+	'''The job's control as an attempt that found no room leaves it, for do_backup()'s job.'''
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	control.no_room = True
+	return control
+
+
+def backups_of(control: 'rv.JobControl', monkeypatch) -> None:
+	'''Every backup from now on is made with control, the job's, as the backuper makes it.'''
+	back_up = rv.do_backup
+	monkeypatch.setattr(rv, 'do_backup', lambda *args, **kwargs: back_up(*args, **{'job': control, **kwargs}))
+
+
+def wants_of_the_batches(job: JobPaths, monkeypatch) -> list:
+	'''The (bytes, inodes) of each rv.batch_wants() from now on, every backup being made as of a job that has met a full disk.'''
+	seen, wants = [], rv.batch_wants
+	monkeypatch.setattr(rv, 'batch_wants', lambda *args, **kwargs: seen.append(wants(*args, **kwargs)) or seen[-1])
+	backups_of(met_a_full_disk(job), monkeypatch)
+	return seen
+
+
+def wanted(job: JobPaths, entries: dict, only_sync_attributes: bool = True, skip_list=None) -> tuple:
+	'''rv.batch_wants() of entries, asked of the newest version as do_backup() asks it.'''
+	tree = [job.job_vault, *committed_versions(job)][-1]
+	return rv.batch_wants(entries, only_sync_attributes, job.monitor, rv.VaultNames(job.job_vault, False), rv.released_names(entries, job.monitor), tree, 1, None if skip_list is None else skip_list.skips, os.statvfs(job.job_vault).f_frsize)
 
 
 def header_counter(job_vault: str) -> int:
@@ -460,12 +492,12 @@ def content_file_path(version_dir: str) -> str:
 
 def write_change_list(path: str, monitor: str, rows) -> str:
 	'''
-	A change list at path as a release before 0.56.5 wrote one, its header naming no path: each row (rel, event, source rel or None), a folder's rels ending
+	A change list at path, its header naming monitor as the path the job went by: each row (rel, event, source rel or None), a folder's rels ending
 	with /, made absolute under monitor.
 	'''
 	lines = [rv.entry_row(os.path.join(monitor, rel), rv.BackupEntryValues(
 		datetime.now().isoformat(), event, None if source is None else os.path.join(monitor, source))) for rel, event, source in rows]
-	TSVZ.appendLinesTabularFile(path, lines, header=['path'] + rv.BACKUP_ENTRY_VALUES_HEADER, createIfNotExist=True,
+	TSVZ.appendLinesTabularFile(path, lines, header=[f'path under {json.dumps(monitor)}'] + rv.BACKUP_ENTRY_VALUES_HEADER, createIfNotExist=True,
 		verifyHeader=True, strict=False, teeLogger=rv.tl, verbose=False)
 	return path
 
@@ -508,7 +540,7 @@ def write_committed_version(job: JobPaths, version: int, tree: dict,
 		write_change_list(content, job.monitor if monitor is None else monitor, rows)
 	else:
 		with open(content, 'w', encoding='utf-8') as f:
-			f.write('path\0iso_time\0event\0source_path\n')
+			f.write(f'path under {json.dumps(job.monitor)}\0iso_time\0event\0source_path\n')
 	if current:
 		link = os.path.join(job.job_vault, 'current_version')
 		if os.path.lexists(link):

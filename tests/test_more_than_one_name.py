@@ -92,7 +92,7 @@ def test_each_name_takes_the_size_of_the_file_in_the_vault(job):
 	second_name(job, 'a', 'b')
 	newest = run_backup(job)[-1]
 	assert not os.path.samefile(os.path.join(newest, 'a'), os.path.join(newest, 'b'))
-	assert 600_000 <= rv.get_vault_info(job.job_vault).vault_size < 900_000
+	assert 600_000 <= sum(entry.size for entry in rv.get_vault_info(job.job_vault).vault_info_dict.values()) < 900_000
 
 
 # --- the WARNING of a start ---

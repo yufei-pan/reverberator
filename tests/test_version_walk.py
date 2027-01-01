@@ -22,7 +22,7 @@ from tests.crash_batches import build_base
 from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_rule
 from tests.test_r_scan import failing_at, hand_made_054, not_on_r, untouched
 from tests.vault_oracle import forward_text, landing, version_number
-from tests.vaults import FORWARD, Link, forward_chain, record_layout, version_name, write_version
+from tests.vaults import FORWARD, Link, forward_chain, put_list, record_layout, version_name, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -209,6 +209,8 @@ def chain_vault(vault):
 	write_version(vault, 1, {'a/x': 'held', 'a/old': 'moved', 'folder/inside': 'in'})
 	write_version(vault, 2, {'a/': None, 'a/x': Link(f'../../{version_name(1)}/a/x'), 'a/new': Link(f'../../{version_name(1)}/a/old')})
 	write_version(vault, 3, {'a/': None, 'a/x': Link(f'../../{version_name(2)}/a/x'), 'b/': None, 'b/deep': Link(f'../{version_name(2)}/a/new')})
+	for number in (1, 2, 3):
+		put_list(vault, number, b'path')
 
 
 def test_a_chain_form_link_to_a_folder_or_through_a_link_is_a_users_link(vault):
@@ -352,7 +354,7 @@ def test_read_walked_reads_the_landing(vault):
 
 
 def test_the_layout_a_pass_reads_is_the_vaults(vault):
-	# a vault of 0.54 (no database, no staging folder, chain links) is refused since round 0.56; recorded as R, its chain-form links are a user's
+	# a vault of 0.54 (no database, no staging folder, lists that name no path) is refused since round 0.56; recorded as R, its chain-form links are a user's
 	chain_vault(vault)
 	with pytest.raises(rv.CommandError) as refused:
 		rv.vault_reading(vault)
@@ -529,8 +531,7 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 		os.remove(os.path.join(vault, name))
 	staging = rv.staging_path(vault)
 	shutil.rmtree(staging)
-	held = os.path.join(rv.list_versions(vault)[0].path, 'a')
-	assert os.path.isdir(held) and not os.path.islink(held)
+	newest = rv.list_versions(vault)[-1].change_list
 	before = untouched(vault)
 	path = os.path.join(r_job.monitor, 'a/x.txt')
 	code, out, err = command(r_job, capsys, 'history', path)
@@ -617,11 +618,11 @@ JOURNAL_MAGIC = bytes.fromhex('d9d505f920a163d7')
 
 
 @pytest.mark.parametrize('case', ['unread', 'locked', 'none', 'malformed', 'hot journal'])
-def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, case, tmp_path, monkeypatch, capsys):
+def test_a_database_that_cannot_be_read_is_judged_by_staging_and_lists(vault, case, tmp_path, monkeypatch, capsys):
 	# FAILS: 68ffb80 prints its note for a database it cannot read (an error, a hot journal) and waits on a locked one, and with no database, or
 	# one that is no database, reads the vault by its links' text either way (backward), a 0.54 vault's chain links followed. T6, from 0.55.9's test_a_manifest_that_cannot_be_asked_says_so: a database that cannot be
 	# read now (an error, a lock held by another connection, none, a file that is no database, a hot journal a killed writer left) counts as no
-	# layout: the vault is judged by staging and links, with no note and no wait; a vault with T1's chain links and no staging is refused, the
+	# layout: the vault is judged by staging and lists, with no note and no wait; a vault with T1's chain links and no staging is refused, the
 	# text saying its database gives no layout. The command's read opens the database read-only: the hot journal is still there after it. The
 	# lock's holders are made once everything else is set up and let go right after the reads, never on a clock the reads must beat; a
 	# threading.Timer(30.0, ...) lets them go in any case, 30 s being far more than the reads take, so the run on 0.55.9 (which waits for the

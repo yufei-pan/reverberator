@@ -20,8 +20,8 @@ LOOKS = {'os.lstat', 'os.stat', 'os.readlink', 'os.path.lexists', 'os.path.exist
 LISTERS = {
 	'the door': 'vault_entries listed_names iter_tree_entries',
 	'asks each disk, lists a disk\'s own folder, or hands its listing to whole_listing()': 'disks_tell folders_missed entries_on_disks finish_tree_rename finish_skeleton_rename put_back_staged_links TreeWriter.unfold remove_entry',
-	'what it removes is what it lists: a name left out stays': 'sweep_version_folder remove_cut_prunes_part',
-	'words a refusal, or how a share lists a link': 'layout_refusal first_version_link version_entries',
+	'what it removes is what it lists: a name left out stays': 'sweep_version_folder',
+	'words a refusal, or how a share lists a link': 'layout_refusal version_entries',
 	'a name left out makes a copy in place of a link, or a vault that folds names': 'old_copy names_in',
 	'the part left at the old name after a rename, which takes two faults at once': 'part_left',
 	'a command, which changes nothing and asks the disks to warn': 'version_without_folder list_versions vault_reading walk_version iter_folder_entries read_status job_view whole_lists_waiting cut_backup_problems',
@@ -32,7 +32,7 @@ LISTERS = {
 NOT_ASKED = {
 	# the monitored folder's walks, and the first version's writer, with no version before it
 	'initializeFolderWatchers': {'iter_tree_entries'}, 'do_backup': {'iter_tree_entries', 'TreeWriter'}, 'do_reverb_backup': {'iter_tree_entries'},
-	'iter_scope_entries': {'iter_tree_entries'}, 'compare_scopes': {'iter_tree_entries'}, 'get_unskipped_size_inodes': {'iter_tree_entries'},
+	'iter_scope_entries': {'iter_tree_entries'}, 'compare_scopes': {'iter_tree_entries'}, 'batch_wants': {'iter_tree_entries'},
 	# the private folders named in a refusal's step, which the refusal makes anyway
 	'layout_refusal': {'private_change_lists'}, 'refused_privates': {'private_change_lists'}, 'read_job_vault': {'private_change_lists'},
 	'finish_r_commit': {'private_change_lists'}, 'read_job_vault_r': {'private_change_lists'},
@@ -55,10 +55,10 @@ LOOKERS = {
 	'at what a whole listing just gave, or at a disk\'s own entry': ('private_change_lists remove_orphan empty_staging put_back_staged_links remove_shadowed_links finish_tree_rename '
 		'finish_skeleton_rename give_back_folder_times new_in_tree is_skeleton version_entries'),
 	'at what the batch or the writer just made, renamed or was handed': 'TreeWriter.record TreeWriter.exchange_in TreeWriter.keep_entry TreeWriter.link_kept TreeWriter.give_back TreeWriter.respell copy_link give_attribute make_real_folder hand_over staged_name remove_entry',
-	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('same_file put_back_recorded record_vouches read_vault_record old_place read_rows_from_tree vault_copy_matches attribs_to_copy same_contents '
-		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals growth_check file_in_place_of_folder sweep_version_folder read_where again_by_the_pool'),
+	'the worst of nothing is a copy made again, or a copy or size counted otherwise': ('same_file put_back_recorded record_vouches read_vault_record old_place deleted_files read_rows_from_tree only_times_differ vault_copy_matches same_contents '
+		'VaultManifest.look_at_rooms BatchSizes.names_now tree_totals file_in_place_of_folder sweep_version_folder read_where again_by_the_pool do_reverb_backup'),
 	'one name in the job\'s own folder, where nothing there refuses, ends the step, or leaves it to the next start': ('current_version_name current_version_on_disks move_current_version_forward swap_current_version finish_previous_list '
-		'unplaced_change_list recorded_layout first_version_link layout_refusal read_job_vault do_backup VaultManifest._open takes_accents_for_one VaultUnit.holding command_to_close backuper read_command_version textless_link_way_out'),
+		'recorded_layout layout_refusal read_job_vault do_backup VaultManifest._open takes_accents_for_one VaultUnit.holding command_to_close backuper read_command_version textless_link_way_out prune_tree_version'),
 	'a command, which changes nothing': ('list_versions as_listed walk_folder followed_unchanged vault_reading vault_numbers job_view never_backed_up require_job_vault whole_lists_waiting cut_backup_problems'),
 	'a restore, which writes outside the vault': ('place_new_entry link_read_back_slashed finish_restore_copies restore_folder_meta read_restore_marker write_restore_marker move_aside make_restore_folder already_restored remove_stale_partials '
 		'open_restore_disks claim_parts marker_places restore_look sync_restore restore_entry accept_restore unsafe_folder_on_path unsafe_folder_on_disks unsafe_folder_reason restore_target holds_nothing require_empty_root '

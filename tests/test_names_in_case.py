@@ -1017,15 +1017,12 @@ def found_by_scans(vault):
 		vault.scanned('d', out=one_of(*pairs))
 	else:
 		# pins what stays on a share whose client goes on saying that nothing is at a name (tests/folding.py): it saw that no d/sub is there, d is listed for d/old beside d/Old once d/Sub is made, and so
-		# the second folder counts as free, and the server refuses to make it. The attempt fails, and so does each one after it, which asks and lists in the same order, until one of the two is renamed; no
-		# version lost anything
-		for attempt in (lambda: vault.scanned('d'), vault.attempt):
-			with pytest.raises(rv.JobFailure, match='making the folder .*/d/[sS]ub in the version failed'):
-				attempt()
-			assert {os.path.basename(path).lower() for path in vault.folding.denied} == {'sub'}
-			vault.folding.later()
-		vault.move('d/sub', 'd/sub2')
-		vault.backup(out=one_of(pairs[0], pairs[2]))
+		# the second folder counts as free, and the server refuses to make it. The attempt fails, and the next one, a start's comparison, leaves one of the two out; no version lost anything
+		with pytest.raises(rv.JobFailure, match='making the folder .*/d/[sS]ub in the version failed'):
+			vault.scanned('d')
+		assert {os.path.basename(path).lower() for path in vault.folding.denied} == {'sub'}
+		vault.folding.later()
+		vault.backup(out=one_of(*pairs))
 	assert vault.out['d/old'] == 'd/Old'
 	# the monitored folder ahead of the scan
 	vault.write({'makefile': 'mm', 'e/x': 'x'})
@@ -1145,7 +1142,7 @@ def test_a_second_name_that_comes_while_the_batch_runs_is_left_out_of_it(job, mo
 	# FAILS: the walk that copies the new folder, or the comparison after it, meets a name that nothing told of before, and its copy went over the other's
 	vault = Vault(job, monkeypatch, mode, {'k': 'k'})
 	vault.write({'new/Makefile': 'M'})
-	call = 'get_backup_size_inode' if comes == 'before_the_replay' else 'compare_scopes'
+	call = 'hand_over' if comes == 'before_the_replay' else 'compare_scopes'
 	real = getattr(rv, call)
 	def unpacked(*args, **kwargs):
 		answer = real(*args, **kwargs) if comes == 'before_the_replay' else None
@@ -1164,14 +1161,14 @@ def test_a_name_that_goes_while_the_batch_runs_keeps_its_place_until_its_own_bat
 	# FAILS where a name counts as alone once the other left the monitored folder: the version still held that one, which the next batch then renames with the new one's contents in it
 	vault = Vault(job, monkeypatch, mode, {'Makefile': 'M', 'k': 'k'})
 	vault.write({'makefile': 'mm', 'k': '2'})
-	estimated = rv.get_backup_size_inode
+	hand_over = rv.hand_over
 	def goes(*args, **kwargs):
-		answer = estimated(*args, **kwargs)
+		answer = hand_over(*args, **kwargs)
 		vault.move('Makefile', 'other')
 		return answer
 	vault.two = True
 	with monkeypatch.context() as patched:
-		patched.setattr(rv, 'get_backup_size_inode', goes)
+		patched.setattr(rv, 'hand_over', goes)
 		vault.backup(('create', 'makefile'), ('modify', 'k'))
 	assert vault.newest() == {'Makefile': 'M', 'k': '2'} and vault.told() == {'makefile': 'Makefile'}
 	vault.two = False
@@ -1770,7 +1767,7 @@ def test_a_changed_file_of_a_vault_that_folds_costs_no_listing_of_the_version(jo
 	newest = os.path.join(job.job_vault, vault.versions()[-1])
 	assert listed.count(newest + '/d') <= 3
 	# one look as the copy is queued; the one as it is put in place, which the placing itself goes by, is a forced one, as those before a write are
-	assert {looked[f'new{n}'] for n in range(20)} == {1} and {forced[f'new{n}'] for n in range(20)} == {4}
+	assert {looked[f'new{n}'] for n in range(20)} == {1} and {forced[f'new{n}'] for n in range(20)} == {3}
 	vault.judged(None, ())
 
 
@@ -2238,40 +2235,47 @@ def test_a_cut_at_any_step_of_a_batch_with_such_names_leaves_each_version_as_it_
 
 
 def test_a_start_after_a_cut_does_not_count_a_name_left_out(job, tmp_path, monkeypatch):
-	# FAILS where the version before the cut one is asked whose entry stands at a name: its folder d is a link then, so the one left out was counted, and older versions can go for its size
+	# in a job that has met a full disk. FAILS where the version before the cut one is asked whose entry stands at a name: its folder d is a link then, so the one left out was counted, and older versions can go for its size
 	vault = Vault(job, monkeypatch, 'casefold', {'d/Makefile': 'M', 'k': 'k'})
 	vault.write({'d/makefile': 'm' * 100000})
 	vault.backup(('create', 'd/makefile'), out={'d/makefile': 'd/Makefile'}, told=['d/makefile'])
 	vault.write({'k': '2'})
-	kept, estimates = str(tmp_path / 'kept'), []
+	kept, wanted, wants = str(tmp_path / 'kept'), [], wants_of_the_batches(job, monkeypatch)
 	subprocess.run(['cp', '-a', job.vault, kept], check=True)
 	for point in itertools.count(1):
 		if not in_child(job, point, lambda: vault.attempt(('modify', 'k')), kind='kill_run', deadline=CHILD_ANSWER_SECONDS).killed:
 			break
 		vault.lines.clear()
+		wants.clear()
 		assert vault.attempt() is True
 		if any(line.startswith('Rolling forward') for line in vault.lines):
-			estimates += [int(found[1]) for found in (re.match(r'Estimated backup size (\d+)', line) for line in vault.lines) if found]
+			wanted += [size for size, _ in wants]
 		subprocess.run(['rm', '-rf', job.vault], check=True)
 		subprocess.run(['cp', '-a', kept, job.vault], check=True)
 	view_truth.WRONG.clear()
-	assert estimates and max(estimates) < 100000, estimates
+	assert wanted and max(wanted) < 100000, wanted
 
 
 @pytest.mark.parametrize('share', SHARES)
 @pytest.mark.parametrize('second', ['a_folder', 'a_file', 'a_file_first'])
 def test_two_new_names_with_a_third_between_them_fail_each_attempt_where_a_client_says_that_nothing_is_there(job, monkeypatch, share, second):
 	# pins what stays (the second of two new names counts as free: the client saw that nothing was there, and holds the folder's listing, made for the third one, after the first was put), so that a later change
-	# is seen. The first is a folder or a file, the second a folder; each attempt fails, a start's too
+	# is seen. The first is a file, the second a folder; each attempt fails, a start's too. With two folders the first attempt alone fails: the next one, a start's, leaves one of them out, with its line
 	names = {'a_folder': ('d/Sub/k', 'd/old/p', 'd/sub/l'), 'a_file': ('d/Sub', 'd/sub/l', 'd/zed/p'), 'a_file_first': ('d/sub/l', 'd/Sub', 'd/zed/p')}[second]
 	vault = Vault(job, monkeypatch, share, {'d/x': 'x', 'd/Old/o': 'o', 'd/Zed/z': 'z', 'k': 'k'})
 	if vault.folding.answers is None:
 		pytest.skip('a real share answers as it does')
 	vault.write({rel: rel for rel in names})
 	events = [('create', rel) for name in names for rel in (f'{os.path.dirname(name)}/', name) if rel != 'd/']
-	error = (rv.JobFailure, 'making the folder .*/d/[sS]ub in the version failed') if second == 'a_folder' else (FileExistsError, '[sS]ub')
+	if second == 'a_folder':
+		with pytest.raises(rv.JobFailure, match='making the folder .*/d/[sS]ub in the version failed'):
+			vault.attempt(*events)
+		vault.folding.later()
+		vault.backup(out=one_of(('d/Sub', 'd/sub'), ('d/Old', 'd/old')))
+		vault.backup()
+		return
 	for attempt in (lambda: vault.attempt(*events), vault.attempt, vault.attempt):
-		with pytest.raises(error[0], match=error[1]):
+		with pytest.raises(FileExistsError, match='[sS]ub'):
 			attempt()
 		vault.folding.later()
 
@@ -2471,6 +2475,8 @@ def test_a_vault_that_is_full_until_its_prunes_is_asked_about_accents_again_once
 	vault = Vault(job, monkeypatch, 'renames', {held + '/f': 'one', 'k': 'k'}, one_name=by_accents, keep_n_versions=2)
 	vault.write({'k': '2'})
 	vault.backup(('modify', 'k'))
+	# its prunes come before the batch in a job that has met a full disk
+	wants_of_the_batches(job, monkeypatch)
 	vault.write({other + '/f': 'two'})
 	pruned, prune = [], rv.prune_oldest
 	def pruning(*args, **kwargs):

@@ -337,11 +337,12 @@ def test_a_prunes_flush_on_a_pool_hears_it(r_job, fake_pool, heard_at_the_first_
 	run_backup(r_job, **KEPT)
 	pool_vault(r_job, fake_pool)
 	before = committed_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
 	capsys.readouterr()
 	heard_at_the_first_sync.arm()
-	with pytest.raises(rv.JobFailure) as failed:
-		backup_events(r_job, modify_big(r_job), keep_n_versions=2)
-	# the prune is the batch's first step that syncs: its rename into staging is not on every disk
+	with vault_unit(r_job.job_vault), pytest.raises(rv.JobFailure) as failed:
+		rv.prune_oldest(info, r_job.job_name)
+	# its rename into staging is not on every disk
 	assert heard_at_the_first_sync == [r_job.job_vault]
 	assert f'{before[0]} is not removed yet, and the next attempt goes on, or names what is next' in failed.value.reason
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
@@ -459,10 +460,9 @@ def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_step(
 
 @pytest.mark.unit
 def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
-	# fails on 8310b8d (prunes, and the batch commits): the same disk out at a prune's flush, after the oldest version's rename into
-	# staging, and listed again before the prune's check after its removal. PoolNotReady with the record's text: the oldest version is
-	# no version (its rename is done), its list stays, nothing is committed; the next attempt's scan removes what is left of it in staging,
-	# and the batch commits. Its list stays (Q79 (a), 2026-12-14: on a pool a list whose folder does not show is kept, as a disk out of the
+	# the same disk out at the flush of the prune after a commit, once the oldest version is renamed into
+	# staging, and listed again before the prune's check after its removal: one WARNING with the record's text, the new version stands, the oldest is
+	# no version (its rename is done), its list stays; the next backup's scan removes what is left of it in staging. Its list stays (Q79 (a), 2026-12-14: on a pool a list whose folder does not show is kept, as a disk out of the
 	# pool's list could hide the folder), a small file nothing reads
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
@@ -473,14 +473,16 @@ def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
 	listed = oldest()
 	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'flush_or_fail',
 		lambda job_vault, job_name, stopped: stopped.endswith(' is not removed yet, and the next attempt goes on, or names what is next'))
-	with pytest.raises(rv.PoolNotReady) as failure:
-		backup_events(r_job, modify_big(r_job), keep_n_versions=2)
-	assert out and failure.value.reason == record_text(r_job.vault, branches[1])
-	assert committed_versions(r_job) == before[1:] and manifest_version(r_job) == os.path.basename(before[-1])
-	assert listed and oldest() == listed
-	roll_forward(r_job)
+	warned, tee = [], rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (warned.append(message) if kwargs.get('warning') else None, tee(path, message, **kwargs))[1])
+	backup_events(r_job, modify_big(r_job), keep_n_versions=2)
+	assert out and [line for line in warned if line.startswith('The backup is made, but ') and line.endswith(record_text(r_job.vault, branches[1]))] == warned != []
 	versions = committed_versions(r_job)
-	assert versions[:-1] == before[1:] and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
+	assert versions[:-1] == before[1:] and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode() and manifest_version(r_job) == os.path.basename(versions[-1])
+	assert listed and oldest() == listed
+	put_text(r_job.monitor, 'small.txt', 's2')
+	run_backup(r_job, keep_n_versions=2)
+	assert committed_versions(r_job)[:-1] == versions[-1:]
 	assert oldest() == listed and os.listdir(rv.staging_path(r_job.job_vault)) == []
 
 

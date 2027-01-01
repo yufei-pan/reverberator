@@ -24,7 +24,7 @@ def test_deletes_vdir_without_content_file_keeps_committed(tmp_path):
 		f'{committed}--1_B-1_ino{rv.CONTENT_FILE_EXTENSION_NAME}'
 	)
 	with open(content, 'w') as f:
-		f.write('path\tiso_time\tevent\tsource_path\n')
+		f.write('path under "/m"\0iso_time\0event\0source_path\n')
 	# the commit's current_version: what says V2 is the attempt after the latest commit (Task 2b)
 	os.symlink(os.path.basename(committed), os.path.join(job_vault, 'current_version'))
 	info = rv.get_vault_info(job_vault)

@@ -2492,7 +2492,7 @@ def cut_prune(number, only=False):
 	'''The fifth rule's line (round 0.56.2, spec 4): a prune of V<number> cut after its rename; with only, V<number> the only version kept.'''
 	if only:
 		return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder; it is the only version '
-			"kept, which the daemon never prunes, so that prune is finished once a newer version is kept, or the daemon's refusal says how")
+			"kept, which the daemon never prunes, so that prune is finished once two newer versions are kept, or the daemon's refusal says how")
 	return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder, until the '
 		"daemon's next scan or backup finishes that prune, or the daemon's refusal says how")
 
@@ -2561,7 +2561,7 @@ def test_a_cut_prune_put_off_by_the_history_lock_is_still_warned_of(job, tmp_pat
 	# FAILS: 0.56.1 is silent, its scan removing the name as any leftover, and so is 585bce5, this task's parent, whose scan keeps it (the
 	# finish put off and carried): exit 0. Spec 4: the cut of a_prune_cut_after_its_rename(), the disks' renames then carried
 	# (recording_renames()'s 'disks'); the history lock held at the next scan (tests/test_r_scan.py's held_history_lock()), which puts the
-	# finish off: V0 still listed, the name kept, V0 carried (VaultInfo.cut_prune); the lock let go, history of D/x.txt warns with the fifth
+	# finish off: V0 still listed, the name kept; the lock let go, history of D/x.txt warns with the fifth
 	# rule's line, exit 1
 	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, job.vault, branches, through='disks')
@@ -2570,7 +2570,7 @@ def test_a_cut_prune_put_off_by_the_history_lock_is_still_warned_of(job, tmp_pat
 		info = rv.get_vault_info(job.job_vault)
 	finally:
 		os.close(fd)
-	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name and os.listdir(rv.staging_path(job.job_vault)) == [staged]
+	assert list(info.vault_info_dict) == [0, 1, 2] and os.listdir(rv.staging_path(job.job_vault)) == [staged]
 	write_rule(job)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0))), (code, out, err)

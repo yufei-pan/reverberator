@@ -56,7 +56,7 @@ def test_backuper_failure_stops_only_its_job_and_saves_nothing(job, poll_fast, m
 			# the first batch, the whole tree's comparison (no entries), commits; a change queued meanwhile is the next batch's entry
 			queue.append(rv.ChangeEvent(1.0, False, 'modify', os.path.join(job.monitor, 'a.txt'), None))
 			queued.set()
-			return rv.VaultInfo({}, 0, 0), None, True
+			return rv.VaultInfo({}), None, True
 		raise OSError(5, 'Input/output error')
 	monkeypatch.setattr(rv, 'do_backup', broken)
 	thread, queue = _run_backuper(job, control, to_process=queue, to_process_flag=queued)
@@ -66,7 +66,6 @@ def test_backuper_failure_stops_only_its_job_and_saves_nothing(job, poll_fast, m
 	# the batch that failed held one entry, and it is not handed back: the job's next attempt compares the whole tree first
 	assert entries == [0, 1]
 	assert len(queue) == 0
-	assert not os.path.exists(os.path.join(job.job_vault, rv.PENDING_TRANSACTIONS_FILE_NAME))
 
 
 @pytest.mark.unit

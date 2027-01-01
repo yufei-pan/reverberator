@@ -10,7 +10,7 @@ from collections import deque, OrderedDict
 
 import pytest
 import reverberator as rv
-from tests.harness import charge, event_entry, mark_unchecked_by_hand, seed_monitor, run_backup, wait_for_committed_count, latest_version, committed_versions, reads_the_file_before, opened_path
+from tests.harness import SeenControl, counted, wanted, event_entry, seed_monitor, run_backup, wait_for_committed_count, latest_version, committed_versions, reads_the_file_before, opened_path
 from tests.version_view_ground_truth import WRONG
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import rows_match_vault
@@ -498,23 +498,6 @@ def test_chmod_then_mv_links_the_moved_file(job, logged, monkeypatch, only_sync_
 	assert_moved_cleanly(logged)
 
 
-def test_the_estimate_leaves_out_a_moved_file_the_replay_copies(job, monkeypatch):
-	# pin (passes on main; R38): without Only Sync Attributes the replay copies a moved file whose mode changed, and the estimate
-	# counts nothing for it, as for every move. telling a copied move by its source row looks the row up at the move's path in
-	# the batch, before the replay moves any row, and counts a copy the replay never makes when a folder above moved earlier or
-	# the batch refilled the path, which prunes versions for good; left out, the vault passes its limit until the next prune
-	seed_monitor(job, {'f': 'f' * 10000, 'k': 'k'})
-	run_backup(job, only_sync_attributes=False)
-	m = job.monitor
-	os.chmod(f'{m}/f', 0o600)
-	os.rename(f'{m}/f', f'{m}/g')
-	estimates = estimates_made(monkeypatch)
-	copies = copies_made(monkeypatch)
-	v1 = run_backup(job, batch(job, (False, 'attrib', 'f', None), (False, 'move', 'g', 'f')), only_sync_attributes=False)[-1]
-	assert copies == [os.path.join(v1, 'g')]
-	assert estimates == [(0, 0)]
-
-
 def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record(job, monkeypatch):
 	# fails on 8746d84 (Haiku s-19 2: the move's copy made its row dirty whatever writer.copy() returned, so the commit read the version's
 	# copy of the moved file back and hashed it, as for a copy it wrote): without Only Sync Attributes a moved file whose mode changed is
@@ -552,41 +535,16 @@ def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record
 	assert open(os.path.join(v1, 'g')).read() == 'f' * 10000
 
 
-def estimates_made(monkeypatch):
-	'''The (bytes, inodes) of each size estimate the backuper makes from now on.'''
-	estimates = []
-	real = rv.get_backup_size_inode
-	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda *args, **kwargs: estimates.append(real(*args, **kwargs)) or estimates[-1])
-	return estimates
-
-
-def test_a_file_moved_out_of_a_folder_renamed_in_the_same_batch_estimates_no_copy(job, monkeypatch):
-	# pin (passes on main; fails with a move whose source row has no record counted as a copy): mv d x; mv x/m a, Only Sync
-	# Attributes off. m's row is still at d/m when the batch is estimated, as rows move once the replay renames, so x/m has no
-	# record; the replay renames twice and copies nothing
-	seed_monitor(job, {'d/m': 'm' * (2 << 20), 'k': 'k'})
-	run_backup(job, only_sync_attributes=False)
-	m = job.monitor
-	os.rename(f'{m}/d', f'{m}/x')
-	os.rename(f'{m}/x/m', f'{m}/a')
-	entries = batch(job, (True, 'move', 'x', 'd'), (False, 'move', 'a', 'x/m'))
-	estimates = estimates_made(monkeypatch)
-	copies = copies_made(monkeypatch)
-	run_backup(job, entries, only_sync_attributes=False)
-	assert copies == []
-	assert estimates == [(0, 0)]
-
-
 def test_a_size_limit_prunes_no_version_for_a_file_moved_out_of_a_folder_renamed_in_the_same_batch(job):
-	# pin (passes on main; fails with the same count): a vault 500 KiB under its size limit holds its versions, as the batch
-	# writes nothing. counted as a copy of 2 MiB, the estimate would prune them all for it
+	# pin (passes on main; fails with such a move counted as a copy): a vault 500 KiB under its size limit holds its versions, as the batch
+	# writes nothing
 	seed_monitor(job, {'d/m': 'm' * (2 << 20), 'k': 'k'})
 	run_backup(job, only_sync_attributes=False)
 	for i in range(5):
 		with open(os.path.join(job.monitor, 'k'), 'w') as f:
 			f.write(str(i) * 100000)
 		run_backup(job, batch(job, (False, 'modify', 'k', None)), only_sync_attributes=False)
-	limit = rv.get_vault_info(job.job_vault).vault_size + (500 << 10)
+	limit = sum(entry.size for entry in rv.get_vault_info(job.job_vault).vault_info_dict.values()) + (500 << 10)
 	before = committed_versions(job)
 	m = job.monitor
 	os.rename(f'{m}/d', f'{m}/x')
@@ -615,76 +573,17 @@ def refill_x_and_take_m_out(job):
 	return batch(job, (True, 'move', 'y', 'x'), (True, 'move', 'x', 'd'), (False, 'move', 'a', 'x/m'))
 
 
-def test_a_file_moved_out_of_a_folder_that_took_the_place_of_another_estimates_no_copy(job, monkeypatch):
-	# fails at c73d6a2 (R38: the estimate looked the move's source row up at x/m, found the old x's m, whose mode and mtime
-	# differ from a's, and counted a copy of a's 2 MiB that the replay never makes) and passes on main. the estimate infers no
-	# copy from a move: what the replay copies of one (Only Sync Attributes off, its metadata changed) is left out, as on main
-	seed_a_folder_moved_onto_the_place_of_one_holding_an_m_of_other_metadata(job)
-	entries = refill_x_and_take_m_out(job)
-	estimates = estimates_made(monkeypatch)
-	copies = copies_made(monkeypatch)
-	run_backup(job, entries, only_sync_attributes=False)
-	assert copies == []
-	assert estimates == [(0, 0)]
-
-
 def test_a_size_limit_prunes_no_version_for_a_file_moved_out_of_a_folder_that_took_the_place_of_another(job):
-	# fails at c73d6a2 (the same count): a vault 500 KiB under its size limit holds its versions, as the batch writes nothing.
-	# counted as a copy of 2 MiB, the estimate would prune them all for it
+	# a vault 500 KiB under its size limit holds its versions, as the batch writes nothing
 	seed_a_folder_moved_onto_the_place_of_one_holding_an_m_of_other_metadata(job)
 	for i in range(5):
 		with open(os.path.join(job.monitor, 'k'), 'w') as f:
 			f.write(str(i) * 100000)
 		run_backup(job, batch(job, (False, 'modify', 'k', None)), only_sync_attributes=False)
-	limit = rv.get_vault_info(job.job_vault).vault_size + (500 << 10)
+	limit = sum(entry.size for entry in rv.get_vault_info(job.job_vault).vault_info_dict.values()) + (500 << 10)
 	before = committed_versions(job)
 	after = run_backup(job, refill_x_and_take_m_out(job), only_sync_attributes=False, backup_size_limit=str(limit))
 	assert len(after) == len(before) + 1
-
-
-def tree_entries(job):
-	'''{inode: path} of every entry of the newest version, the tree, links left out.'''
-	top = rv.list_versions(job.job_vault)[-1].path
-	found = {os.lstat(top).st_ino: top}
-	for folder, dirs, files in os.walk(top):
-		for name in dirs + files:
-			path = os.path.join(folder, name)
-			if not os.path.islink(path):
-				found[os.lstat(path).st_ino] = path
-	return found
-
-
-def held_open(entries):
-	'''A read-only fd on each path of entries, {inode: path}: the inodes stay allocated while the fds are open, so the number of an entry a batch removes is not given to one it makes (ext4 gives it to the next one made, and that one would count as old). Close them with os.close().'''
-	return [os.open(path, os.O_RDONLY) for path in entries.values()]
-
-
-def test_a_folder_moved_into_its_own_old_place_is_estimated_as_the_copy_the_replay_makes(job, monkeypatch):
-	# fails on the carried-in subtraction ( the estimate took the move out as a rename into the created folder, which the
-	# replay copies whole ): mv D x; mkdir D; mv x D/D, one batch. what the batch writes in bytes and in inodes is at most
-	# its estimate
-	seed_monitor(job, {'D/a': 'a' * 100000, 'D/s/b': 'b' * 100000, 'k': 'k'})
-	run_backup(job)
-	m = job.monitor
-	os.rename(f'{m}/D', f'{m}/x')
-	os.mkdir(f'{m}/D')
-	os.rename(f'{m}/x', f'{m}/D/D')
-	entries = batch(job, (True, 'move', 'x', 'D'), (True, 'create', 'D', None), (True, 'move', 'D/D', 'x'))
-	before = tree_entries(job)
-	estimates = estimates_made(monkeypatch)
-	# the replay removes the old D and makes the new one after it: with the old one's inode freed, ext4 numbers the new D as it, and by number it is not new
-	held = held_open(before)
-	try:
-		run_backup(job, entries)
-	finally:
-		for fd in held:
-			os.close(fd)
-	assert len(estimates) == 1
-	new = {inode: path for inode, path in tree_entries(job).items() if inode not in before}
-	written = sum(charge(path, job.job_vault) for path in new.values())
-	# the new D, the copy D/D, its file a and its folder s with b in it are what the vault grows by
-	assert len(new) >= 5 and written >= 200000
-	assert written <= estimates[0][0] and len(new) <= estimates[0][1], (written, len(new), estimates)
 
 
 def test_the_row_oracle_finds_a_row_that_does_not_match(job):
@@ -904,8 +803,7 @@ def test_a_folder_made_then_a_folder_moved_into_it_copies_nothing(job, logged, m
 	os.mkdir(f'{m}/n')
 	os.rename(f'{m}/d', f'{m}/n/d')
 	entries = batch(job, (True, 'create', 'n', None), (True, 'move', 'n/d', 'd'))
-	size, inodes = rv.get_backup_size_inode(entries, True, rv.list_versions(job.job_vault)[-1].path, m, version_bytes=0, vault_names=None)
-	assert size < 100000 and inodes == 1
+	assert wanted(job, entries) == counted(f'{m}/n')
 	copies = copies_made(monkeypatch)
 	v1 = run_backup(job, entries)[-1]
 	assert copies == []
@@ -1088,20 +986,7 @@ def test_a_changed_file_moved_into_a_folder_moved_then_removed(job, logged, veri
 	assert_moved_cleanly(logged)
 
 
-class NothingSkipped:
-	'''A skip list with a pattern that skips nothing, so the size estimate walks folders instead of running du.'''
-	def __init__(self, monitor):
-		self.monitor = monitor
-	def __bool__(self):
-		return True
-	def skips(self, rel):
-		return False
-	def folder_rel(self, path):
-		rel = os.path.relpath(path, self.monitor)
-		return '' if rel == '.' else rel.rstrip('/') + '/'
-
-
-def test_the_estimate_leaves_a_move_inside_another_out_once(job):
+def test_what_a_batch_wants_is_nothing_of_a_move_inside_another(job):
 	# mkdir n; echo > n/own; mv d n/d; mv y n/d/y: both moves land in the new n, the second inside the first
 	seed_monitor(job, {'d/f': 'd' * 200000, 'y': 'y' * 300000, 'keep': 'k'})
 	run_backup(job)
@@ -1112,12 +997,11 @@ def test_the_estimate_leaves_a_move_inside_another_out_once(job):
 	os.rename(f'{m}/d', f'{m}/n/d')
 	os.rename(f'{m}/y', f'{m}/n/d/y')
 	entries = batch(job, (True, 'create', 'n', None), (False, 'create', 'n/own', None), (True, 'move', 'n/d', 'd'), (False, 'move', 'n/d/y', 'y'))
-	size, inodes = rv.get_backup_size_inode(entries, True, rv.list_versions(job.job_vault)[-1].path, m, NothingSkipped(m), version_bytes=0, vault_names=None)
-	assert (size, inodes) == (charge(f'{m}/n/own', job.job_vault) + charge(f'{m}/n', job.job_vault), 2)
+	assert wanted(job, entries) == counted(f'{m}/n/own', f'{m}/n')
 
 
 @pytest.mark.parametrize('skip', ['no_skip_list', 'skip_list'])
-def test_the_estimate_puts_back_what_is_written_under_a_folder_it_took_out(job, skip):
+def test_what_a_batch_wants_is_what_is_written_under_a_folder_moved_into_a_new_one(job, skip):
 	# mkdir n; mv d n/d; then a file created and one appended under n/d/s, which is modified itself: n and n/d/s are all of it that
 	# the version does not hold already, and the two files are counted once, not once under n/d/s and again by themselves. Each
 	# copy counts its inodes as it counts its bytes: n, and n/d/s with its two files
@@ -1131,13 +1015,12 @@ def test_the_estimate_puts_back_what_is_written_under_a_folder_it_took_out(job, 
 	with open(f'{m}/n/d/s/old', 'a') as f:
 		f.write('m' * 50000)
 	entries = batch(job, (True, 'create', 'n', None), (True, 'move', 'n/d', 'd'), (True, 'modify', 'n/d/s', None), (False, 'create', 'n/d/s/z', None), (False, 'modify', 'n/d/s/old', None))
-	size, inodes = rv.get_backup_size_inode(entries, True, rv.list_versions(job.job_vault)[-1].path, m, NothingSkipped(m) if skip == 'skip_list' else None, version_bytes=0, vault_names=None)
-	assert (size, inodes) == (sum(charge(f'{m}/{rel}', job.job_vault) for rel in ('n', 'n/d/s', 'n/d/s/z', 'n/d/s/old')), 4)
+	assert wanted(job, entries, skip_list=rv.SkipList(m, ['*.tmp']) if skip == 'skip_list' else None) == counted(*(f'{m}/{rel}' for rel in ('n', 'n/d/s', 'n/d/s/z', 'n/d/s/old')))
 
 
 @pytest.mark.parametrize('skip', ['no_skip_list', 'skip_list'])
 @pytest.mark.parametrize('carried', [True, False], ids=['carried', 'no_move'])
-def test_the_estimate_counts_a_file_made_in_a_made_folder_once(job, skip, carried):
+def test_what_a_batch_wants_counts_a_file_made_in_a_made_folder_once(job, skip, carried):
 	# mkdir n; mv d n/d; mkdir n/d/s; echo > n/d/s/f, or a full comparison's creates of a new tree (mkdir n; mkdir n/s; echo > n/s/f):
 	# the folder's walk counts what is in it, so the file's own create adds no inode again
 	seed_monitor(job, {'d/old': 'o' * 100000, 'keep': 'k'})
@@ -1151,15 +1034,13 @@ def test_the_estimate_counts_a_file_made_in_a_made_folder_once(job, skip, carrie
 	with open(f'{m}/{base}/s/f', 'w') as f:
 		f.write('f' * 200000)
 	events = [(True, 'create', 'n', None)] + ([(True, 'move', 'n/d', 'd')] if carried else []) + [(True, 'create', f'{base}/s', None), (False, 'create', f'{base}/s/f', None)]
-	size, inodes = rv.get_backup_size_inode(batch(job, *events), True, rv.list_versions(job.job_vault)[-1].path, m, NothingSkipped(m) if skip == 'skip_list' else None, version_bytes=0, vault_names=None)
-	assert (size, inodes) == (sum(charge(f'{m}/{rel}', job.job_vault) for rel in ('n', f'{base}/s', f'{base}/s/f')), 3)
+	assert wanted(job, batch(job, *events), skip_list=rv.SkipList(m, ['*.tmp']) if skip == 'skip_list' else None) == counted(*(f'{m}/{rel}' for rel in ('n', f'{base}/s', f'{base}/s/f')))
 
 
 @pytest.mark.parametrize('skip', ['no_skip_list', 'skip_list'])
-@pytest.mark.parametrize('only_sync_attributes,copied', [(False, False), (True, True), (True, False)], ids=['copies', 'copies_by_its_record', 'vouched'])
-def test_the_estimate_counts_an_attribute_copy_under_a_folder_moved_into_a_new_one(job, skip, only_sync_attributes, copied):
-	# mkdir n; mv d n/d; chmod n/d/h: the attrib copies the file unless Only Sync Attributes vouches for the vault's copy, and
-	# the copy is a new inode
+@pytest.mark.parametrize('only_sync_attributes', [False, True])
+def test_what_a_batch_wants_counts_an_attribute_change_that_copies_the_file(job, skip, only_sync_attributes):
+	# mkdir n; mv d n/d; chmod n/d/h: the attrib copies the file, but under Only Sync Attributes
 	seed_monitor(job, {'d/h': 'h' * 300000, 'd/k': 'k'})
 	run_backup(job)
 	m = job.monitor
@@ -1167,10 +1048,7 @@ def test_the_estimate_counts_an_attribute_copy_under_a_folder_moved_into_a_new_o
 	os.rename(f'{m}/d', f'{m}/n/d')
 	os.chmod(f'{m}/n/d/h', 0o600)
 	entries = batch(job, (True, 'create', 'n', None), (True, 'move', 'n/d', 'd'), (False, 'attrib', 'n/d/h', None))
-	size, inodes = rv.get_backup_size_inode(entries, only_sync_attributes, rv.list_versions(job.job_vault)[-1].path, m, NothingSkipped(m) if skip == 'skip_list' else None,
-		copied={f'{m}/n/d/h'} if copied else frozenset(), version_bytes=0, vault_names=None)
-	copies = copied or not only_sync_attributes
-	assert (size, inodes) == (charge(f'{m}/n', job.job_vault) + (charge(f'{m}/n/d/h', job.job_vault) if copies else 0), 1 + copies)
+	assert wanted(job, entries, only_sync_attributes, rv.SkipList(m, ['*.tmp']) if skip == 'skip_list' else None) == counted(f'{m}/n', *([] if only_sync_attributes else [f'{m}/n/d/h']))
 
 
 def test_touching_a_file_copies_it(job, logged, monkeypatch):
@@ -1249,68 +1127,7 @@ def test_a_record_vouches_only_while_the_mtime_is_the_recorded_one(job):
 		manifest.close()
 
 
-def test_a_touch_is_counted_by_the_estimate(job):
-	seed_monitor(job, {'big': 'b' * 300000, 'keep': 'k'})
-	run_backup(job)
-	run_backup(job)
-	m = job.monitor
-	os.utime(f'{m}/big', ns=(10 ** 18, 10 ** 18))
-	entries = batch(job, (False, 'attrib', 'big', None))
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		latest = rv.list_versions(job.job_vault)[-1].path
-		copied = rv.attribs_to_copy(entries, manifest, m, latest)
-		size, _ = rv.get_backup_size_inode(entries, True, latest, m, copied=copied, version_bytes=0, vault_names=None)
-	finally:
-		manifest.close()
-	assert copied == {f'{m}/big'} and size >= 300000
-
-
-def test_an_attrib_that_copies_is_counted_by_the_estimate(job, logged):
-	# the swap left E's other contents at b: the chmod of b copies it, and the estimate counts that copy
-	seed_monitor(job, {'a': 'a' * 200000, 'b': 'b' * 300000})
-	m = job.monitor
-	os.utime(f'{m}/a', ns=(10 ** 18, 10 ** 18))
-	os.utime(f'{m}/b', ns=(2 * 10 ** 18, 2 * 10 ** 18))
-	run_backup(job)
-	os.rename(f'{m}/a', f'{m}/t')
-	os.rename(f'{m}/b', f'{m}/a')
-	os.rename(f'{m}/t', f'{m}/b')
-	run_backup(job, batch(job, (False, 'move', 't', 'a'), (False, 'move', 'a', 'b'), (False, 'move', 'b', 't')))
-	os.chmod(f'{m}/b', 0o600)
-	entries = batch(job, (False, 'attrib', 'b', None))
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		latest = rv.list_versions(job.job_vault)[-1].path
-		copied = rv.attribs_to_copy(entries, manifest, m, latest)
-		size, _ = rv.get_backup_size_inode(entries, True, latest, m, copied=copied, version_bytes=0, vault_names=None)
-		assert copied == {f'{m}/b'} and size >= 200000
-	finally:
-		manifest.close()
-
-
 # ---- fix round 4 --------------------------------------------------------------------------------------------------
-
-def test_an_attrib_after_chained_moves_is_counted_by_the_estimate(job):
-	# mv d x; mv x/m a; touch -m a/big: the latest version has a/big at d/m/big, two moves back, and it holds another
-	# mtime there, so the attribute change copies it
-	seed_monitor(job, {'d/m/big': 'b' * 300000, 'd/keep': 'k', 'keep': 'k'})
-	run_backup(job)
-	run_backup(job)
-	m = job.monitor
-	os.rename(f'{m}/d', f'{m}/x')
-	os.rename(f'{m}/x/m', f'{m}/a')
-	os.utime(f'{m}/a/big', ns=(10 ** 18, 10 ** 18))
-	entries = batch(job, (True, 'move', 'x', 'd'), (True, 'move', 'a', 'x/m'), (False, 'attrib', 'a/big', None))
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		latest = rv.list_versions(job.job_vault)[-1].path
-		copied = rv.attribs_to_copy(entries, manifest, m, latest)
-		size, _ = rv.get_backup_size_inode(entries, True, latest, m, copied=copied, version_bytes=0, vault_names=None)
-	finally:
-		manifest.close()
-	assert copied == {f'{m}/a/big'} and size >= 300000
-
 
 def user_xattrs_or_skip(path):
 	try:

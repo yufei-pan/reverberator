@@ -374,13 +374,13 @@ def test_a_folder_with_a_name_the_pool_never_lists_is_replaced(job, root_records
 
 
 def test_each_disk_lists_once_each_folder_that_a_batch_takes(vault):
-	# pin: the cost. The job vault's staging folder, its own folder and its staging folder twice again at a scan, all '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Last, the
-	# job vault's folder again, where the commit looks for V1's change list
+	# pin: the cost. The job vault's staging folder, its own folder and its staging folder twice again at a scan, all '' here, V1's as it is handed over, and each folder of the tree as it is made real or kept: photos/2019 twice where the batch first makes it real, then deletes it. Then the
+	# job vault's folder again, where the commit looks for V1's change list, and last its staging folder, asked after a commit that leaves three versions whether a prune of the oldest was cut
 	vault.pool.asked.clear()
 	vault.back_up(changes(vault.job, vault.state))
 	asked = {disk: ['/'.join(folder.split('/')[2:]) for name, folder in vault.pool.asked if name == disk] for disk in ('v1', 'v2')}
-	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', '', '', 'photos', FOLDER, ''], 'deleted': ['', '', '', '', '', 'photos', FOLDER, ''],
-		'deleted_once_made_real': ['', '', '', '', '', 'other', 'photos', FOLDER, FOLDER, ''], 'handed_over': ['', '', '', '', '', 'other', '']}[vault.state]
+	assert asked['v1'] == asked['v2'] == {'made_real': ['', '', '', '', '', 'photos', FOLDER, '', ''], 'deleted': ['', '', '', '', '', 'photos', FOLDER, '', ''],
+		'deleted_once_made_real': ['', '', '', '', '', 'other', 'photos', FOLDER, FOLDER, '', ''], 'handed_over': ['', '', '', '', '', 'other', '', '']}[vault.state]
 
 
 @pytest.mark.parametrize('at', ['as_the_disks_are_asked', 1, 3, 4, 5])

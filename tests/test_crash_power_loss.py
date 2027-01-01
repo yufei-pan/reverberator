@@ -594,7 +594,19 @@ def test_a_committed_copy_survives_a_power_cut():
 				assert f.read() == contents, rel
 		again = retry(job, fault=flushing_for_real)
 		assert again.error is None and again.committed is True, again
-		assert check_vault(job.job_vault, {1: base[1], 2: base[2], 3: wanted}, set()) == []
+		# the limits come after the commit, and off a pool nothing writes their removal out: the version removed for Keep N Versions, V0, can be back after the cut. It is then whole, and the next backup removes it
+		def numbers():
+			return sorted(version_number(name) for name in os.listdir(job.job_vault) if version_number(name) is not None and os.path.isdir(os.path.join(job.job_vault, name)))
+		every = {**base, 3: wanted}
+		back = numbers()
+		assert back[-3:] == [1, 2, 3] and check_vault(job.job_vault, {number: every[number] for number in back}, set()) == [], back
+		with open(os.path.join(job.monitor, 'after-the-cut.txt'), 'w') as f:
+			f.write('next\n')
+		every[4] = snapshot_tree(job.monitor)
+		raw = raw_events(job.monitor, [(False, 'create', 'after-the-cut.txt', None)])
+		following = in_child(job, None, batch, flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
+		assert following.error is None and following.committed is True, following
+		assert check_vault(job.job_vault, {number: every[number] for number in (2, 3, 4)}, set()) == []
 
 
 @pytest.mark.privileged

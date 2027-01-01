@@ -781,25 +781,25 @@ FOLDER_BYTES = 4096
 def test_totals_counts_files_and_folders(job):
 	manifest = manifest_of_rows(job, {'a.txt': file_row(5), 'd/': FOLDER_ROW, 'd/b.txt': file_row(7), 'd/l': LINK_ROW, 'd/e/': FOLDER_ROW})
 	# a link has no bytes and one inode, as sizes_by_newest_holder counts it
-	assert manifest.totals() == (5 + 7 + 2 * FOLDER_BYTES, 5)
+	assert manifest.totals() == (5 + 7 + 2 * FOLDER_BYTES, 5, 0)
 	big = 3 << 60
 	manifest.begin()
 	manifest.set_records([('a.txt', file_row(big))])
 	manifest.commit()
 	# exact, where a float sum would round
-	assert manifest.totals() == (big + 7 + 2 * FOLDER_BYTES, 5)
+	assert manifest.totals() == (big + 7 + 2 * FOLDER_BYTES, 5, 0)
 	manifest.close()
 
 
 @pytest.mark.unit
 def test_totals_of_no_rows_is_zero_and_an_unverified_row_is_an_inode_of_no_bytes(job):
 	manifest = manifest_of_rows(job, {})
-	assert manifest.totals() == (0, 0)
+	assert manifest.totals() == (0, 0, 0)
 	assert manifest.size_under('d/') == (0, 0)
 	manifest.begin()
 	manifest.add('a.txt')
 	manifest.commit()
-	assert manifest.totals() == (0, 1)
+	assert manifest.totals() == (0, 1, 1)
 	manifest.close()
 
 
@@ -860,7 +860,7 @@ def test_a_database_without_the_room_column_gets_it_at_its_next_open(job, copy_v
 		manifest = rv.VaultManifest(job.job_vault)
 		try:
 			assert manifest.recorded_version() == 'V3--2021-01-01_00-00-00_-0800'
-			assert manifest.totals() == (64 * MIB + FOLDER_BYTES, 3)
+			assert manifest.totals() == (64 * MIB + FOLDER_BYTES, 3, 1)
 		finally:
 			manifest.close()
 		assert columns(job) == names + ['room', *rv.LOOK_HEADER]
@@ -869,13 +869,12 @@ def test_a_database_without_the_room_column_gets_it_at_its_next_open(job, copy_v
 
 @pytest.mark.unit
 def test_totals_and_size_under_count_a_rows_room(job):
-	# FAILS: no column room. A row's room in place of its length in both sums, and its length alone with lengths, as 0.56.2 names a list. A move
+	# FAILS: no column room. A row's room in place of its length in both sums. A move
 	# carries the room with the row, whose copy keeps its inode; a row this backup wrote loses it with its record when a move leaves the row
 	# unverified, and so does one written anew
 	manifest = manifest_of_rows(job, {'top.img': file_row(4 * MIB), 'd/': FOLDER_ROW, 'd/a.img': file_row(64 * MIB), 'd/b.img': file_row(2 * MIB), 'd/c': file_row(7)})
 	manifest.conn.execute("UPDATE entries SET room = CASE path WHEN 'd/a.img' THEN 4096 WHEN 'top.img' THEN 0 END")
-	assert manifest.totals() == (0 + FOLDER_BYTES + 4096 + 2 * MIB + 7, 5)
-	assert manifest.totals(lengths=True) == (4 * MIB + FOLDER_BYTES + 64 * MIB + 2 * MIB + 7, 5)
+	assert manifest.totals() == (0 + FOLDER_BYTES + 4096 + 2 * MIB + 7, 5, 0)
 	assert manifest.size_under('d/') == (4096 + 2 * MIB + 7, 3)
 	manifest.begin()
 	manifest.move_tree('d/', 'e/')
@@ -906,7 +905,7 @@ def test_a_row_with_no_record_that_kept_its_room_counts_once(job):
 	manifest.conn.execute("UPDATE entries SET room = 4096 WHERE path = 'd/a.img'")
 	manifest.conn.execute("UPDATE entries SET kind = NULL, size = NULL, mtime_ns = NULL, mode = NULL, uid = NULL, gid = NULL, hash = NULL, link = NULL, "
 		"unchecked = NULL, dirty = 0 WHERE path = 'd/a.img'")
-	assert manifest.totals() == (FOLDER_BYTES, 2) and manifest.size_under('d/') == (0, 1)
+	assert manifest.totals() == (FOLDER_BYTES, 2, 1) and manifest.size_under('d/') == (0, 1)
 	assert rv.tree_totals(manifest, tree) == (FOLDER_BYTES + rv.vault_room(os.lstat(os.path.join(tree, 'd', 'a.img'))), 2)
 	manifest.close()
 

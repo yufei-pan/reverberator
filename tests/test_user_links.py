@@ -146,7 +146,7 @@ def test_pruning_keeps_a_user_link_naming_a_missing_file(tmp_path, pruning_keeps
 	removals = pruning_keeps(job, {'a/U': text})
 	bump(job, 3, keep_n_versions=2)
 	# a prune ran, and two versions are kept (final review, t36-2: the removals were never read, so a retention that never pruned passed)
-	assert any(removed != (0, 0) for removed in removals), removals
+	assert any(removals), removals
 	assert len(rv.list_versions(job.job_vault)) == 2
 	assert all(holds_user_link(job, version, 'a/U', text) for version in rv.list_versions(job.job_vault))
 

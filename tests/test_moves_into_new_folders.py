@@ -1162,52 +1162,48 @@ def test_a_moved_in_folder_a_location_pattern_now_leaves_out_part_of(session, jo
 	assert not [e for e in one.take() if '/logs' in e.path]
 
 
-# the rows of the review: what a batch writes under a folder moved into a new one, its bytes and the inodes it makes (the new
-# folder, what is made, and the probe file of the session)
-# made: the inodes the batch makes where big is carried into n by its move (test_estimate_through_a_take.py): n, one probe, and a
-# copy of each file the writes make or change, a folder for each they make
-ESTIMATE_ROWS = [
-	('one file rewritten', [('write', 'n/big/a', 'x' * (5 << 20))], 5 << 20, 3),
-	('three new files', [('write', f'n/big/{name}', name * (5 << 20)) for name in 'pqr'], 15 << 20, 5),
-	('a new folder of two files', [('mkdir', 'n/big/new'), ('write', 'n/big/new/p', 'p' * (5 << 20)), ('write', 'n/big/new/q', 'q' * (5 << 20))], 10 << 20, 5),
+# what a batch writes under a folder moved into a new one, and its bytes
+WRITTEN_ROWS = [
+	('one file rewritten', [('write', 'n/big/a', 'x' * (5 << 20))], 5 << 20),
+	('three new files', [('write', f'n/big/{name}', name * (5 << 20)) for name in 'pqr'], 15 << 20),
+	('a new folder of two files', [('mkdir', 'n/big/new'), ('write', 'n/big/new/p', 'p' * (5 << 20)), ('write', 'n/big/new/q', 'q' * (5 << 20))], 10 << 20),
 ]
 
 
-def spy_on_estimates_and_probes(monkeypatch):
-	'''The estimates from now on, each with the count of the batch's probe creates.'''
-	estimates = []
-	real = rv.get_backup_size_inode
-	def spy(*args, **kwargs):
-		probes = sum(1 for path, values in kwargs['backup_entries'].items() if os.path.basename(path).startswith('.probe') and values.event == 'create')
-		estimates.append((real(*args, **kwargs), probes))
-		return estimates[-1][0]
-	monkeypatch.setattr(rv, 'get_backup_size_inode', spy)
-	return estimates
+def wants_and_probes(job, monkeypatch):
+	'''What each batch wants from now on, each with the count of the batch's probe creates.'''
+	both = []
+	wants_of_the_batches(job, monkeypatch)
+	wants = rv.batch_wants
+	def spy(entries, *args, **kwargs):
+		both.append((wants(entries, *args, **kwargs), sum(1 for path, values in entries.items() if os.path.basename(path).startswith('.probe') and values.event == 'create')))
+		return both[-1][0]
+	monkeypatch.setattr(rv, 'batch_wants', spy)
+	return both
 
 
 def names_in(top):
-	'''top and every name below it: what the estimate's walk of a created folder counts, an inode each, before it leaves out the files the no-copy move links (which its callers take off). A folder it cannot list raises.'''
+	'''top and every name below it: what batch_wants() counts of a created folder, an inode each, with the files the no-copy move links (which its callers take off). A folder it cannot list raises.'''
 	return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(top, onerror=raising))
 
 
 @pytest.mark.parametrize('patterns', [(), ('no_such_folder/',)], ids=['no_skip_list', 'skip_list'])
-@pytest.mark.parametrize('row,writes,written,made', ESTIMATE_ROWS, ids=[row[0] for row in ESTIMATE_ROWS])
-def test_the_size_estimate_counts_what_is_written_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, writes, written, made):
-	# the folder is taken out of the new folder's size, with what is written in it: that is copied, and a limit would make no room.
+@pytest.mark.parametrize('row,writes,written', WRITTEN_ROWS, ids=[row[0] for row in WRITTEN_ROWS])
+def test_a_batch_wants_what_is_written_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, writes, written):
 	# the watcher reads the move into the new n as part of n's create, and n's unchanged files are linked from their old copies (the
-	# no-copy move), which the estimate leaves out: its inodes are every name in n but those, which the row neither writes nor changes
+	# no-copy move), which count nothing: its inodes are every name in n but those, which the row neither writes nor changes
 	one = session(patterns=patterns)
-	estimates = spy_on_estimates_and_probes(monkeypatch)
+	wants = wants_and_probes(job, monkeypatch)
 	size = vault_bytes(job)
 	one.run([('mkdir', 'n'), ('mv', 'big', 'n/big')] + writes, 'apart')
 	one.back_up_next()
-	assert len(estimates) == 1
-	(est_size, est_inodes), probes = estimates[0]
+	((size_wanted, inodes), probes), = wants
 	grew = vault_bytes(job) - size
-	assert written <= est_size <= grew
+	# (a folder counts 4 KiB, which a filesystem need not give it)
+	assert written <= size_wanted <= grew + (64 << 10)
 	# big's files the row neither writes nor changes: SEED's a and sub/b, but a where the row rewrites it
 	linked = len([rel for rel in ('n/big/a', 'n/big/sub/b') if not any(write[1] == rel for write in writes)])
-	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) - linked + probes
+	assert inodes == names_in(os.path.join(job.monitor, 'n')) - linked + probes
 
 
 ATTRIB_ROWS = [
@@ -1219,17 +1215,15 @@ ATTRIB_ROWS = [
 @pytest.mark.parametrize('patterns', [(), ('no_such_folder/',)], ids=['no_skip_list', 'skip_list'])
 @pytest.mark.parametrize('row,changes,only_sync_attributes', [(row, changes, osa) for row, changes, settings in ATTRIB_ROWS for osa in settings],
 	ids=[f'{row}-{"osa" if osa else "no_osa"}' for row, _, settings in ATTRIB_ROWS for osa in settings])
-def test_the_size_estimate_counts_the_attribute_copies_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, changes, only_sync_attributes):
-	# an attrib that copies the file (a new mtime, or any change without Only Sync Attributes) is counted as the same change in an
-	# existing folder is: a limit makes room for the 15 MiB. big's files the row does not touch or chmod (SEED's a and sub/b) are linked
-	# from their old copies (the no-copy move), and the estimate leaves them out
+def test_a_batch_wants_the_attribute_copies_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, changes, only_sync_attributes):
+	# the changed files lie in the new n, whose copy takes them along: 15 MiB. big's files the row does not touch or chmod (SEED's a and sub/b) are linked
+	# from their old copies (the no-copy move), and count nothing
 	one = session({**SEED, **{f'big/{name}': name * (5 << 19) for name in ('h1', 'h2', 'h3')}}, patterns=patterns, only_sync_attributes=only_sync_attributes)
-	estimates = spy_on_estimates_and_probes(monkeypatch)
+	wants = wants_and_probes(job, monkeypatch)
 	size = vault_bytes(job)
 	one.run([('mkdir', 'n'), ('mv', 'big', 'n/big')] + changes, 'apart')
 	one.back_up_next()
-	assert len(estimates) == 1
-	(est_size, est_inodes), probes = estimates[0]
+	((size_wanted, inodes), probes), = wants
 	grew = vault_bytes(job) - size
-	assert 15 << 20 <= est_size <= grew
-	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) - 2 + probes
+	assert 15 << 20 <= size_wanted <= grew + (64 << 10)
+	assert inodes == names_in(os.path.join(job.monitor, 'n')) - 2 + probes

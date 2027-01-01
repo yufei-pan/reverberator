@@ -271,8 +271,8 @@ def test_a_hand_over_on_a_pool_refuses_a_taken_name_with_nothing_changed(tmp_pat
 @pytest.mark.unit
 @pytest.mark.parametrize('failing_flush', [1, 2, 3, 4])
 def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault, fake_pool, failing_flush, tmp_path, monkeypatch):
-	# The batch's flushes: the prune's (V0, as Keep is 3), then the hand-over's three (before the tree's rename, after it, after the skeleton's).
-	# The second of the hand-over's (failing_flush 3) is a cut past the tree's rename: the tree under the new version's name, no list, and the
+	# The batch's flushes: the hand-over's three (before the tree's rename, after it, after the skeleton's), then the replay's, before its first record. The prune of V0 (Keep is 3) comes after the commit.
+	# The second of the hand-over's (failing_flush 2) is a cut past the tree's rename: the tree under the new version's name, no list, and the
 	# skeleton in staging, which the retry's scan renames in on each disk that holds a part of it (spec section 10), never through the pool.
 	# FakePool's writes land in the pool's view alone, so the parts go on the disks' own staging, as a real pool keeps each on the disk it was made
 	# on, and the retry's renames on the disks are carried to the view (recording_renames(); the retry is a fork, so it notes them in a file).
@@ -292,7 +292,10 @@ def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault,
 	assert len(left) <= 1
 	version = left[0].removeprefix(rv.SKELETON_PREFIX) if left else None
 	past_the_tree = version is not None and any(version_number(name) == version_number(version) + 1 for name in os.listdir(job.job_vault))
-	assert past_the_tree == (failing_flush == 3), 'the hand-over cut after its tree rename is the third flush of the batch'
+	assert past_the_tree == (failing_flush == 2), 'the hand-over cut after its tree rename is the second flush of the batch'
+	# V0's folder and its list: a batch that did not commit prunes nothing
+	of_v0 = lambda: [name for name in os.listdir(job.job_vault) if name.startswith('V0--')]
+	assert len(of_v0()) == 2, of_v0()
 	noted = str(tmp_path / 'renames')
 	if past_the_tree:
 		skeleton = os.path.join(staging, left[0])
@@ -300,13 +303,8 @@ def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault,
 		skeleton_on_the_disks(skeleton, job.vault, {branches[0]: names[:1], branches[1]: names[1:]})
 		recording_renames(monkeypatch, job.vault, branches, through=True, noted=noted)
 	assert retry(job, options=plain_vault.options).committed is True
-	# [1] cut the prune after its folder's removal: V0's list, below the oldest version that shows, stays on a pool (Q79 (a), the user's answer,
-	# 2026-12-14: a disk out of the pool's list could hide the folder), which the oracle would call a list with no version folder: asserted kept,
-	# then removed before the oracle reads (the final review, Task 26's item 1: this test is root-only, so the container could not see it turn red)
-	old_lists = [name for name in os.listdir(job.job_vault) if name.startswith('V0--') and os.path.isfile(os.path.join(job.job_vault, name))]
-	assert len(old_lists) == (1 if failing_flush == 1 else 0), old_lists
-	for name in old_lists:
-		os.remove(os.path.join(job.job_vault, name))
+	# the retry commits, and its prune takes V0 with its list
+	assert of_v0() == [], of_v0()
 	assert wrong_after_retry(plain_vault) == []
 	if past_the_tree:
 		on_disks, through = renames_noted(noted)
@@ -566,7 +564,7 @@ def test_a_prune_flushes_after_its_rename(job, fake_pool, monkeypatch):
 		seen.append((os.path.lexists(v0.path), os.path.isdir(staged[0]), bool(lists_of(job, v0))))
 		return []
 	monkeypatch.setattr(rv, 'flush_vault_disks', flush)
-	assert rv.prune_oldest(info, 'job') == (v0.size, v0.inode)
+	assert rv.prune_oldest(info, 'job') is True
 	# gone from the versions, still whole in staging, its list there
 	assert seen == [(False, True, True)]
 	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(job.job_vault)
@@ -577,7 +575,7 @@ def test_a_prune_flushes_after_its_rename(job, fake_pool, monkeypatch):
 def test_a_prune_off_a_pool_flushes_nothing(job, monkeypatch):
 	info = two_versions(job)
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: pytest.fail('a flush off a pool'))
-	assert rv.prune_oldest(info, 'job') != (0, 0)
+	assert rv.prune_oldest(info, 'job') is True
 
 
 @pytest.mark.unit
@@ -623,7 +621,7 @@ def test_a_prune_never_finishes_an_oldest_version_a_missing_disk_hides_on_r(job,
 	assert lists_of(job, v0) and list(info) == [0, 1]
 	os.rename(hidden, v0.path)
 	fake_pool.mount(a)
-	assert rv.prune_tree_version(rv.get_vault_info(job.job_vault).vault_info_dict, 'job') != (0, 0)
+	assert rv.prune_tree_version(rv.get_vault_info(job.job_vault).vault_info_dict, 'job') is True
 	assert not os.path.lexists(v0.path) and not lists_of(job, v0)
 
 
@@ -1602,12 +1600,11 @@ def parts_on_disks(pool, job, path):
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('at, ro', [pytest.param('record', 'the_links_disk', id='before_a_records_folder_rename-the_links_disk'),
-	pytest.param('record', 'the_other_disk', id='before_a_records_folder_rename-the_other_disk'), pytest.param('move', None, id='before_a_folder_move'),
-	pytest.param('prune', None, id='before_the_prunes_rename')])
+	pytest.param('record', 'the_other_disk', id='before_a_records_folder_rename-the_other_disk'), pytest.param('move', None, id='before_a_folder_move')])
 def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, capsys):
 	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after a folder rename, the attempt goes on and commits (the test's assertion "the
 	# attempt committed"), silently: the version before short of the part the record's rename left in staging, which the next scan removes
-	# ('record'); part of V0 left under its name with its change list removed ('prune'). Not 'move' as far as "the attempt committed": there
+	# ('record'). Not 'move' as far as "the attempt committed": there
 	# 0.55.9 fails the attempt by itself, so it passed on both in the VM gate's run of Task 24, step 3, before the text check below was added:
 	# the tree's part is left under the move's old name on the read-only disk, and the removal of that old name from the version meets EROFS,
 	# a JobFailure ('removing <V1>/d0 from the version failed: [Errno 30] Read-only file system'), which is a failed attempt; but its text is not
@@ -1617,34 +1614,22 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# batch's checks of the pool (a remount read-only fails while a file there is open for writing, so the mode is the trigger, as in the
 	# test above): mergerfs renames the other disk's part alone and answers done.
 	# - 'record': exchange_in()'s second rename, the folder of the changed file's folder built in staging, onto the version before's;
-	# - 'move': the tree's folder of the changed file renamed to e (mv <folder> e);
-	# - 'prune': V0's folder renamed into staging (Keep N Versions 2, V0 and V1 kept, then a change of a file).
+	# - 'move': the tree's folder of the changed file renamed to e (mv <folder> e).
 	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
 	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
 	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only the test says so and fails; run it again.
 	# Each mkdir and each entry made is a draw of mergerfs's create category (a folder's own mkdir among them: make_real_folder()'s,
 	# make_staged_folder()'s), so, were each placed by a coin (not measured): for 'record' the holder built in staging is 9 draws (its mkdir and
 	# a link for each of the folder's 8 entries), on one disk 2 x (1/2)^9, about 1 in 256; for 'move' the test takes a folder of V0 with a part
-	# on each disk, of three of 9 draws each (its mkdir and its 8 files), so none such is about 1 in 256^3; for 'prune' V0's folder holds the
-	# parts of more draws still (the skeleton's mkdir and its 3 links, and the holder of the folder its record made real), about 1 in 4096 or
-	# fewer.
+	# on each disk, of three of 9 draws each (its mkdir and its 8 files), so none such is about 1 in 256^3.
 	# Round 0.56.1 (spec section 7): with the disk writable again, before the next scan, history and a restore of the changed file (for 'move',
 	# of a file of the moved folder at its old path, from V0). 'record', where the link's rename back failed: the link stays in staging and V0
 	# shows nothing at the folder, nor the changed file: each warns of the cut record naming the folder, history exits 1 and the restore 2
 	# (never backed up); FAILS on 0.56 (round 0.56's Task 24, P3c: no warning); the ground truth's lines are exactly V0's entries at and
 	# below the folder, taken out once looked at, and the scan runs apart from the next batch, so the batch around it does not read V0's
 	# folder given back as a change. 'record' where the look failed it (the link put back) and 'move' (the move's source recorded into V0 by
-	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). After the next attempt's commit, for 'record' and
-	# 'move' (the code below asks nothing of 'prune' there): no warning, exit 0; for 'move', history and a restore from V0 of the same file at
+	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). After the next attempt's commit: no warning, exit 0; for 'move', history and a restore from V0 of the same file at
 	# its old path, a pin written by reading, not run here (the VM session of Task 19 runs it).
-	# Round 0.56.2 (spec section 4, the fifth rule), 'prune': FAILS on 0.56.1 (no warning, history and the restore exit 0, V0 short until a
-	# prune; and the ground truth's lines of V0, which nothing took out, failed the test at its end: the gates' expected red, R3's prune case).
-	# With the disk writable again, before the next scan: the ground truth's lines are V0's entries the rename moved (each a path V0 held
-	# before the batch), taken out once looked at; history and a restore of the changed file from V1 warn of the cut prune of V0, exit 1,
-	# the restore giving V1's bytes; staging holds a name of the prune's form holding V0's folder name; the next attempt's scan, apart from
-	# its batch, prunes V0 whatever the limits say (V1 the only committed version, no such name left), and the batch after it commits, the
-	# oracle clean. Written in round 0.56.2's Task 7, not run there; run in the test VM in Task 19's session B: on 0.56.1 (its module under
-	# ce795e6's tests) it fails at history's and the restore's assertion, exit 0 with no warning, and on ce795e6 it passed, 20 of 20.
 	# Round 0.56.2 (spec section 15 item 4), 'record' forced both ways, where pfrd left it to the link's disk (half the runs each): the hook
 	# sets read-only the disk the skeleton's forward link of the folder was made on (read back on each disk just before the record's first
 	# rename moves it to staging) in one case, the other disk in the other. The pool keeps pfrd: the holder the hooked rename moves is built
@@ -1663,15 +1648,9 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 		expected, changed = read_only_shape(job, pool)
 		folder = os.path.dirname(changed)
 		options = dict(OPTIONS)
-		if at == 'prune':
-			put_text(job.monitor, changed, past_inline('first change'))
-			backup_events(job, [(False, 'modify', changed, None)])
-			expected = {1: snapshot_tree(job.monitor)}
-			options['keep_n_versions'] = 2
-		oldest, previous = committed_versions(job)[0], committed_versions(job)[-1]
+		previous = committed_versions(job)[-1]
 		staging = os.path.abspath(rv.staging_path(job.job_vault))
 		before = read_view(job.job_vault, os.path.basename(previous))
-		before_oldest = read_view(job.job_vault, os.path.basename(oldest)) if at == 'prune' else None
 		if at == 'move':
 			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file and each folder's own mkdir: one of d0
 			# to d2 may sit on one disk alone, about 1 in 256 each, 9 draws)
@@ -1689,9 +1668,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 				# the holder onto the version before's folder, from staging, or from round 0.56.2 from its folder of its own there (<staging>/<6
 				# hex>/<folder>, spec section 10: exchange_in()'s rename inside staging comes first, onto that name, and is no rename onto the target)
 				return target == os.path.join(previous, folder) and staging in (os.path.dirname(source), os.path.dirname(os.path.dirname(source)))
-			if at == 'move':
-				return (os.path.basename(source), os.path.basename(target)) == (folder, 'e') and os.path.dirname(source) == os.path.dirname(target) != previous
-			return source == oldest and os.path.dirname(target) == staging
+			return (os.path.basename(source), os.path.basename(target)) == (folder, 'e') and os.path.dirname(source) == os.path.dirname(target) != previous
 		# [(the folder renamed, the disks holding part of it then)], the disk set RO, and for 'record' [the disks holding the skeleton's forward link
 		# of the folder], read just before the record's first rename moves it from the version before into staging
 		hooked, set_ro, links = [], [], []
@@ -1701,7 +1678,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 			if at == 'record' and not links and source_path == os.path.join(previous, folder) and os.path.dirname(target_path) == staging:
 				links.append([branch for branch in pool.branches if os.path.islink(on_branch(job, branch, os.path.basename(previous), folder))])
 			# for 'record', the first such rename is exchange_in()'s of the holder onto the version before's folder (the undo renames the link from
-			# staging onto the same target after it); for 'move' and 'prune', reached() matches the move's and the prune's own rename
+			# staging onto the same target after it); for 'move', reached() matches the move's own rename
 			if not hooked and reached(source_path, target_path):
 				holding = parts_on_disks(pool, job, source_path)
 				hooked.append((source_path, holding))
@@ -1750,28 +1727,10 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 			named = {line.split(': read ', 1)[0] for line in lost}
 			assert not view_truth.ENABLED or named == {f'{name}:{rel!r}' for rel in before if rel == folder or rel.startswith(folder + '/')}, lost
 			view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
-		elif at in ('record', 'move'):
+		else:
 			rel = changed if at == 'record' else os.path.join(folder, sorted(os.listdir(os.path.join(job.monitor, 'e')))[0])
 			history, restored, _ = commands_read(job, capsys, rel, 0)
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
-		else:
-			# the prune cut after its rename: V0 short, the part of the disk left writable in staging. The ground truth's lines of V0 first, as
-			# on 0.56.1 too (taken out here, so only the warning below tells 0.56.1 apart)
-			name = os.path.basename(oldest)
-			lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
-			named = {line.split(': read ', 1)[0] for line in lost}
-			assert not view_truth.ENABLED or (lost and named <= {f'{name}:{rel!r}' for rel in before_oldest}), lost
-			view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
-			warning = cut_warning(job, cut_prune(0))
-			history, restored, out = commands_read(job, capsys, changed, 1)
-			assert (history[0], history[2], restored[0], restored[2]) == (rv.EXIT_COMMAND_FAILED, warning, rv.EXIT_COMMAND_FAILED, warning)
-			with open(os.path.join(out, os.path.basename(changed))) as f:
-				assert f.read() == past_inline('first change')
-			staged_v0 = lambda: [entry for entry in os.listdir(staging) if re.fullmatch(f'[0-9a-f]{{32}}-{re.escape(name)}', entry)]
-			assert staged_v0(), os.listdir(staging)
-			# the next attempt's scan, apart from its batch: it finishes the prune whatever the limits say
-			rv.get_vault_info(job.job_vault)
-			assert committed_versions(job) == [previous] and staged_v0() == []
 		if at == 'record':
 			# the next attempt's scan, apart from its batch: it puts V0's link back, which the ground truth around a batch would read as a change
 			rv.get_vault_info(job.job_vault)
@@ -1786,6 +1745,77 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 			# a pin: nothing was cut, and the commit made the move: V0 still holds the file at its old path, and no warning stands
 			history, restored, _ = commands_read(job, capsys, rel, 0)
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_disk_set_ro_before_the_prunes_rename_leaves_a_cut_prune_that_the_next_scan_ends(monkeypatch, capsys):
+	# The limits are kept after the backup's commit, so the version is made, and the prune that fails is one WARNING. V0 and V1 are kept (Keep N Versions 2), a file is changed, and just before the
+	# prune renames V0's folder into staging a disk holding part of it is set RO in the pool's list, as in the test above. V0's folder holds the parts of the skeleton's mkdir and its links and of the
+	# holder of the folder its record made real: where pfrd put them on one disk alone, about 1 in 4096 or fewer, the test says so and fails; run it again.
+	# Then: history and a restore of the changed file from V1 warn of the cut prune of V0 and exit 1, the restore giving V1's bytes; the ground truth's lines are V0's entries the rename moved and that V0's list is
+	# no longer named for what V0 holds; staging holds a name of the prune's form holding V0's folder name; the next attempt's scan, apart from its batch, ends the prune whatever the limits say.
+	# 0.56.1 gave no warning (history and the restore exit 0, V0 short until a prune).
+	from tests.test_history import cut_prune, cut_warning
+	with exdev_pool() as pool:
+		job = create_job(pool.root)
+		_, changed = read_only_shape(job, pool)
+		put_text(job.monitor, changed, past_inline('first change'))
+		backup_events(job, [(False, 'modify', changed, None)])
+		expected = {1: snapshot_tree(job.monitor)}
+		oldest, previous = committed_versions(job)
+		staging = os.path.abspath(rv.staging_path(job.job_vault))
+		before_oldest = read_view(job.job_vault, os.path.basename(oldest))
+		put_text(job.monitor, changed, past_inline('changed'))
+		expected[2] = snapshot_tree(job.monitor)
+		# [(V0's folder, the disks holding part of it then)], and the disk set RO
+		hooked, set_ro = [], []
+		real_rename = os.rename
+		def rename(source, target, *args, **kwargs):
+			source_path, target_path = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
+			if not hooked and source_path == oldest and os.path.dirname(target_path) == staging:
+				holding = parts_on_disks(pool, job, source_path)
+				hooked.append((source_path, holding))
+				if len(holding) == 2:
+					set_ro.append(holding[1])
+					set_branch_mode(pool, holding[1], 'RO')
+			return real_rename(source, target, *args, **kwargs)
+		options = {**OPTIONS, 'keep_n_versions': 2}
+		capsys.readouterr()
+		try:
+			with monkeypatch.context() as hook:
+				hook.setattr(os, 'rename', rename)
+				# no JobFailure: the backup is made
+				backup_events(job, [(False, 'modify', changed, None)], **options)
+		finally:
+			if set_ro:
+				set_branch_mode(pool, set_ro[0], 'RW')
+		said = ''.join(capsys.readouterr())
+		assert hooked, 'the rename was never reached'
+		assert len(hooked[0][1]) == 2, f'{hooked[0][0]} had a part on {hooked[0][1]} alone (pfrd placed it so): run again'
+		failed = [line for line in said.split('\n') if 'keeping the limits after it failed' in line]
+		assert len(failed) == 1 and 'a disk of the pool left part of' in failed[0] and '[WARNING]' in failed[0], failed
+		newest = committed_versions(job)[-1]
+		assert newest not in (oldest, previous)
+		name = os.path.basename(oldest)
+		lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
+		listed = [line for line in lost if line.startswith(f'{name}: its list should be ')]
+		named = {line.split(': read ', 1)[0] for line in lost if line not in listed}
+		assert not view_truth.ENABLED or (named and len(listed) == 1 and named <= {f'{name}:{rel!r}' for rel in before_oldest}), lost
+		view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
+		warning = cut_warning(job, cut_prune(0))
+		history, restored, out = commands_read(job, capsys, changed, 1)
+		assert (history[0], history[2], restored[0], restored[2]) == (rv.EXIT_COMMAND_FAILED, warning, rv.EXIT_COMMAND_FAILED, warning)
+		with open(os.path.join(out, os.path.basename(changed))) as f:
+			assert f.read() == past_inline('first change')
+		staged_v0 = lambda: [entry for entry in os.listdir(staging) if re.fullmatch(f'[0-9a-f]{{32}}-{re.escape(name)}', entry)]
+		assert staged_v0(), os.listdir(staging)
+		rv.get_vault_info(job.job_vault)
+		assert committed_versions(job) == [previous, newest] and staged_v0() == []
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **options)
+		manifest.close()
+		assert committed is True and len(committed_versions(job)) == 2
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 
 
 @pytest.mark.privileged
@@ -3264,9 +3294,11 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 	# right after TreeWriter.rename() moved it there through the pool, since 0.56.12 right before it, at the old place; the second folder here is removed right after it (both orders pass on a real pool). The record of the move reads each folder of it first (copy_file_meta()'s
 	# stat, after the hand-over), so the kernel might hold their numbers from before a rename for the pool's cache time, and the part
 	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt. It does not (the run shows only that the
-	# removal passes; reasoned why: a read after the rename refreshes the numbers, as the hand-over pin's does). The move is checked to be a rename here (the "Moved" line, and
-	# no "Not renaming" warning, which a failed rename's copy fallback logs, at warning level for a rename that fails or answers EXDEV, which errors == [] cannot see, and at error level for a folder the version has none of), so a pass means
-	# the removal ran after a rename, not after a copy
+	# removal passes; reasoned why: a read after the rename refreshes the numbers, as the hand-over pin's does). The move is checked to be a rename here (no "Not renaming" warning, which a failed rename's copy fallback logs, at warning level for a rename that fails or answers EXDEV, which errors == [] cannot see, and at error level for a folder the version has none of), so a pass means
+	# the removal went with a rename, not with a copy.
+	# What it holds: a rename of the folder, and rms through the pool on both sides of it in one batch. What it does not: that a folder recorded whole ahead of the replay is read again after the rename, as record()
+	# has it read. With such a folder not walked again it passes too, as the removal after the rename records, and so reads, its own folders first (run on a real pool, also with the whole
+	# moved folder removed, a part deeper in it, and after a second move)
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job = create_job(pool.root)
 		chain = [f'd{i}' for i in range(CHAIN_DEPTH)]

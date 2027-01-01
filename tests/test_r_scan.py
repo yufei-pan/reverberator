@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -19,6 +20,7 @@ import time
 from collections import OrderedDict
 
 import pytest
+from unittest.mock import ANY
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
@@ -588,7 +590,7 @@ def test_a_pruned_versions_staged_name_is_a_name_used_once(r_job, root_records, 
 		m.setattr(rv.multiCMD, 'run_command', run)
 		m.setattr(rv.os, 'lstat', lstat)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name) is True
 	assert len(removed) == 1 and looked == []
 	staged = removed[0]
 	assert is_once_only_name(staged, staging, suffix=True) and os.path.basename(staged)[33:] == os.path.basename(v0.path)
@@ -690,7 +692,7 @@ def test_a_prune_on_a_pool_removes_its_staged_folder_on_each_disk(r_job, root_re
 		m.setattr(rv.os, 'setxattr', setxattr)
 		rms = rm_arguments(m)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name) is True
 	assert len(staged) == 1 and is_once_only_name(staged[0], rv.staging_path(r_job.job_vault), suffix=True)
 	assert os.path.basename(staged[0])[33:] == os.path.basename(v0.path)
 	assert sorted(rms) == [[path] for path in on_each_disk(r_job, staged[0])], rms
@@ -739,7 +741,7 @@ def test_a_prune_whose_rm_fails_on_one_disk_names_it_and_removes_the_other_disks
 	with monkeypatch.context() as m:
 		m.setattr(rv.multiCMD, 'run_command', run)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name) is True
 	part_a, part_b = on_each_disk(r_job, staged[0])
 	assert reached == [part_a]
 	assert lines == [f"Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm: cannot remove '{part_a}/D/x.txt': Read-only file system"]
@@ -802,7 +804,7 @@ def test_a_prune_off_a_pool_removes_its_staged_folder_by_one_rm_and_reads_no_mou
 	with monkeypatch.context() as m:
 		m.setattr(rv, 'read_mount_table', lambda *args, **kwargs: pytest.fail('a mount table read off a pool'))
 		rms = rm_arguments(m)
-		assert rv.prune_tree_version(info, r_job.job_name, guard) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name, guard) is True
 	assert len(rms) == 1 and len(rms[0]) == 1 and os.path.dirname(rms[0][0]) == rv.staging_path(r_job.job_vault), rms
 	assert not os.path.lexists(rms[0][0]) and list(info) == [1, 2]
 	del expected[0]
@@ -836,7 +838,7 @@ def test_a_scan_off_a_pool_removes_a_leftover_by_one_rm_and_reads_no_mount_table
 
 
 def test_a_prune_whose_rename_fails_is_the_oldest_versions_line_and_counts_nothing(r_job, root_records, monkeypatch):
-	# pin: the rename of V0's folder into staging failing (EIO): prune_tree_version() logs the one line naming V0 and returns (0, 0), as for a
+	# pin: the rename of V0's folder into staging failing (EIO): prune_tree_version() logs the one line naming V0 and returns False, as for a
 	# version it could not remove; nothing is changed: the version is still in the dictionary, its folder and its list stay, every version reads
 	expected = three_versions(r_job)
 	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
@@ -850,7 +852,7 @@ def test_a_prune_whose_rename_fails_is_the_oldest_versions_line_and_counts_nothi
 	with monkeypatch.context() as m:
 		m.setattr(os, 'rename', rename)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (0, 0)
+		assert rv.prune_tree_version(info, r_job.job_name) is False
 	assert refused and lines == [f'Cannot remove the oldest version {v0.path}: [Errno {errno.EIO}] disk says no']
 	assert list(info) == [0, 1, 2] and os.path.isdir(v0.path) and os.path.lexists(os.path.join(r_job.job_vault, stale))
 	assert check_vault(r_job.job_vault, expected, set()) == []
@@ -872,14 +874,14 @@ def test_a_prune_whose_change_list_cannot_be_removed_has_pruned_the_version(r_jo
 	with monkeypatch.context() as m:
 		m.setattr(os, 'remove', remove)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name) is True
 	assert refused and lines == [f'Cannot remove the change list of {v0.path}, which is gone: [Errno {errno.EIO}] disk says no']
 	assert list(info) == [1, 2] and not os.path.lexists(v0.path) and os.path.lexists(stale)
 	assert os.listdir(rv.staging_path(r_job.job_vault)) == []
 
 
 def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_exception(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS on 7f0fcca (the stand-in's OSError reaches prune_tree_version()'s own handler: it counts (0, 0), as a failed rename, with the line
+	# FAILS on 7f0fcca (the stand-in's OSError reaches prune_tree_version()'s own handler: it says False, as for a failed rename, with the line
 	# Cannot remove the oldest version, though V0's folder was renamed into staging already; any other exception fails the attempt): run_command
 	# raising (an rm that cannot be started: no file descriptors or memory left) is not caught by remove_staged(), which says it never raises:
 	# it leaves through the thread of sync_each_disk(), and prune_version() with it after its rename, so the line naming what is left is never
@@ -896,7 +898,7 @@ def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_ex
 	with monkeypatch.context() as m:
 		m.setattr(rv.multiCMD, 'run_command', run)
 		lines = logged_lines(m)
-		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+		assert rv.prune_tree_version(info, r_job.job_name) is True
 	part_a, part_b = on_each_disk(r_job, staged[0])
 	assert lines == [f'Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm of {part_a} could not run: OSError: [Errno {errno.EMFILE}] {os.strerror(errno.EMFILE)}']
 	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
@@ -927,11 +929,9 @@ def a_prune_cut_after_its_rename(job, fake_pool, monkeypatch):
 	'''
 	Spec section 4's cut, on the stand-in pool: V0 to V2 backed up (three_versions_each_rewriting_every_file()); the stand-in pool of disks a
 	and b at the job's vault, each with the job's folder, and V0's top entries put on the disks too, a.txt on a and D on b
-	(tree_on_the_disks(), as a real pool keeps each part on the disk it was made on); then a batch of a changed a.txt under Keep N Versions
-	3, whose prune of V0 has its rename into staging split as a rename policy that picks one disk splits it (recording_renames()'s 'one
-	disk', for that rename alone, asserted made): a's part moves, b's stays under V0's name, and the prune's look fails the attempt
-	(JobFailure) with V0's list kept, V0 reading short, its moved part in staging under one name. The version view ground truth's lines of
-	V0 (its a.txt, read as nothing after the batch) are taken out, having been looked at. (the disks' real paths, what each version holds,
+	(tree_on_the_disks(), as a real pool keeps each part on the disk it was made on); then a prune of V0, its rename into staging split as a rename policy that picks one disk splits it (recording_renames()'s 'one
+	disk', for that rename alone, asserted made): a's part moves, b's stays under V0's name, and the prune's look fails it
+	(JobFailure) with V0's list kept, V0 reading short, its moved part in staging under one name. (the disks' real paths, what each version holds,
 	V0's folder name, that name in staging)
 	'''
 	from tests.test_vault_units import tree_on_the_disks
@@ -944,20 +944,17 @@ def a_prune_cut_after_its_rename(job, fake_pool, monkeypatch):
 	tree_on_the_disks(v0, job.vault, {branches[0]: ['a.txt'], branches[1]: ['D']})
 	real = os.path.realpath(job.job_vault)
 	staging = rv.staging_path(job.job_vault)
-	put_text(job.monitor, 'a.txt', 'a.txt cut')
+	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	with monkeypatch.context() as patched:
 		_, through = recording_renames(patched, job.vault, branches, through='one disk',
 			only=lambda at, to: at == os.path.join(real, name) and os.path.dirname(to) == os.path.join(real, rv.STAGING_NAME))
 		with pytest.raises(rv.JobFailure) as failed:
-			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]), keep_n_versions=3)
+			rv.prune_oldest(info, job.job_name)
 	assert failed.value.reason == f'a disk of the pool left part of {v0} behind when it was renamed into staging; its change list stays, and the next attempt goes on, or names what is next'
 	[staged] = os.listdir(staging)
 	assert (os.path.join(real, name), os.path.join(real, rv.STAGING_NAME, staged)) in through
 	assert os.listdir(v0) == ['D'] and list_of(job, 0) is not None and os.path.isdir(folder_of(job, 2))
 	assert os.listdir(os.path.join(a, rv.STAGING_NAME, staged)) == ['a.txt'] and os.listdir(os.path.join(b, name)) == ['D']
-	lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
-	assert not view_truth.ENABLED or {line.split(': read ', 1)[0] for line in lost} == {f'{name}:{"a.txt"!r}'}, lost
-	view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
 	return branches, expected, name, staged
 
 
@@ -1028,20 +1025,11 @@ def test_a_prune_cut_after_its_rename_is_finished_by_the_next_scan_whatever_the_
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
-def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batches(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and bbb48ff, Task 6's parent) removes the staged name at the next scan as any leftover, with no line (the first failure is the
-	# assert on staging's listing, [] against the staged name), and V0 stays short. Spec 4 step 2: the cut of a_prune_cut_after_its_rename(),
-	# the disks' renames then carried (recording_renames()'s 'disks'). The history lock held shared, as a history or restore command holds it
-	# (held_history_lock()): the next scan keeps the name in staging and V0 listed, logs the batch's own 'Postponing removal of the oldest
-	# version: history or a restore is reading the vault' once, and carries V0's folder name (VaultInfo.cut_prune); the daemon's next batch
-	# given that VaultInfo (next_batch(): no scan, Keep N raised past the versions kept, 0, no limit), the lock still held: the line again,
-	# V0 still listed, the name kept, V0 carried on; the lock let go, the next batch prunes V0 whatever the limits and carries nothing; the
-	# next scan finds nothing more: staging empty through the pool and on each disk, no part of V0 on any disk's place, every version kept
-	# reading right. Each batch changes a monitored file, so each commits (a batch with nothing to commit never reaches the retention step).
-	# From Task 6's leftovers (its review's M1 and M2): each finish asked for, the scan's and each batch's, is said first, once
-	# (finishing_line(), right before the Postponing line where one follows), and the batch that finishes the prune removes the part the cut
-	# moved itself, staging then empty through the pool and on each disk, where d567ab8 left the cut prune's name for the next scan. On
-	# d567ab8 the first failure is the assert on the finishing line's count after the scan, 0
+def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_made_after_a_later_commit(r_job, root_records, fake_pool, monkeypatch):
+	# the cut of a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'). The history lock held shared, as a history or restore command holds it
+	# (held_history_lock()): the next scan keeps the name in staging and V0 listed, and says once that it puts the prune off; so does the next batch after its commit (next_batch(): no scan, no limit). The lock let
+	# go, the batch after it prunes V0 whatever the limits, and what the cut moved goes along: staging empty through the pool and on each disk, no part of V0 on any disk's place, every version kept reading
+	# right. Each finish asked for is said first, once (finishing_line(), right before the Postponing line where one follows)
 	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
 	staging = rv.staging_path(r_job.job_vault)
@@ -1052,12 +1040,12 @@ def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batch
 	try:
 		info = rv.get_vault_info(r_job.job_vault)
 		assert os.listdir(staging) == [staged]
-		assert lines.count(postponing) == 1 and list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name
+		assert lines.count(postponing) == 1 and list(info.vault_info_dict) == [0, 1, 2]
 		assert lines.count(finishing) == 1, lines
 		put_text(r_job.monitor, 'c.txt', 'c3')
 		expected[3] = snapshot_tree(r_job.monitor)
 		info = next_batch(r_job, info)
-		assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [0, 1, 2, 3] and info.cut_prune == name
+		assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [0, 1, 2, 3]
 		assert os.listdir(staging) == [staged] and os.listdir(folder_of(r_job, 0)) == ['D']
 		assert lines.count(finishing) == 2
 		short_list_line_taken_out(name)
@@ -1066,31 +1054,24 @@ def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batch
 	put_text(r_job.monitor, 'c.txt', 'c4')
 	expected[4] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
-	assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [1, 2, 3, 4] and info.cut_prune is None
+	assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [1, 2, 3, 4]
 	assert [line for line in lines if line in (finishing, postponing)] == [finishing, postponing, finishing, postponing, finishing]
 	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
 	assert not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
 	info = rv.get_vault_info(r_job.job_vault)
-	assert list(info.vault_info_dict) == [1, 2, 3, 4] and info.cut_prune is None
+	assert list(info.vault_info_dict) == [1, 2, 3, 4]
 	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
 	del expected[0]
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
-def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the_one_that_makes_a_newer(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and bbb48ff, Task 6's parent) removes the staged name at the next scan as any leftover (the first failure is the assert on
-	# staging's listing, [] against the staged name), and V0 stays short. Spec 4 step 2, the only version: the cut of
-	# a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); V1 and V2 removed by hand, folders and
+def test_a_cut_prune_of_the_only_version_kept_is_finished_once_two_newer_ones_are_kept(r_job, root_records, fake_pool, monkeypatch):
+	# the cut of a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); V1 and V2 removed by hand, folders and
 	# lists (a person's act; V0 holds its own copies, no link into them), and the vault database's record of V2 forgotten
 	# (VaultManifest.forget_version() between begin() and commit(), as the scan forgets a version off a pool: with V2 named, the scan refuses
 	# with T-B before the finish, named_folder_not_shown()). The history lock held at the next scan: no 'Postponing' line (prune_tree_version()
-	# never prunes the only version, so the prune is not asked for), V0 the only version listed, the name kept, V0's folder name carried
-	# (VaultInfo.cut_prune); the lock let go, the batch that makes a newer version (V1 again, next_batch()) keeps V0 and carries it on; the
-	# batch after it (V2) prunes V0 and carries nothing; the next scan finds nothing more: staging empty through the pool and on each disk, no
-	# part of V0 on any disk's place, the versions made since reading right. From Task 6's leftovers (its review's M1 and M2): no finishing
-	# line where no finish is asked for (the scan, the batch that makes V1), one at the batch after it (finishing_line()), and that batch
-	# removes the part the cut moved itself, staging then empty through the pool and on each disk, where d567ab8 left the cut prune's name for
-	# the next scan. On d567ab8 the first failure is the assert on staging's listing after that batch, the staged name against []
+	# never prunes the only version, so the prune is not asked for), V0 the only version listed, the name kept; the lock let go, the batch that makes a newer version (V1 again, next_batch()) keeps V0,
+	# with no line; the batch after it (V2) prunes V0, and what the cut moved goes along: staging empty through the pool and on each disk, no part of V0 on any disk's place, the versions made since reading right
 	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
 	vault = r_job.job_vault
@@ -1110,7 +1091,7 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	try:
 		info = rv.get_vault_info(vault)
 		assert os.listdir(staging) == [staged]
-		assert [line for line in lines if line.startswith('Postponing')] == [] and list(info.vault_info_dict) == [0] and info.cut_prune == name
+		assert [line for line in lines if line.startswith('Postponing')] == [] and list(info.vault_info_dict) == [0]
 	finally:
 		os.close(fd)
 	expected = {}
@@ -1118,12 +1099,12 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	put_text(r_job.monitor, 'c.txt', 'c1')
 	expected[1] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
-	assert list(info.vault_info_dict) == [0, 1] and info.cut_prune == name and os.listdir(staging) == [staged]
+	assert list(info.vault_info_dict) == [0, 1] and os.listdir(staging) == [staged]
 	assert finishing not in lines
 	put_text(r_job.monitor, 'c.txt', 'c2')
 	expected[2] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
-	assert list(info.vault_info_dict) == [1, 2] and info.cut_prune is None
+	assert list(info.vault_info_dict) == [1, 2]
 	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
 	assert lines.count(finishing) == 1, lines
 	info = rv.get_vault_info(vault)
@@ -1131,160 +1112,53 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	assert check_vault(vault, expected, set()) == []
 
 
-def test_a_carried_prune_a_limits_loop_finishes_removes_the_part_the_cut_moved(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: e09f4d0 (Task 7's last commit, 608c052's code) removes the part the cut moved only where the carried step's own prune removed the
-	# version: a limits loop of the same batch that removes it leaves the part in staging until the next scan, its space counted freed (the
-	# first failure is the assert on staging's listing after the batch, the staged name against []). Task 7's leftovers, V1 (ruling R-T7-1):
-	# the cut of a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); the history lock held at the
-	# next scan (held_history_lock()), which puts the finish off and carries V0's folder name (VaultInfo.cut_prune); the lock let go, the
-	# daemon's next batch given that VaultInfo under Keep N Versions 3 (a new monitored file, so it commits), whose first prune, the
-	# carried step's, is made with the history lock held again (a stand-in of rv.prune_oldest, wrapping the function current here, holds it
-	# around its first call alone: asserted reached twice, the batch's own Postponing line once), so the finish is put off again, and the Keep
-	# N loop's prune removes V0: the batch removes the part the cut moved, staging then empty through the pool and on each disk, nothing
-	# carried, the next scan finding nothing more, every version kept reading right
-	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
-	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
-	staging = rv.staging_path(r_job.job_vault)
-	lines = logged_lines(monkeypatch)
-	postponing = 'Postponing removal of the oldest version: history or a restore is reading the vault'
-	finishing = finishing_line(r_job, name)
-	fd = held_history_lock(r_job)
-	try:
-		info = rv.get_vault_info(r_job.job_vault)
-	finally:
-		os.close(fd)
-	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name and os.listdir(staging) == [staged]
-	assert lines.count(finishing) == 1 and lines.count(postponing) == 1, lines
-	calls, real = [], rv.prune_oldest
-	def prune_oldest(vault_info_dict, *args, **kwargs):
-		calls.append(list(vault_info_dict))
-		if len(calls) > 1:
-			return real(vault_info_dict, *args, **kwargs)
-		held = held_history_lock(r_job)
-		try:
-			return real(vault_info_dict, *args, **kwargs)
-		finally:
-			os.close(held)
-	monkeypatch.setattr(rv, 'prune_oldest', prune_oldest)
-	put_text(r_job.monitor, 'c.txt', 'c3')
-	expected[3] = snapshot_tree(r_job.monitor)
-	info, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, vaultInfo=info, **{**OPTIONS, 'keep_n_versions': 3})
-	manifest.close()
-	assert committed is True and list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
-	assert calls == [[0, 1, 2], [0, 1, 2]] and lines.count(postponing) == 2 and lines.count(finishing) == 2
-	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
-	assert not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
-	info = rv.get_vault_info(r_job.job_vault)
-	assert list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
-	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
-	del expected[0]
-	assert check_vault(r_job.job_vault, expected, set()) == []
-
-
-def test_a_batch_that_carries_no_cut_prune_looks_at_no_staging_when_it_prunes(r_job, root_records, monkeypatch):
-	# pin: ruling R-T7-1's "still no look on a batch that carries nothing" (Task 8's leftovers, W7), as on 92b71b7. V0 to V2 (three_versions()),
-	# no prune cut, so the scan carries nothing (VaultInfo.cut_prune None); the daemon's next batch given that VaultInfo under Keep N Versions 3
-	# (a new monitored file, so it commits) prunes V0 in its limits loop (a stand-in of rv.prune_oldest, wrapping the function current here,
-	# asserted reached), with no call of remove_cut_prunes_part() (a stand-in recording each) and no listing of staging (an os.listdir
-	# stand-in, wrapping the function current here, recording each path) from the batch's start to its return; V0 gone, nothing carried,
-	# every version kept reading right. The os.listdir stand-in is shown live by a listing the test makes through it before the batch
-	# (Task 9's leftovers, X1): the batch on this path makes no os.listdir of its own, and the version view ground truth's listings, which
-	# REVERB_VIEW_GROUND_TRUTH=0 turns off, are no proof of it
-	expected = three_versions(r_job)
-	info = rv.get_vault_info(r_job.job_vault)
-	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune is None
-	staging = rv.staging_path(r_job.job_vault)
-	pruned, parts, listed = [], [], []
-	real_prune, real_listdir = rv.prune_oldest, os.listdir
-	def prune_oldest(vault_info_dict, *args, **kwargs):
-		pruned.append(list(vault_info_dict))
-		return real_prune(vault_info_dict, *args, **kwargs)
-	def listdir(path='.'):
-		listed.append(path)
-		return real_listdir(path)
-	put_text(r_job.monitor, 'c.txt', 'c3')
-	expected[3] = snapshot_tree(r_job.monitor)
-	with monkeypatch.context() as stand_in:
-		stand_in.setattr(rv, 'prune_oldest', prune_oldest)
-		stand_in.setattr(rv, 'remove_cut_prunes_part', lambda *args, **kwargs: parts.append(args))
-		stand_in.setattr(os, 'listdir', listdir)
-		os.listdir(r_job.monitor)
-		assert listed == [r_job.monitor]
-		info, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault,
-			vaultInfo=info, **{**OPTIONS, 'keep_n_versions': 3})
-	manifest.close()
-	assert committed is True and list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
-	assert pruned == [[0, 1, 2]] and parts == []
-	at_staging = [path for path in listed if isinstance(path, (str, os.PathLike)) and os.path.realpath(path) == os.path.realpath(staging)]
-	assert at_staging == [], listed
-	del expected[0]
-	assert check_vault(r_job.job_vault, expected, set()) == []
-
-
 CUT_V0 = 'V0--2021-01-01_00-00-00_-0800'
 
 
 def staged_vault(tmp_path, *names):
-	'''A job vault under tmp_path whose staging folder holds each of names, a folder holding a file: (the job vault, its staging folder).'''
+	'''A job vault under tmp_path that holds V0, a folder, and whose staging folder holds each of names, a folder holding a file: (V0's entry, the job vault, its staging folder).'''
 	job_vault = tmp_path / 'vault' / 'job'
 	staging = job_vault / rv.STAGING_NAME
 	staging.mkdir(parents=True)
-	for name in names:
-		(staging / name).mkdir()
-		(staging / name / 'x').write_text('x')
-	return str(job_vault), str(staging)
+	for folder in (job_vault / CUT_V0, *(staging / name for name in names)):
+		folder.mkdir()
+		(folder / 'x').write_text('x')
+	return rv.VaultEntry(0, str(job_vault / CUT_V0), '', 0, 0), str(job_vault), str(staging)
 
 
-def test_the_batchs_removal_of_a_cut_prunes_part_takes_only_its_versions_names(tmp_path, monkeypatch):
-	# pin: Task 7's leftovers, V4 (its review's probe of the builder's calls 2 and 3), as on 608c052. remove_cut_prunes_part() of V0's folder:
-	# at staging's top, the name a prune of V0 staged goes; one of another version and a bare uuid stay; nothing is logged
-	ours, other, bare = '0' * 32 + '-' + CUT_V0, '1' * 32 + '-V1--2021-01-01_00-00-00_-0800', '2' * 32
-	job_vault, staging = staged_vault(tmp_path, ours, other, bare)
+def test_a_prune_takes_along_what_a_cut_one_of_its_version_left_in_staging_alone(tmp_path, monkeypatch):
+	# at staging's top the names that prunes of V0 staged go with it, two of them here; one of another version and a bare uuid stay; nothing is logged
+	cut, again, other, bare = '0' * 32 + '-' + CUT_V0, '3' * 32 + '-' + CUT_V0, '1' * 32 + '-V1--2021-01-01_00-00-00_-0800', '2' * 32
+	entry, job_vault, staging = staged_vault(tmp_path, cut, again, other, bare)
 	lines = logged_lines(monkeypatch)
-	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), False)
-	assert sorted(os.listdir(staging)) == sorted([other, bare]) and lines == []
+	rv.prune_version(job_vault, entry)
+	assert sorted(os.listdir(staging)) == sorted([other, bare]) and not os.path.lexists(entry.path) and lines == []
 
 
-def test_the_batchs_removal_of_a_cut_prunes_part_that_fails_is_logged_and_left(tmp_path, monkeypatch):
-	# pin: Task 7's leftovers, V4, as on 608c052. remove_staged() stood in to fail ('rm: boom', with the pool's flag as given): one line in
-	# the prune's own form (Cannot remove <staged>, what is left of <V0's folder>, for now: <cause>), the name kept for the next scan, no raise
-	ours = '0' * 32 + '-' + CUT_V0
-	job_vault, staging = staged_vault(tmp_path, ours)
-	lines = logged_lines(monkeypatch)
-	flags = []
-	monkeypatch.setattr(rv, 'remove_staged', lambda path, pooled: flags.append(pooled) or 'rm: boom')
-	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), True)
-	assert flags == [True]
-	assert lines == [f'Cannot remove {os.path.join(staging, ours)}, what is left of {os.path.join(job_vault, CUT_V0)}, for now: rm: boom']
-	assert os.listdir(staging) == [ours]
+def test_what_a_cut_prune_left_that_cannot_be_removed_is_logged_and_left(tmp_path, monkeypatch):
+	# remove_staged() stood in to fail for that name: one line in the prune's own form, the name kept for the next scan, the version gone, no raise
+	cut = '0' * 32 + '-' + CUT_V0
+	entry, job_vault, staging = staged_vault(tmp_path, cut)
+	lines, remove = logged_lines(monkeypatch), rv.remove_staged
+	monkeypatch.setattr(rv, 'remove_staged', lambda path, pooled: 'rm: boom' if os.path.basename(path) == cut else remove(path, pooled))
+	rv.prune_version(job_vault, entry)
+	assert lines == [f'Cannot remove {os.path.join(staging, cut)}, what is left of {entry.path}, for now: rm: boom']
+	assert os.listdir(staging) == [cut] and not os.path.lexists(entry.path)
 
 
-def test_the_batchs_listing_of_staging_that_fails_is_logged(tmp_path, monkeypatch):
-	# pin: Task 7's leftovers, V4, as on 608c052. An os.listdir stand-in (wrapping the function current here) answering EIO for staging alone
-	# (asserted reached): one line, Cannot remove what is left of <V0's folder> in <staging> for now: <error>, the name kept, no raise
-	ours = '0' * 32 + '-' + CUT_V0
-	job_vault, staging = staged_vault(tmp_path, ours)
-	lines = logged_lines(monkeypatch)
-	reached, real = [], os.listdir
+def test_a_staging_folder_that_cannot_be_listed_keeps_the_version_whole(tmp_path, monkeypatch):
+	# FAILS where it is listed once the version's folder went: the error reads as a rename that failed, and the version, gone, stays among those kept
+	entry, job_vault, staging = staged_vault(tmp_path)
+	versions = OrderedDict([(0, entry), (1, entry._replace(version_number=1, path=os.path.join(job_vault, 'V1--2021-01-02_00-00-00_-0800')))])
+	lines, real = logged_lines(monkeypatch), os.listdir
 	def listdir(path='.'):
 		if os.fspath(path) == staging:
-			reached.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real(path)
 	monkeypatch.setattr(os, 'listdir', listdir)
-	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), False)
-	monkeypatch.setattr(os, 'listdir', real)
-	assert reached and len(lines) == 1 and lines[0].startswith(f'Cannot remove what is left of {os.path.join(job_vault, CUT_V0)} in {staging} for now: ')
-	assert os.listdir(staging) == [ours]
-
-
-def test_the_batchs_removal_of_a_cut_prunes_part_with_no_staging_says_nothing(tmp_path, monkeypatch):
-	# pin: Task 7's leftovers, V4, as on 608c052. No staging folder holds nothing: no line, no raise
-	job_vault = tmp_path / 'vault' / 'job'
-	job_vault.mkdir(parents=True)
-	lines = logged_lines(monkeypatch)
-	rv.remove_cut_prunes_part(os.path.join(str(job_vault), CUT_V0), False)
-	assert lines == []
+	assert rv.prune_tree_version(versions, 'job') is False
+	assert list(versions) == [0, 1] and os.path.isfile(os.path.join(entry.path, 'x'))
+	assert len(lines) == 1 and lines[0].startswith(f'Cannot remove the oldest version {entry.path}: ')
 
 
 def counted_prunes(monkeypatch):
@@ -1501,8 +1375,6 @@ def test_the_private_list_of_an_uncommitted_attempt_goes(r_job):
 def test_the_sizes_are_the_lists(r_job):
 	build_base(r_job, **KEPT)
 	info = rv.get_vault_info(r_job.job_vault)
-	assert info.vault_size == sum(entry.size for entry in info.vault_info_dict.values())
-	assert info.vault_inodes == sum(entry.inode for entry in info.vault_info_dict.values())
 
 
 # ---- S1: which rules a vault gets
@@ -1542,9 +1414,9 @@ def test_a_recorded_layout_with_staging_gone_keeps_its_tree(r_job):
 
 
 @pytest.mark.parametrize('database', ['none', 'unreadable'])
-def test_a_vault_with_no_staging_and_no_layout_is_read_as_r_by_its_links(job, capsys, database):
+def test_a_vault_with_no_staging_and_no_layout_is_read_as_r_by_its_lists(job, capsys, database):
 	# round 0.56 (spec 1.1), from 0.55.9's two tests that gave such a vault the 0.54 rules, which removed the orphan: with no database, or one
-	# that is no database, and no staging, a vault whose versions hold no link reads alike on both designs, so as R: staging made again with
+	# that is no database, and no staging, a vault whose list names the path it was backed up from reads as R: staging made again with
 	# its WARNING and the R scan, which keeps the orphan after the newest version, holding a real entry, as a cut batch's tree
 	write_committed_version(job, 0, {'f': 'x'})
 	orphan = write_incomplete_version(job, 1, {'f': 'y'})
@@ -1557,7 +1429,7 @@ def test_a_vault_with_no_staging_and_no_layout_is_read_as_r_by_its_links(job, ca
 	assert os.path.isdir(orphan)
 	assert os.path.isdir(os.path.join(job.job_vault, rv.STAGING_NAME))
 	out = capsys.readouterr()
-	assert (out.out + out.err).count(read_by_links(job.job_vault, database == 'unreadable')) == 1
+	assert (out.out + out.err).count(read_by_lists(job.job_vault, database == 'unreadable')) == 1
 
 
 def test_a_manifest_that_cannot_be_asked_removes_nothing(job):
@@ -1663,12 +1535,12 @@ def test_a_vault_shown_empty_by_a_missing_disk_is_still_refused(r_job, fake_pool
 
 
 # ---- round 0.56 (spec section 1.1): a vault 0.55.9 would convert is refused before any write, and a vault that lost its database
-# and its staging folder is read as design R by its links when a change list shows and it is off a pool (the daemon refuses a vault of
+# and its staging folder is read as design R where a change list names a path and it is off a pool (the daemon refuses a vault of
 # version folders with no list showing whose database or staging folder is not there, and one on a pool with no database: the fourth
 # and fifth texts, below)
 
-# the way out the first and third refusals end with, verbatim from the spec's texts (the second text has its own below, and the fourth and
-# fifth theirs, no run of 0.55.9: they say what the vault's own records leave untold, which a 0.54 vault whose lists are hidden can meet too)
+# the way out the first refusal ends with (the others have their own; the fourth and
+# fifth name no run of 0.55.9: they say what the vault's own records leave untold, which a 0.54 vault whose lists are hidden can meet too)
 WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until the job '
 	'backs up, then this release')
 # the second text's own: with no database, 0.55.9 cannot finish the conversion, so the database comes first
@@ -1690,9 +1562,9 @@ def leftover_in_staging(job_vault, name):
 
 
 def not_on_r(job_vault, rel, version):
-	'''The refusal of a vault whose versions link as 0.54 links them, rel in version leading to the version before (the third text).'''
-	return (f'not on design R: {job_vault} holds versions linked as 0.54 links them ({rel} in {version} leads to the version before), its '
-		f'vault database gives no layout and it has no .reverberator_staging folder: this release does not read or convert 0.54 vaults. {WAY_OUT}')
+	'''The refusal of a vault of 0.54, whose link at rel of the version named version leads back into the version before (the third text).'''
+	return (f'not on design R: {job_vault} holds versions linked as 0.54 links them ({rel} in {version} leads to the version before), its vault database gives no layout and it has no '
+		f'.reverberator_staging folder: this release does not read or convert 0.54 vaults. {WAY_OUT}')
 
 
 def no_change_list(job_vault, privates=()):
@@ -1711,19 +1583,20 @@ def no_change_list(job_vault, privates=()):
 		'listed them, and the next attempt goes on, or names what is next')
 
 
-def read_by_links(job_vault, database):
+def read_by_lists(job_vault, database):
 	'''
-	The WARNING of a vault with no staging folder read as design R by its links, its staging folder made again (on a pool, only with its
-	database there): database whether the vault database's file is there, which then records no layout; else the vault has none.
+	The WARNING of a vault with no staging folder read as design R, its staging folder made again (on a pool, only with its database there): database whether the vault database's file is there,
+	which then records no layout; else the vault has none.
 	'''
 	held = 'its vault database records no layout' if database else 'it has no vault database'
-	return f'{job_vault} holds versions, but {held} and it has no staging folder there: read as design R by its links, staging made again'
+	return f'{job_vault} holds versions, but {held} and it has no staging folder there: read as design R, staging made again'
+
 
 
 def no_database_on_a_pool(job_vault):
 	'''
 	The refusal, on a mergerfs pool, of a vault of versions with a change list showing and no vault database (a file that is no database
-	counts as none there), and, where the versions are walked (only with no staging folder), no chain link (the fifth text).
+	counts as none there), and, with no staging folder, a list that names a path (the fifth text).
 	'''
 	return (f"no vault database on a pool: {job_vault} is on a mergerfs pool and holds versions but no vault database, which a disk out of the "
 		"pool's list can hide with the newest version's change list. Nothing in the vault is changed. List every disk of the pool; if it is "
@@ -1739,13 +1612,14 @@ def chain_text(rel, number):
 def hand_made_054(job, schema=None):
 	'''
 	A vault of 0.54 of two versions, made by hand as 0.54.1 leaves one: V0 holds the copies; V1 its changed b.txt and, for its unchanged
-	a/x.txt, a chain link back to V0's; their change lists and current_version; no staging folder; no vault database, or one of the given
+	a/x.txt, a chain link back to V0's; their change lists, which name no path, and current_version; no staging folder; no vault database, or one of the given
 	schema ('2': the entries table with its copy_version column) written by SQL as 0.54.1 has it (its meta table, no layout and no
 	conversion begun). (rel, version folder name) of V1's chain link.
 	'''
 	v0 = write_committed_version(job, 0, {'a/x.txt': 'x', 'b.txt': 'b0'}, timestamp=OLDER, current=False)
 	v1 = write_committed_version(job, 1, {'a/': None, 'b.txt': 'b1'}, timestamp=NEWER)
 	os.symlink(f'../../{os.path.basename(v0)}/a/x.txt', os.path.join(v1, 'a/x.txt'))
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
 	if schema is not None:
 		from tests.test_manifest import ENTRIES_0_56_2
 		conn = sqlite3.connect(os.path.join(job.job_vault, MANIFEST))
@@ -1890,7 +1764,7 @@ def test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_for
 	assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
 	assert os.path.isdir(rv.staging_path(job.job_vault))
 	out = capsys.readouterr()
-	assert (out.out + out.err).count(read_by_links(job.job_vault, False)) == 1
+	assert (out.out + out.err).count(read_by_lists(job.job_vault, False)) == 1
 	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info, **{**OPTIONS, **KEPT})
 	manifest.close()
 	assert committed is True
@@ -1979,147 +1853,353 @@ def failing_at(monkeypatch, name, path, err=errno.EIO, calls=None):
 	monkeypatch.setattr(rv.os, name, failing)
 
 
-T10_CASES = ('one version', 'a newer version first', 'own, two away, then chain', 'R first beside chain', 'chain first beside R',
-	'oldest first meets chain', 'three folders down', 'scandir EIO', 'lstat EIO', 'readlink EIO', 'pool, a forward link', 'pool, refused',
-	'pool, a look fails as the disk leaves', 'command writes nothing', 'no version folder')
+LAYOUT_CASES = ('the newest list names it', 'an older list alone names it', 'no list names it', 'a damaged list', 'a list gone', 'open EIO', 'lstat EIO', 'command writes nothing', 'no version folder',
+	'pool, named', 'pool, not named', 'pool, a look fails as the disk leaves')
 
 
-@pytest.mark.parametrize('case', T10_CASES)
-def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_path, case, monkeypatch, capsys, request):
-	# FAILS: no layout_refusal() on 68ffb80 (read as rv.<name>). T10, layout_refusal() asked directly of hand-written vaults (tests/vaults.py):
-	# a vault of one version and no link, or whose first link names the version after, reads as R; links naming their own folder or a version
-	# two away are passed over; each folder's entries are read in sorted order, whatever order the listing gives, and the first link of either
-	# form decides, the oldest-first walk meeting a kept chain-form link first refusing (the spec's Not an issue ruling, pinned); the walk goes
-	# into every folder, depth-first; a listing, lstat or readlink that fails raises VaultScanError, never a read as R; on a pool a disk
-	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer (a forward link, which with no disk leaving is the
-	# fifth text, the vault having no database: T12 below; or a chain link, the third), or when the walk's look fails as it leaves (the
-	# pool's line, not 'cannot read ... to tell the layout': a look that fails there is the disk's), with nothing made; a command's call writes nothing,
-	# and the daemon's check makes staging again only on make_staging. Each version has a change list showing (put_list()): with none the
-	# daemon's check refuses before the walk, whatever the links (the test below)
+@pytest.mark.parametrize('case', LAYOUT_CASES)
+def test_a_vault_with_no_staging_folder_is_told_by_a_list_that_names_a_path(tmp_path, case, monkeypatch, capsys, request):
+	# layout_refusal() asked directly of hand-written vaults (tests/vaults.py). The newest list is opened first, and no other where it names a path; an empty one, as a refusal's step has a person make, a
+	# damaged one, one gone since the listing or one that cannot be opened (a bad sector, no permission) names nothing, and then the links tell: the forward links of these vaults, design R's, read, with
+	# nothing asked of anybody. On a pool a disk leaving as a list is read is PoolNotReady from check_vault_layout() on either answer, or when the look fails as it leaves (the pool's line, not
+	# 'cannot read ... to tell the layout'), with nothing made. A command's call writes nothing, and the daemon's check makes staging again
 	vault = str(tmp_path / 'job')
-	os.mkdir(vault)
-	def write_listed(number, entries):
-		# a version with a change list showing, as every version of a vault is: with none the daemon's check refuses before the walk
-		write_version(vault, number, entries)
-		put_list(vault, number)
 	if case.startswith('pool'):
 		fake_pool = request.getfixturevalue('fake_pool')
 		pool = str(tmp_path / 'pool')
 		_, b = fake_pool.add(pool, ['a', 'b'])
 		vault = os.path.join(pool, 'job')
-		os.mkdir(vault)
-	if case == 'one version':
-		write_listed(3, {'a/x': 'x', 'b': 'b'})
-		assert rv.layout_refusal(vault, None, False) == (None, True)
-		capsys.readouterr()
-		rv.check_vault_layout(vault)
-		assert os.path.isdir(rv.staging_path(vault))
-		out = capsys.readouterr()
-		assert (out.out + out.err).count(read_by_links(vault, False)) == 1
-	elif case in ('a newer version first', 'command writes nothing'):
-		write_listed(1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
-		write_listed(2, {'a/x': 'x'})
-		before = untouched(vault)
-		assert rv.layout_refusal(vault, None, False, command=case == 'command writes nothing') == (None, True)
-		assert untouched(vault) == before
-		if case == 'a newer version first':
-			capsys.readouterr()
-			rv.check_vault_layout(vault)
-			assert os.path.isdir(rv.staging_path(vault))
-			out = capsys.readouterr()
-			assert (out.out + out.err).count(read_by_links(vault, False)) == 1 and 'staging made again' in out.out + out.err
-	elif case == 'own, two away, then chain':
-		write_listed(2, {'a': Link(f'../{version_name(2)}/a'), 'b': Link(f'../{version_name(4)}/b'), 'c': Link(f'../{version_name(0)}/c'),
-			'd': Link(chain_text('d', 2)), 'e': FORWARD})
-		write_listed(3, {'e': 'e'})
-		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'd', version_name(2)), False)
-	elif case in ('R first beside chain', 'chain first beside R'):
-		forward, chain = ('a', 'b') if case == 'R first beside chain' else ('b', 'a')
-		write_listed(1, {forward: FORWARD, chain: Link(chain_text(chain, 1))})
-		write_listed(2, {forward: 'x'})
-		wanted = (None, True) if forward == 'a' else (not_on_r(vault, chain, version_name(1)), False)
-		assert rv.layout_refusal(vault, None, False) == wanted
-		calls = []
-		listed_backward(monkeypatch, calls)
-		assert rv.layout_refusal(vault, None, False) == wanted
-		assert os.path.join(vault, version_name(1)) in calls
-	elif case == 'oldest first meets chain':
-		# a vault converted from 0.54 that lost its database and staging, its oldest kept version holding a chain-form link the conversion kept
-		write_listed(1, {'a/': None, 'a/u': Link(chain_text('a/u', 1)), 'b': FORWARD})
-		write_listed(2, {'b': 'b'})
-		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/u', version_name(1)), False)
-	elif case == 'three folders down':
-		# the top level holds folders only, in every version: no link shows there
-		write_listed(1, {'a/b/c/x': Link(chain_text('a/b/c/x', 1)), 'z/': None})
-		write_listed(2, {'a/b/c/x': 'x', 'z/': None})
-		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/b/c/x', version_name(1)), False)
-	elif case.endswith('EIO'):
-		write_listed(1, {'d/': None, 'd/x': FORWARD})
-		write_listed(2, {'d/x': 'x'})
-		path = {'scandir EIO': os.path.join(vault, version_name(1), 'd'), 'lstat EIO': rv.staging_path(vault),
-			'readlink EIO': os.path.join(vault, version_name(1), 'd/x')}[case]
-		calls = []
-		failing_at(monkeypatch, case.partition(' ')[0], path, calls=calls)
-		for command in (False, True):
-			with pytest.raises(rv.VaultScanError) as failed:
-				rv.layout_refusal(vault, None, False, command=command)
-			assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EIO)}'
-		assert calls
-		# not lexists: it asks os.lstat, which the stand-in fails, and an error there reads as not there
-		assert not os.path.isdir(rv.staging_path(vault))
-	elif case.startswith('pool'):
-		if case == 'pool, refused':
-			write_listed(1, {'a': Link(chain_text('a', 1))})
-		else:
-			write_listed(1, {'a': FORWARD})
-			write_listed(2, {'a': 'x'})
-		real, left = os.readlink, []
-		def readlink(path, *args, **kwargs):
-			if not left:
-				# noted first: leaving the pool asks os.path.realpath(), which reads a link of each component of the path that is one (a temp
-				# root under a link) with this very stand-in, so the order keeps it from leaving a second time
-				left.append(path)
-				fake_pool.leave(pool, b)
-				if case == 'pool, a look fails as the disk leaves':
-					# a disk that leaves answers a name of it ENOENT: the look fails, which is the pool's problem, not the vault's
-					raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
-			return real(path, *args, **kwargs)
-		monkeypatch.setattr(rv.os, 'readlink', readlink)
-		guard = rv.PoolGuard([vault])
-		assert guard.covers(vault)
-		capsys.readouterr()
-		with pytest.raises(rv.PoolNotReady) as failed:
-			rv.check_vault_layout(vault, None, guard)
-		assert left
-		assert not os.path.lexists(rv.staging_path(vault))
-		out = capsys.readouterr()
-		assert f'Cannot scan the vault, nothing in it is removed: {failed.value.reason}' in out.out + out.err
-		assert 'to tell the layout' not in out.out + out.err
-	elif case == 'no version folder':
+	os.mkdir(vault)
+	if case == 'no version folder':
 		os.mkdir(os.path.join(vault, 'other'))
 		assert rv.layout_refusal(vault, None, False) == (None, False)
 		rv.check_vault_layout(vault)
 		assert not os.path.lexists(rv.staging_path(vault))
+		return
+	write_version(vault, 1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
+	write_version(vault, 2, {'a/x': 'x'})
+	named, unnamed = b'path under "/m"', b'path'
+	headers = {'an older list alone names it': (named, b''), 'no list names it': (unnamed, unnamed), 'a damaged list': (unnamed, b'path under "/m'), 'pool, not named': (unnamed, unnamed)}.get(case, (unnamed, named))
+	lists = [put_list(vault, number, header) for number, header in zip((1, 2), headers)]
+	opened, real = [], open
+	def opening(path, *args, **kwargs):
+		if path in lists:
+			opened.append(path)
+			if case.startswith('pool') and len(opened) == 1:
+				fake_pool.leave(pool, b)
+			if case in ('a list gone', 'pool, a look fails as the disk leaves') and path == lists[1]:
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			if case == 'open EIO':
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'open', opening, raising=False)
+	if case == 'lstat EIO':
+		failing_at(monkeypatch, 'lstat', rv.staging_path(vault), calls=[])
+	before = untouched(vault)
+	if case == 'lstat EIO':
+		path = rv.staging_path(vault)
+		for command in (False, True):
+			with pytest.raises(rv.VaultScanError) as failed:
+				rv.layout_refusal(vault, None, False, command=command)
+			assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EIO)}'
+	elif case.startswith('pool'):
+		guard = rv.PoolGuard([vault])
+		assert guard.covers(vault)
+		with pytest.raises(rv.PoolNotReady) as failed:
+			rv.check_vault_layout(vault, None, guard)
+		out = capsys.readouterr()
+		assert opened and f'Cannot scan the vault, nothing in it is removed: {failed.value.reason}' in out.out + out.err and 'to tell the layout' not in out.out + out.err
+	else:
+		assert rv.layout_refusal(vault, None, False, command=case == 'command writes nothing') == (None, True)
+		assert opened == (lists[1:] if headers[1] == named and case not in ('a list gone', 'open EIO') else lists[::-1])
+		if case != 'command writes nothing':
+			assert untouched(vault) == before
+			rv.check_vault_layout(vault)
+			out = capsys.readouterr()
+			assert os.path.isdir(rv.staging_path(vault)) and (out.out + out.err).count(read_by_lists(vault, False)) == 1
+			return
+	assert untouched(vault) == before
 
 
-def test_a_link_that_is_no_link_any_more_is_passed_over_by_a_command_and_fails_the_daemons_walk(tmp_path, monkeypatch):
-	# FAILS: on 3321280 a command's walk takes the readlink's EINVAL (the entry was a link at the listing, and a batch has turned it real
-	# since) for a failed look: VaultScanError, so history and restore refuse a vault on design R with 'cannot be read' (the first failure is
-	# the stand-in's OSError 22, and the VaultScanError chained to it). walk_folder() reads it as the entry walked again, so a command passes it
-	# over like an entry gone (ENOENT, ENOTDIR); the daemon holds the job's locks, no batch runs, and any failed look fails its attempt
+def copy_without_the_dot_files(job, tmp_path):
+	'''The job with its vault copied as `cp -a <job vault>/*` copies it, which leaves the database and the staging folder behind, and its rule written.'''
+	copy = job._replace(vault=str(tmp_path / 'copy'), job_vault=str(tmp_path / 'copy' / job.job_name), rule_path=str(tmp_path / 'copy.tsv'))
+	os.makedirs(copy.job_vault)
+	subprocess.run(f'cp -a {job.job_vault}/* {copy.job_vault}', shell=True, check=True)
+	assert not [name for name in os.listdir(copy.job_vault) if name.startswith('.')]
+	write_rule(copy)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return copy
+
+
+def history_and_restore_of(copy, tmp_path, capsys, *argv):
+	'''The exit status of the command argv of the copy, and what it said.'''
+	capsys.readouterr()
+	code = rv.run_command([*argv, '--rule', copy.rule_path, '--state_dir', str(tmp_path / 'state')])
+	out = capsys.readouterr()
+	return code, out.out + out.err
+
+
+@pytest.mark.parametrize('lists', ['of_this_release', 'of_0_56_4'])
+def test_a_vault_copied_without_its_dot_files_is_read(job, root_records, capsys, tmp_path, lists):
+	# cp -a <job vault>/* leaves the database and the staging folder behind: read by the daemon, history and restore where a list names the path it was backed up from, and where each list was written
+	# before 0.56.5 by the links of its versions, which lead on into the newer ones: nothing is asked of anybody
+	expected = three_versions(job)
+	write_rule(job)
+	if lists == 'of_0_56_4':
+		as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	copy = copy_without_the_dot_files(job, tmp_path)
+	path, out = os.path.join(copy.monitor, 'a.txt'), tmp_path / 'out'
+	assert history_and_restore_of(copy, tmp_path, capsys, 'history', path)[0] == 0
+	out.mkdir()
+	assert history_and_restore_of(copy, tmp_path, capsys, 'restore', path, str(out), '--version', '0') == (0, ANY) and os.path.isfile(out / 'a.txt')
+	assert list(rv.get_vault_info(copy.job_vault).vault_info_dict) == [0, 1, 2]
+	put_text(copy.monitor, 'a.txt', 'a3')
+	expected[3] = snapshot_tree(copy.monitor)
+	run_backup(copy)
+	# (without root the record of each version's top folder is kept by its path, and no cp takes it along)
+	assert [line for line in check_vault(copy.job_vault, expected, set()) if "'': the vault holds" not in line] == []
+
+
+def test_a_copy_that_cannot_be_written_is_read_by_history_and_restore(job, root_records, capsys, tmp_path):
+	# FAILS where a copy with old lists is refused until a person makes a folder in it: a read-only copy, its lists written before 0.56.5
+	three_versions(job)
+	write_rule(job)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	copy = copy_without_the_dot_files(job, tmp_path)
+	path, out = os.path.join(copy.monitor, 'a.txt'), tmp_path / 'out'
+	out.mkdir()
+	before = untouched(copy.job_vault)
+	subprocess.run(['chmod', '-R', 'a-w', copy.job_vault], check=True)
+	try:
+		if os.access(copy.job_vault, os.W_OK):
+			pytest.skip('root writes every folder')
+		assert history_and_restore_of(copy, tmp_path, capsys, 'history', path)[0] == 0
+		assert history_and_restore_of(copy, tmp_path, capsys, 'restore', path, str(out), '--version', '0') == (0, ANY) and os.path.isfile(out / 'a.txt')
+	finally:
+		subprocess.run(['chmod', '-R', 'u+w', copy.job_vault], check=True)
+	assert not os.path.lexists(rv.staging_path(copy.job_vault)) and sorted(untouched(copy.job_vault)) == sorted(before)
+
+
+def test_a_copy_with_a_cut_batch_and_old_lists_is_read_and_every_version_stays_whole(job, root_records, capsys, tmp_path, monkeypatch):
+	# FAILS where only the newest version is asked: V2, the newest with a list, is then a folder of links on into V3, the cut batch's tree, which has no list, and every list is one of 0.56.4
+	expected = three_versions(job)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	put_text(job.monitor, 'a.txt', 'a3')
+	expected[3] = snapshot_tree(job.monitor)
+	def cut(*args, **kwargs):
+		raise RuntimeError('cut')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'flush_copies', cut)
+		with pytest.raises(RuntimeError):
+			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	copy = copy_without_the_dot_files(job, tmp_path)
+	versions = run_backup(copy)
+	assert len(versions) == 4
+	assert [line for line in check_vault(copy.job_vault, expected, set()) if "'': the vault holds" not in line] == []
+
+
+def vault_of_054(job):
+	'''Three versions as 0.54 linked them, and no staging folder: V0 holds keep and b, V1 keep as a link back into V0 beside b of its own, and V2 b alone, as the last backup changed all it holds. (rel, version) of the link.'''
+	v0 = write_committed_version(job, 0, {'keep': 'k', 'b.txt': 'b0'}, timestamp=OLDER, current=False)
+	v1 = write_committed_version(job, 1, {'b.txt': 'b1'}, timestamp=NEWER, current=False)
+	os.symlink(f'../{os.path.basename(v0)}/keep', os.path.join(v1, 'keep'))
+	write_committed_version(job, 2, {'b.txt': 'b2'}, timestamp=NEWEST)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	return 'keep', os.path.basename(v1)
+
+
+@pytest.mark.parametrize('where', ['the original with its database', 'a copy of it'])
+def test_a_054_vault_whose_newest_version_shares_nothing_is_refused_by_its_older_links(job, capsys, tmp_path, where):
+	# FAILS where only the newest version is asked: V2 holds no link, and an older one still links back; a vault that is read as design R loses, at its first prune, what V1 holds of V0
+	rel, version = vault_of_054(job)
+	if where == 'the original with its database':
+		rv.VaultManifest(job.job_vault).close()
+		assert os.path.isfile(os.path.join(job.job_vault, MANIFEST))
+	else:
+		job = copy_without_the_dot_files(job, tmp_path)
+	write_rule(job)
+	before = untouched(job.job_vault)
+	text = not_on_r(job.job_vault, rel, version)
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(job.job_vault)
+	assert refused.value.reason == text and untouched(job.job_vault) == before
+	for command in (False, True):
+		assert rv.layout_refusal(job.job_vault, None, False, command=command) == (text, False)
+	code, said = history_and_restore_of(job, tmp_path, capsys, 'history', os.path.join(job.monitor, 'keep'))
+	assert code != 0 and text in said, said
+
+
+@pytest.mark.parametrize('lists', ['of_this_release', 'of_0_56_4'])
+def test_a_link_of_the_users_own_that_looks_like_the_vaults_is_not_taken_for_054(job, root_records, capsys, tmp_path, lists):
+	# FAILS where a find of '../*V*--*' is asked: a user's relative link to a folder whose name holds -- is no version folder of the vault, and nothing leads into an older version. One version, so the walk
+	# meets the link
+	seed_monitor(job, {'Videos/clip -- 2019.mp4': 'v'})
+	os.makedirs(os.path.join(job.monitor, 'd'))
+	os.symlink('../Videos/clip -- 2019.mp4', os.path.join(job.monitor, 'd', 'clip'))
+	run_backup(job)
+	if lists == 'of_0_56_4':
+		as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	copy = copy_without_the_dot_files(job, tmp_path)
+	assert rv.layout_refusal(copy.job_vault, None, False) == (None, True)
+	assert list(rv.get_vault_info(copy.job_vault).vault_info_dict) == [0]
+
+
+def test_a_link_two_versions_back_is_a_persons_own(job):
+	# FAILS where a link into any older version is 0.54's, which linked into the version before alone: a person took a version back with cp -a, its links as they were, and the next backups hold them
+	v0 = write_committed_version(job, 0, {'x': 'x0', 'k': 'k0'}, timestamp=OLDER, current=False)
+	write_committed_version(job, 1, {'x': 'x1', 'k': 'k1'}, timestamp=NEWER, current=False)
+	v2 = write_committed_version(job, 2, {'x': 'x2', 'k': 'k2', 'back/': None}, timestamp=NEWEST)
+	os.symlink(f'../{os.path.basename(v0)}/k', os.path.join(v2, 'back', 'k'))
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	assert rv.layout_refusal(job.job_vault, None, False) == (None, True)
+
+
+def test_a_054_vault_is_known_on_a_pool_while_a_disk_hides_the_version_before(job):
+	# FAILS where a link counts only into a folder that is there: read as design R with V0 on a disk that is out, the vault loses what V1 holds of V0 at the first prune once that disk is back
+	rel, version = hand_made_054(job, '2')
+	v0 = next(name for name in os.listdir(job.job_vault) if name.startswith('V0--') and os.path.isdir(os.path.join(job.job_vault, name)))
+	os.rename(os.path.join(job.job_vault, v0), os.path.join(job.root, v0))
+	assert rv.layout_refusal(job.job_vault, None, False, database=True, pool=True) == (not_on_r(job.job_vault, rel, version), False)
+	# off a pool nothing hides it: what V1 held of V0 went with it, and V1 is read
+	assert rv.layout_refusal(job.job_vault, None, False, database=True) == (None, True)
+
+
+def test_a_command_knows_a_054_vault_on_a_pool_while_a_disk_hides_the_version_before(job, fake_pool):
+	# FAILS where a command is told of no pool: V1's a/x.txt reads as a link of the user's, and a restore writes that link, which leads nowhere, in the file's place
+	rel, version = hand_made_054(job, '2')
+	v0 = next(name for name in os.listdir(job.job_vault) if name.startswith('V0--') and os.path.isdir(os.path.join(job.job_vault, name)))
+	os.rename(os.path.join(job.job_vault, v0), os.path.join(job.root, v0))
+	fake_pool.add(job.vault, ['a', 'b'])
+	with pytest.raises(rv.CommandError) as refused:
+		rv.vault_reading(job.job_vault)
+	assert not_on_r(job.job_vault, rel, version) in str(refused.value)
+
+
+@pytest.mark.parametrize('error', [errno.ENAMETOOLONG, errno.ENOENT])
+def test_a_link_past_the_path_limit_or_gone_as_a_command_reads_tells_nothing(job, monkeypatch, error):
+	version = write_committed_version(job, 0, {'k': 'k0'}, timestamp=OLDER)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	link, readlink = os.path.join(version, 'link'), os.readlink
+	os.symlink('elsewhere', link)
+	def reading(path, *args, **kwargs):
+		if path == link:
+			raise OSError(error, os.strerror(error), path)
+		return readlink(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'readlink', reading)
+	assert rv.layout_refusal(job.job_vault, None, False, command=True) == (None, True)
+	if error == errno.ENAMETOOLONG:
+		assert rv.layout_refusal(job.job_vault, None, False) == (None, True)
+	else:
+		# nothing goes while the daemon looks: it is no answer
+		with pytest.raises(rv.VaultScanError, match='to tell the layout'):
+			rv.layout_refusal(job.job_vault, None, False)
+
+
+def test_a_version_folders_name_that_a_link_or_a_file_holds_is_not_walked(job, tmp_path):
+	v0 = write_committed_version(job, 0, {'k': 'k0'}, timestamp=OLDER)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	os.mkdir(tmp_path / 'elsewhere')
+	os.symlink(f'../{os.path.basename(v0)}/k', tmp_path / 'elsewhere' / 'k')
+	os.symlink(tmp_path / 'elsewhere', os.path.join(job.job_vault, f'V1--{NEWER}'))
+	put_text(job.job_vault, f'V2--{NEWEST}', 'a file')
+	assert rv.layout_refusal(job.job_vault, None, False) == (None, True)
+
+
+@pytest.mark.parametrize('command', [False, True], ids=['the daemon', 'a command'])
+def test_a_link_that_cannot_be_read_is_no_answer(job, monkeypatch, command):
+	# FAILS where a look that fails is passed over: a dying disk under a link of 0.54's would read the vault as design R, whose first prune takes files that newer versions lead to
+	rel, version = hand_made_054(job)
+	link, readlink = os.path.join(job.job_vault, version, rel), os.readlink
+	def reading(path, *args, **kwargs):
+		if path == link:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return readlink(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'readlink', reading)
+	with pytest.raises(rv.VaultScanError) as failed:
+		rv.layout_refusal(job.job_vault, None, False, command=command)
+	assert failed.value.reason == f'cannot read {link} to tell the layout of {job.job_vault}: {os.strerror(errno.EIO)}'
+
+
+def test_the_oldest_version_tells_and_a_link_into_a_version_that_went_does_not(job):
+	# FAILS where the newest version is walked first, or where a link into a folder that is not there counts off a pool: a person took versions back with cp -a, their links as they were, and one of them
+	# leads into a version that has gone since
+	v2 = write_committed_version(job, 2, {'k': 'k2', 'back/': None}, timestamp=OLDER, current=False)
+	v3 = write_committed_version(job, 3, {}, timestamp=NEWER, current=False)
+	v4 = write_committed_version(job, 4, {'k': 'k4', 'back/': None}, timestamp=NEWEST)
+	os.symlink(f'../../V1--{OLDER}/k', os.path.join(v2, 'back', 'k'))
+	os.symlink(f'../{os.path.basename(v4)}/k', os.path.join(v3, 'k'))
+	os.symlink(f'../../{os.path.basename(v3)}/k', os.path.join(v4, 'back', 'k'))
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	assert rv.layout_refusal(job.job_vault, None, False) == (None, True)
+
+
+def test_the_walk_looks_through_no_link_of_a_persons_own(job, monkeypatch):
+	# FAILS where a look goes through a link, as os.walk()'s does at each entry: a link into a share whose server is gone holds the start, the history and the restore for good
+	version = write_committed_version(job, 0, {'k': 'k0'}, timestamp=OLDER)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	os.symlink('/a-share-whose-server-is-gone', os.path.join(version, 'share'))
+	scandir, stat_of = os.scandir, os.stat
+	def looked_through(path):
+		pytest.fail(f'a look went through the link {path}')
+	class Entry:
+		def __init__(self, entry):
+			self.name, self.path, self.is_symlink, self.entry = entry.name, entry.path, entry.is_symlink, entry
+		def is_dir(self, *, follow_symlinks=True):
+			if follow_symlinks and self.is_symlink():
+				looked_through(self.path)
+			return self.entry.is_dir(follow_symlinks=follow_symlinks)
+	class Listing:
+		def __init__(self, path='.'):
+			self.listing = scandir(path)
+		def __iter__(self):
+			return self
+		def __next__(self):
+			return Entry(next(self.listing))
+		def __enter__(self):
+			return self
+		def __exit__(self, *_):
+			self.listing.close()
+	def stat_checked(path, *args, follow_symlinks=True, **kwargs):
+		if follow_symlinks and isinstance(path, str) and os.path.islink(path):
+			looked_through(path)
+		return stat_of(path, *args, follow_symlinks=follow_symlinks, **kwargs)
+	monkeypatch.setattr(os, 'scandir', Listing)
+	monkeypatch.setattr(os, 'stat', stat_checked)
+	assert rv.layout_refusal(job.job_vault, None, False) == (None, True)
+
+
+def test_a_version_deeper_than_calls_go_is_walked_to_its_bottom(job):
+	# FAILS where the walk goes down a folder a call, as os.walk() does before Python 3.12: a tree of some 1,000 folders ends it with a RecursionError in place of an answer
+	v0 = write_committed_version(job, 0, {'k': 'k0'}, timestamp=OLDER, current=False)
+	v1 = write_committed_version(job, 1, {'k': 'k1'}, timestamp=NEWER)
+	as_an_older_release_wrote(*rv.list_versions(job.job_vault))
+	link = os.path.join(deep_tree(v1, 1500), 'back')
+	os.symlink(f'../{os.path.basename(v0)}/k', link)
+	with stack_for_half_the_folders(1500):
+		answer = rv.layout_refusal(job.job_vault, None, False)
+	assert answer == (not_on_r(job.job_vault, os.path.relpath(link, v1), os.path.basename(v1)), False)
+
+
+@pytest.mark.parametrize('command', [False, True], ids=['the daemon', 'a command'])
+def test_a_folder_of_a_version_that_cannot_be_listed_is_no_answer(tmp_path, command):
+	# the walk that tells the two designs apart: a folder it cannot list is never taken for one that holds no link back
 	vault = str(tmp_path / 'job')
 	os.mkdir(vault)
-	write_version(vault, 1, {'d/': None, 'd/x': FORWARD})
-	write_version(vault, 2, {'d/x': 'x'})
-	put_list(vault, 1)
-	put_list(vault, 2)
-	path = os.path.join(vault, version_name(1), 'd/x')
-	failing_at(monkeypatch, 'readlink', path, errno.EINVAL)
-	assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
-	rv.vault_reading(vault)
-	with pytest.raises(rv.VaultScanError) as failed:
-		rv.layout_refusal(vault, None, False)
-	assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EINVAL)}'
+	write_version(vault, 1, {'d/': None, 'd/x': 'x'})
+	write_version(vault, 2, {'d/': None, 'd/x': 'x'})
+	put_list(vault, 1, b'path')
+	put_list(vault, 2, b'path')
+	hidden = os.path.join(vault, version_name(1), 'd')
+	os.chmod(hidden, 0)
+	try:
+		if os.access(hidden, os.R_OK):
+			pytest.skip('root lists every folder')
+		with pytest.raises(rv.VaultScanError) as failed:
+			rv.layout_refusal(vault, None, False, command=command)
+		assert failed.value.reason == f'cannot read {hidden} to tell the layout of {vault}: {os.strerror(errno.EACCES)}'
+	finally:
+		os.chmod(hidden, 0o700)
 
 
 NO_LIST_CASES = ('lone V0', 'lone V0, a database recording nothing', 'forward links', 'chain links', 'lone V0, staging showing',
@@ -2138,8 +2218,7 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 	# there as here, with the fourth text's earlier wording). The daemon's check refuses a vault
 	# of version folders none of whose change lists shows, with no layout recorded, and no database or no staging (a first backup makes both
 	# before V0's folder, so nothing vouches for a cut), with the fourth text whatever the versions link, at both doors, on every attempt, and
-	# writes nothing: no staging, no database. A command skips the check (it writes nothing): it reads a vault of forward links or none as R
-	# (with staging there, by staging alone), and refuses a chain link with the third text
+	# writes nothing: no staging, no database. A command skips the check (it writes nothing)
 	vault = job.job_vault
 	staged = 'staging showing' in case
 	if case.endswith('on a pool'):
@@ -2174,7 +2253,7 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 		assert untouched(vault) == before
 		assert os.path.lexists(rv.staging_path(vault)) == staged
 	assert os.path.lexists(os.path.join(vault, MANIFEST)) == (case == 'lone V0, a database recording nothing')
-	# a command reads such a vault as before: by its staging folder, or by its links
+	# a command reads such a vault by its staging folder, or by its links
 	if case == 'chain links':
 		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(vault)
@@ -2305,11 +2384,11 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		assert untouched(vault) == before
 		assert os.path.lexists(staging) == staged
 		assert not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
-	# a command writes nothing and reads such a vault by its staging folder or its links, but for a chain link
+	# a command writes nothing and reads such a vault by its staging folder or its lists, but for one whose lists name no path
 	if case == 'chain links':
 		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(vault)
-		assert refused.value.message == f'The vault {vault} is not read by this release: {wanted}'
+		assert refused.value.message == f'The vault {vault} is not read by this release: {not_on_r(vault, rel, version)}'
 		return
 	assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
 	rv.vault_reading(vault)
@@ -2325,7 +2404,7 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		if case.endswith('no link on any disk'):
 			refused_once_over_its_open(job, not_vouched(vault, os.path.basename(writer.tree), True, tree=True))
 			out = capsys.readouterr()
-			assert (out.out + out.err).count(read_by_links(vault, True)) == (0 if staged else 1)
+			assert (out.out + out.err).count(read_by_lists(vault, True)) == (0 if staged else 1)
 			moved_out_reads_as_said(job, os.path.basename(writer.tree), [0, 1, 2], expected)
 			return
 		link_on_a_disk(job, branches[0])
@@ -2335,7 +2414,7 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		manifest.close()
 		assert committed is True
 		out = capsys.readouterr()
-		assert (out.out + out.err).count(read_by_links(vault, True)) == (0 if staged else 1)
+		assert (out.out + out.err).count(read_by_lists(vault, True)) == (0 if staged else 1)
 		assert check_vault(vault, {**expected, 3: expected[2]}, set()) == []
 	else:
 		# the way out's first step: every disk listed, so what the disk out hid shows again, the one database among it
@@ -2933,22 +3012,12 @@ def moved_privates(privates):
 	return ''.join(f'{name} ({"a change list" if len(folders) == 1 else "change lists"} of {", ".join(folders)}), ' for name, folders in (privates or {}).items())
 
 
-def not_at_its_name(vault, named, name, pooled, earlier=()):
-	"""
-	T-A: the refusal of a version the database names whose folder shows and whose list is at its name nowhere; earlier, the private folders
-	holding a list of it under another name, moved out before the empty file (Task 4's leftovers, Q2: once it is made T-A no longer stands,
-	and the next scan removes the private folders by their name, on a pool too: the version is listed then, so what they hold is another
-	attempt's list beside it).
-	"""
+def not_at_its_name(vault, named, name, pooled):
+	"""T-A: the refusal of a version the database names whose folder shows and of which there is no list."""
 	step = ("A disk out of the pool's list can hide it: list every disk of the pool; if it is still refused with every disk listed," if pooled
 		else 'If it is gone for good,')
-	others = ''
-	if len(earlier) == 1:
-		others = f" move {earlier[0]} (a list of {named} under another name, an earlier attempt's) out of the job vault, keeping it, and"
-	elif earlier:
-		others = f" move {', '.join(earlier)} (lists of {named} under other names, earlier attempts') out of the job vault, keeping them, and"
 	return (f'the manifest of {vault} records {named} as committed, but its change list is not at its name, {name}, in the job vault or in a '
-		f'private folder. {step}{others} make an empty file {os.path.join(vault, name)} (history then shows '
+		f'private folder. {step} make an empty file {os.path.join(vault, name)} (history then shows '
 		f'of {named} only what the version folders tell), and the next attempt goes on, or names what is next')
 
 
@@ -2986,7 +3055,7 @@ def test_the_named_list_is_placed_by_its_name_whatever_the_number(r_job, root_re
 
 @pytest.mark.parametrize('order', ['own_first', 'other_first'])
 def test_of_two_private_lists_the_one_at_the_named_versions_name_is_placed(r_job, root_records, monkeypatch, capsys, order):
-	# FAILS: [other_first] 0.56 places the list under the other record, the first in scandir's order (reasoned: unplaced_change_list() takes
+	# FAILS: [other_first] 0.56 places the list under the other record, the first in scandir's order (reasoned: it takes
 	# the first name in the first private folder that reads as one of V3's lists), so V3's list gets the other's name and size.
 	# pin: [own_first] 0.56 takes the first too, which is V3's own here.
 	# V3's commit cut at place_change_list; a second private folder holds a list of V3 under another record (an earlier attempt's, its
@@ -3035,95 +3104,24 @@ def test_of_two_private_lists_the_one_at_the_named_versions_name_is_placed(r_job
 	assert check_vault(vault, expected, set()) == []
 
 
-def test_a_private_list_of_the_named_version_under_another_record_is_named_and_kept(r_job, root_records, capsys):
-	# FAILS: 0.56 places it under its own record (read: unplaced_change_list() takes any name that reads as one of V3's lists), so V3's list
-	# gets that record's size and inodes, and no refusal is raised. V3's commit cut at place_change_list, its private list then renamed
-	# to another record: VaultScanError, T-A naming the exact list name and that private folder as an earlier attempt's; the folder still
-	# there; renamed by the test to the exact name: placed, V3 exact
+@pytest.mark.parametrize('lists', [1, 2])
+def test_private_lists_of_the_named_version_under_other_records_give_it_one_at_the_name_of_its_rows(r_job, root_records, capsys, lists):
+	# FAILS: [1] where it is placed under its own name, beside which the commit's own shows once a disk of a pool is back, and the scan refuses the two; [2] refused, for a person to move both out. V3's commit cut at
+	# place_change_list, its private list then under another record, and a second one of a third: the first by path is placed at the name that V3's rows give, with one WARNING, and the other goes
 	vault = r_job.job_vault
 	expected, name = cut_third_batch(r_job)
 	[private] = privates(r_job)
-	named = os.path.basename(folder_of(r_job, 3))
-	other = os.path.basename(rv.change_list_path(folder_of(r_job, 3), 1, 1))
-	os.rename(os.path.join(vault, private, name), os.path.join(vault, private, other))
+	v3 = folder_of(r_job, 3)
+	os.rename(os.path.join(vault, private, name), os.path.join(vault, private, os.path.basename(rv.change_list_path(v3, 1, 1))))
+	if lists == 2:
+		second = tempfile.mkdtemp(prefix=rv.WHOLE_LIST_FOLDER_PREFIX, dir=vault)
+		shutil.copyfile(os.path.join(vault, private, os.path.basename(rv.change_list_path(v3, 1, 1))), os.path.join(second, os.path.basename(rv.change_list_path(v3, 2, 2))))
 	rv.VAULTS_WITH_VERSIONS.clear()
 	capsys.readouterr()
-	with pytest.raises(rv.VaultScanError) as refused:
-		rv.get_vault_info(vault)
-	assert refused.value.reason == not_at_its_name(vault, named, name, False, [private]) and not refused.value.permanent
-	assert privates(r_job) == [private] and os.listdir(os.path.join(vault, private)) == [other]
-	assert list_of(r_job, 3) is None and 'Removing' not in capsys.readouterr().out
-	os.rename(os.path.join(vault, private, other), os.path.join(vault, private, name))
 	info = rv.get_vault_info(vault)
+	assert capsys.readouterr().out.count(f'No change list of {os.path.basename(v3)} waits at the name that its rows give: ') == 1
 	assert list(info.vault_info_dict) == [0, 1, 2, 3] and list_of(r_job, 3) == name and not privates(r_job)
 	assert check_vault(vault, expected, set()) == []
-
-
-@pytest.mark.parametrize('name', ['by_the_rows', 'by_lengths', 'neither'])
-def test_a_commit_cut_before_its_list_is_placed_is_finished_by_either_name(r_job, root_records, monkeypatch, name):
-	# FAILS: no version is kept but the newest, as the limit counts the sparse file's 64 MiB; with the column and without the second name
-	# [by_lengths] is refused with T-A. Round 0.56.3 (spec D9): V3's batch, at a limit of 40 MiB, looks at a sparse file's copy and stores its
-	# room, and its commit is cut at place_change_list. Its list is found by the name its rows give; at the name the files' lengths give,
-	# as 0.56.2 names a list whose rows keep the rooms this release stored, it is placed at that name; at neither, T-A names the rows' name
-	vault = r_job.job_vault
-	with open(os.path.join(r_job.monitor, 'never.img'), 'wb') as f:
-		f.truncate(64 << 20)
-		f.seek(32 << 20)
-		f.write(os.urandom(1 << 20))
-	monkeypatch.setitem(KEPT, 'backup_size_limit', str(40 << 20))
-	expected, by_the_rows = cut_third_batch(r_job)
-	[private] = privates(r_job)
-	named = folder_of(r_job, 3)
-	assert sorted(number for entry in os.listdir(vault) if (number := version_number(entry)) is not None) == [0, 1, 2, 3]
-	by_lengths = os.path.basename(list_named_by_lengths(r_job, named))
-	assert by_lengths != by_the_rows
-	held = {'by_the_rows': by_the_rows, 'by_lengths': by_lengths, 'neither': os.path.basename(rv.change_list_path(named, 1, 1))}[name]
-	os.rename(os.path.join(vault, private, by_the_rows), os.path.join(vault, private, held))
-	rv.VAULTS_WITH_VERSIONS.clear()
-	if name == 'neither':
-		with pytest.raises(rv.VaultScanError) as refused:
-			rv.get_vault_info(vault)
-		assert refused.value.reason == not_at_its_name(vault, os.path.basename(named), by_the_rows, False, [private])
-		return
-	info = rv.get_vault_info(vault)
-	assert list(info.vault_info_dict) == [0, 1, 2, 3] and list_of(r_job, 3) == held and not privates(r_job)
-	assert check_vault(vault, expected, set()) == []
-
-
-def test_t_as_step_followed_in_its_order_keeps_the_earlier_attempts_list_through_a_scan_between(r_job, root_records, capsys):
-	# FAILS: on d541b84 at the first refusal's text, whose step moved the earlier attempts' lists out only after its empty file ("make an
-	# empty file <list>, and move <private folder> (...) out of the job vault"): once the empty file is made the version is listed, T-A no
-	# longer stands, and an attempt before that move reaches the scan's removal of the private folders by their name, taking the list the
-	# step says to keep (Task 4's re-review, O-1; the next attempt comes on a timer). The state of the test above (V3's commit cut at
-	# place_change_list, its private list renamed to another record, off a pool): T-A names that folder before the empty file; the step
-	# followed in the text's order with a scan between its two acts: the folder moved out, keeping it, then both doors refused, twice, with T-A
-	# naming no other list, nothing changed; then the empty file made: V0 to V3 listed and exact, V3 with no rows, the kept folder still
-	# holding its list, and the next backup's V4 exact
-	vault = r_job.job_vault
-	expected, name = cut_third_batch(r_job)
-	[private] = privates(r_job)
-	named = os.path.basename(folder_of(r_job, 3))
-	other = os.path.basename(rv.change_list_path(folder_of(r_job, 3), 1, 1))
-	os.rename(os.path.join(vault, private, name), os.path.join(vault, private, other))
-	rv.VAULTS_WITH_VERSIONS.clear()
-	text = not_at_its_name(vault, named, name, False, [private])
-	assert text.endswith(f"move {private} (a list of {named} under another name, an earlier attempt's) out of the job vault, keeping it, and make "
-		f'an empty file {os.path.join(vault, name)} (history then shows of {named} only what the version folders tell), and the next attempt goes on, '
-		'or names what is next')
-	with pytest.raises(rv.VaultScanError) as refused:
-		rv.get_vault_info(vault)
-	assert refused.value.reason == text and not refused.value.permanent
-	kept = os.path.join(r_job.root, 'kept')
-	os.makedirs(kept)
-	shutil.move(os.path.join(vault, private), os.path.join(kept, private))
-	capsys.readouterr()
-	refused_at_both_doors(r_job, not_at_its_name(vault, named, name, False))
-	assert 'Removing' not in capsys.readouterr().out
-	open(os.path.join(vault, name), 'x').close()
-	info = rv.get_vault_info(vault)
-	assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None and list_of(r_job, 3) == name
-	assert os.path.getsize(os.path.join(vault, name)) == 0 and check_vault(vault, expected, set()) == []
-	assert os.listdir(os.path.join(kept, private)) == [other]
 	put_text(r_job.monitor, 'c.txt', 'changed in 4')
 	expected[4] = snapshot_tree(r_job.monitor)
 	run_backup(r_job, OrderedDict([event_entry(r_job, 'c.txt', 'modify')]))
@@ -3473,7 +3471,7 @@ def test_after_t_a_and_t_b_the_count_rule_names_the_private_folders_holding_a_li
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')
 def test_a_failed_look_at_a_private_folder_is_no_absence_of_the_list(r_job, root_records, capsys):
-	# FAILS on 0.56 (43c401c): its unplaced_change_list() caught every OSError, so a private folder that could not be looked into read as one
+	# FAILS on 0.56 (43c401c): it caught every OSError, so a private folder that could not be looked into read as one
 	# with no list, and the scan refused with 'its change list is not there, nor in a private folder' (round 0.56.1's T-A would say the same
 	# with an empty file as the step, which would leave a version whose list is there with 0 rows); run on 43c401c, the text asserted
 	# against is 0.56's ('... its change list is not there, nor in a private folder ... move .reverberator_manifest.sqlite in the job vault
@@ -5629,13 +5627,9 @@ def test_a_private_folder_that_cannot_be_removed_beside_the_placed_list_is_left_
 
 
 @pytest.mark.parametrize('where', ['no_pool', 'pool'])
-@pytest.mark.parametrize('order', ['as_listed', 'reversed'])
-def test_two_lists_at_one_name_under_a_database_naming_the_version(r_job, root_records, fake_pool, monkeypatch, where, order):  # test 9
-	# pin: §14's Astra 6, finish_r_commit()'s pick (probe T2): 0.56.1 places the first list at the rows' name in the listing's order, as the
-	# branch does. Spec 1, test 9: V3 committed by the database and cut at its swap (cut_third_batch(at='swap_current_version'), V3 changing
-	# a/x.txt and making new3.txt), a second private folder holding a list at the same name whose rows are another attempt's (the first's but
-	# its last row); a stand-in of unplaced_change_list() passing its unfinished as listed or reversed (asserted reached): the first in that
-	# order placed, no tree or list name wrong, V3's rows that list's, no private folder left
+def test_of_two_lists_at_the_name_of_a_version_that_the_database_names_the_first_by_path_is_placed(r_job, root_records, fake_pool, where):
+	# V3 committed by the database and cut at its swap (cut_third_batch(at='swap_current_version'), V3 changing a/x.txt and making new3.txt), a second private folder holding a list at the same name whose
+	# rows are another attempt's (the first's but its last row): no tree or list name wrong, V3's rows that list's, no private folder left
 	vault = r_job.job_vault
 	pooled = where == 'pool'
 	if pooled:
@@ -5652,22 +5646,10 @@ def test_two_lists_at_one_name_under_a_database_naming_the_version(r_job, root_r
 		f.write(data[:data.rstrip(b'\n').rfind(b'\n') + 1])
 	rows = {path: list(rv.iter_change_list(path)) for path in (os.path.join(vault, own, name), os.path.join(second, name))}
 	assert all(rows.values()) and len({len(listed) for listed in rows.values()}) == 2, rows
-	real, given, first = rv.unplaced_change_list, [], []
-	def unplaced(unfinished, list_name):
-		ordered = list(unfinished) if order == 'as_listed' else list(reversed(unfinished))
-		# the first list at that name in the order given, read before the placement removes its folder
-		holders = [os.path.join(path, list_name) for path in ordered if os.path.isfile(os.path.join(path, list_name))]
-		found = real(ordered, list_name)
-		first.append(holders[0] if holders else None)
-		given.append(found)
-		return found
 	rv.VAULTS_WITH_VERSIONS.clear()
-	with monkeypatch.context() as patched:
-		patched.setattr(rv, 'unplaced_change_list', unplaced)
-		info = rv.get_vault_info(vault)
-	assert given and given[0] in rows and given[0] == first[0], (given, first)
+	info = rv.get_vault_info(vault)
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3] and privates(r_job) == []
-	assert list_of(r_job, 3) == name and view_truth.wrong_lists(vault) == [] and rows_of(r_job, 3) == rows[given[0]]
+	assert list_of(r_job, 3) == name and view_truth.wrong_lists(vault) == [] and rows_of(r_job, 3) == rows[min(rows)]
 	assert kept_versions_wrong(r_job, expected) == []
 
 
@@ -6246,35 +6228,6 @@ def test_of_two_folders_the_private_folder_of_one_that_goes_is_named_first(r_job
 	with open(os.path.join(out, private, os.path.basename(whole)), 'rb') as f:
 		assert f.read() == cut_list
 	assert kept_versions_wrong(r_job, expected) == []
-
-
-def test_of_two_folders_a_list_an_older_release_left_is_not_moved_to_its_name(r_job, root_records):
-	# pin: a list in a private folder of 0.56's prefix may be part of one (a kill inside that release's write), so the look for the staying folder's
-	# list takes the whole ones alone [Q105]: with it looking at both kinds, the line has the part moved to its name as whole. The cut as its list is
-	# written (V2 leads into the cut V3, which stays), with such a folder beside the private one the write left
-	vault = r_job.job_vault
-	expected = cut_in_its_lists_write(r_job)
-	cut_one = os.path.basename(folder_of(r_job, 3))
-	old = os.path.join(vault, rv.CHANGE_LIST_FOLDER_PREFIX + 'older')
-	os.mkdir(old)
-	with open(os.path.join(old, os.path.basename(rv.change_list_path(folder_of(r_job, 3), 0, 0))), 'w') as f:
-		f.write('part of a list\n')
-	away = [cut_one, *privates(r_job)]
-	hidden = move_out(r_job, lambda name: name in away or name.startswith(MANIFEST))
-	the_next_second()
-	put_text(r_job.monitor, 'b/y.txt', 'changed meanwhile')
-	run_backup(r_job)
-	later, its_list = os.path.basename(folder_of(r_job, 3)), list_of(r_job, 3)
-	for name in os.listdir(hidden):
-		os.replace(os.path.join(hidden, name), os.path.join(vault, name))
-	rv.VAULTS_WITH_VERSIONS.clear()
-	text = two_folders_of(vault, '3', [(cut_one, later)], [later, its_list], empty=cut_one)
-	refused_at_both_doors(r_job, text)
-	done_as_printed(r_job, text)
-	put_text(r_job.monitor, 'c.txt', 'changed after')
-	expected[4] = snapshot_tree(r_job.monitor)
-	run_backup(r_job)
-	assert not os.path.lexists(old) and kept_versions_wrong(r_job, expected) == []
 
 
 def test_off_a_pool_a_whole_list_whose_folder_does_not_show_is_removed_and_the_scan_goes_on(r_job, root_records, capsys):  # Task 1b

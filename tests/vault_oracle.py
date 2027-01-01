@@ -795,13 +795,13 @@ def files_counted_by_length(job_vault: str) -> tuple:
 	return version[0], {rv.stored_name(stored) for (stored,) in rows}
 
 
-def sizes_by_newest_holder(job_vault: str, names: list = None, lengths: bool = False) -> dict:
+def sizes_by_newest_holder(job_vault: str, names: list = None, lengths: bool = None) -> dict:
 	'''
 	{version number: (size, inodes)} as spec section 6 and round 0.56.3's D9 define them: every inode counted once, in the newest version
 	that holds it. A file counts its length and one inode, a real folder 4 KiB and one inode, a link no bytes and one inode. A file of
 	LARGE_FILE or more counts what it takes on the disk where that is less than its length, but for one in the version the vault database
 	names whose row has no room yet (files_counted_by_length(), read once such a file is met). With lengths, each file by its length, as
-	0.56.2 named its lists.
+	0.56.2 named its lists; with lengths False, each by what it takes.
 	A version's root folder is no row of it and is not counted. Of the version folders named in names; by default, every one in job_vault.
 	'''
 	by_length = None
@@ -829,7 +829,7 @@ def sizes_by_newest_holder(job_vault: str, names: list = None, lengths: bool = F
 					elif (st.st_dev, st.st_ino) not in seen:
 						seen.add((st.st_dev, st.st_ino))
 						counted = st.st_size
-						if counted >= LARGE_FILE and not lengths and by_its_room(folders[number], entry.path):
+						if counted >= LARGE_FILE and not lengths and (lengths is False or by_its_room(folders[number], entry.path)):
 							counted = min(st.st_blocks * 512, counted)
 						size += counted
 						inodes += 1
@@ -855,6 +855,36 @@ def paths_sharing_an_inode(job_vault: str, folder_name: str) -> list:
 	for rel, inode in inodes.items():
 		groups.setdefault(inode, []).append(rel)
 	return sorted(tuple(sorted(rels)) for rels in groups.values() if len(rels) > 1)
+
+
+def newest_between(job_vault: str) -> tuple:
+	'''
+	((bytes, inodes), (bytes, inodes)) of the newest version, its files of LARGE_FILE or more counted by what they take, and by their lengths: what its list names lies between, as the list is named before a look at the size
+	limit stores what they take in the database.
+	'''
+	return tuple(max(sizes_by_newest_holder(job_vault, lengths=lengths).items())[1] for lengths in (False, True))
+
+
+def wrong_lists(job_vault: str) -> list:
+	'''The versions whose change list does not name what sizes_by_newest_holder() counts, the newest one's what newest_between() allows, as lines.'''
+	import reverberator as rv
+	sizes, names, lines = sizes_by_newest_holder(job_vault), os.listdir(job_vault), []
+	for name in names:
+		number = version_number(name)
+		if number is None:
+			continue
+		wanted = os.path.basename(rv.change_list_path(os.path.join(job_vault, name), *sizes[number]))
+		lists = sorted(listed for listed in names if listed.startswith(name + '--'))
+		if wanted in lists:
+			continue
+		if number == max(sizes) and lists:
+			(low, inodes), (high, _) = newest_between(job_vault)
+			size, listed = rv.parse_change_list_name(lists[0])[3:]
+			# a name is rounded to two decimals
+			if low * 0.99 <= size <= high * 1.01 and abs(listed - inodes) <= 0.01 * inodes:
+				continue
+		lines.append(f'{name}: its list should be {wanted}, the lists are {lists}')
+	return lines
 
 
 def rows_match_vault(job_vault: str) -> list:

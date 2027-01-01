@@ -81,13 +81,13 @@ def full_disk(why):
 	return 'No space left on device' in why or 'database or disk is full' in why
 
 
-def attempt(job, control):
-	'''One attempt of the job's backuper until its first batch has ended: why it failed, None where it committed.'''
+def attempt(job, control, **options):
+	'''One attempt of the job's backuper, with options as its row gives them, until its first batch has ended: why it failed, None where it committed.'''
 	control.start_attempt()
 	flag = threading.Event()
 	flag.set()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault, 'N/A', threading.Event(), flag),
-		kwargs=dict(job=control, backup_size_limit='0'), daemon=True)
+		kwargs={'job': control, 'backup_size_limit': '0', **options}, daemon=True)
 	thread.start()
 	while thread.is_alive() and not control.committed.is_set():
 		thread.join(0.02)
@@ -235,9 +235,11 @@ def test_a_disk_full_before_the_copying_began_is_not_scanned_again(job, clock, m
 	def looking(*args, **kwargs):
 		again.extend([1] if sys.exc_info()[1] else [])
 		return scan(*args, **kwargs)
-	monkeypatch.setattr(rv, 'get_backup_size_inode', full)
+	monkeypatch.setattr(rv, 'batch_wants', full)
 	monkeypatch.setattr(rv, 'get_vault_info', looking)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
+	# what the batch wants is asked in such a job alone
+	control.no_room = True
 	why = attempt(job, control)
 	assert why.endswith(WAY_OUT) and not again and control.least_delay == 0, why
 

@@ -599,6 +599,8 @@ def test_a_restore_says_what_an_older_releases_list_can_tell(rows, said, job, tm
 	# inside holds the job's own row too, which names the path itself with a slash after it
 	now = on(job, 'data')
 	write_committed_version(job, 0, {'sub/a': 'high', 'data/sub/a': 'low'}, '2021-01-01_00-00-00_-0800', rows=rows)
+	as_an_older_release_wrote(*versions(job))
+	os.mkdir(rv.staging_path(job.job_vault))
 	write_rule(now)
 	os.makedirs(now.monitor)
 	line = f"V0 was made while the job went by another path: what is restored for {now.monitor}/sub may be another folder's\n" if said else ''

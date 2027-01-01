@@ -42,10 +42,11 @@ def write_version(job_vault: str, number: int, entries: dict) -> str:
 	return top
 
 
-def put_list(job_vault: str, number: int) -> str:
-	'''An empty change list for version number, named as do_backup() names one (the name is all a listing of the job vault reads), and its path.'''
+def put_list(job_vault: str, number: int, header: bytes = b'path under "/m"') -> str:
+	'''A change list of no rows for version number, named as do_backup() names one, and its path. header: its first cell; b'path', as before 0.56.5, and b'', an empty file, name no path.'''
 	path = rv.change_list_path(os.path.join(job_vault, version_name(number)), 0, 1)
-	open(path, 'w').close()
+	with open(path, 'wb') as f:
+		f.write(header + b'\0iso_time\0event\0source_path\n' if header else b'')
 	return path
 
 

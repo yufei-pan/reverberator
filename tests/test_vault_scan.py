@@ -194,7 +194,7 @@ def test_a_job_vault_that_cannot_be_looked_at_never_makes_a_new_vault(tmp_path, 
 def test_a_job_vault_that_is_not_there_is_a_new_vault(tmp_path):
 	job = create_job(str(tmp_path))
 	info = rv.get_vault_info(job.job_vault)
-	assert dict(info.vault_info_dict) == {} and (info.vault_size, info.vault_inodes) == (0, 0)
+	assert dict(info.vault_info_dict) == {}
 
 
 def renamed(job, number, change):

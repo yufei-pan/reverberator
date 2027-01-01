@@ -901,7 +901,7 @@ def test_in_place_root_counts_what_the_versions_files_take_where_its_name_would_
 	assert version.size > 16 << 20
 	for name in os.listdir(job.monitor):
 		os.unlink(f'{job.monitor}/{name}')
-	taken = rv.tree_usage(version.path)[0]
+	taken = rv.measure_version(version.path, set())[0]
 	statvfs = os.statvfs
 	small = os.statvfs_result((4096, 4096, 1 << 20, 4096, 4096, 100, 50, 50, 0, 255))
 	monkeypatch.setattr(os, 'statvfs', lambda path: small if os.fspath(path) == job.monitor else statvfs(path))
@@ -1866,15 +1866,15 @@ def test_a_lost_manifest_still_pauses_an_inner_disk_unmounted_at_that_moment(job
 
 def test_a_rebuild_committed_by_a_comparison_leaves_the_key_absent(job, monkeypatch, poll_fast):
 	# fails on main (commits the folder empty): as above, with the first attempt failing after its comparison committed the
-	# rebuilt manifest (a stand-in raising JobFailure at the estimate). The key stays absent, so the next attempt still reads
+	# rebuilt manifest (a stand-in raising JobFailure at the hand-over). The key stays absent, so the next attempt still reads
 	# the job vault's file and pauses disk/
 	from tests.test_inner_mounts import _lines
 	root_meta_store(monkeypatch)
 	a_vault_whose_manifest_is_lost_with_its_inner_disk_unmounted(job, monkeypatch)
 	def failing(*args, **kwargs):
-		raise rv.JobFailure('the estimate stood in for fails')
-	with monkeypatch.context() as estimating:
-		estimating.setattr(rv, 'get_backup_size_inode', failing)
+		raise rv.JobFailure('the hand-over stood in for fails')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'hand_over', failing)
 		with pytest.raises(rv.JobFailure, match='stood in for'):
 			run_backup(job)
 	v0 = versions(job)[0].path
@@ -2777,7 +2777,7 @@ def two_versions_and_a_chmod(job):
 def test_a_root_whose_record_cannot_be_written_twice_makes_one_empty_version_a_run(job, monkeypatch, poll_fast):
 	# FAILS: 0.55.8 commits an empty V2 at the first attempt (DID NOT RAISE). 0.55.7's test of one version a run, rewritten for spec 8: V0,
 	# V1, Keep N 2, a chmod of the root, and the record's write at the commit failing every time (EIO; the hand-over's copy works). The
-	# first attempt fails with the new reason, V0 pruned, its tree left; the next rolls that tree forward, its write failing again, into V2
+	# first attempt fails with the new reason, its tree left; the next rolls that tree forward, its write failing again, into V2
 	# as 0.55.8 commits it: an empty list and V1's record. The record's line is said once over both. While the job's last write failed, a
 	# comparison makes none; after a restart (ROOT_META_TROUBLE empty) one failed attempt again, then one more empty version, a restart
 	# between that attempt and its retry included: a roll-forward is never failed for the record, its mark clear or not
@@ -2792,7 +2792,7 @@ def test_a_root_whose_record_cannot_be_written_twice_makes_one_empty_version_a_r
 		run_backup(job, keep_n_versions=2)
 	[orphan] = orphan_trees(job)
 	assert failed.value.reason == root_record_reason(job, orphan) and not failed.value.permanent
-	assert [version.number for version in versions(job)] == [1] and cannot_keep() == 1
+	assert [version.number for version in versions(job)] == [0, 1] and cannot_keep() == 1
 	assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
 	kept = versions(job)
 	assert [version.number for version in kept] == [1, 2] and kept[1].path == orphan
@@ -2803,7 +2803,7 @@ def test_a_root_whose_record_cannot_be_written_twice_makes_one_empty_version_a_r
 	with pytest.raises(rv.JobFailure) as failed:
 		run_backup(job, keep_n_versions=2)
 	[orphan] = orphan_trees(job)
-	assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [2]
+	assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [1, 2]
 	rv.ROOT_META_TROUBLE.clear()
 	assert len(run_backup(job, keep_n_versions=2)) == 2
 	kept = versions(job)
@@ -3386,7 +3386,7 @@ def test_a_batch_that_creates_a_file_in_the_root_makes_a_version_with_no_row_for
 
 def test_a_root_record_failing_once_fails_the_attempt_and_the_retry_names_the_root(job, monkeypatch, poll_fast):
 	# FAILS: 0.55.8 commits an empty V2 (DID NOT RAISE). V0, V1, Keep N 2, a chmod of the root, and the record's write at the commit failing
-	# once (EIO): the first attempt fails with the new reason, V1 the newest, V0 pruned, the tree it handed over left, one 'Cannot keep'
+	# once (EIO): the first attempt fails with the new reason, V1 the newest, the tree it handed over left, one 'Cannot keep'
 	# line. The next attempt rolls that tree forward: V2's record holds the new mode, its list names the root, the record's 'again' line
 	# with it; V1 and V2 kept
 	from tests.test_restore_lock import _logged_lines
@@ -3398,7 +3398,7 @@ def test_a_root_record_failing_once_fails_the_attempt_and_the_retry_names_the_ro
 		run_backup(job, keep_n_versions=2)
 	[orphan] = orphan_trees(job)
 	assert failed.value.reason == root_record_reason(job, orphan) and not failed.value.permanent
-	assert [version.number for version in versions(job)] == [1] and os.path.basename(orphan).startswith('V2--')
+	assert [version.number for version in versions(job)] == [0, 1] and os.path.basename(orphan).startswith('V2--')
 	assert open(os.path.join(orphan, 'sub', 'f.txt')).read() == 'xx'
 	assert len(calls) == 1 and sum('Cannot keep the metadata' in line for line in lines) == 1 and ROOT_CHANGED not in lines
 	assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
@@ -3411,7 +3411,7 @@ def test_a_root_record_failing_once_fails_the_attempt_and_the_retry_names_the_ro
 
 def test_an_empty_monitored_folders_root_record_failing_once_makes_no_empty_version(job, monkeypatch, poll_fast):
 	# FAILS: 0.55.8 commits an empty V2 at the first attempt (DID NOT RAISE). A monitored folder that holds nothing: V0, V1 (a chmod of the
-	# root), Keep N 2, another chmod, and the record's write failing once. The first attempt fails, V0 pruned; its tree is empty, a skeleton
+	# root), Keep N 2, another chmod, and the record's write failing once. The first attempt fails; its tree is empty, a skeleton
 	# to the next attempt's scan, which removes it, and the 'failed' mark holds that root-only batch before the locks: no version, no
 	# failure. The mark cleared (a restart) and the write working, the start's version names the root
 	store, writes = root_meta_store(monkeypatch)
@@ -3425,10 +3425,10 @@ def test_an_empty_monitored_folders_root_record_failing_once_makes_no_empty_vers
 		run_backup(job, keep_n_versions=2)
 	[orphan] = orphan_trees(job)
 	assert failed.value.reason == root_record_reason(job, orphan) and os.listdir(orphan) == []
-	assert [version.number for version in versions(job)] == [1]
-	assert len(run_backup(job, keep_n_versions=2)) == 1 and not orphan_trees(job) and len(calls) == 1
+	assert [version.number for version in versions(job)] == [0, 1]
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and not orphan_trees(job) and len(calls) == 1
 	rv.ROOT_META_TROUBLE.clear()
-	assert len(the_start(job)) == 2
+	assert len(the_start(job)) == 3
 	newest = versions(job)[-1]
 	assert rv.load_root_meta(newest.path).mode == mode and change_rows(newest) == [('attrib', job.monitor + '/')] and len(calls) == 2
 
@@ -3501,7 +3501,7 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 		with pytest.raises(rv.JobFailure) as failed:
 			run_backup(job, batch, keep_n_versions=2)
 		[orphan] = orphan_trees(job)
-		assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [1]
+		assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [0, 1]
 		assert len(looks) == 1 and len(calls) == before + 1
 		assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
 		kept = versions(job)
@@ -3521,8 +3521,8 @@ def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch
 
 def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch, poll_fast):
 	# pin: p1b, as on 0.55.8. V0, V1, Keep N 2, a chmod of the root, and every write of the root's record failing (EIO): the hand-over's
-	# copy of the version before's record onto the new folder of links raises before the exchange, so the attempt makes no version, the
-	# Keep N prune having removed V0, and the folder of links is left for the scan; with the writes working, the next attempt removes it and
+	# copy of the version before's record onto the new folder of links raises before the exchange, so the attempt makes no version, and removes none,
+	# and the folder of links is left for the scan; with the writes working, the next attempt removes it and
 	# makes the version that names the root
 	store, writes = root_meta_store(monkeypatch)
 	mode = two_versions_and_a_chmod(job)
@@ -3537,7 +3537,7 @@ def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch,
 		with pytest.raises(OSError) as failed:
 			run_backup(job, keep_n_versions=2)
 	assert failed.value.errno == errno.EIO and callers == ['hand_over']
-	assert [version.number for version in versions(job)] == [1]
+	assert [version.number for version in versions(job)] == [0, 1]
 	[orphan] = orphan_trees(job)
 	assert rv.is_skeleton(orphan) and os.path.isfile(os.path.join(versions(job)[0].path, 'sub', 'f.txt'))
 	assert len(run_backup(job, keep_n_versions=2)) == 2
@@ -3569,7 +3569,7 @@ def test_a_folder_with_something_mounted_inside_it_is_refused_before_it_is_moved
 
 
 def test_in_place_root_counts_the_newest_versions_files_through_its_forward_links(tmp_path, monkeypatch):
-	# FAILS on a draft of round 0.56.4: the newest version's folder was counted by tree_usage(), which takes a forward link for nothing, and a folder a batch handed over, or one
+	# FAILS on a draft of round 0.56.4: the newest version's folder was counted by itself, a forward link in it for nothing, and a folder a batch handed over, or one
 	# cut past that, holds mostly links: a job that does not fit went on with no word
 	names = [f'V{n}--2021-01-0{n}_00-00-00_-0800' for n in (1, 2)]
 	vault = tmp_path / 'vault'
@@ -3597,7 +3597,7 @@ def test_in_place_root_counts_folders_and_leaves_out_what_the_walk_cannot_read(c
 	for folder in ('d/e', 'f'):
 		os.makedirs(top / folder)
 	(top / 'd' / 'a').write_text('a' * 100)
-	taken = rv.tree_usage(str(top))[0]
+	taken = rv.measure_version(str(top), set())[0]
 	assert taken == 3 * rv.FOLDER_BYTES + 100
 	if case == 'no_folder_at_its_top':
 		shutil.rmtree(top)
