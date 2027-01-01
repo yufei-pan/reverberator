@@ -86,9 +86,10 @@ def test_with_no_rule_file_given_the_daemon_takes_the_units_own_or_says_what_it_
 	assert args.rule_path == str(standard) and said.endswith(f"'{standard}' (no RULE_PATH was given: taking the standard one)")
 
 
-def test_the_standard_rule_file_is_the_one_the_shipped_unit_names():
+def test_the_shipped_unit_starts_the_installed_command_with_the_standard_rule_file():
+	# FAILS on 0.56.11: the unit ran the checkout's reverberator.py with the system's python, where the install puts no library, until the README's sed had turned it; and by its path the file is compiled at each start
 	with open(os.path.join(os.path.dirname(rv.__file__), 'reverberator.service')) as f:
-		assert [line.split()[-1] for line in f if line.startswith('ExecStart=')] == [rv.DEFAULT_RULE_PATH]
+		assert [line.split() for line in f if line.startswith('ExecStart=')] == [['ExecStart=/opt/reverberator/.venv/bin/reverberator', rv.DEFAULT_RULE_PATH]]
 
 
 def test_the_sample_with_no_path_given_is_a_new_file_of_the_folder_as_before():

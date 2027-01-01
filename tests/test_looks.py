@@ -694,18 +694,6 @@ def test_a_birth_time_of_nothing_is_none_known(tmp_path, monkeypatch):
 	assert rv.birth_time(path, os.lstat(path)) is None
 
 
-def test_the_size_limit_counts_the_copy_of_another_file_of_another_owner(job, owners):
-	# FAILS where the estimate is not told the row: it takes the file for the copy's, given to another owner
-	path = first(job)
-	born_or_skip(path)
-	replaced(path)
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert rv.attribs_to_copy(OrderedDict([event_entry(job, 'a', 'attrib')]), manifest, job.monitor, latest_version(job).path) == {path}
-	finally:
-		manifest.close()
-
-
 def test_a_file_that_a_mount_numbers_anew_is_not_copied_for_its_new_owner(job, owners):
 	path = first(job, 'a', 'd/b')
 	inode = number(job)

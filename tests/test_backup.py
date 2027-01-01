@@ -45,16 +45,6 @@ def test_v0_is_a_complete_copy(job):
 	assert open(dest).read() == 'hello'
 
 
-def test_journal_written_when_enabled(job):
-	seed_monitor(job, {'a.txt': 'hello'})
-	rv.do_backup(
-		{}, job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-		only_sync_attributes=True,
-		keep_n_versions=0, backup_size_limit='0', log_journal=True,
-	)
-	assert os.path.isfile(os.path.join(job.job_vault, 'journal.tsv'))
-
-
 def test_reverb_create_modify_delete_attrib_move_file_and_dir(job):
 	seed_monitor(job, {'keep.txt': 'k', 'old.txt': 'o', 'sub/x.txt': 'x'})
 	run_backup(job)

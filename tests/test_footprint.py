@@ -1,8 +1,8 @@
 '''
 The footprint gate (the user's pick of 2026-11-13, "Trim, shrink, 2 arenas (Recommended)"): the daemon, run as a process of its own over a small
 tree with the environment its unit sets, gives back what it freed once it starts (trim_heap()) and once a batch (release_idle_memory(): a full
-collection after a large one, sqlite's shrink_memory, malloc_trim(0)). The compile of the script at every start is about 29 MB of garbage
-whatever the tree's size, so a small tree catches a daemon that keeps it.
+collection after a large one, sqlite's shrink_memory, malloc_trim(0)). The compile of the script, at each start that gives it by its path, is about 29 MB
+of garbage whatever the tree's size, so a small tree catches a daemon that keeps it.
 Three gates measure an idle daemon. After a restart that finds nothing changed: it tells a daemon that trims nowhere, and passes where only the
 start's trim is lost (the first batch's release trims too) or only the release after a batch. After a burst of small batches, whose run with
 that release stubbed out shows that the gate tells it lost: what V0 leaves is most of what tells, so it passes where V0's batch releases and
@@ -91,11 +91,11 @@ def last_success(state_dir, job_name):
 
 
 def daemon_env(tmp_path, env):
-	'''The child's environment as the unit's: the Environment= lines of reverberator.service, and reverberator.py compiled at its start.'''
+	'''The child's environment as the unit's, the Environment= lines of reverberator.service, but with reverberator.py compiled at its start.'''
 	with open(os.path.join(os.path.dirname(HERE), 'reverberator.service'), encoding='utf-8') as f:
 		env.update(line.strip().removeprefix('Environment=').split('=', 1) for line in f if line.startswith('Environment='))
-	# the unit starts reverberator.py as a script, compiled at every start: about 29 MB of garbage to give back. The tests' daemon
-	# imports it (daemon_without_syncfs.py, footprint_child.py), and an import reads a cached .pyc when a valid one stands beside it
+	# a start that gives reverberator.py by its path compiles it each time: about 29 MB of garbage to give back, which the unit's start, by the installed command, has not. The gate
+	# holds the harder of the two. The tests' daemon imports the program (daemon_without_syncfs.py, footprint_child.py), and an import reads a cached .pyc when a valid one stands beside it
 	# (any import of reverberator by a pytest run, or by hand, writes one): no compile, no garbage, and the gate passes with no trim at
 	# all. So the child looks for its cache in a folder of its own, empty, and no start writes one
 	env['PYTHONPYCACHEPREFIX'] = str(tmp_path / 'pycache')

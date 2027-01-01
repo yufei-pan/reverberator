@@ -15,9 +15,9 @@ Type=simple
 User=root
 Group=root
 
-# Update these paths for your installation.
+# Update these paths for your installation. The command is the one that `.venv/bin/pip install .` makes (README, "Install").
 WorkingDirectory=/opt/reverberator
-ExecStart=/usr/bin/env python3 /opt/reverberator/reverberator.py /etc/reverberator/reverb_rule.tsv
+ExecStart=/opt/reverberator/.venv/bin/reverberator /etc/reverberator/reverb_rule.tsv
 
 # With chrony and no wait unit enabled: wait up to ~5 min for the sync, then start anyway (add chrony.service to
 # After= so chronyd is up first; the start timeout must cover the wait).

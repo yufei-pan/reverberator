@@ -71,7 +71,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   judge nothing by the other three: the two "not mounted" markers add nothing where only a positive marker counts, and the st_dev rule
   takes a bare mount point for a disk wherever the pool's mount point is on another filesystem. Its docs' setup of a bare mount point
   (config/branches, "permissions and mode": `chown root:root`, `chmod 0000`, the `branch_mounts_here` attribute and `chattr +i`, of which
-  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is where reference line 77's `chmod 0000` and
+  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is where the `chmod 0000` of docs/reference.md, "A pool over folders", and its
   `chattr +i`, to keep a marker out of one, come from (it names those two alone). 2.42.0 takes `branches-mount-timeout=2,branches-mount-timeout-fail=true`, and its own start takes a folder branch
   as ready when it is on another device than the pool's mount point or carries either marker; a stale unmarked folder on the pool's own
   disk waits the timeout, and with `-fail` mergerfs exits 1 (V-A3, the test VM, 2026-12-19). We set neither option: our check is our
@@ -313,7 +313,7 @@ By the inode number and the change time of an entry's `lstat` a comparison knows
 **Extended attributes that a filesystem gives by itself.**
 - An NFSv4 client lists `system.nfs4_acl` on every entry where the server has such lists (read). A security module shows its own label under `security.*` where the filesystem keeps none, and a btrfs folder gives its `btrfs.compression` to what is made in it (both from memory). On a copy alone they count for nothing (`OWN_ATTRIBUTES`): a new
   name of that kind makes a version for each entry until it is in the list.
-- XFS lists an access list to root a second time, as `trusted.SGI_ACL_FILE` and, of a default list, `trusted.SGI_ACL_DEFAULT` (seen in the test VM; `xfs_acl.c` keeps the list under that name, so to remove the one takes the other). `LISTED_TWICE` leaves each out of a comparison where the copy lists the list's first name too (`entry_metadata()`, at a move, out of each entry that lists it): a vault that keeps no access lists can hold the second alone, and then it is what tells the list.
+- XFS lists an access list to root a second time, as `trusted.SGI_ACL_FILE` and, of a default list, `trusted.SGI_ACL_DEFAULT` (seen in the test VM; `xfs_acl.c` keeps the list under that name, so to remove the one takes the other). `LISTED_TWICE` leaves each out of a comparison where the copy lists the list's first name too (`xattrs_differ()`, also at a move; `entry_metadata()`, for a folder's rights on a pool, out of each entry that lists it): a vault that keeps no access lists can hold the second alone, and then it is what tells the list. `rsync -X` as root takes the second name along to another filesystem as an attribute like any other (libattr's /etc/xattr.conf says to skip it, so `cp -a` does not). There it says nothing: a monitored entry's counts only beside the first (`told_names()`), and where both are given the first comes last (`given_order()`), as XFS takes each for the one list.
 - An ext4 or f2fs vault has some 4 KiB for all attributes of one entry. What does not fit fails with ENOSPC, at the set alone.
 
 ## One line each
@@ -324,7 +324,7 @@ By the inode number and the change time of an entry's `lstat` a comparison knows
   git does it: `?` and a set such as `[é]` stand for one byte, and no `?` fits é. A pattern it accepts can still fail as a regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern. A set that holds a
   backslash, a class or a slash (`[a\]b]`, `[[:digit:]]`, `[a/b]`) it reads otherwise than git (run on 1.1.1). `SkipList` puts a mark before each set in the expression that pathspec makes, so it leans on how pathspec writes one: after an
   update of pathspec run `tests/test_skip_list.py` where git is installed, whose random lists are held against git (`REVERB_SKIP_LISTS=20000` for a long run).
-- **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
+- **xxhash** (`>=3.5.0`, run on 3.8.1 and 4.1.0): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
   so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
   last 64 KiB in the vault database as 16 hex digits, and `SkipList` fingerprints its patterns with it: another hash would
   make every stored one differ.
@@ -334,8 +334,9 @@ By the inode number and the change time of an entry's `lstat` a comparison knows
   when the transaction began: what empties a table and fills it again commits in between (`VaultManifest.rebuild()`), or it needs free space of the table's size. The file can still grow, as a table filled
   again packs its pages differently (about 6% at most for a database grown over many backups, run on a tmpfs).
 - **setuptools** (what `pip` builds with where pyproject.toml names no build system): the wheel alone, never what runs. It is told of the one module (`py-modules`), as it takes a top folder for the package otherwise
-  and leaves the program out (`tests/test_install.py`).
-- **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
+  and leaves the program out (`tests/test_install.py`). The command that the install makes (`reverberator`, which the unit starts) imports that module, so Python takes its compiled file;
+  `python3 reverberator.py` compiles the whole file at each start (0.22 s of CPU).
+- **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0, and on 9.2.0 and 3.9.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 
 ## cp (GNU coreutils)
@@ -354,8 +355,8 @@ descriptor (`copies_command()`, `CopyGroup`). What the daemon looked at is so wh
   label to go over as `security.selinux`, with the other extended attributes.
 - Of a FIFO, a socket or a node it asks that link for the extended attributes, and finds none: the daemon gives them (`give_left_out()`), access lists with them, and those of a link, which the daemon makes. A regular file's `cp` reads from the file.
 - `cp -a` leaves on a copy the access list that its folder gave it, where the source has none. The daemon takes the default list off the group's folder; a mergerfs pool that puts a copy on another of its disks makes the folder anew there, with the list again, so where staging or the job's folder gives one each copy of the group is asked to lose it. Its mode stays the source's: with a list the group's bits are the list's mask, and `cp` set the source's mode.
-- `-a` says nothing of an extended attribute that it could not keep, and ends with 0; an access list it names (`preserving permissions for`), and ends with 1. The daemon compares the names of a file's or folder's copy with the source's afterwards and gives what is missing once; a link's, a FIFO's, a socket's or a node's copy is given each of the source's. Once the vault has refused one name on a regular file, no other of its kind is asked of that file: the kind is the name's namespace, but each name of `security` or `system` that the kernel knows (`KERNEL_ATTRIBUTES`) is a kind of its own (`attribute_kind()`). A file that changed since it was opened is given nothing, and nothing is taken from its copy. Names that /etc/xattr.conf tells `cp` to skip are among those that it then gives. For a user other than root the kernel refuses a `user.*` set on a copy without its owner's write bit before it asks the filesystem, so the daemon gives the bit for the while, as `cp` does.
-- A daemon's `copystat()` of a folder passes over what the vault does not take (EPERM, ENOTSUP, ENODATA, EINVAL, EACCES) without a word, and the daemon looks again the same way.
+- `-a` says nothing of an extended attribute that it could not keep, and ends with 0; an access list it names (`preserving permissions for`), and ends with 1. The daemon compares the names of a file's or folder's copy with the source's afterwards and gives what is missing once; a link's, a FIFO's, a socket's or a node's copy is given each of the source's. Once the vault has refused one name on a regular file, no other of its kind is asked of that file: the kind is the name's namespace, but each name of `security` or `system` that the kernel knows (`KERNEL_ATTRIBUTES`) is a kind of its own (`attribute_kind()`). A file that changed since it was opened is given nothing, and nothing is taken from its copy; one that its open file says has no name left was removed, not changed, and its copy still loses a list that its folder gave. Names that /etc/xattr.conf tells `cp` to skip are among those that it then gives. For a user other than root the kernel refuses a `user.*` set on a copy without its owner's write bit before it asks the filesystem, so the daemon gives the bit for the while, as `cp` does.
+- A folder's attributes, and those of a sync, the daemon gives itself (`give_xattrs()`). It passes over what the vault does not take (`XATTR_PASSED`: EPERM, ENOTSUP, ENODATA, EINVAL, EACCES) without a word, as `cp -a` and Python's `shutil.copystat()` do, and looks again for the WARNING (`give_left_out()`). Unlike `copystat()` it goes on past an attribute that is refused otherwise (ENOSPC, EIO).
 - It exits with 1 when one file of many failed and copies the others: a file that no line names is whole. A `cp` that was killed leaves the file it was at with its full size and no word, so nothing of it is taken.
 - It opens one file after the other, and an open waits for another program's lease (Samba's, an NFS server's) until it is let go, 45 s at the longest (`fs.lease-break-time`). So once a `cp` has run for 10 s, each of its files is asked for by a command of its own, all side by side: `dd iflag=nonblock count=0`, an open that does not wait, which a file under no lease answers at once and which starts the time of a leased one. Only a file that it says would wait is opened again, waiting, and held by a `sleep` until the `cp`'s copies are in place, a minute at most: while a file is open for reading no new lease is given on it, so `cp` waits once (the kernel's `locks.c`; run in the test container).
 - `ls -l /proc/<pid>/fd` shows which files a `cp` was given: its command line has their numbers alone.
@@ -374,13 +375,13 @@ called by the watcher's own thread only; `fileno()`, for the daemon's own FIONRE
   `os.fsdecode()`: a name that is not UTF-8 holds surrogates, which the daemon escapes (`storable_name()`) before a change
   list or the vault database holds it.
 - Its libc calls retry on EINTR, and any other error raises OSError with its errno (ENOSPC from `add_watch()` at the watch
-  limit, `fs.inotify.max_user_watches`).
+  limit, `fs.inotify.max_user_watches`, and EMFILE from `INotify()` at `fs.inotify.max_user_instances`, which the daemon raises then: `at_inotify_limit()`; EMFILE also where the process has as many files open as it may).
 - The descriptor is close-on-exec, so the commands the daemon runs do not inherit it.
 - One instance read from two threads can block past the timeout or return nothing (its docs).
 
 ## multicmd
 
-Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.88`; run on 1.80 (the copies of 0.56.8 too, with their `pass_fds`), on 1.83 for 0.56.7 and 0.56.8, and on 1.87 with 1.88's one change (a stand-in) for 0.56.8's copies. Why that floor: 1.88 asks the kernel (`fcntl()` F_GETFD)
+Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.88`; run on 1.80 (the copies of 0.56.8 too, with their `pass_fds`), on 1.83 for 0.56.7 and 0.56.8, on 1.87 with 1.88's one change (a stand-in) for 0.56.8's copies, and on 1.88 and 1.89 (the whole suite of 0.56.11). Why that floor: 1.88 asks the kernel (`fcntl()` F_GETFD)
 whether a descriptor of `pass_fds` is open, where the releases before it ask `os.fstat()`, which asks the file's own filesystem. A mergerfs up to 2.42.0 (EBADF) or an NFS server (ESTALE) answers that with an error for a file that went or was replaced since it was opened, and the whole attempt failed. And 1.80
 is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 (run here) and 1.79 (as multiCMD reports it, not run here) wake about
 590 times a second for its whole life; the pin
@@ -389,15 +390,14 @@ is the first release whose watch of a running command wakes less as the command 
 name says (1.80 steps faster in a command's first seconds). No runtime check: the declared version is the minimum it needs. From
 Python 3.11 1.80 puts a command in its own process group with `Popen(process_group=0)`; before 3.11 it runs every command through an
 extra interpreter (`[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, read in its source, not run or timed here),
-several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 (`requires-python` in pyproject.toml; the user's
+several milliseconds a `cp`, `rm` or `lsblk`, so this release requires Python 3.11 (`requires-python` in pyproject.toml; the user's
 "2ms to 100ms for short commands is not acceptable", 2026-12-09; Q81 (a), the user's answer of 2026-12-15, "3.11 and newer (Recommended)").
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
-  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
-  limits; and, not waited for, the `sh` that opens a waiting `cp`'s files ("cp" above).
+  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`), `lsblk` for a disk's identity; and, not waited for, the `sh` that opens a waiting `cp`'s files ("cp" above).
 - `AsyncExecutor`, for the copies of a backup (one `cp` for up to 64 files, or 16 MiB of them, given as opened files by `pass_fds`: "cp" above) and of a restore (`cp -a -T --remove-destination --reflink=auto --sparse=always`, one a file), in the C locale and without POSIXLY_CORRECT, which `main()` sets once for every command the program runs, and
-  removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
+  removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`; and `kill_all()` as the daemon is told to stop, as no signal to the daemon's process group reaches a command. A backup's
   executors take their permits from the job's own semaphore (`JobControl.copy_permits`: twice the CPU count, or
   `--threads`), so it bounds the `cp` one job runs at once, and one job's copies never wait for another's. A descriptor of `pass_fds` must stay open until its command has started: the daemon holds each file until its copy is in place.
 - `pretty_format_table()`, for debug lines only.
@@ -421,24 +421,29 @@ several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 
   3 s), so a copy past a minute costs about 20 wakeups a second, not 10 (read from its source, not run); multiCMD measured that wait at under 0.04% of a core and keeps it. A short `cp` or `rm` ends after some 11 to 15 looks in all
   (multiCMD's measurement), so the 600 looks of a first second come once for each command of a second or more, not for each copy.
 - `timeout` is an inactivity timeout (no output at all for that many seconds), not a bound on the run, and 0, the default,
-  turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and `sysctl` get one.
+  turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `lsblk` gets one.
   A command timed out or stopped is signalled with everything it started (its process group): SIGINT, then SIGTERM and
   SIGCONT 10 ms later, then SIGKILL a second after that if any of it is left (run on 1.80: a command that ignores SIGINT
   and SIGTERM ended 1.01 s after its stop); a timeout's exit code is 124.
+- A command that no signal ends (one that waits in the kernel for a disk that does not answer) is given up a second after
+  SIGKILL and another for its output, some 3 s after its stop: the task's thread ends and its `returncode` is -1, while
+  the process stays (1.88, read from its source and run with its signals held back). `stop_copies()` names a copy by that.
 - A command it cannot find exits 127, one it cannot execute 126, and any other error running it -1, with the error in the
   task's stderr; with `quiet` none of them prints anything.
-- stdin is /dev/null. No command gets `sudo` unless asked (`use_sudo` is off by default): the daemon spells its one `sudo`
-  itself.
+- stdin is /dev/null. No command gets `sudo` unless asked (`use_sudo` is off by default), and the daemon asks for none.
 
 ## tee-logger
 
 The daemon's log: each line to a log file and, for its `tee` methods, to stdout too, the journal under systemd
-(`Tee_Logger.py`). `>=6.44`; run on 6.44 and 6.61.
+(`Tee_Logger.py`). `>=6.55`; run on 6.61. Why not an older one: up to 6.46 the switch to a new day's file took a lock of
+its own beside its log handler's, and at midnight two threads could each wait for the other's (its own notes and source); the daemon
+held one lock around every log call until 0.56.12, which hid that. And up to 6.51 it wrote each line of WARNING or above
+as an xz stream of its own, which made a log with many of them 11 to 12 times as large (its notes on 6.52).
 
 **What we use.** `teeLogger()` with `systemLogFileDir` (`--log_dir`), `programName` (`--program_name`),
 `in_place_compression='xz'`, `compressLogAfterMonths=0`, `deleteLogAfterYears` (`--log_delete_years`, 2 by default),
 `suppressPrintout` (`--quiet`), `noLog` (`--no_log`) and `callerStackDepth=4`; its `teeprint()`, `teelog()`, `teeerror()`,
-`teeok()`, `info()` and `error()`, always through `LockedLogger`. The commands (status, history, restore) use one that
+`teeok()`, `teewarning()`, `teedebug()`, `info()` and `error()`, from every thread with no lock around them. The commands (status, history, restore) use one that
 writes nowhere (`systemLogFileDir='/dev/null'`, `noLog`, `suppressPrintout`), and the one the module makes at import,
 until `main()` makes the daemon's, writes no file.
 
@@ -446,29 +451,27 @@ until `main()` makes the daemon's, writes no file.
 - The log is `<log_dir>/<program>_log/<YYYY-MM-DD>/<program>_<YYYY-MM-DD>.log.xz`, a new day's folder and file after local
   midnight, with `<program>_latest.log.xz` a link to the file in use. The file is a run of whole xz streams: read it with
   `xzcat` or `xz -dc`.
-- Lines are held in memory and written as one xz stream at a line of WARNING or above, every 30 s (a flusher thread of
-  its own), at 1 MiB and at close, so a SIGKILL loses up to the last 30 s of lines below WARNING (a power cut, also what
-  the kernel had not written yet).
-- 6.61 writes at once for one line of WARNING or above in 30 s at most, so a SIGKILL can lose error lines of those 30 s
-  from the file too (run: 1 of 5 lines there, 5 of 5 on 6.44). What the `tee` methods print, and so the journal, has every
-  line.
+- Lines are held in memory and written as one xz stream at a line of WARNING or above, for one such line in 30 s at most, every 30 s (a flusher thread of
+  its own), at 1 MiB and at close, so a SIGKILL loses up to the last 30 s of lines, error lines too
+  (run on 6.61: 1 of 5 lines there; a power cut, also what
+  the kernel had not written yet). What the `tee` methods print, and so the journal, has every line.
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
-- It prints a line with its line break in one write (6.44's `printWithColor()`), and its log file's handler appends each
-  record whole under the handler's own lock (both read from 6.44's source). One write is not always one whole line: into a
+- It prints a line with its line break in one write (`printWithColor()`), and its log file's handler appends each
+  record whole under the handler's own lock (both read from its source). One write is not always one whole line: into a
   full pipe a write of more than 4,096 bytes (`PIPE_BUF`) is not atomic, and the daemon's lines reach 16,384 bytes, so
-  without a lock another thread's marker (FAILED, NOT BACKED UP) could land inside such a line, where the log alerts never
-  see it. So `LockedLogger` holds one lock around every call (weighed and kept in round 0.56; reasoned, not run), which also
-  keeps one call's file record and its line together. An output that stops reading (a stuck journal) then stalls every
-  call behind the one blocked on it, as it stalls every program that logs there. Revisit when the daemon runs on a
-  free-threaded Python, as this was weighed on the standard build.
+  another thread's marker (FAILED, NOT BACKED UP) could land inside such a line, where the log alerts never
+  see it. So the daemon's stdout and stderr hold a lock for each write (`WholeLineStream`). A record is made before its line is printed: an output that stops reading (a stuck journal) stalls each
+  thread at the next line that it prints, which is in the log file, and nothing that the thread would say after it is. Two threads' lines can stand in another order in the file than on the output.
+- `callerStackDepth` counts its own frames too: 4 names the line that called the function which called `teeerror()`, `teeok()`, `teeprint()` or `info()`, and 5 is that line for `teewarning()` and `teedebug()`, which go
+  through `teelog()` (`tests/test_log_lines.py` reads the log file for each).
 - Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
   that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
 - A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.
 
 ## tsvz
 
-Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (`TSVZ.py`). `>=3.39`; run on 3.39 and 5.34: the change list and the journal are the same bytes from both, and 12,000
+Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (`TSVZ.py`). `>=3.39`; run on 3.39, 5.34 and 5.36 (the whole suite of 0.56.11): the change list and the journal are the same bytes from both, and 12,000
 random rule files and the sample files of 0.27 to 0.56.5 read alike.
 
 **What we use.**
@@ -477,10 +480,9 @@ random rule files and the sample files of 0.27 to 0.56.5 read alike.
   text beside it, for its first line and the number of each line: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
   `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
   and reads its compressed bytes as they are.
-- `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`) and the
-  journal (`--journal`), and `appendTabularFile()` for one journal row. The change list is appended in its private folder under
+- `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`). It is appended in its private folder under
   `CHANGE_LIST_TEMP_NAME` (`writing.modified_contents.nsv`), which keeps the list's extension for the separator's sake, with
-  `strict=True`, then fsynced and renamed to its name (round 0.56.1); the journal's calls keep `strict=False`.
+  `strict=True`, then fsynced and renamed to its name (round 0.56.1).
 
 **Quirks and pitfalls.**
 - The separator comes from the file's name: NUL for `.nsv`, comma for `.csv`, a pipe for `.psv`, else a tab. In a cell,
@@ -500,13 +502,13 @@ random rule files and the sample files of 0.27 to 0.56.5 read alike.
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising, and so is a header whose write fails after the open (a full disk), which leaves a 0-byte file that a flush
   (`fsync_path()`) passes: the flush that follows raises where the file is missing; an fsync can fail for its own reasons too.
-  The journal's calls keep `strict=False`, and a journal row is lost with that line; the change list's `strict=True`
+  The change list's `strict=True`
   raises `FileNotFoundError` in both cases (verified in tsvz 3.39: `_verifyFileExistence()` raises it, before any header
   check is made), and `prepare_change_list()` discards its private folder for it, so no version commits without its list
   or with a 0-byte one.
 - It holds four copies of the rows it is given to append, so a change list is given to it 10,000 rows at a time (`prepare_change_list()`, round 0.56.4).
 - Its look for the file it appends to is `os.path.isfile()`, so a look that fails (EIO, ESTALE) reads as "not there", and with `createIfNotExist=True` the file is made
-  anew, empty (`_verifyFileExistence()`, 3.39 and 4.9; from 5.0 on it is made only where none is there: run on 5.0, 5.20 and 5.21): only the first part of a change list passes it, and the two appends of `--journal` where a look of ours, which tells a failed one apart (`monitored_there()`), finds nothing there: where tsvz's look then fails, the rows before stay and those being added are lost, with its own line.
+  anew, empty (`_verifyFileExistence()`, 3.39 and 4.9; from 5.0 on it is made only where none is there: run on 5.0, 5.20 and 5.21): only the first part of a change list passes it.
 - 5.34 reads what is intact of a damaged compressed rule file, with a warning of its own that names the damaged part,
   where 3.39 failed on the file (`EOFError`, `BadGzipFile`): the jobs in the intact part start and the others do not. With
   nothing intact the file has no rules.

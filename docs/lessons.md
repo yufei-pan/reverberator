@@ -5,8 +5,8 @@ agreed behaviour here. For the full story of a line, find the entry with the sam
 `lessons-full.md`.
 
 When one has to change, add the full entry to `lessons-full.md` and one line here, newest last, in the
-same commit as the change. Never merge lines to save space; before this file passes 90 KB (it was 80 KB,
-what one Claude Code read returned on 2026-11-15; raised on 2026-12-26), ask the user.
+same commit as the change. Never merge lines to save space; before this file passes 100 KB (it was 80 KB,
+what one Claude Code read returned on 2026-11-15; raised on 2026-12-26 and 2026-12-31), ask the user.
 
 - **2026-10-23 reverberator: a vault link is told by the version's moves, not its text**: when a format holds both your own records and users' data of the same shape, mark yours with something only you write, from the first version.
 - **2026-10-23 reverberator: pruning hard-links instead of moving, and keeps its books itself**: make the old state whole until the new state is complete, and keep counts you can compute yourself instead of reading them back from the filesystem.
@@ -156,3 +156,10 @@ what one Claude Code read returned on 2026-11-15; raised on 2026-12-26), ask the
 - **2026-12-29 reverberator 0.56.9: an extended attribute that the vault keeps none of makes no version, and the comparison that finds it says so**: a difference that no copy can end is no change: ask the one who would have to keep it whether it could, and say it where it is found, in words that are true there.
 - **2026-12-29 reverberator 0.56.10: a file that cannot be read keeps its last copy wherever it was moved, found by its size and time in the version before**: to give back what a change took away, look for it by what it is, where the change puts what it takes, once the change is over: then no way in which it can have moved needs a rule of its own. And say in the line what was matched, not what is hoped.
 - **2026-12-29 reverberator 0.56.10: a disk mounted below a disk of a pool is remembered by its own mount point, and what is missing there while it is out stays**: look each time (2026-12-01) holds for what is there; for what is not there now, store by its own name the place that must be asked, as a view that joins several places cannot say which of them is missing.
+- **2026-12-31 reverberator 0.56.12: the limits are kept after a backup, by what it took, and no longer before it by an estimate**: where a step can be measured once it is done, do not forecast it to act before; and what goes for good goes for something that is there.
+- **2026-12-31 reverberator 0.56.12: a vault with no database and no staging folder is told by its change lists, and else by its links**: tell what the program can: a command a person must judge is a second check, and wrong once, it loses data.
+- **2026-12-31 reverberator 0.56.12: a path below the monitored folder is backed up up to 3,526 bytes, wherever the vault lies**: a limit that depends on where something lies moves when that moves, and each way in which it can move needs a check of its own: take the one number that holds at every place, and ask it once, where the thing comes in.
+- **2026-12-31 reverberator 0.56.12: an entry of a batch has one line in the log, its replay's**: a step that hands its result to the next one says how much it found; the thing itself is named once, by the step that acts on it.
+- **2026-12-31 reverberator 0.56.12: a limit on inotify is raised when the kernel says that it is met**: a limit that others share is told by the refusal of the one who keeps it, never by a count of your own; and what is refused many times over is said once, with how many.
+- **2026-12-31 reverberator 0.56.12: the mount table alone names what a File System Signature cell gets**: where one source is asked first and another when it fails, each failure needs a rule of its own, and the two can disagree: take the one that always has the answer, and ask nothing that you do not need to know.
+- **2026-12-31 reverberator 0.56.12: what only the vaults of long-gone releases held is refused with the release that still reads it**: when a format's old form is given up, name the last release that reads it and change nothing before; never carry both forms along, and never guess at the old one.
