@@ -13964,14 +13964,15 @@ class VaultManifest:
 		return list(self.iter_files())
 
 	# a file's row counts its room where one is stored and less than its length, else its length; a link's, and one with no record yet, nothing (also one that kept a room over a stay on 0.56.2, its size NULL)
-	ROW_BYTES = f"CASE WHEN substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END"
+	ROW_BYTES = f"CASE WHEN kind IS NOT 'f' AND substr(path, -1) = '/' THEN {FOLDER_BYTES} ELSE coalesce(min(room, size), size) END"
 
 	def totals(self, where:str = '', parameters:tuple = ()) -> tuple:
 		'''
 		(bytes, inodes, unrecorded) of the rows, or of those that where takes: the sum of ROW_BYTES, a count of the rows, and how many entries but folders have no record yet, so that their bytes are not known.
 		sum() fails past 8 EiB (integer overflow), which sparse files can pass: it is then taken in two halves of 32 bits each.
+		Each backup sums all rows. SQLite works out both sides of an AND that stands in a sum, and the name's last character is what costs most: so a CASE asks for it only of rows without a file's record.
 		'''
-		counted = f"count(*), coalesce(sum(kind IS NULL AND substr(path, -1) != '/'), 0) FROM entries{where}"
+		counted = f"count(*), count(CASE WHEN kind IS NULL AND substr(path, -1) != '/' THEN 1 END) FROM entries{where}"
 		try:
 			return self.conn.execute(f'SELECT coalesce(sum({self.ROW_BYTES}), 0), {counted}', parameters).fetchone()
 		except sqlite3.OperationalError as e:
