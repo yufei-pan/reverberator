@@ -1755,7 +1755,7 @@ def test_a_fifo_swapped_in_after_the_checks_lstat_counts_as_a_change(job, poll_f
 		patch.setattr(os, 'lstat', lstat)
 		manifest = rv.VaultManifest(job.job_vault)
 		try:
-			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 		finally:
 			manifest.close()
 	assert swapped and dropped is False
@@ -1791,7 +1791,7 @@ def test_a_socket_swapped_in_after_the_checks_lstat_counts_as_a_change(job, poll
 			patch.setattr(os, 'lstat', lstat)
 			manifest = rv.VaultManifest(job.job_vault)
 			try:
-				dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+				dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 			finally:
 				manifest.close()
 	finally:
@@ -1826,7 +1826,7 @@ def test_a_link_swapped_in_after_the_checks_lstat_counts_as_a_change_and_is_not_
 		patch.setattr(os, 'lstat', lstat)
 		manifest = rv.VaultManifest(job.job_vault)
 		try:
-			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 		finally:
 			manifest.close()
 	assert swapped and os.path.islink(path)
@@ -2072,7 +2072,7 @@ def test_a_create_whose_lstat_fails_under_a_folder_the_version_has_no_row_of_is_
 		os.chmod(os.path.dirname(path), 0)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'p/s/t/u.txt', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'p/s/t/u.txt', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 	finally:
 		manifest.close()
 		if how == 'eacces':
@@ -2091,7 +2091,7 @@ def test_a_create_whose_lstat_fails_under_a_folder_the_version_has_a_row_of_stil
 	capsys.readouterr()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/u.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/u.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert dropped is True
@@ -4296,7 +4296,7 @@ def test_an_unreadable_folder_entry_the_version_does_not_hold_is_a_change(job, p
 	_fail_lstat(monkeypatch, path, errno.EIO)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/n/', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/n/', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert dropped is False
@@ -4313,7 +4313,7 @@ def test_an_unreadable_folder_entry_the_version_holds_still_drops_out(job, poll_
 	capsys.readouterr()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/s/', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/s/', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert dropped is True
@@ -4427,7 +4427,7 @@ def test_an_unlistable_folder_whose_mode_changed_makes_a_version(job, poll_fast,
 	def dropped():
 		manifest = rv.VaultManifest(job.job_vault)
 		try:
-			return rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+			return rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 		finally:
 			manifest.close()
 	os.setxattr(path, 'user.tag', b'changed')
@@ -4476,7 +4476,7 @@ def test_a_held_folder_empty_in_the_tree_with_rows_under_it_is_a_change(job, pol
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		before = open_fds()
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 		assert open_fds() == before
 	finally:
 		manifest.close()
@@ -4563,7 +4563,7 @@ def _attrib_alone(job, rel, newest, event='attrib'):
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, event)]), job.monitor, newest, job.job_vault,
-			rv.PoolGuard([job.job_vault, job.monitor]), job.job_name, set(), manifest, True, vault_names=None)
+			rv.PoolGuard([job.job_vault, job.monitor]), job.job_name, set(), manifest, vault_names=None)
 	finally:
 		manifest.close()
 
@@ -4725,7 +4725,7 @@ def test_the_check_reads_a_files_tail_through_its_own_handle_once(job, poll_fast
 	monkeypatch.setattr(os, 'open', os_open)
 	monkeypatch.setattr(rv, 'hash_file', hash_file)
 	try:
-		rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'attrib')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'attrib')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=None)
 	finally:
 		monkeypatch.undo()
 		manifest.close()
@@ -5121,7 +5121,7 @@ def test_the_checks_failed_listing_or_look_feeds_the_set(job, poll_fast, monkeyp
 	capsys.readouterr()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([entry]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([entry]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert stand_in['count'] > 0, 'the stand-in was never reached'
@@ -5149,7 +5149,7 @@ def test_the_checks_failed_open_feeds_nothing(job, poll_fast, monkeypatch, capsy
 	capsys.readouterr()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert refused, 'the stand-in was never reached'
@@ -5596,7 +5596,7 @@ def test_a_path_the_kernel_refuses_as_too_long_is_never_fed(job, poll_fast, monk
 	reported = set()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, vault_names=None)
 	finally:
 		manifest.close()
 	assert refused['count'] > 0, 'the stand-in was never reached'

@@ -555,6 +555,40 @@ def test_a_disk_that_gives_no_size_of_its_own_has_the_limits_kept_before_a_batch
 	assert committed is True and met == [1]
 
 
+def no_statfs(path):
+	raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), path)
+
+
+@pytest.mark.parametrize('answer', [no_statfs, lambda path: os.statvfs_result((0,) * 10)], ids=['no statfs', 'all zeros'])
+def test_a_vault_that_does_not_say_how_full_it_is_takes_a_batch_that_moves_something(job, monkeypatch, answer):
+	# some FUSE filesystems answer no statfs(2), and some answer zeros, the size of a block among them
+	seeded(job, 4, '0' * HALF_MIB)
+	real, met, hand_over = os.statvfs, [], rv.hand_over
+	monkeypatch.setattr(os, 'statvfs', lambda path: answer(path) if path == job.job_vault else real(path))
+	monkeypatch.setattr(rv, 'hand_over', lambda *args, **kwargs: met.append(len(numbers(job))) or hand_over(*args, **kwargs))
+	os.rename(os.path.join(job.monitor, 'b.txt'), os.path.join(job.monitor, 'c.txt'))
+	seed_monitor(job, {'new.txt': 'new'})
+	entries = OrderedDict([event_entry(job, 'c.txt', 'move', 'b.txt'), event_entry(job, 'new.txt', 'create')])
+	# nobody says that the disk is full, so the limits are kept after the batch alone: one that failed would have cost its versions else
+	_, committed = next_backup(job, None, entries, keep_n_versions=2)
+	assert committed is True and met == [4] and len(numbers(job)) == 2
+
+
+def test_a_vault_that_fails_to_say_how_full_it_is_fails_the_attempt_and_loses_no_version(job, monkeypatch):
+	# only "no statfs(2)" reads as no size: after any other error nothing is known of the room
+	seeded(job, 4)
+	def dying(path):
+		if path == job.job_vault:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	real = os.statvfs
+	monkeypatch.setattr(os, 'statvfs', dying)
+	os.rename(os.path.join(job.monitor, 'b.txt'), os.path.join(job.monitor, 'c.txt'))
+	with pytest.raises(OSError):
+		next_backup(job, None, OrderedDict([event_entry(job, 'c.txt', 'move', 'b.txt')]), keep_n_versions=2)
+	assert numbers(job) == [0, 1, 2, 3]
+
+
 def test_a_list_named_before_a_look_pushes_no_version_out_before_a_batch(job):
 	# the newest list counts a sparse image's length, its row what its copy takes once a look came: five versions within 40 MiB stay
 	info = None

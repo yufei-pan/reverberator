@@ -1665,18 +1665,9 @@ def run_daemon():
 	raise RuntimeError(f'job supervisors ended without a stop: {results}')
 
 def signal_handler(sig, frame):
+	'''Stop the daemon at SIGINT or SIGTERM: run_daemon() sets it for both. A second signal ends the process at once.'''
 	global GREEN_LIGHT
 	global tl
-	'''
-	Handle the Ctrl C signal
-
-	Args:
-		sig (int): The signal
-		frame (frame): The frame
-
-	Returns:
-		None
-	'''
 	if GREEN_LIGHT.is_set():
 		# cleared first: the log call takes LOG_LOCK, which a thread blocked on a full journal may hold, and neither the shutdown nor a second signal may wait for it
 		GREEN_LIGHT.clear()
@@ -7864,7 +7855,7 @@ def do_backup(backup_entries:dict,
 			vault_names.version = tree or latest_version_info.path
 			def all_drop_out() -> None:
 				# a batch whose every entry would leave the version as it holds it goes on as one with none: compared at the places it touched, or committing no version where no comparison follows it
-				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,skip,vault_names=vault_names):
+				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,skip,vault_names=vault_names):
 					backuperTeeLogToTl(job_name,f'Each of the {len(backup_entries)} backup entries would be left out of a version: dropping them')
 					backup_entries.clear()
 			def drop_what_changes_nothing() -> None:
@@ -7983,13 +7974,19 @@ def do_backup(backup_entries:dict,
 				names.update(deleted_files(backup_entries,monitor_path,tree,manifest.time_unit))
 			this_version_number = latest_version_info.version_number + 1
 			if job.no_room or any(values.event == 'move' for values in backup_entries.values()):
-				room = os.statvfs(job_vault)
-				# a network filesystem names what it sends at once as its block (NFS its write size, mostly 1 MiB), of which a small file takes none: 4 KiB at most, as most disks have
-				size, inodes = batch_wants(backup_entries,only_sync_attributes,monitor_path,vault_names,names,tree_now,manifest.time_unit,skip,min(room.f_frsize,4096))
+				try:
+					room = os.statvfs(job_vault)
+				except OSError as e:
+					if e.errno != errno.ENOSYS:
+						raise
+					# a FUSE filesystem that answers no statfs(2), as one that gives zeros
+					room = os.statvfs_result((0,) * 10)
+				# a network filesystem names what it sends at once as its block (NFS its write size, mostly 1 MiB), of which a small file takes none: 4 KiB at most, as most disks have, and where none is named
+				size, inodes = batch_wants(backup_entries,only_sync_attributes,monitor_path,vault_names,names,tree_now,manifest.time_unit,skip,min(room.f_frsize or 4096,4096))
 				# a batch that moves something is not left to fail for room first: the next attempt rolls it forward, which copies whole what was renamed over another's name, as log.1 over log.2, and
 				# can then have no room for good.
 				# No version goes for a batch larger than the whole disk, as no room can be made for it. Not asked of inodes, whose number XFS and ZFS reckon from the room that is free
-				if not 0 < room.f_blocks * room.f_frsize < size and (job.no_room or size > room.f_bavail * room.f_frsize or room.f_files and inodes > room.f_favail):
+				if not 0 < room.f_blocks * room.f_frsize < size and (job.no_room or room.f_blocks and size > room.f_bavail * room.f_frsize or room.f_files and inodes > room.f_favail):
 					prune_to_limits(vault_info_dict,job_name,job_vault,keep_n_versions,backup_size_limit,manifest,tree_now,pool_guard,coming=(size,inodes,1))
 			if tree is None and not GREEN_LIGHT.is_set():
 				# a stop until here leaves the vault as it is; one after it leaves a cut backup, which the next start finishes
@@ -11431,7 +11428,7 @@ def only_times_differ(source_path:str, folder_path:str, monitor_path:str, job_na
 	except OSError:
 		return False
 
-def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool, skip = None, *, vault_names:'VaultNames') -> bool:
+def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', skip = None, *, vault_names:'VaultNames') -> bool:
 	'''
 	Whether every entry of backup_entries would drop out of its version, so that a version made of them would change nothing (do_backup()). False at the first entry that
 	would change it; an OSError of a compare is a change too: when unsure, a version. Three passes, the cheapest first:
