@@ -359,8 +359,11 @@ def tracked_manifest(job_vault: str, version_dir: str, files=(), folders=()) -> 
 	return manifest
 
 
-def mark_unchecked_by_hand(job: JobPaths, rels=None) -> None:
-	'''The file rows of rels (every file row when None) marked unchecked, as a release before 0.55.5 marked each new copy.'''
+def row_counts(manifest) -> tuple:
+	'''(files, folders) that the rows of manifest hold.'''
+	return sum(1 for _ in manifest.iter_files()), sum(1 for _ in manifest.iter_folders())
+
+
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		if rels is None:

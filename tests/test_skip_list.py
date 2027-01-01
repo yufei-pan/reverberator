@@ -251,7 +251,7 @@ def test_complete_v0_leaves_out_skipped(job, poll_fast):
 def test_skip_everything_still_commits_v0(job, poll_fast):
 	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
 	_, manifest, committed = _backup(job, skip_list=rv.SkipList(job.monitor, ['*']))
-	assert committed and manifest.counts() == (0, 0)
+	assert committed and row_counts(manifest) == (0, 0)
 	manifest.close()
 	assert os.listdir(committed_versions(job)[0]) == []
 

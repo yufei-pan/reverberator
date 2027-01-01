@@ -1757,6 +1757,8 @@ def run_daemon():
 	tl.teeprint(log_text(argString))
 	if args.verbose:
 		DEBUG = True
+	if args.journal:
+		tl.teelog(log_text('--journal does nothing any more: each version has its own change list, which `reverberator history` shows. A journal.tsv that is in a vault stays'),level='warning')
 	if args.drop_sample_reverb_rule_file:
 		rule_path = os.path.abspath(args.rule_path)
 		try:
@@ -1771,7 +1773,9 @@ def run_daemon():
 		tl.teeok(log_text(f'Dropped sample rule file at {rule_path}'))
 		return
 	try:
-		STATUS_BOARD = StatusBoard(state_dir_path(), os.path.abspath(args.rule_path))
+		# a start with no rule file there, as a mistyped command is, ends below: the commands go on reading the record of the daemon that runs
+		if os.path.exists(args.rule_path):
+			STATUS_BOARD = StatusBoard(state_dir_path(), os.path.abspath(args.rule_path))
 	except Exception as e:
 		tl.teeerror(log_text(f'Cannot publish status files: {e}'))
 	# the disks each pool mount has listed, fed and asked by the looks at a pool in this process (pool_state()), and kept in
@@ -1943,7 +1947,7 @@ def get_args(args = None):
 	parser.add_argument('-V', '--version', action='version', version=f"%(prog)s {__version__} with {lib_vers}; reverb (REcursive VERsioning Backup) generator by pan@zopyr.us")
 	parser.add_argument('-t','--threads', type=int, help='How many cp commands each job runs at once (each copies up to 64 files), counted for each job, not for all together (see thread mode details below).', default=-2)
 	parser.add_argument('-ct','--compare_threads', type=int, help='Threads per job comparing the monitored tree against the vault in delta generation.', default=COMPARE_THREADS)
-	parser.add_argument('-j','--journal', action='store_true', help="Write backup actions to journal.tsv in each job's folder in the vault; no command reads it.")
+	parser.add_argument('-j','--journal', action='store_true', help='Does nothing any more')
 	parser.add_argument('--drop_sample_reverb_rule_file', '--drop-sample-rule', action='store_true', help='Write a sample rule file to RULE_PATH, where nothing is yet, and exit.')
 	parser.add_argument('rule_path', metavar='RULE_PATH', type=str, nargs='?', default=argparse.SUPPRESS, help=f'Path to the TSV rule-definition file. Without it, {DEFAULT_RULE_PATH} where that is there (--drop-sample-rule: reverb_rule.tsv in the folder it is typed in).')
 	args = parser.parse_intermixed_args(args)
@@ -8037,8 +8041,8 @@ def changeable_way(job_vault:str, above_alone:bool = False) -> 'str | None':
 def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,monitor_path:str,vault_path:str,vault_path_signature:str,
 			 to_process_flag:threading.Event,monitor_fs_flag:threading.Event=None,
 			 only_sync_attributes:bool = DEFAULT_ONLY_SYNC_ATTRIBUTES, keep_n_versions:int = DEFAULT_KEEP_N_VERSIONS, 
-			 backup_size_limit:str = DEFAULT_BACKUP_SIZE_LIMIT, log_journal:bool = False, startup:JobStartup = None, job:JobControl = None,
-			 full_comparison_interval:float = 0):
+			 backup_size_limit:str = DEFAULT_BACKUP_SIZE_LIMIT, startup:JobStartup = None, *, job:JobControl,
+			 full_comparison_interval:float = 0, scan_only:bool = False):
 	# full_comparison_interval: seconds between whole-tree comparisons, 0 for none (the rule's Full Comparison Interval).
 	global BACKUP_ENTRY_VALUES_HEADER
 	global GREEN_LIGHT
@@ -8306,7 +8310,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				batch_table = current_mount_table() if walked else table[0].mount_table
 				vaultInfo,manifest,committed = do_backup(backupEntries,job_name=job_name,monitor_path=monitor_path,vault_path=vault_path,
 					  only_sync_attributes=only_sync_attributes, keep_n_versions=keep_n_versions, 
-					  backup_size_limit=backup_size_limit, log_journal=log_journal,vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,
+					  backup_size_limit=backup_size_limit, vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,
 					  reported=reported,touched=None if full_comparison else touched,pool_guard=pool_guard,job=job,mount_table=batch_table,untold=untold.values(),folder_renamed=folder_renamed)
 				if not committed:
 					# a stop, or the job's own failure, is no failure to commit
@@ -8985,7 +8989,7 @@ def change_events_to_backup_entries(change_events:deque, monitor_path:str = None
 
 def entry_row(path:str, values:'BackupEntryValues') -> list:
 	'''
-	The row a change list or the journal records the backup entry of path with. TSVZ writes a lone surrogate as '?', so
+	The row a change list records the backup entry of path with. TSVZ writes a lone surrogate as '?', so
 	both paths are written as storable_name() gives them, which iter_change_list() turns back.
 
 	Examples:
@@ -9068,7 +9072,7 @@ NO_ROOM_WAY_OUT = '; free some room, or leave folders out (Skip List File); a re
 def do_backup(backup_entries:dict,
 			 job_name:str,monitor_path:str,vault_path:str,
 			 only_sync_attributes:bool, keep_n_versions:int , 
-			 backup_size_limit:str,log_journal:bool = False,
+			 backup_size_limit:str,
 			 vaultInfo:VaultInfo = None,manifest:'VaultManifest' = None,skip_list:'SkipList' = None,root_mount = None,reported:set = None,
 			 touched:'TouchedScopes' = None,pool_guard:'PoolGuard' = None,job:'JobControl' = None,mount_table:list = None,untold = (),folder_renamed = lambda: False):
 	# returns (vaultInfo, manifest, committed): pass both back in for the next backup of this job
@@ -18186,11 +18190,8 @@ def hash_file(path,size:int,start=False):
 		(True, True)
 	'''
 	#From hpcp: https://github.com/yufei-pan/hpcp
-	global HASH_SIZE
-	if HASH_SIZE <= 0:
-		# Do not hash
-		return ''
-	with open(path, 'rb', opener=no_follow_opener) as f:
+	# the buffer as large as the read, which then asks for these bytes and no more, whatever the default (8 KiB, 128 from Python 3.14 on)
+	with open(path, 'rb', buffering=HASH_SIZE, opener=no_follow_opener) as f:
 		if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
 			raise OSError(errno.EINVAL, 'Not a regular file', path)
 		# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on
@@ -20370,8 +20371,8 @@ class TreeWriter:
 						self.exchange_in(here, os.lstat(tree_path), tree_path)
 						self.sizes.record_dropped(size + FOLDER_BYTES, inodes)
 				elif kind_in_version(self.kept_path(here)) == 'd' and kind_in_version(self.path(here)) == 'd':
-					# on a pool a walk of a folder recorded whole before is not waste: reading each folder after its rename gives the kernel the folders' new
-					# numbers, without which an rm through the pool stops (tests/test_pool_writer.py, test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool)
+					# on a pool a walk of a folder recorded whole before is not waste: reading each folder after its rename gives the kernel the folders' new numbers, without which an rm through the
+					# pool can stop (reasoned: no test shows it. tests/test_pool_writer.py, test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool, passes without the walk too)
 					try:
 						pending.extend(f'{here}/{entry.name}' for entry in vault_entries(self.path(here), None if here in self.recorded else self.tell))
 						self.recorded.add(here)
@@ -22439,6 +22440,8 @@ def get_command_args(argv:list) -> argparse.Namespace:
 		True
 		>>> [get_command_args(['restore', '/a/b', '--version', text, '--yes']).version for text in ('3', 'V3')]
 		[3, 3]
+		>>> get_command_args(['restore', '/a/b', '--job', 'j', '/c']).dest
+		'/c'
 	'''
 	common = argparse.ArgumentParser(add_help=False)
 	common.add_argument('--rule', metavar='PATH', default=None, help='The rule file; by default the one the running (or last run) daemon recorded')
@@ -22460,7 +22463,13 @@ def get_command_args(argv:list) -> argparse.Namespace:
 	restore.add_argument('--threads', type=int, default=DEFAULT_RESTORE_THREADS, help=f'Copies to run at once (default {DEFAULT_RESTORE_THREADS})')
 	restore.add_argument('--yes', action='store_true', help='Do not ask before a whole job is restored in place')
 	restore.add_argument('--accept', action='store_true', help='Keep the result of a folder restore that did not complete as it is: copy nothing, give its folders their metadata and end it')
-	return parser.parse_args(argv)
+	args, rest = parser.parse_known_args(argv)
+	if rest and getattr(args, 'dest', '') is None and not rest[0].startswith('-'):
+		# Python 3.11 takes a DEST that stands after an option for one argument too many
+		args.dest = rest.pop(0)
+	if rest:
+		parser.error(f'unrecognized arguments: {" ".join(rest)}')
+	return args
 
 DaemonStatus = namedtuple('DaemonStatus', ['record', 'alive', 'jobs'])
 

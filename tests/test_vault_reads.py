@@ -63,7 +63,7 @@ LOOKERS = {
 	'a restore, which writes outside the vault': ('place_new_entry link_read_back_slashed finish_restore_copies restore_folder_meta read_restore_marker write_restore_marker move_aside make_restore_folder already_restored remove_stale_partials '
 		'open_restore_disks claim_parts marker_places restore_look sync_restore restore_entry accept_restore unsafe_folder_on_path unsafe_folder_on_disks unsafe_folder_reason restore_target holds_nothing require_empty_root '
 		'move_target_aside target_pool refuse_hidden_restore refuse_pool_split warn_left_copies check_target confirm_whole_job_in_place'),
-	'no vault: the monitored folder, or the daemon\'s own files': ('follow_links wait_for_path MonitorGate.resolve run_daemon replace_file_text nearest_existing_folder signature_folder_problem parse_rules watchFolder '
+	'no vault: the monitored folder, or the daemon\'s own files': ('run_daemon follow_links wait_for_path job_attempt_starter replace_file_text nearest_existing_folder signature_folder_problem get_fs_signatures parse_rules watchFolder '
 		'initializeFolderWatchers follow_inner_mounts mount_out carried_along quiet_look links_now disk_failed pool_state branch_mount place_identity watched_inner_mounts pools_among inner_pool_wait_ended inner_folder_look link_on_the_way '
 		'unread_to_scan is_regular_file scope_path_entry iter_scope_entries renamed_in_case with_names_alike held_by_a_disk compare_entry compare_monitor_entry compare_scopes fit_to_rows batch_wants '
 		'entries_all_drop_out link_too_long link_refused_by_copy monitored_stat stat_of root_meta_now entry_metadata copy_file_meta link_refused_by_vault unreadable_end '

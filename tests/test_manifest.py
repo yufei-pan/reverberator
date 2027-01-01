@@ -12,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_LIBC_SYNCFS, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
-from tests.harness import copy_alone, create_job, mark_unchecked_by_hand, on_folder_open, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
+from tests.harness import row_counts, flag_up, copy_alone, create_job, rows_without_a_record, on_folder_open, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
 from tests.test_names import columns, contents, database
 from tests import version_view_ground_truth as view_truth
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
@@ -703,7 +703,7 @@ def test_a_database_with_no_entries_table_gets_it_at_the_next_open(job, schema):
 	conn.close()
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		assert manifest.counts() == (0, 0)
+		assert row_counts(manifest) == (0, 0)
 	finally:
 		manifest.close()
 	assert columns(job) == [column.split()[0] for column in rv.VaultManifest.SCHEMA_1_COLUMNS.split(', ')]
@@ -995,7 +995,7 @@ def test_a_listing_anew_takes_a_small_journal(job, monkeypatch):
 	manifest.begin()
 	manifest.rebuild(version)
 	manifest.commit()
-	assert walked == [version] and manifest.describes(version) and manifest.counts() == (100_000, 0)
+	assert walked == [version] and manifest.describes(version) and row_counts(manifest) == (100_000, 0)
 	manifest.close()
 	assert max(sizes) < 64 * 1024, sizes
 
@@ -1015,7 +1015,7 @@ def test_a_large_delete_wipes_no_freed_page(job):
 		manifest.discard(rel)
 	manifest.commit()
 	wrote, wipes = written() - before, manifest.conn.execute('PRAGMA secure_delete').fetchone()[0]
-	assert manifest.counts() == (95_000, 0)
+	assert row_counts(manifest) == (95_000, 0)
 	manifest.close()
 	assert wipes == 2 and wrote < 1_250_000, (wipes, wrote)
 

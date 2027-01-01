@@ -7,7 +7,7 @@ import sys
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, run_backup, latest_version, event_entry, write_rule, write_committed_version, create_job, reverberator_script
+from tests.harness import row_counts, seed_monitor, run_backup, latest_version, event_entry, write_rule, write_committed_version, create_job, reverberator_script
 
 # the vault database as 0.39 and earlier created it
 SCHEMA_1_ENTRIES = ('CREATE TABLE entries(path TEXT PRIMARY KEY, kind TEXT, size INTEGER, mtime_ns INTEGER, mode INTEGER, uid INTEGER, '
@@ -94,7 +94,7 @@ def test_manifest_round_trips_bad_names(job):
 	manifest.set_records([(name, link), (nested, None)])
 	assert manifest.lookup(name) == link and manifest.lookup(nested) == unverified()
 	assert sorted([rel for rel, _ in manifest.take_dirty_records(100)]) == [folder, other]
-	assert list(manifest.iter_under(folder)) == sorted([nested, other]) and manifest.counts() == (4, 1)
+	assert list(manifest.iter_under(folder)) == sorted([nested, other]) and row_counts(manifest) == (4, 1)
 	manifest.clear_seen()
 	manifest.mark_seen([name])
 	manifest.mark_seen_under(folder)
@@ -178,7 +178,7 @@ def test_unknown_schema_is_started_over(job, value):
 	assert schema(job) == rv.VaultManifest.SCHEMA and 'copy_version' not in columns(job)
 
 
-# --- names that are not UTF-8 through backups, change lists, pending transactions, the journal and the commands ---
+# --- names that are not UTF-8 through backups, change lists, pending transactions and the commands ---
 
 T0 = '2021-01-01_00-00-00_-0800'
 # how storable_name() writes the byte 0xff of a name, in UTF-8: NAME_ESCAPE, then U+10FFFF
@@ -316,17 +316,12 @@ def test_delta_generation_with_bad_names(job, poll_fast):
 		os.path.join(job.monitor, 'sub/x\udcfe'): 'create', os.path.join(job.monitor, 'd\udcff/'): 'create', os.path.join(job.monitor, 'd\udcff/y\udcfd'): 'create',
 		# sub, which holds a new entry, has a new mtime: a full comparison compares it
 		os.path.join(job.monitor, 'sub/'): 'attrib'}
-	v1 = backup(job, log_journal=True)[-1]
+	v1 = backup(job)[-1]
 	assert listing(v1) == {b'a.txt': 'hello', b'sub/': None, b'sub/b.txt': 'world', b'bad\xff.txt': 'bad', b'sub/x\xfe': 'nested',
 		b'd\xff/': None, b'd\xff/y\xfd': 'deeper'}
 	# its change list records what the comparison found
 	assert sorted((path, event) for path, event, _ in change_rows(rv.list_versions(job.job_vault)[-1])) == sorted(
 		[(os.path.join(job.monitor, rel), 'create') for rel in ('bad\udcff.txt', 'sub/x\udcfe', 'd\udcff/', 'd\udcff/y\udcfd')] + [(os.path.join(job.monitor, 'sub/'), 'attrib')])
-	# and so does the journal, each name as it is stored
-	journal = [line.split(b'\t') for line in raw(os.path.join(job.job_vault, 'journal.tsv')).split(b'\n')[1:] if line]
-	assert sorted(row[0] for row in journal if row[2] == b'create') == sorted(stored(os.path.join(job.monitor, rel))
-		for rel in ('bad\udcff.txt', 'sub/x\udcfe', 'd\udcff/', 'd\udcff/y\udcfd'))
-	assert os.fsencode(job.monitor) + b'/bad' + STORED_FF + b'.txt' in [row[0] for row in journal]
 	# a full comparison after the backup finds nothing to do, and finds a change made to such a name
 	entries = OrderedDict()
 	rv.delta_generate_backup_entries(entries, latest_version(job), job.monitor, paused=frozenset()).close()

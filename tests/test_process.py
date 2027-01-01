@@ -10,7 +10,6 @@ import stat
 import subprocess
 import sys
 import time
-import types
 import pytest
 import reverberator as rv
 from tests.test_log_text import alerting_lines
@@ -144,6 +143,38 @@ def test_a_second_daemon_on_the_same_rule_file_ends_before_it_writes_anything(jo
 	write_rule(other)
 	run_reverberator(other.rule_path)
 	wait_for_committed_count(other, 1, timeout=10)
+
+
+def test_a_mistyped_command_leaves_the_commands_the_running_daemons_record(job, run_reverberator, process_env, tmp_path, capsys):
+	# FAILS up to 0.56.11: `reverberator statsu` wrote itself over the daemon's record, and status, history and restore said "Rule file <folder>/statsu does not exist" until a daemon started again
+	seed_monitor(job, {'a.txt': 'hello'})
+	write_rule(job)
+	run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=10)
+	record = tmp_path / 'state' / 'daemon.json'
+	wait_until(lambda: 'rule_file' in json.loads(record.read_bytes()), message='the whole record')
+	before = record.read_bytes()
+	assert run_reverberator(os.path.join(job.root, 'statsu')).wait(timeout=10) == rv.EXIT_ALL_STOPPED
+	assert record.read_bytes() == before
+	capsys.readouterr()
+	assert rv.run_command(['history', f'{job.monitor}/a.txt', '--state_dir', process_env['REVERB_STATE_DIR']]) == 0
+	assert 'V0' in capsys.readouterr().out
+
+
+def test_the_option_journal_says_that_it_does_nothing_and_an_old_journal_stays(job, run_reverberator):
+	# up to 0.56.11 the backups' actions went into that file, which nothing read
+	seed_monitor(job, {'a.txt': 'hello'})
+	write_rule(job)
+	os.makedirs(job.job_vault, 0o700)
+	old = os.path.join(job.job_vault, 'journal.tsv')
+	with open(old, 'w') as f:
+		f.write('at_path\tiso_time\tevent\tsource_path\n')
+	daemon = run_reverberator(job.rule_path, ['--journal'])
+	wait_for_committed_count(job, 1, timeout=10)
+	open(os.path.join(job.monitor, 'b.txt'), 'w').write('new')
+	wait_for_committed_count(job, 2, timeout=10)
+	wait_until(lambda: sum('--journal does nothing any more' in line for line in daemon._out_buf + daemon._err_buf) == 1, message='the one line that says so')
+	assert read_text(old) == 'at_path\tiso_time\tevent\tsource_path\n'
 
 
 def test_file_write_creates_second_version(job, run_reverberator):
