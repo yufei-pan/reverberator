@@ -53,7 +53,7 @@ import urllib.parse
 # inotify_simple, with the watching built here: none of watchdog, watchfiles and wtr-watcher got all of this right: changes in the whole tree, mkdir -p, moves, mounts, unmounts, symlinks
 
 
-__version__ = "0.56.12"
+__version__ = "0.56.13"
 
 # event: create, delete, modify, attrib, move (moved_from is its old path), scan (compare that one folder with the vault), full_scan (the whole tree) or self_destruct
 CHANGED_EVENT_HEADER = ['monotonic_time', 'is_dir', 'event', 'path','moved_from']
