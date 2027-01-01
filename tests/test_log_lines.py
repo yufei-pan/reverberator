@@ -1,12 +1,12 @@
-import contextlib
+import linecache
 import lzma
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import pytest
 import Tee_Logger
 import reverberator as rv
@@ -22,6 +22,7 @@ MARKERS = 200
 SCRIPT = f'''
 import threading
 import reverberator as rv
+rv.install_daemon_output()
 barrier = threading.Barrier({THREADS})
 def log(t):
 	barrier.wait()
@@ -46,48 +47,39 @@ def test_markers_logged_at_once_from_many_threads_each_start_a_line():
 	assert [line for line in out.split('\n') if line] == lines
 
 
-def test_logging_while_holding_the_log_lock_does_not_deadlock(capsys):
-	def log_holding_the_lock():
-		with rv.LOG_LOCK:
-			rv.tl.teeerror('inner')
-	# a lock that is not re-entrant would hang here: the thread is joined with a timeout so that the test fails instead
-	inner = threading.Thread(target=log_holding_the_lock, daemon=True)
-	inner.start()
-	inner.join(timeout=5)
-	stuck = inner.is_alive()
-	if stuck:
-		# a plain Lock lets this thread release it, so that the tests after this one do not hang too
-		with contextlib.suppress(RuntimeError):
-			rv.LOG_LOCK.release()
-		inner.join(timeout=5)
-	assert not stuck
-	assert 'inner' in capsys.readouterr().out
+def test_a_log_call_of_the_thread_that_writes_a_line_does_not_wait_for_itself(monkeypatch):
+	# as the handler of a signal that comes while the main thread is in the middle of a line. A lock that is not re-entrant would hang here: the thread is joined with a timeout, so that the test fails instead
+	written = []
+	class Stream:
+		def write(self, text):
+			written.append(text)
+			if 'outer' in text:
+				rv.tl.teeerror('inner')
+		def flush(self):
+			pass
+	monkeypatch.setattr(sys, 'stdout', rv.WholeLineStream(Stream()))
+	outer = threading.Thread(target=rv.tl.teeerror, args=('outer',), daemon=True)
+	outer.start()
+	outer.join(timeout=5)
+	assert not outer.is_alive() and [plain(text).split()[-1] for text in written] == ['outer', 'inner']
 	other = threading.Thread(target=rv.tl.teeerror, args=('other',))
 	with rv.LOG_LOCK:
 		other.start()
 		time.sleep(0.2)
-		assert 'other' not in capsys.readouterr().out
+		assert len(written) == 2
 	other.join(timeout=10)
-	assert not other.is_alive()
-	assert 'other' in capsys.readouterr().out
+	assert not other.is_alive() and len(written) == 3
 
 
-def daemon_logger(log_dir, program_name):
+def daemon_logger(log_dir, program_name='reverberator', printed=False):
 	# as run_daemon builds it, writing a log file
-	return Tee_Logger.teeLogger(systemLogFileDir=str(log_dir), programName=program_name, compressLogAfterMonths=0, deleteLogAfterYears=2, suppressPrintout=True, noLog=False, callerStackDepth=4, in_place_compression='xz')
+	return Tee_Logger.teeLogger(systemLogFileDir=str(log_dir), programName=program_name, compressLogAfterMonths=0, deleteLogAfterYears=2, suppressPrintout=not printed, noLog=False, callerStackDepth=4, in_place_compression='xz')
 
 
-def log_probe(logger):
-	logger.teeerror('probe')
 
-
-def log_probe_from_here(logger):
-	# depth 4 names this line: log_probe's caller
-	log_probe(logger)
-
-
-def logged_caller(logger, log_dir):
-	for handler in list(logger.logger.handlers):
+def logged(logger, log_dir):
+	'''The lines of the log file, once what it holds back is written.'''
+	for handler in list(logger.logger.handlers) if logger else ():
 		handler.close()
 	texts = []
 	for folder, _, names in os.walk(log_dir):
@@ -100,41 +92,32 @@ def logged_caller(logger, log_dir):
 			if data.startswith(b'\xfd7zXZ'):
 				data = lzma.decompress(data)
 			texts.append(data.decode('utf-8'))
-	lines = [line for text in texts for line in text.split('\n') if line.endswith(' probe')]
-	assert len(lines) == 1
-	return re.search(r'\] \[([^\]]*)\] probe$', lines[0]).group(1)
+	return [line for text in texts for line in text.split('\n') if line]
 
 
-def test_the_log_file_names_the_same_caller_through_the_proxy(tmp_path):
-	plain = daemon_logger(tmp_path / 'plain', 'reverberator-plain')
-	proxied = rv.LockedLogger(daemon_logger(tmp_path / 'proxied', 'reverberator-proxied'))
-	log_probe_from_here(plain)
-	log_probe_from_here(proxied)
-	assert logged_caller(plain, tmp_path / 'plain') == logged_caller(proxied.wrapped, tmp_path / 'proxied')
+@pytest.mark.parametrize('debug', [False, True], ids=['', 'verbose'])
+@pytest.mark.parametrize('log, level', [(rv.watcherTeeLogToTl, level) for level in ('error', 'ok', 'warning', None)] + [(rv.backuperTeeLogToTl, level) for level in ('error', 'ok', 'warning', 'debug', None)])
+def test_the_log_file_names_the_line_that_logged(tmp_path, monkeypatch, log, level, debug):
+	# FAILS on 0.56.11: [warning], and [debug] of a verbose daemon, named the line of the helper itself
+	logger = daemon_logger(tmp_path)
+	monkeypatch.setattr(rv, 'tl', logger)
+	monkeypatch.setattr(rv, 'DEBUG', debug)
+	here = sys._getframe().f_lineno + 1
+	log('/m', 'probe', **({level: True} if level else {}))
+	line, = [line for line in logged(logger, tmp_path) if line.endswith(' probe')]
+	assert re.search(r'(\d+) *\] \S+\| /m \| probe$', line).group(1) == str(here), line
 
 
-def test_a_missing_method_still_falls_back():
-	class Old:
-		def teeprint(self, msg, callerStackDepth=...):
-			pass
-	assert getattr(rv.LockedLogger(Old()), 'teewarning', 'fallback') == 'fallback'
 
-
-def test_an_explicit_caller_depth_is_kept_one_deeper():
-	class Fake:
-		callerStackDepth = 4
-		def __init__(self):
-			self.calls = []
-		def teelog(self, msg, level, callerStackDepth=...):
-			self.calls.append(callerStackDepth)
-	fake = Fake()
-	proxy = rv.LockedLogger(fake)
-	proxy.teelog('m', 'info', callerStackDepth=3)
-	proxy.teelog('m', 'info')
-	proxy.teelog('m', 'info', 3)
-	fake.callerStackDepth = -1
-	proxy.teelog('m', 'info')
-	assert fake.calls == [4, 5, 4, -1]
+def test_a_trim_lets_go_of_the_programs_own_text():
+	# FAILS on 0.56.11: each traceback that was logged left some 2 MB of it in memory for good
+	try:
+		rv.parse_duration('1M')
+	except ValueError:
+		rv.log_text(traceback.format_exc())
+	assert any(path == rv.__file__ for path in linecache.cache)
+	rv.trim_heap()
+	assert linecache.cache == {}
 
 
 def assert_cut(line, expected):
@@ -255,56 +238,41 @@ def test_a_short_joined_line_is_what_it_was_when_its_pieces_were_cut_one_by_one(
 	assert recorder.seen == [f'{getattr(rv, prefix)}| {rv.log_text(path)} | ' + rv.log_text(message)]
 
 
-def test_the_proxy_cuts_each_line_of_a_message():
-	class Fake:
-		def __init__(self):
-			self.seen = []
-		def teeprint(self, msg, callerStackDepth=...):
-			self.seen.append(msg)
-	fake = Fake()
-	proxy = rv.LockedLogger(fake)
-	proxy.teeprint('x' * 16390 + '\nshort\n' + 'y' * 16385)
-	proxy.teeprint(msg='z' * 16386)
-	proxy.teeprint(b'x' * 20000)
-	# no msg parameter: nothing is cut, and the message is found by its position
-	class Table:
-		def __init__(self):
-			self.seen = []
-		def printTable(self, data, callerStackDepth=...):
-			self.seen.append(data)
-		def teelog(self, level, msg, callerStackDepth=...):
-			self.seen.append((level, msg))
-	table = Table()
-	rv.LockedLogger(table).printTable('x' * 20000)
-	rv.LockedLogger(table).teelog('q' * 20000, 'w' * 20000)
-	assert table.seen == ['x' * 20000, ('q' * 20000, 'w' * 16362 + ' \u2026(3638 more bytes)')]
-	assert fake.seen == ['x' * 16362 + ' \u2026(28 more bytes)\nshort\n' + 'y' * 16362 + ' \u2026(23 more bytes)', 'z' * 16362 + ' \u2026(24 more bytes)', b'x' * 20000]
-
-
-def test_run_daemon_logs_through_the_locked_logger(tmp_path, monkeypatch):
-	rule_path = tmp_path / 'sample.tsv'
-	monkeypatch.setattr(sys, 'argv', ['reverberator.py', '--no_log', '--quiet', '-ld', str(tmp_path / 'logs'), '--drop_sample_reverb_rule_file', str(rule_path)])
-	# what run_daemon sets before it returns: the logger, the two signal handlers, the timings read from the environment
-	monkeypatch.setattr(rv, 'tl', rv.tl)
-	for name in ('POLL_WAIT_SECONDS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD'):
-		monkeypatch.setattr(rv, name, getattr(rv, name))
-	handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
-	try:
-		rv.run_daemon()
-	finally:
-		for sig, handler in handlers.items():
-			signal.signal(sig, handler)
-	assert rule_path.exists()
-	assert isinstance(rv.tl, rv.LockedLogger)
-
-
-def test_run_command_logs_through_the_locked_logger(monkeypatch):
+def test_a_command_has_a_logger_that_says_nothing(monkeypatch):
 	seen = []
 	def command(args):
-		seen.append(isinstance(rv.tl, rv.LockedLogger))
+		seen.append(rv.tl.suppressPrintout and rv.tl.noLog)
 		return 0
 	monkeypatch.setattr(rv, 'COMMAND_FUNCTIONS', {'status': command})
 	before = rv.tl
 	assert rv.run_command(['status']) == 0
 	assert seen == [True]
 	assert rv.tl is before
+
+
+def test_an_output_that_nobody_reads_holds_up_no_record_of_the_log_file_and_loses_no_line(tmp_path, monkeypatch):
+	# FAILS on 0.56.11: each log call waited for the one that could not write, before its record was made
+	logger = daemon_logger(tmp_path, printed=True)
+	monkeypatch.setattr(rv, 'tl', logger)
+	reader, writer = os.pipe()
+	monkeypatch.setattr(sys, 'stdout', rv.WholeLineStream(open(writer, 'w', encoding='utf-8')))
+	threads = [threading.Thread(target=rv.job_log, args=(f'j{number}', 'FAILED: ' + 'x' * 16000), daemon=True) for number in range(12)]
+	try:
+		for thread in threads:
+			thread.start()
+		# a pipe holds 64 KiB: the fifth line has no room
+		for thread in threads:
+			thread.join(1)
+		assert sum(thread.is_alive() for thread in threads) >= 7
+		assert len([line for line in logged(logger, tmp_path) if 'FAILED' in line]) == 12
+		held = b''
+		while held.count(b'\n') < 12:
+			held += os.read(reader, 65536)
+		for thread in threads:
+			thread.join(10)
+	finally:
+		sys.stdout.stream.close()
+		os.close(reader)
+	assert not any(thread.is_alive() for thread in threads)
+	lines = plain(held.decode()).split('\n')
+	assert lines.pop() == '' and sorted(line.partition('reverberator ')[2] for line in lines) == sorted(f'job j{number} FAILED: ' + 'x' * 16000 for number in range(12))

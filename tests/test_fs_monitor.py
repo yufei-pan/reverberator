@@ -83,9 +83,28 @@ def test_only_containing_mount_changes_trigger_recheck(manual_monitor, counted_s
 
 
 @pytest.mark.unit
+def test_a_mount_table_that_cannot_be_read_changes_no_flag(manual_monitor, counted_signatures, tmp_path):
+	# FAILS on a draft of round 0.56.12 off a pool: the disk could not be told, so a job whose disk was there paused, and compared its whole tree after
+	monitor, mountinfo = manual_monitor
+	calls, result = counted_signatures
+	good, bad = monitor.register(str(tmp_path), 'sig'), monitor.register(str(tmp_path), 'another')
+	monitor.check_changed()
+	assert good.is_set() and not bad.is_set() and len(calls) == 2
+	result['value'] = []
+	monitor.mountinfo_path = str(tmp_path / 'no_mountinfo')
+	monitor.check_changed(recheck_failed=True)
+	assert good.is_set() and not bad.is_set() and len(calls) == 2
+	# and the next pass that can read it looks again
+	result['value'] = ['another']
+	monitor.mountinfo_path = mountinfo
+	monitor.check_changed(recheck_failed=True)
+	assert good.is_set() and bad.is_set() and len(calls) == 3
+
+
+@pytest.mark.unit
 def test_unsigned_pair_sets_flag_without_running_commands(monkeypatch, poll_fast, tmp_path):
 	def fail(path):
-		raise AssertionError('unsigned pairs must not run df / lsblk')
+		raise AssertionError('unsigned pairs must not run lsblk')
 	monkeypatch.setattr(rv, 'get_fs_signatures', fail)
 	monitor = rv.fs_signature_monitor()
 	flag = monitor.register(str(tmp_path), 'N/A')
@@ -99,7 +118,7 @@ def test_unsigned_pair_sets_flag_without_running_commands(monkeypatch, poll_fast
 def test_real_mount_and_umount_toggle_flag(poll_fast, tmp_path):
 	target = tmp_path / 'mnt'
 	target.mkdir()
-	# df reports the tmpfs source name and lsblk cannot resolve it, so it is the signature
+	# the mount table gives the tmpfs source name and lsblk cannot resolve it, so it is the signature
 	signature = f'reverb_probe_{os.getpid()}'
 	monitor = rv.fs_signature_monitor()
 	flag = monitor.register(str(target), signature)
@@ -181,7 +200,7 @@ def test_the_monitor_returns_from_its_wait_once_a_recheck_and_at_once_for_a_moun
 @pytest.mark.unit
 def test_a_pass_that_outlasts_the_time_to_the_recheck_is_followed_by_it(tmp_path, monkeypatch, counted_signatures):
 	# FAILS where the wait is the time left to the recheck with no floor of 0: a pass that outlasts it hands poll() a negative time, which waits for ever, and a pair that failed is not asked again until a mount
-	# changes. The pass a wake() starts before the recheck is due takes twice FS_RECHECK_SECONDS (a stand-in around check_changed(), as a df that spins a disk up can): the recheck comes by itself
+	# changes. The pass a wake() starts before the recheck is due takes twice FS_RECHECK_SECONDS (a stand-in around check_changed(), as an lsblk that spins a disk up can): the recheck comes by itself
 	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.5)
 	mountinfo = str(tmp_path / 'mountinfo')
 	write_mountinfo(mountinfo)

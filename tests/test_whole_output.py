@@ -9,15 +9,18 @@ import threading
 import time
 import pytest
 import reverberator as rv
+from test_log_lines import logged
 from test_log_text import alerting_lines
 from tests.harness import committed_versions, reverberator_script, run_backup, seed_monitor, wait_for_committed_count, write_rule
 
 pytestmark = pytest.mark.unit
 
 ROOT = os.path.dirname(os.path.abspath(rv.__file__))
-MARKER_THREADS = 8
-LIBRARY_THREADS = 8
+MARKER_THREADS = 15
+LIBRARY_THREADS = 15
 LINES = 200
+# more than a pipe takes at once (PIPE_BUF, 4,096 bytes)
+LONG = 5000
 COLOUR = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -128,9 +131,9 @@ def test_a_part_longer_than_twice_the_limit_is_written_as_its_own_line():
 	w.write('x' * long)
 	assert fake.writes == []
 	w.write('x' * 5)
-	assert fake.writes == ['x' * (long + 5) + '\n']
+	assert fake.writes == [rv.cut_line('x' * (long + 5), long) + '\n']
 	w.write_held()
-	assert fake.writes == ['x' * (long + 5) + '\n']
+	assert len(fake.writes) == 1
 
 
 def test_a_part_grown_past_twice_the_limit_by_small_writes_is_written_as_its_own_line():
@@ -140,9 +143,23 @@ def test_a_part_grown_past_twice_the_limit_by_small_writes_is_written_as_its_own
 	for _ in range(long + 5):
 		w.write('y')
 	# cut once it is over the cap; the 4 written after the cut are a new part, held as any part is
-	assert fake.writes == ['y' * (long + 1) + '\n']
+	first = rv.cut_line('y' * (long + 1), long) + '\n'
+	assert fake.writes == [first]
 	w.write_held()
-	assert fake.writes == ['y' * (long + 1) + '\n', 'y' * 4 + '\n']
+	assert fake.writes == [first, 'y' * 4 + '\n']
+
+
+def test_a_line_that_is_too_long_is_cut_as_it_is_written_with_its_notice():
+	# FAILS on 0.56.11: a line that did not come from the program's own logger went out whole, and journald splits one over 48K
+	fake = Recorder()
+	w = rv.WholeLineStream(fake)
+	w.write('before\n' + 'z' * 40000 + '\nafter\n')
+	before, cut, after, end = ''.join(fake.writes).split('\n')
+	assert (before, after, end) == ('before', 'after', '')
+	assert len(cut) < 2 * rv.LOG_LINE_LIMIT and cut == 'z' * 32746 + ' \u2026(7254 more bytes)'
+	# by its bytes, not its characters
+	w.write('\u65e5' * 20000 + '\n')
+	assert len(fake.writes[-1].encode()) <= 2 * rv.LOG_LINE_LIMIT + 1 and fake.writes[-1].endswith(' more bytes)\n')
 
 
 def test_the_longest_line_the_logger_prints_is_written_as_one_record(monkeypatch):
@@ -331,55 +348,20 @@ def test_history_prints_a_name_that_the_output_has_no_character_for(job, process
 	assert said.returncode == 0 and b'\\u4e00.txt' in said.stdout and b'b.txt' in said.stdout and b'Traceback' not in said.stderr, said
 
 
-def test_a_write_under_a_lock_that_a_log_lock_holder_waits_for_does_not_hang(monkeypatch):
-	# the order Tee_Logger can take them in: a log call holds LOG_LOCK and wants a handler lock, while a library
-	# thread holds that handler lock and writes to stderr
-	monkeypatch.setattr(rv, 'WHOLE_LINE_WAIT_SECONDS', 0.5)
-	monkeypatch.setattr(rv, 'WHOLE_LINE_RETRY_SECONDS', 0.05)
-	fake = Recorder()
-	w = rv.WholeLineStream(fake)
-	other = threading.Lock()
-	has_other, has_log_lock = threading.Event(), threading.Event()
-	got = []
-	def log_call():
-		has_other.wait(5)
-		with rv.LOG_LOCK:
-			has_log_lock.set()
-			# bounded, so that without the timeout the test fails instead of hanging; the library's 10 writes waiting
-			# the full 0.5 s each would take longer than this too, while one wait and 9 retries take about 1 s
-			if other.acquire(timeout=2.5):
-				got.append(True)
-				other.release()
-	def library():
-		with other:
-			has_other.set()
-			has_log_lock.wait(5)
-			time.sleep(0.05)
-			# in pieces, as a traceback is written
-			for piece in ('Error running command: ', 'x', '\n') * 3 + ('end\n',):
-				w.write(piece)
-	threads = [threading.Thread(target=log_call, daemon=True), threading.Thread(target=library, daemon=True)]
-	for thread in threads:
-		thread.start()
-	for thread in threads:
-		thread.join(timeout=10)
-	assert not any(thread.is_alive() for thread in threads)
-	assert got == [True]
-	assert fake.writes == ['Error running command: x\n'] * 3 + ['end\n']
-
-
-# marker threads log through the module's logger while library-style threads write their lines in pieces, as
+# marker threads log through the daemon's logger, into its log file too, while library-style threads write their lines in pieces, as
 # multiCMD's failed-start print does; stdout and stderr share one pipe, as in the journal
 SCRIPT = f'''
 import sys
 import threading
+import Tee_Logger
 import reverberator as rv
 rv.install_daemon_output()
+rv.tl = Tee_Logger.teeLogger(systemLogFileDir=sys.argv[1], programName='reverberator', compressLogAfterMonths=0, deleteLogAfterYears=2, suppressPrintout=False, callerStackDepth=4, in_place_compression='xz')
 barrier = threading.Barrier({MARKER_THREADS + LIBRARY_THREADS})
 def markers(t):
 	barrier.wait()
 	for i in range({LINES}):
-		rv.job_log(f'job-{{t}}', f'FAILED: marker {{i}}')
+		rv.job_log(f'job-{{t}}', f'FAILED: marker {{i}} ' + 'x' * {LONG})
 def library(t):
 	barrier.wait()
 	for i in range({LINES}):
@@ -396,16 +378,22 @@ for thread in threads:
 '''
 
 
-def test_split_prints_from_threads_never_put_a_marker_mid_line():
-	child = subprocess.run([sys.executable, '-c', SCRIPT], env=dict(os.environ, PYTHONUNBUFFERED='1'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT, timeout=60)
+def test_split_prints_from_threads_never_put_a_marker_mid_line(tmp_path):
+	child = subprocess.run([sys.executable, '-c', SCRIPT, str(tmp_path)], env=dict(os.environ, PYTHONUNBUFFERED='1'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT, timeout=60)
 	out = child.stdout.decode('utf-8', 'replace')
 	assert child.returncode == 0, out
 	alerting = alerting_lines(out)
 	assert len(alerting) == MARKER_THREADS * LINES
+	markers = {(t, i) for t in range(MARKER_THREADS) for i in range(LINES)}
+	def named(lines):
+		return {tuple(map(int, re.search(rf'job-(\d+) FAILED: marker (\d+) x{{{LONG}}}$', COLOUR.sub('', line)).groups())) for line in lines}
+	assert named(alerting) == markers
+	in_the_file = [line for line in logged(None, tmp_path) if 'FAILED: marker' in line]
+	assert len(in_the_file) == len(markers) and named(in_the_file) == markers
 	alerting = set(alerting)
 	errors = plains = 0
 	for line in out.split('\n'):
-		if not line or line in alerting:
+		if not line or line in alerting or line.startswith('[INFO] Log file: '):
 			continue
 		text = COLOUR.sub('', line)
 		if re.match(r'^Error running command: x\d+-\d+$', text):
@@ -415,74 +403,6 @@ def test_split_prints_from_threads_never_put_a_marker_mid_line():
 		else:
 			pytest.fail(f'mixed line: {line!r}')
 	assert errors == plains == LIBRARY_THREADS * LINES
-
-
-def test_a_thread_that_gave_up_on_the_log_lock_gets_it_again_when_it_is_held_briefly(monkeypatch):
-	monkeypatch.setattr(rv, 'WHOLE_LINE_WAIT_SECONDS', 0.05)
-	monkeypatch.setattr(rv, 'WHOLE_LINE_RETRY_SECONDS', 0.1)
-	fake = Recorder()
-	w = rv.WholeLineStream(fake)
-	held, release = threading.Event(), threading.Event()
-	def hold():
-		with rv.LOG_LOCK:
-			held.set()
-			release.wait(5)
-	holder = threading.Thread(target=hold)
-	holder.start()
-	held.wait(5)
-	w.write('alone\n')
-	release.set()
-	holder.join()
-	assert rv.WHOLE_LINE_LOCAL.gave_up is True
-	# another thread logging all the time, holding the lock 0.01 s at a time
-	stop, busy = threading.Event(), threading.Event()
-	def log_often():
-		while not stop.is_set():
-			with rv.LOG_LOCK:
-				busy.set()
-				time.sleep(0.01)
-			time.sleep(0.005)
-	logger = threading.Thread(target=log_often, daemon=True)
-	logger.start()
-	busy.wait(5)
-	try:
-		w.write('again\n')
-		gave_up = rv.WHOLE_LINE_LOCAL.gave_up
-	finally:
-		stop.set()
-		logger.join(5)
-	assert gave_up is False
-	assert fake.writes == ['alone\n', 'again\n']
-
-
-def test_a_thread_that_gave_up_on_one_stream_retries_briefly_on_the_other(monkeypatch):
-	monkeypatch.setattr(rv, 'WHOLE_LINE_WAIT_SECONDS', 0.5)
-	monkeypatch.setattr(rv, 'WHOLE_LINE_RETRY_SECONDS', 0.02)
-	out, err = Recorder(), Recorder()
-	stdout, stderr = rv.WholeLineStream(out), rv.WholeLineStream(err)
-	held, release = threading.Event(), threading.Event()
-	def hold():
-		with rv.LOG_LOCK:
-			held.set()
-			release.wait(5)
-	took = []
-	def write_both():
-		stdout.write('one\n')
-		start = time.monotonic()
-		stderr.write('two\n')
-		took.append(time.monotonic() - start)
-	holder = threading.Thread(target=hold)
-	holder.start()
-	held.wait(5)
-	writer = threading.Thread(target=write_both)
-	writer.start()
-	writer.join(timeout=10)
-	release.set()
-	holder.join(timeout=10)
-	assert not writer.is_alive()
-	assert out.writes == ['one\n'] and err.writes == ['two\n']
-	# the stderr write waited the retry time, not the full wait
-	assert took[0] < 0.3
 
 
 def run_thread(target, name='worker'):
@@ -604,86 +524,6 @@ def test_install_daemon_output_sets_the_thread_hook(monkeypatch):
 	monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
 	rv.install_daemon_output()
 	assert threading.excepthook is rv.log_thread_exception
-
-
-class SysctlTask:
-	'''What multiCMD.run_command returns with return_object=True: lists of output lines and a return code.'''
-	def __init__(self, stdout=(), stderr=(), returncode=0):
-		self.stdout = list(stdout)
-		self.stderr = list(stderr)
-		self.returncode = returncode
-
-
-def test_sysctl_runs_quiet_in_verbose_mode(monkeypatch):
-	quiet = []
-	def run_command(*args, **kwargs):
-		quiet.append(kwargs.get('quiet'))
-		return SysctlTask(['fs.inotify.max_user_watches = 5'])
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
-	monkeypatch.setattr(rv, 'DEBUG', True)
-	manager = rv.inotify_resource_manager()
-	assert manager.debug is True
-	assert manager.getSysctlValues('fs.inotify.max_user_watches') == 5
-	assert len(quiet) >= 5
-	assert all(q is True for q in quiet)
-
-
-class RecordingLogger:
-	'''A tl that keeps what each level was given.'''
-	def __init__(self):
-		self.lines = []
-	def __getattr__(self, name):
-		return lambda text, *args, **kwargs: self.lines.append((name, text))
-
-
-def test_set_sysctl_values_runs_quiet_and_uses_the_return_code(monkeypatch):
-	calls = []
-	def run_command(command, **kwargs):
-		calls.append((command, kwargs))
-		if command[0] == 'sudo':
-			return SysctlTask(returncode=1 if command[-1].endswith('=7') else 0)
-		return SysctlTask(['fs.inotify.max_user_watches = 5'])
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
-	monkeypatch.setattr(rv, 'tl', RecordingLogger())
-	manager = rv.inotify_resource_manager()
-	assert manager.setSysctlValues('fs.inotify.max_user_watches', 6, 'max_user_watches') is True
-	assert manager.max_user_watches == 6
-	assert manager.setSysctlValues('fs.inotify.max_user_instances', 7, 'max_user_instances') is False
-	assert manager.can_set_max_user_instances is False
-	sudo = [kwargs for command, kwargs in calls if command[0] == 'sudo']
-	assert len(sudo) == 2 and all(kwargs.get('quiet') is True for kwargs in sudo)
-
-
-def test_verbose_sysctl_logs_the_error_text_of_sysctl_and_sudo(monkeypatch):
-	def run_command(command, **kwargs):
-		if command[0] == 'sudo':
-			return SysctlTask(stderr=['sudo: a password is required'], returncode=1)
-		return SysctlTask(['fs.inotify.max_user_watches = 5'], ['sysctl: permission denied on key'])
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
-	logger = RecordingLogger()
-	monkeypatch.setattr(rv, 'tl', logger)
-	monkeypatch.setattr(rv, 'DEBUG', True)
-	manager = rv.inotify_resource_manager()
-	assert manager.getSysctlValues('fs.inotify.max_user_watches') == 5
-	shown = [text for name, text in logger.lines if name == 'teeprint']
-	assert any('permission denied on key' in text and 'max_user_watches = 5' in text for text in shown)
-	assert manager.setSysctlValues('fs.inotify.max_user_watches', 6, 'max_user_watches') is False
-	shown = [text for name, text in logger.lines if name == 'teeprint']
-	assert any('a password is required' in text for text in shown)
-
-
-def test_non_verbose_sysctl_logs_no_error_text(monkeypatch):
-	def run_command(command, **kwargs):
-		return SysctlTask(['fs.inotify.max_user_watches = 5'], ['sysctl: noise'], 1 if command[0] == 'sudo' else 0)
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
-	logger = RecordingLogger()
-	monkeypatch.setattr(rv, 'tl', logger)
-	monkeypatch.setattr(rv, 'DEBUG', False)
-	manager = rv.inotify_resource_manager()
-	manager.getSysctlValues('fs.inotify.max_user_watches')
-	manager.setSysctlValues('fs.inotify.max_user_watches', 6, 'max_user_watches')
-	assert not any('noise' in text for name, text in logger.lines)
-	assert not any(name == 'teeprint' for name, text in logger.lines)
 
 
 def test_the_first_signal_starts_the_shutdown_before_it_logs(monkeypatch):

@@ -137,7 +137,7 @@ def test_an_fstab_that_cannot_be_read_makes_the_job_wait(job, poll_fast, monkeyp
 	reads = fstab_read_fails(monkeypatch)
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
 	rv.STATUS_BOARD = rv.StatusBoard(str(tmp_path / 'state'), '/r.tsv')
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	ready = threading.Event()
 	ready.set()
@@ -183,7 +183,7 @@ def test_a_missing_fstab_names_nothing(tmp_path, fake_pool):
 	for path in (str(tmp_path / 'vaults' / 'v'), os.path.join(pool, 'v')):
 		assert rv.vault_disk_problem(path) is None, path
 	assert rv.pool_state(os.path.join(pool, 'v')).problem is None
-	control = rv.JobControl('job')
+	control = SeenControl('job')
 	control.start_attempt()
 	waits = []
 	real = control.begin_wait
@@ -328,7 +328,7 @@ def test_a_start_waits_for_a_disk_by_whatever_name_fstab_has(which, names, job, 
 	if names == 'a_link_to_a_folder_not_there':
 		os.rename(disk, disk + '.held')
 	write_fstab(*{'the_place': (disk,), 'below_a_link': (os.path.join(above, os.path.basename(disk)),), 'a_link_then_the_place': (link, disk)}.get(names, (link,)))
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	ready = threading.Event()
 	ready.set()

@@ -439,7 +439,7 @@ def test_a_failed_scan_logs_a_failed_marker_and_the_next_attempt_backs_up(tmp_pa
 			kwargs=dict(keep_n_versions=0, job=control), name=f'{job.job_name} backuper', daemon=True)
 		thread.start()
 		return [thread]
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	result = []
 	supervisor = threading.Thread(target=lambda: result.append(rv.run_job(control, start_attempt)), daemon=True)
 	supervisor.start()

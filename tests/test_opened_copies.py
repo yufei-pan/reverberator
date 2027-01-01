@@ -146,9 +146,9 @@ def test_a_folder_that_the_watchers_walk_is_in_is_watched_as_what_stands_there(t
 	turned = turned_in(monkeypatch, folder, turn)
 	lines = []
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda monitor_path, message, error=False, **options: lines.append((message, error)))
-	watched, unwatched, irm = {}, set(), rv.inotify_resource_manager()
+	watched, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify:
-		assert rv.initializeFolderWatchers(inotify, job.monitor, watched, irm, rv.inotify_simple.flags.CREATE, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify, job.monitor, watched, rv.inotify_simple.flags.CREATE, unwatched=unwatched) != -1
 	assert turned and unwatched == set() and [message for message, error in lines if error] == [], lines
 	below = {os.path.relpath(path, folder).rstrip('/') for path in watched.values() if path.startswith(folder + '/')}
 	if what == 'moved away':
@@ -169,9 +169,9 @@ def test_the_watchers_walk_goes_back_through_the_folder_that_holds_its_root(tmp_
 		os.rename(folder, folder + '.old')
 		os.symlink(str(tmp_path / 'elsewhere'), folder)
 	turned = turned_in(monkeypatch, folder, turn)
-	watched, irm = {}, rv.inotify_resource_manager()
+	watched = {}
 	with rv.inotify_simple.INotify() as inotify:
-		assert rv.initializeFolderWatchers(inotify, folder, watched, irm, rv.inotify_simple.flags.CREATE, follow_root=False) != -1
+		assert rv.initializeFolderWatchers(inotify, folder, watched, rv.inotify_simple.flags.CREATE, follow_root=False) != -1
 		assert turned
 		for top, _, _ in os.walk(tmp_path / 'elsewhere'):
 			open(os.path.join(top, 'x'), 'w').close()

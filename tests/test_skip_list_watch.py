@@ -30,8 +30,8 @@ def _start(job, patterns, to_process_flag=None):
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(
 		monitor_path=job.monitor, to_process=to_process, to_process_lock=lock,
 		to_process_flag=threading.Event() if to_process_flag is None else to_process_flag,
-		irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60,
-		skip_list=rv.SkipList(job.monitor, patterns)), daemon=True)
+		min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60,
+		skip_list=rv.SkipList(job.monitor, patterns), job=running_job()), daemon=True)
 	thread.start()
 	_wait_watch_ready(job, to_process, lock)
 	return thread, to_process, lock

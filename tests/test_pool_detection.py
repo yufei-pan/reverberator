@@ -464,7 +464,7 @@ def test_the_monitor_clears_and_sets_a_flag_on_a_branch_change(monkeypatch, fake
 	fake_pool.drop(a)
 	monitor.check_changed()
 	assert not flag.is_set() and not signed.is_set()
-	# the failed pairs' periodic re-check runs no df while the pool is missing a disk
+	# the failed pairs' periodic re-check asks for no signature while the pool is missing a disk
 	monitor.check_changed(recheck_failed=True)
 	assert not signed.is_set()
 	assert len(counted_signatures) == 1

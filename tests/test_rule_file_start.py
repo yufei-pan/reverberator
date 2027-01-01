@@ -51,7 +51,7 @@ def test_the_intervals_reach_the_watcher_in_seconds(job, start):
 	# FAILS on 0.56.5: both cells gave their defaults, 60 s and a day, each with an ERROR line
 	write_rule(job, min_snapshot='1h', max_snapshot='12h')
 	watcher, _ = start(job.rule_path)[job.job_name]
-	assert watcher[6:8] == (3600, 43200)
+	assert watcher[5:7] == (3600, 43200)
 
 
 def test_a_blank_before_a_yes_in_only_sync_attributes_is_no_part_of_the_word(job, start):

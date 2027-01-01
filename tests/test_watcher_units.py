@@ -21,13 +21,9 @@ def test_removing_a_watch_already_gone_does_nothing():
 			self.removed = []
 		def rm_watch(self, wd):
 			self.removed.append(wd)
-	class FakeIrm:
-		decreased = 0
-		def decreaseUserWatches(self, count=1):
-			self.decreased += count
-	inotify_obj, irm, wd_dic, forgotten = FakeINotify(), FakeIrm(), {1: '/m/a/', 2: '/m/b/'}, []
-	assert rv.remove_watches(inotify_obj, wd_dic, irm, [1, 3, 1], forgotten.append) == 1
-	assert inotify_obj.removed == [1] and irm.decreased == 1 and wd_dic == {2: '/m/b/'} and forgotten == [1]
+	inotify_obj, wd_dic, forgotten = FakeINotify(), {1: '/m/a/', 2: '/m/b/'}, []
+	assert rv.remove_watches(inotify_obj, wd_dic, [1, 3, 1], forgotten.append) == 1
+	assert inotify_obj.removed == [1] and wd_dic == {2: '/m/b/'} and forgotten == [1]
 
 
 @pytest.mark.parametrize('error, logged_as_error', [(errno.ENOENT, False), (errno.ENOTDIR, False), (errno.EACCES, True)])
@@ -45,15 +41,10 @@ def test_a_watch_failing_for_a_folder_that_is_gone_logs_info(tmp_path, monkeypat
 				raise OSError(error, os.strerror(error))
 			self.next += 1
 			return self.next
-	class FakeIrm:
-		def increaseUserWatches(self):
-			pass
-		def decreaseUserWatches(self):
-			pass
 	lines = []
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda monitor_path, message, error=False, ok=False: lines.append((message, error)))
 	unwatched = set()
-	rv.initializeFolderWatchers(FakeINotify(), str(monitor), {}, FakeIrm(), 0, unwatched=unwatched)
+	rv.initializeFolderWatchers(FakeINotify(), str(monitor), {}, 0, unwatched=unwatched)
 	failed = [(message, is_error) for message, is_error in lines if 'Failed to add watch' in message]
 	assert failed == [(f'Failed to add watch for {gone}/: [Errno {error}] {os.strerror(error)}', logged_as_error)] or \
 		failed == [(f'Failed to add watch for {gone}: [Errno {error}] {os.strerror(error)}', logged_as_error)], lines
@@ -249,17 +240,17 @@ def test_a_moved_folder_keeps_the_watches_it_had(job, monkeypatch):
 	flags = rv.inotify_simple.flags
 	m = job.monitor
 	os.makedirs(os.path.join(m, 'd', 's'))
-	watches, irm, counts = {}, rv.inotify_resource_manager(), []
+	watches, counts = {}, []
 	def rename(queue):
 		os.rename(os.path.join(m, 'd'), os.path.join(m, 'e'))
 		return [(flags.MOVED_FROM | flags.ISDIR, 'd', 7), (flags.MOVED_TO | flags.ISDIR, 'e', 7)]
 	def count(queue):
 		queue.take()
-		counts.append((irm.current_user_watches, len(watches)))
+		counts.append(len(watches))
 		return [(flags.CREATE, 'x', 0, 3)]
 	# the walk at the start watched the root (1), d (2) and d/s (3)
-	queue, _ = scripted_watch(monkeypatch, m, [rename, count], watches=watches, irm=irm, min_snapshot_delay_seconds=3600,
+	queue, _ = scripted_watch(monkeypatch, m, [rename, count], watches=watches, min_snapshot_delay_seconds=3600,
 		max_shapshot_delay_seconds=3600)
-	# the walk of e hands back the watches e and e/s had: none is added or counted twice
-	assert counts == [(3, 3)]
+	# the walk of e hands back the watches e and e/s had: none is added
+	assert counts == [3]
 	assert [(e.event, e.path) for e in queue] == [('create', f'{m}/e/s/x')]

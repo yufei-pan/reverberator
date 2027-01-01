@@ -126,9 +126,11 @@ def isolated_runtime(tmp_path, monkeypatch):
 	# disk out of holds no later test's look
 	pool_branches = rv.POOL_BRANCHES
 	rv.POOL_BRANCHES = rv.PoolBranches()
-	# and never writes the host's sysctls: a sudo sysctl is answered as refused (a test that fakes run_command itself
-	# replaces this)
-	monkeypatch.setattr(rv.multiCMD, 'run_command', refuse_sudo_sysctl(rv.multiCMD.run_command))
+	# and never writes the kernel's limits on inotify, which a daemon of root's raises where they are met: here they are files in a folder of the test's own, which is there where a test makes it (inotify_limits()), and
+	# a daemon that a test starts is given it too (daemon_without_syncfs.py)
+	monkeypatch.setattr(rv, 'INOTIFY_LIMITS_PATH', str(tmp_path / 'inotify_limits'))
+	monkeypatch.setenv('REVERB_TEST_INOTIFY_LIMITS', str(tmp_path / 'inotify_limits'))
+	rv.INOTIFY_LIMITS_TOLD.clear()
 	# a real syncfs would flush the whole (ext4) filesystem under /tmp for every comparison that checks a copy; tests that count
 	# or fail syncs patch it themselves
 	monkeypatch.setattr(rv, 'sync_vault_filesystems', lambda job_vault, job_name: {})
@@ -168,22 +170,9 @@ def isolated_runtime(tmp_path, monkeypatch):
 	rv.POLL_WAIT_SECONDS = old_poll
 	stop_fs_signature_monitor()
 	rv.GREEN_LIGHT.set()
-
-
-class RefusedTask:
-	'''What multiCMD.run_command returns with return_object=True, for a command that was not run.'''
-	def __init__(self):
-		self.stdout = []
-		self.stderr = ['the test suite never writes host sysctls']
-		self.returncode = 1
-
-
-def refuse_sudo_sysctl(run_command):
-	def guarded(command, *args, **kwargs):
-		if list(command[:2]) == ['sudo', 'sysctl']:
-			return RefusedTask()
-		return run_command(command, *args, **kwargs)
-	return guarded
+	if threading.current_thread() is threading.main_thread():
+		# run_daemon() leaves its pipe there
+		signal.set_wakeup_fd(-1)
 
 
 def stop_fs_signature_monitor(monitor=None):
@@ -203,6 +192,18 @@ def stop_fs_signature_monitor(monitor=None):
 	monitor.wake()
 	thread.join(timeout=10)
 	assert not thread.is_alive(), 'the fs signature monitor did not stop'
+
+
+@pytest.fixture
+def inotify_limits(tmp_path):
+	'''inotify_limits(max_user_watches=8) has the kernel's limits as these say, for this process and the daemons that the test starts; inotify_limits.now(name) is what one says now.'''
+	folder = tmp_path / 'inotify_limits'
+	def write(**limits):
+		folder.mkdir(exist_ok=True)
+		for name, value in limits.items():
+			(folder / name).write_text(f'{value}\n')
+	write.now = lambda name: int((folder / name).read_text())
+	return write
 
 
 @pytest.fixture

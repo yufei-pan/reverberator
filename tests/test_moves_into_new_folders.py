@@ -52,8 +52,8 @@ class Session:
 	def start(self):
 		watching = threading.Event()
 		self.thread = threading.Thread(target=self.watch, kwargs=dict(monitor_path=self.job.monitor, to_process=self.queue,
-			to_process_lock=self.lock, to_process_flag=self.flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.15,
-			max_shapshot_delay_seconds=60, skip_list=self.skip_list, watching=watching), daemon=True)
+			to_process_lock=self.lock, to_process_flag=self.flag, min_snapshot_delay_seconds=0.15,
+			max_shapshot_delay_seconds=60, skip_list=self.skip_list, watching=watching, job=running_job()), daemon=True)
 		self.thread.start()
 		assert watching.wait(10), 'the watcher did not start'
 		self.take()

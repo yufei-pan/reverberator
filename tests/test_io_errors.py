@@ -4,6 +4,7 @@ import errno
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -368,20 +369,13 @@ def test_file_name_cannot_make_a_read_error_look_vanished(job, capsys):
 	assert f'UNREADABLE: {src}: ' in ''.join(capsys.readouterr())
 
 
-def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
+# as it is, the library gives the command up itself, some 3 s after the stop; a shorter one ends while its thread still waits for it
+@pytest.mark.parametrize('bound', [10, 0.5])
+def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys, bound):
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
-	monkeypatch.setattr(rv, 'COPY_STOP_WAIT_SECONDS', 0.5)
+	assert rv.COPY_STOP_SECONDS == 10
+	monkeypatch.setattr(rv, 'COPY_STOP_SECONDS', bound)
 	monkeypatch.setattr(rv, 'COPY_FILES', 1)
-	original = rv.multiCMD.AsyncExecutor
-	executors = []
-	class StubbornExecutor(original):
-		def __init__(self, *args, **kwargs):
-			super().__init__(*args, **kwargs)
-			executors.append(self)
-		def stop(self, timeout=None):
-			# its commands ignore being stopped
-			return self.tasks
-	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', StubbornExecutor)
 	real, held = rv.copy_entry, []
 	def copying(source_path, *args):
 		if held:
@@ -391,17 +385,37 @@ def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
 		leases.enter_context(held_by_a_lease(source_path))
 		return real(source_path, *args)
 	monkeypatch.setattr(rv, 'copy_entry', copying)
-	with contextlib.ExitStack() as leases:
+	# a cp that no signal ends, as one that waits in the kernel for a disk that does not answer: the library's own signals reach no process
+	killpg = os.killpg
+	with contextlib.ExitStack() as leases, monkeypatch.context() as unkillable:
+		unkillable.setattr(os, 'killpg', lambda group, number: killpg(group, number) if number == 0 else None)
+		unkillable.setattr(subprocess.Popen, 'send_signal', lambda self, number: None)
 		try:
 			start = time.monotonic()
 			with pytest.raises(OSError):
 				_backup(job)
-			assert time.monotonic() - start < 10
+			assert time.monotonic() - start < 10 and children_running('cp')
 			out = ''.join(capsys.readouterr())
 			# a cp names no file: the first that it was given is told beside it
-			assert re.search(rf'1 stopped commands still running after \d+s, no longer waiting for them: cp .* \( {held[0]} and what was queued with it \)', out), out
+			assert re.search(rf'1 stopped commands still running, no longer waiting for them: cp .* \( {held[0]} and what was queued with it \)', out), out
 		finally:
-			original.stop(executors[0], timeout=10)
+			for pid in children_running('cp'):
+				os.kill(pid, signal.SIGKILL)
+
+
+def test_a_copy_that_could_not_be_started_is_not_said_to_run(job, poll_fast, monkeypatch, capsys):
+	# FAILS on a draft of round 0.56.12: a return code of -1 is also that of a command whose fork failed, which the error line then named as one still running
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	real = subprocess.Popen.__init__
+	def refused(self, args, *rest, **kwargs):
+		if list(args)[:1] == ['cp']:
+			raise OSError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+		real(self, args, *rest, **kwargs)
+	monkeypatch.setattr(subprocess.Popen, '__init__', refused)
+	with pytest.raises(rv.JobFailure):
+		_backup(job)
+	out = ''.join(capsys.readouterr())
+	assert 'still running' not in out and 'stopped commands' not in out, out
 
 
 def test_entry_named_like_a_partial_copy_is_backed_up_as_itself(job, poll_fast):
@@ -414,21 +428,6 @@ def test_entry_named_like_a_partial_copy_is_backed_up_as_itself(job, poll_fast):
 	for version, foo in zip(versions, ('foo', 'foo changed')):
 		assert open(os.path.join(version, 'foo')).read() == foo
 		assert open(os.path.join(version, '.foo.reverberator-partial')).read() == 'not a partial copy'
-
-
-@pytest.mark.parametrize('flags', [{'warning': True}, {'debug': True}, {}])
-@pytest.mark.parametrize('debug_mode', [True, False])
-def test_backuper_log_needs_only_old_tee_logger_methods(monkeypatch, flags, debug_mode):
-	# Tee_Logger 6.40 has no teewarning, teedebug or debug
-	lines = []
-	class OldLogger:
-		def info(self, message, callerStackDepth=None):
-			lines.append(message)
-		teeprint = teeerror = teeok = teelog = info
-	monkeypatch.setattr(rv, 'tl', OldLogger())
-	monkeypatch.setattr(rv, 'DEBUG', debug_mode)
-	rv.backuperTeeLogToTl('p', 'm', **flags)
-	assert len(lines) == 1 and lines[0].endswith('m')
 
 
 class _DoneTask:
@@ -641,7 +640,7 @@ def test_a_scanned_folder_meeting_only_an_unreadable_file_makes_no_version_and_o
 		return real(found, manifest, version_path, monitor_path, scopes, *args, **kwargs)
 	monkeypatch.setattr(rv, 'compare_scopes', compare_scopes)
 	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
 		kwargs=dict(job=control), daemon=True)
@@ -1527,7 +1526,7 @@ def test_a_start_whose_skip_raises_fails_the_attempt(job, poll_fast, monkeypatch
 			raise ValueError('a bug in the skip list')
 		return real(self, rel)
 	monkeypatch.setattr(rv.SkipList, 'skips', skips)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	# the backuper as a start runs it, its watches in place
 	startup = rv.JobStartup(job.job_name, job.monitor)
@@ -4750,7 +4749,7 @@ class _Batches:
 	def __init__(self, job, monitor=None, **kwargs):
 		self.monitor = job.monitor if monitor is None else monitor
 		self.queue, self.lock, self.flag = rv.ChangeEventQueue(self.monitor), threading.Lock(), threading.Event()
-		self.control = rv.JobControl(job.job_name)
+		self.control = SeenControl(job.job_name)
 		self.control.start_attempt()
 		self.thread = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, self.monitor, job.vault, 'N/A', self.flag),
 			kwargs=dict(job=self.control, **kwargs), daemon=True)

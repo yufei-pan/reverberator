@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import types
 from collections import OrderedDict
 
 import pytest
@@ -40,22 +41,26 @@ def views(job):
 	return [read_view(job.job_vault, os.path.basename(version)) for version in committed_versions(job)]
 
 
-def test_a_stop_while_the_attributes_are_read_leaves_the_vault_as_it_is(job, monkeypatch):
-	# FAILS on 0.56.6: every file was read to the last, and then the tree handed over: a cut backup, with the line that says not to remove its folder
-	seed_monitor(job, {f'{n}.txt': str(n) for n in range(10)})
-	run_backup(job)
-	before = folders(job), views(job)
-	entries = [event_entry(job, f'{n}.txt', 'attrib') for n in range(10)]
-	real, asked = rv.record_vouches, []
-	def stop_at_the_third(record, path, **kwargs):
-		asked.append(path)
-		if len(asked) == 3:
-			rv.GREEN_LIGHT.clear()
-		return real(record, path, **kwargs)
-	monkeypatch.setattr(rv, 'entries_all_drop_out', lambda *args, **kwargs: False)
-	monkeypatch.setattr(rv, 'record_vouches', stop_at_the_third)
-	assert not stopped_backup(job, entries)
-	assert len(asked) == 3 and (folders(job), views(job)) == before
+@pytest.mark.parametrize('when', ['before_the_copy', 'the_copy_is_ended', 'the_copy_ends_well'])
+def test_a_stop_begins_no_copy_in_place_of_a_hard_link_and_one_that_it_ended_is_no_failure(monkeypatch, when):
+	# FAILS on a draft of round 0.56.12: the roll-forward went on copying each entry after a stop, and a cp that the stop ended was a failure of the job
+	def refuse(*args, **kwargs):
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+	ran = []
+	def run_command(command, **kwargs):
+		ran.append(command)
+		rv.GREEN_LIGHT.clear()
+		return types.SimpleNamespace(returncode=-15 if when == 'the_copy_is_ended' else 0, stderr=[])
+	monkeypatch.setattr(rv.os, 'link', refuse)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run_command)
+	if when == 'before_the_copy':
+		rv.GREEN_LIGHT.clear()
+	if when == 'the_copy_ends_well':
+		assert rv.link_or_copy('/a', '/b') is False
+	else:
+		with pytest.raises(rv.StepStopped):
+			rv.link_or_copy('/a', '/b')
+	assert len(ran) == (0 if when == 'before_the_copy' else 1)
 
 
 @pytest.mark.parametrize('options', [dict(keep_n_versions=1), dict(backup_size_limit='1'), dict(backup_size_limit='i1')], ids=['keep_n', 'size', 'inodes'])

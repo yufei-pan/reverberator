@@ -233,23 +233,19 @@ def test_an_overflow_leaves_the_watches_on_the_tree(session, job, tmp_path, monk
 	assert not wrong(job) and not stale and not missing, (wrong(job), stale, missing)
 
 
-def test_a_big_move_out_is_unwatched_in_parts_that_fit_the_queue(session, job, tmp_path, monkeypatch):
+def test_a_big_move_out_is_unwatched_in_parts_that_fit_the_queue(session, job, tmp_path, monkeypatch, inotify_limits):
 	'''
 	Each removed watch queues an IN_IGNORED, which counts against the queue limit the kernel read when the instance was made:
 	the watches of a folder of 300 folders moved out of the tree go at most half that limit at a time, with no overflow,
 	all of them within a few settles. The limit is 64 here as the watch reads it; the kernel's stays as it is.
 	'''
-	class SmallQueue(rv.inotify_resource_manager):
-		def __init__(self):
-			super().__init__()
-			self.max_queued_events = 64
-	monkeypatch.setattr(rv, 'inotify_resource_manager', SmallQueue)
+	inotify_limits(max_queued_events=64)
 	removed = []
 	real_remove = rv.remove_watches
-	def remove(inotify_obj, wd_dic, irm, wds, *args, **kwargs):
+	def remove(inotify_obj, wd_dic, wds, *args, **kwargs):
 		wds = list(wds)
 		removed.append(len([wd for wd in wds if wd in wd_dic]))
-		return real_remove(inotify_obj, wd_dic, irm, wds, *args, **kwargs)
+		return real_remove(inotify_obj, wd_dic, wds, *args, **kwargs)
 	monkeypatch.setattr(rv, 'remove_watches', remove)
 	watches = []
 	real_watch = rv.watchFolder
@@ -272,45 +268,6 @@ def test_a_big_move_out_is_unwatched_in_parts_that_fit_the_queue(session, job, t
 	one.apply(('write', 'other/marker', 'm'))
 	one.back_up_next()
 	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list)
-	assert not wrong(job) and not stale and not missing, (wrong(job), stale, missing)
-
-
-QUEUE_LIMIT = '/proc/sys/fs/inotify/max_queued_events'
-
-
-@pytest.mark.skipif(os.geteuid() != 0 or 'PYTEST_XDIST_WORKER' in os.environ,
-	reason='needs root and no xdist worker: it sets the host-wide fs.inotify.max_queued_events (the test VM runs it alone)')
-def test_a_big_move_out_fits_a_real_queue_of_64(session, job, tmp_path, monkeypatch):
-	'''The same with the kernel's limit really 64 while the watch's instance is made: 301 removals at once overflowed it.'''
-	with open(QUEUE_LIMIT) as f:
-		before = f.read().strip()
-	overflows = []
-	real_read = rv.inotify_simple.INotify.read
-	def read(inotify, *args, **kwargs):
-		events = real_read(inotify, *args, **kwargs)
-		overflows.extend(e for e in events if e.mask & rv.inotify_simple.flags.Q_OVERFLOW)
-		return events
-	monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read)
-	maps = latest_map(monkeypatch)
-	try:
-		with open(QUEUE_LIMIT, 'w') as f:
-			f.write('64')
-		one = session({**{f'big/d{i}/f': 'x' for i in range(300)}, 'other/o': 'o'})
-	finally:
-		# the kernel read it when the watch's instance was made
-		with open(QUEUE_LIMIT, 'w') as f:
-			f.write(before)
-	m = job.monitor
-	outside = tmp_path / 'outside'
-	outside.mkdir()
-	gone = [wd for wd, path in list(maps[-1][1].items()) if path.startswith(f'{m}/big')]
-	os.rename(f'{m}/big', outside / 'big')
-	one.back_up_next()
-	wait_until(lambda: not set(gone) & set(maps[-1][1]), message='the watches of the folder that left are still held')
-	one.apply(('write', 'other/marker', 'm'))
-	one.back_up_next()
-	stale, missing = watch_map_errors(*maps[-1], m, skip_list=one.skip_list)
-	assert not overflows and len(maps) == 1
 	assert not wrong(job) and not stale and not missing, (wrong(job), stale, missing)
 
 

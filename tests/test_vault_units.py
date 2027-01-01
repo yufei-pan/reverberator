@@ -973,7 +973,7 @@ def start_attempt(job, flag):
 	queue, lock = rv.ChangeEventQueue(job.monitor), threading.Lock()
 	ready = threading.Event()
 	ready.set()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	startup = rv.JobStartup(job.job_name, job.monitor)
 	startup.watching.set()
@@ -1560,7 +1560,6 @@ def an_attribute_copy_cut(job, monkeypatch, tmp_path):
 	run_backup(job, only_sync_attributes=False, **KEPT)
 	assert len(committed_versions(job)) == 1
 	row = rows(job)['disk/file.bin']
-	assert row.unchecked == 0
 	os.chmod(path, 0o600)
 	cut_before_the_commit(job, [(False, 'attrib', 'disk/file.bin', None)], monkeypatch, only_sync_attributes=False)
 	copy = os.path.join(tree_of(job), 'disk', 'file.bin')

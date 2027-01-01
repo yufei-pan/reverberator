@@ -30,9 +30,9 @@ import select
 import contextlib
 import ctypes
 import struct
-import inspect
 import sqlite3
 import json
+import linecache
 import base64
 import tempfile
 import stat
@@ -696,7 +696,7 @@ class PoolNotReady(JobFailure):
 
 class StepStopped(JobFailure):
 	'''
-	A step that gave up because the daemon is told to stop, where going on would harm what it has not done yet (TreeWriter.hard_link_tree()): no failure of the job, and the only one that the backuper says as
+	A step that gave up because the daemon is told to stop, where going on would harm what it has not done yet (TreeWriter.hard_link_tree(), remove_orphan(), link_or_copy()): no failure of the job, and the only one that the backuper says as
 	no error. Any other that comes as the daemon stops is said as any is.
 	'''
 
@@ -704,7 +704,7 @@ class JobControl:
 	'''
 	One job's state across its attempts, shared by its watcher and backuper.
 	The threads report a failure here instead of clearing GREEN_LIGHT, so only this job stops; the first failure of an
-	attempt is the one kept. committed is set once the attempt has committed a backup.
+	attempt is the one kept.
 	'''
 	def __init__(self, job_name:str, shown_name:str = None, monitor_path:str = None, job_vault:str = None, copies:int = 2*os.cpu_count()):
 		self.job_name = job_name
@@ -716,7 +716,8 @@ class JobControl:
 		self.copy_permits = threading.Semaphore(copies)
 		self.running = threading.Event()
 		self.failure = None
-		self.committed = threading.Event()
+		# the attempts that failed in a row before this one, 0 once this one committed a backup
+		self.failed_before = 0
 		self._lock = threading.Lock()
 		self.last_success = None
 		self._state = 'starting'
@@ -755,11 +756,11 @@ class JobControl:
 		# the seconds that run_job() waits at least before the next attempt: do_backup() sets it for an attempt whose copies ran out of space
 		self.least_delay = 0
 
-	def start_attempt(self):
+	def start_attempt(self, failed_before:int = 0):
 		with self._lock:
 			self.failure = None
 			self.least_delay = 0
-			self.committed.clear()
+			self.failed_before = failed_before
 			self.running.set()
 
 	def fail(self, reason:str, permanent:bool = False):
@@ -773,7 +774,10 @@ class JobControl:
 		return GREEN_LIGHT.is_set() and self.running.is_set()
 
 	def mark_committed(self):
-		self.committed.set()
+		'''The attempt has committed a backup, or found nothing to back up: said where the ones before it failed, and published.'''
+		if self.failed_before:
+			job_log(self.job_name, f'RECOVERED after {self.failed_before} failed attempts')
+			self.failed_before = 0
 		with self._lock:
 			self.last_success = time.time()
 			record = self._publish()
@@ -1015,108 +1019,22 @@ class StatusBoard:
 
 STATUS_BOARD = None
 
-# re-entrant: the SIGTERM handler logs from the main thread, which may be mid-line
+# held for the write of a line, and for nothing else: re-entrant, as the SIGTERM handler logs from the main thread, which may be mid-line
 LOG_LOCK = threading.RLock()
-
-class LockedLogger:
-	'''
-	A Tee_Logger whose every call runs holding LOG_LOCK, the lock WholeLineStream takes for a write (past 5 seconds of
-	waiting it writes without it), so one call's record in the log file and its line on the output are made together, with
-	no other thread's log call between them.
-
-	tee-logger 6.44 (pyproject's least) prints the line with its break in one write (printWithColor()), and the log file's handler
-	appends each record whole under its own lock, as its source reads. The lock stays all the same (weighed in round 0.56, reasoned,
-	not run): the output can be a pipe, and a write of more than PIPE_BUF (4,096 bytes) into a full pipe is not atomic, while a line
-	of the daemon's reaches LOG_LINE_LIMIT (16,384 bytes), so without the lock another thread's marker (FAILED, NOT BACKED UP) could
-	land inside such a line, where the log alerts never see it. An output that stops reading (a stuck journal) then stalls every log
-	call behind the one blocked on it, which is no issue of the lock's: it stalls every program that logs there. Revisit when the
-	daemon runs on a free-threaded Python, as this was weighed on the standard build. The lock is re-entrant, so the SIGTERM
-	handler's log call does not wait on it: no service the lock gives, only how it avoids blocking its own handler.
-	A missing method raises AttributeError, so getattr(tl, name, fallback) still falls back.
-	This wrapper is one more stack frame, so a caller depth of 0 or more is passed on one deeper.
-	'''
-	def __init__(self, wrapped):
-		self.wrapped = wrapped
-		# method name -> {parameter name: its position among the positional arguments or None}, for the two
-		# parameters the wrapper acts on
-		self._params = {}
-
-	def __getattr__(self, name):
-		if name in ('wrapped', '_params'):
-			# not set yet, as on a copy: no loop through self.wrapped
-			raise AttributeError(name)
-		value = getattr(self.wrapped, name)
-		if not callable(value):
-			return value
-		# a partial adds no stack frame of its own: _call is the one frame between caller and logger
-		return functools.partial(self._call, name, value)
-
-	def _positions(self, name, method):
-		if name not in self._params:
-			try:
-				params = list(inspect.signature(method).parameters.values())
-			except (TypeError, ValueError):
-				params = []
-			found = {}
-			for position, param in enumerate(params):
-				if param.name in ('callerStackDepth', 'msg'):
-					found[param.name] = position if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) else None
-			self._params[name] = found
-		return self._params[name]
-
-	def _call(self, name, method, /, *args, **kwargs):
-		positions = self._positions(name, method)
-		if 'callerStackDepth' in positions:
-			position = positions['callerStackDepth']
-			if position is not None and position < len(args):
-				args = args[:position] + (self._one_deeper(args[position]),) + args[position + 1:]
-			else:
-				kwargs['callerStackDepth'] = self._one_deeper(kwargs.get('callerStackDepth', ...))
-		if 'msg' in positions:
-			position = positions['msg']
-			if position is not None and position < len(args):
-				if isinstance(args[position], str):
-					args = args[:position] + (self._cut_lines(args[position]),) + args[position + 1:]
-			elif isinstance(kwargs.get('msg'), str):
-				kwargs['msg'] = self._cut_lines(kwargs['msg'])
-		with LOG_LOCK:
-			return method(*args, **kwargs)
-
-	@staticmethod
-	def _cut_lines(text):
-		# as cut_line's own check: no line of it can be over the limit
-		if len(text) * 4 <= LOG_LINE_LIMIT:
-			return text
-		return '\n'.join(cut_line(line) for line in text.split('\n'))
-
-	def _one_deeper(self, depth):
-		# a negative depth would make Tee_Logger name this wrapper as the caller: every logger that writes a log file
-		# passes an explicit depth (run_daemon's uses 4)
-		if depth is ...:
-			depth = getattr(self.wrapped, 'callerStackDepth', -1)
-		# a negative depth is Tee_Logger's "find the caller" default
-		return depth + 1 if isinstance(depth, int) and depth >= 0 else depth
-
-# how long a write to stdout or stderr waits for LOG_LOCK before it writes without it
-WHOLE_LINE_WAIT_SECONDS = 5
-# how long it waits instead after its thread's last wait timed out
-WHOLE_LINE_RETRY_SECONDS = 0.1
-# gave_up: this thread's last wait for LOG_LOCK timed out, on either stream, so a thread that gave up on stdout does not
-# wait the full time again on stderr
-WHOLE_LINE_LOCAL = threading.local()
 
 class WholeLineStream:
 	'''
-	A text stream that holds each thread's text until its line ends, then writes the whole line at once, holding LOG_LOCK
-	(or, past WHOLE_LINE_WAIT_SECONDS, without it: see _log_lock).
+	A text stream that holds each thread's text until its line ends, then writes the whole line at once, holding LOG_LOCK.
 
-	Other code in the daemon (multiCMD, TSVZ, Tee_Logger's own threads, a thread's traceback) writes a line to
-	stdout or stderr in pieces; a marker written between the pieces would sit mid-line, where the log alerts never
-	see it.
+	Other code in the daemon (multiCMD, TSVZ, a thread's traceback) writes a line to stdout or stderr in pieces, and even one write of
+	a line is not whole where the output is a pipe that is nearly full and the line longer than PIPE_BUF (4,096 bytes); a marker written
+	between the pieces would sit mid-line, where the log alerts never see it. An output that nobody reads holds up whoever writes there.
+	A line of more than twice LOG_LINE_LIMIT bytes is cut, with cut_line()'s notice: journald splits one longer than its LineMax (48K) into
+	records of their own, and the second could start with a marker. The program's own lines are cut to LOG_LINE_LIMIT before (log_text()).
 	A held part is written as a line of its own when it outgrows twice LOG_LINE_LIMIT characters (tl's own longest line,
 	a cut line plus its level tag or colour codes, is longer than the limit), when the next line is written after its
-	thread has ended, when its thread dies with an uncaught exception, or by write_held() at exit, so no text is dropped. flush() does not write
-	held parts: that would put a part mid-line.
+	thread has ended, when its thread dies with an uncaught exception, or by write_held() at exit, so no part is left held: each is cut as
+	any line is. flush() does not write held parts: that would put a part mid-line.
 	Every other attribute (fileno, isatty, encoding, buffer, ...) is the wrapped stream's.
 	'''
 	def __init__(self, stream):
@@ -1130,29 +1048,10 @@ class WholeLineStream:
 			raise AttributeError(name)
 		return getattr(self.stream, name)
 
-	@contextlib.contextmanager
-	def _log_lock(self):
-		# the caller may hold a library lock (a logging handler's, say) that a LOG_LOCK holder is waiting for: after a
-		# while the write goes ahead without LOG_LOCK, as a hang would silence every marker. The cost: this thread's
-		# lines stay whole, but until it gets the lock again they are not ordered against other threads' writes.
-		# A thread that holds LOG_LOCK already (LockedLogger printing, the SIGTERM handler) gets it at once.
-		# A thread whose wait timed out waits only WHOLE_LINE_RETRY_SECONDS until it gets the lock again: the many
-		# writes of a traceback it prints cost one long wait, not one each, while a lock held by an ordinary log call
-		# is still waited for.
-		# accepted: a signal handler that raises (the second signal's exit) right after the acquire, before the try,
-		# leaves LOG_LOCK owned; that window is microseconds and on the force-exit path
-		locked = LOG_LOCK.acquire(timeout=WHOLE_LINE_RETRY_SECONDS if getattr(WHOLE_LINE_LOCAL, 'gave_up', False) else WHOLE_LINE_WAIT_SECONDS)
-		WHOLE_LINE_LOCAL.gave_up = not locked
-		try:
-			yield
-		finally:
-			if locked:
-				LOG_LOCK.release()
-
 	def write(self, text:str) -> int:
 		if not isinstance(text, str):
 			raise TypeError(f'write() argument must be str, not {type(text).__name__}')
-		with self._log_lock():
+		with LOG_LOCK:
 			thread = threading.current_thread()
 			# taken out first: a part being written is not held again if the stream raises
 			joined = self._held.pop(thread, '') + text
@@ -1168,7 +1067,7 @@ class WholeLineStream:
 					if self._held:
 						# parts of other threads: those that ended are written ahead, as lines of their own
 						self._write_parts([part for other in list(self._held) if not other.is_alive() and (part := self._held.pop(other, None))])
-					self.stream.write(out)
+					self._write_cut(out)
 					self.stream.flush()
 			finally:
 				if rest:
@@ -1187,18 +1086,22 @@ class WholeLineStream:
 
 	def write_held(self):
 		'''Write every thread's held part as a line of its own, as at exit.'''
-		with self._log_lock():
+		with LOG_LOCK:
 			self._write_parts([part for thread in list(self._held) if (part := self._held.pop(thread, None))])
 
 	def write_held_of_this_thread(self):
 		'''Write the calling thread's held part, if any, as a line of its own.'''
-		with self._log_lock():
+		with LOG_LOCK:
 			if part := self._held.pop(threading.current_thread(), None):
 				self._write_parts([part])
 
 	def _write_parts(self, parts):
 		for part in parts:
-			self.stream.write(part + '\n')
+			self._write_cut(part + '\n')
+
+	def _write_cut(self, text:str):
+		# a character takes 4 bytes at most
+		self.stream.write(text if len(text) * 2 <= LOG_LINE_LIMIT else '\n'.join(cut_line(line, 2 * LOG_LINE_LIMIT) for line in text.split('\n')))
 
 def install_daemon_output():
 	'''Make the daemon's stdout and stderr WholeLineStreams that write their held parts at exit, and set threading.excepthook to log_thread_exception; a repeated call changes nothing.'''
@@ -1307,8 +1210,6 @@ META_RETRY_MODE = -1
 # nobody looked (a restore). failed: what became of one that no cp gets, as CopyGroup.ended() says it
 PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'new', 'link', 'read', 'opened', 'group', 'failed'], defaults=(False, None, None, None, (None, None)))
 
-# the permits of a backup made with no job, 2 for each core; a job has a set of its own ( JobControl.copy_permits )
-BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
 
 DEFAULT_SNAPSHOT_DELAY = 60
 DEFAULT_MAX_DELAY = 86400
@@ -1316,8 +1217,12 @@ DEFAULT_KEEP_ONE_COMPLETE_BACKUP = True
 DEFAULT_ONLY_SYNC_ATTRIBUTES = True
 DEFAULT_KEEP_N_VERSIONS = 0
 DEFAULT_BACKUP_SIZE_LIMIT = '5%'
+# what a File System Signature cell holds that names no filesystem, read in any case: auto has the job's named, N/A asks for none. - is what df says where it finds no mount, as of a nested btrfs subvolume: releases before
+# 0.56.12 wrote it into rows
+SIGNATURE_WORDS = {**dict.fromkeys(('', 'auto', '-'), 'auto'), **dict.fromkeys(('n/a', 'na', 'none'), 'N/A')}
 # what a blank cell, auto and none stand for in these cells of a rule, read in any case, once the defaults row has filled the blank ones (reference line 35). The other cells' readers say it themselves
 RULE_CELL_WORDS = {
+	'mon_fs_signature': SIGNATURE_WORDS, 'vault_fs_signature': SIGNATURE_WORDS,
 	'min_shapshot_time': {'': '0', 'auto': str(DEFAULT_SNAPSHOT_DELAY), 'none': '0'},
 	'max_shapshot_time': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_MAX_DELAY)),
 	'keep_one_complete_backup': dict.fromkeys(('', 'auto', 'none'), str(DEFAULT_KEEP_ONE_COMPLETE_BACKUP)),
@@ -1626,11 +1531,9 @@ LEASE_ASK_SECONDS = 10
 LEASE_HOLD_SECONDS = 60
 # a restore's copy is written under a name of its own with this suffix, in its destination's folder, until it succeeded. a release before 0.56.8 wrote a backup's so too
 PARTIAL_COPY_SUFFIX = '.reverberator-partial'
-# how long a failed backup waits for its stopped copies before it gives up on them
-COPY_STOP_WAIT_SECONDS = 60
-# a stopping daemon waits less: a stopped command is killed within about a second ( multiCMD 1.80 sees a stop at once and sends the
-# command's process group SIGKILL a second after SIGTERM: one that ignores SIGINT and SIGTERM ended 1.01 s after its stop )
-COPY_STOP_GRACE_SECONDS = 2
+# how long a stop waits at most for the commands that it stopped. multiCMD ends that wait itself some 3 s after the stop, for a command that no signal ends too (SIGINT, SIGTERM 10 ms later, SIGKILL a second after that, a
+# second for its end and one for its output, then return code -1), so this only bounds a wait for a thread that hangs as it starts a command: some three times that, for a loaded host
+COPY_STOP_SECONDS = 10
 # a restore puts its copies in place every RESTORE_COPY_BATCH of them, so a whole job's are never all waiting at once, and right before that
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, a disk of the pool that was not there or not
 # listed at the claim, or a place of one that was and that is unmounted or replaced since, still so at that look, or cannot be
@@ -1677,16 +1580,15 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
-tl = LockedLogger(Tee_Logger.teeLogger(systemLogFileDir='/dev/null', programName='reverberator', compressLogAfterMonths=0, deleteLogAfterYears=0, suppressPrintout=False,noLog=True))
+tl = Tee_Logger.teeLogger(systemLogFileDir='/dev/null', programName='reverberator', compressLogAfterMonths=0, deleteLogAfterYears=0, suppressPrintout=False,noLog=True)
 
 #%% ---- Main CLI Functions ----
 def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 	'''
 	Supervise one job: run its attempts until the daemon stops ('exit') or the job fails for good ('stopped').
 
-	start_attempt(job, attempt) starts an attempt's threads and returns them. An attempt ends when the job fails or one
-	of its threads ends, and all of its threads have exited before anything else happens, so the next attempt never
-	races them. A failure only a config change can fix stops the job. Any other is retried after job_retry_delay, which
+	start_attempt(job, attempt) starts an attempt's threads and returns them. An attempt ends once all of its threads have, which each of them does once the job fails, as it does when one of them ends
+	(job_attempt_starter()), so this thread sleeps as long as they run, and the next attempt never races them. A failure only a config change can fix stops the job. Any other is retried after job_retry_delay, which
 	grows with each failed attempt in a row and starts over once an attempt ran JOB_RETRY_RESET_SECONDS, or after JobControl.least_delay where that is longer. Each attempt
 	compares the whole tree first, so a failed one's queue, kept in memory, needs nothing saved at a stop.
 	'''
@@ -1695,7 +1597,7 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 	attempt = 0
 	while GREEN_LIGHT.is_set():
 		attempt += 1
-		job.start_attempt()
+		job.start_attempt(failures)
 		job.set_state('starting')
 		started = clock()
 		try:
@@ -1709,25 +1611,13 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 				job.fail(f'{type(e).__name__}: {e}')
 		if job.failure is None:
 			job.set_state('running')
-		recovering = failures > 0
-		while GREEN_LIGHT.is_set() and job.failure is None:
-			if recovering and job.committed.is_set():
-				job_log(job.job_name, f'RECOVERED after {failures} failed attempts')
-				recovering = False
-			ended = next((thread for thread in threads if not thread.is_alive()), None)
-			# read after the thread ended: one that ended as the daemon stops is not a failure
-			if ended is not None and GREEN_LIGHT.is_set():
-				job.fail(f'{ended.name} exited unexpectedly')
-				break
-			time.sleep(POLL_WAIT_SECONDS)
-		job.running.clear()
 		for thread in threads:
 			thread.join()
 		ran = clock() - started
-		if recovering and job.committed.is_set():
-			job_log(job.job_name, f'RECOVERED after {failures} failed attempts')
 		if not GREEN_LIGHT.is_set():
 			break
+		if job.failure is None:
+			job.fail('its threads ended unexpectedly')
 		# the failed attempt's threads have ended: what they held goes back now, as the next attempt is up to JOB_RETRY_MAX_SECONDS away,
 		# and a stopped job has none
 		gc.collect()
@@ -1746,94 +1636,44 @@ def run_job(job:JobControl, start_attempt, clock = time.monotonic) -> str:
 			time.sleep(max(min(POLL_WAIT_SECONDS, deadline - time.monotonic()), 0))
 	return 'exit'
 
-class MonitorGate:
+def job_attempt_starter(job_name:str, startup_args:tuple, watcher_args:tuple, backuper_args:tuple, monitor_signature:str = None, backuper_kwargs:dict = None):
 	'''
-	For a rule kept because its monitored path was missing at parse time, or led into the job's own vault (own_vault_problem()), with no filesystem signature to gate on.
-	resolve() waits until the path exists, leads elsewhere and has a signature, then registers that pair with FS_SIGNATURE_MONITOR in
-	place of the ungated one, so the job never reads or watches the tree before its disk is identified.
-	'''
-	def __init__(self, path:str, flag:threading.Event, signature:str):
-		self.path = path
-		self.flag = flag
-		self.signature = signature
-		self.resolved = False
-
-	def resolve(self, job:JobControl) -> bool:
-		'''Returns False when the job (or the daemon) is stopped before the signature is known.'''
-		if self.resolved:
-			return True
-		signature = None
-		started = time.monotonic()
-		next_alert = started + DISK_WAIT_GRACE_SECONDS
-		# a lookup runs df and lsblk: at once when the path is there, then again every FS_RECHECK_SECONDS while it is
-		looked_up_at = None
-		token = None
-		try:
-			while job.should_run():
-				# a folder whose disk is there: a bare folder under an unmounted mount point would give the root disk's signature
-				# nor where the path leads into the job's own vault or to a folder that holds it, which would give the vault's
-				leads = job.own_vault_problem(self.path)
-				problem = signature_folder_problem(self.path) if leads is None else (leads,)
-				present = problem is None
-				if not present:
-					looked_up_at = None
-				elif looked_up_at is None or time.monotonic() - looked_up_at >= FS_RECHECK_SECONDS:
-					looked_up_at = time.monotonic()
-					signatures = get_fs_signatures(self.path)
-					if signatures and signatures[0]:
-						signature = signatures[0]
-						break
-				if present:
-					what = 'monitored filesystem signature unknown'
-				elif not os.path.lexists(self.path):
-					what = 'monitored path not there yet'
-				elif not os.path.isdir(self.path):
-					what = f'{self.path} {problem[0]}'
-				else:
-					# the disk's own text, as wait_for_path shows it
-					what = vault_disk_problem(self.path) or f'{self.path} {problem[0]}'
-				if token is None:
-					token = job.begin_wait(self.path, what)
-				else:
-					# the path can appear, or go again, while the wait lasts
-					job.update_wait(token, what)
-				# job.running stays set while the job runs, so waiting on it would not wait at all
-				time.sleep(POLL_WAIT_SECONDS)
-				now = time.monotonic()
-				if now >= next_alert:
-					job_log(job.job_name, f'FAILED: waiting {int((now - started) // 60)} min for {self.path}: {what}')
-					next_alert = now + DISK_WAIT_REPEAT_SECONDS
-		finally:
-			if token is not None:
-				job.end_wait(token)
-		if signature is None:
-			return False
-		new_flag = FS_SIGNATURE_MONITOR.register(self.path, signature)
-		FS_SIGNATURE_MONITOR.unregister(self.path, self.signature, self.flag)
-		self.flag, self.signature, self.resolved = new_flag, signature, True
-		return True
-
-def job_attempt_starter(job_name:str, startup_args:tuple, watcher_args:tuple, backuper_args:tuple, monitor_gate:MonitorGate = None, monitor_signature:str = None, backuper_kwargs:dict = None):
-	'''
-	A start_attempt for run_job: each attempt starts the job's watcher and backuper, sharing a fresh JobStartup.
-	startup_args are JobStartup's, watcher_args and backuper_args their function's positional arguments before startup.
-	With a monitor_gate, nothing starts until it has resolved the monitored filesystem's signature, and its flag is
-	the monitored filesystem flag from then on (watcher_args[0] and backuper_args[7] are the ungated one).
-	monitor_signature is the rule's, which the watcher hands to the filesystem monitor when its root disappears.
-	backuper_kwargs are the backuper's keyword arguments (the rule's full_comparison_interval).
+	A start_attempt for run_job: each attempt starts the job's watcher and backuper, sharing a fresh JobStartup. One that ends while the job runs fails it, which ends the other.
+	startup_args are JobStartup's, watcher_args and backuper_args their function's positional arguments before startup (watcher_args[0] and backuper_args[7] are the monitored filesystem's flag).
+	monitor_signature is the rule's, which the watcher hands to the filesystem monitor when its root disappears. backuper_kwargs are the backuper's keyword arguments (the rule's full_comparison_interval).
+	It is auto where no disk could be named as the rules were read (the monitored path was not there, led into the job's own vault, or its disk could not be told). An attempt waits for the path then and asks
+	for its disk's signature before anything reads or watches the tree, and the job is held to that disk for as long as the daemon runs: one that goes again leaves an empty folder, which is no emptied tree.
+	Where it has to wait, the vault is scanned first (backuper()'s scan_only): a scan that fails fails the attempt.
 	'''
 	def start_attempt(job:JobControl, attempt:int) -> list:
-		w_args, b_args, signature = watcher_args, backuper_args, monitor_signature
-		if monitor_gate is not None:
-			if not monitor_gate.resolve(job):
+		nonlocal watcher_args, backuper_args, monitor_signature
+		if monitor_signature == 'auto':
+			flag, path = watcher_args[:2]
+			# the disk may be long in coming: history and restore have what a cut backup left meanwhile, as the backuper scans the vault. The monitor sets the flag at its first look, a moment after it was registered.
+			# before the wait, not in it, as the scan can wait too, for the vault or a restore: what is said of the path is what a look after that finds
+			if not (flag.wait(POLL_WAIT_SECONDS) and os.path.isdir(path) and vault_disk_problem(path) is None and job.own_vault_problem(path) is None):
+				backuper(*backuper_args, job=job, scan_only=True)
+			if not wait_for_path(job, flag, path, 'monitored path not there yet'):
 				return []
-			w_args = (monitor_gate.flag, *watcher_args[1:])
-			b_args = (*backuper_args[:7], monitor_gate.flag, *backuper_args[8:])
-			signature = monitor_gate.signature
+			signature = next(iter(get_fs_signatures(path)), None)
+			if not signature:
+				# held to no disk it could not tell that one went: the next attempt asks again
+				raise JobFailure(f'the disk that holds {path} cannot be told')
+			FS_SIGNATURE_MONITOR.unregister(path, monitor_signature, flag)
+			flag = FS_SIGNATURE_MONITOR.register(path, signature)
+			watcher_args, backuper_args = (flag, *watcher_args[1:]), (*backuper_args[:7], flag, *backuper_args[8:])
+			monitor_signature = signature
 		startup = JobStartup(*startup_args)
+		def run(work, *args, **kwargs):
+			try:
+				work(*args, **kwargs)
+			finally:
+				# asked once it ended: one that ends as the daemon stops, or as the job has failed, is no failure
+				if job.should_run():
+					job.fail(f'{threading.current_thread().name} exited unexpectedly')
 		threads = [
-			threading.Thread(target=watcher, args=(*w_args, startup, job, signature), name=f'{job_name} watcher', daemon=True),
-			threading.Thread(target=backuper, args=(*b_args, startup, job), kwargs=backuper_kwargs or {}, name=f'{job_name} backuper', daemon=True),
+			threading.Thread(target=run, args=(watcher, *watcher_args, startup), kwargs=dict(job=job, monitor_signature=monitor_signature), name=f'{job_name} watcher', daemon=True),
+			threading.Thread(target=run, args=(backuper, *backuper_args, startup), kwargs=dict(backuper_kwargs or {}, job=job), name=f'{job_name} backuper', daemon=True),
 		]
 		started = []
 		try:
@@ -1846,8 +1686,8 @@ def job_attempt_starter(job_name:str, startup_args:tuple, watcher_args:tuple, ba
 		return started
 	return start_attempt
 
-def supervise_job(results:list, index:int, job:JobControl, start_attempt):
-	'''A job's supervisor thread: runs the job and records how it ended in results[index].'''
+def supervise_job(results:list, index:int, job:JobControl, start_attempt, wake_main:int):
+	'''A job's supervisor thread: runs the job, records how it ended in results[index] (which is None before), and however it ends wakes the main thread, which waits at the other end of the pipe wake_main.'''
 	global GREEN_LIGHT
 	try:
 		results[index] = run_job(job, start_attempt)
@@ -1855,9 +1695,12 @@ def supervise_job(results:list, index:int, job:JobControl, start_attempt):
 		import traceback
 		tl.teeerror(log_text(traceback.format_exc()))
 		daemon_error_log(f'supervisor of job {job.job_name} crashed: {type(e).__name__}: {e}')
-		results[index] = 'crashed'
-		# the other jobs stop cleanly; main exits 1
-		GREEN_LIGHT.clear()
+	finally:
+		# no result: run_job() raised, one of the lines above did too, or the thread ends by what is no Exception. the other jobs stop cleanly, and main exits 1
+		if results[index] is None:
+			GREEN_LIGHT.clear()
+			results[index] = 'crashed'
+		os.write(wake_main, b'\0')
 
 COMMANDS = ('status', 'history', 'restore')
 # the rule file the shipped unit names, which the daemon takes where it is given none
@@ -1896,6 +1739,10 @@ def run_daemon():
 	apply_job_timing_from_env()
 	signal.signal(signal.SIGINT, signal_handler)
 	signal.signal(signal.SIGTERM, signal_handler)
+	# what the main thread waits at, below: Python writes a byte into it for each signal, whichever thread the kernel gave that to, and each supervisor one as its job ends
+	woken, wake_main = os.pipe()
+	os.set_blocking(wake_main, False)
+	signal.set_wakeup_fd(wake_main)
 	args, argString = get_args()
 	# the compile of this file and the parse are garbage now: about 29 MB glibc would keep
 	trim_heap()
@@ -1909,7 +1756,7 @@ def run_daemon():
 		# the log names every file that is backed up, so its folder is made for the daemon's user alone, as a job's vault is; one that is there keeps its mode
 		with contextlib.suppress(OSError):
 			os.makedirs(os.path.join(args.log_dir, f'{args.program_name}_log'), 0o700, exist_ok=True)
-	tl = LockedLogger(Tee_Logger.teeLogger(systemLogFileDir=args.log_dir, programName=args.program_name, compressLogAfterMonths=0, deleteLogAfterYears=args.log_delete_years, suppressPrintout=args.quiet, noLog=args.no_log,callerStackDepth=4,in_place_compression='xz'))
+	tl = Tee_Logger.teeLogger(systemLogFileDir=args.log_dir, programName=args.program_name, compressLogAfterMonths=0, deleteLogAfterYears=args.log_delete_years, suppressPrintout=args.quiet, noLog=args.no_log,callerStackDepth=4,in_place_compression='xz')
 	tl.teeprint(log_text(argString))
 	if args.verbose:
 		DEBUG = True
@@ -1935,8 +1782,8 @@ def run_daemon():
 	start_pool_record()
 	# warn the user if reverberator is not run as root
 	if os.geteuid() != 0:
-		tl.teeerror(log_text('Warning: reverberator is not run as root, dynamic nofile tuning will not work. And file permissions can cause errors.'))
-	irm = inotify_resource_manager()
+		tl.teeerror(log_text('Warning: reverberator is not run as root, the limits on inotify cannot be raised, and file permissions can cause errors.'))
+	raise_open_file_limit()
 	# the copies each job makes at once: below 0 that many for each core, and for 0 200k, which is usually about the max for a user set in ulimit, practically unlimited
 	copies = args.threads if args.threads > 0 else -args.threads * os.cpu_count() or 200000
 	COMPARE_THREADS = max(1, args.compare_threads)
@@ -1948,7 +1795,6 @@ def run_daemon():
 		sys.exit(EXIT_ALL_STOPPED)
 	warn_of_entangled_vaults(rules, args.rule_path)
 	# one supervisor per job runs its watcher and backuper, and starts them again after a failure
-	supervisors = []
 	results = [None] * len(rules)
 	colliding = colliding_job_names(rules)
 	for index, reverb_rule in enumerate(rules):
@@ -1956,18 +1802,14 @@ def run_daemon():
 		if job_name == '':
 			# a name with nothing left would make the vault root the job's vault: stopped at once, before anything touches it
 			# the marker calls it by its row, as the log alerts only accept a name of letters, digits, '-' and '_'
-			supervisor = threading.Thread(target=supervise_job,args=(results,index,JobControl(job_name,f'row-{index + 1}'),nameless_start(args.rule_path,reverb_rule)),name=f'row-{index + 1} supervisor',daemon=True)
-			supervisor.start()
-			supervisors.append(supervisor)
+			threading.Thread(target=supervise_job,args=(results,index,JobControl(job_name,f'row-{index + 1}'),nameless_start(args.rule_path,reverb_rule),wake_main),name=f'row-{index + 1} supervisor',daemon=True).start()
 			continue
 		if job_name in colliding:
 			# rows sharing a job name would share one vault folder: each is stopped at once, nothing of it starts
 			def start_colliding(job:JobControl, attempt:int, job_name = job_name) -> list:
 				job.fail(f'{colliding[job_name]} rows clean up to the job name {job_name}', permanent=True)
 				return []
-			supervisor = threading.Thread(target=supervise_job,args=(results,index,JobControl(job_name),start_colliding),name=f'{job_name} supervisor',daemon=True)
-			supervisor.start()
-			supervisors.append(supervisor)
+			threading.Thread(target=supervise_job,args=(results,index,JobControl(job_name),start_colliding,wake_main),name=f'{job_name} supervisor',daemon=True).start()
 			continue
 		monitor_path = reverb_rule.mon_path
 		monitor_path_signature = reverb_rule.mon_fs_signature
@@ -1997,27 +1839,18 @@ def run_daemon():
 		monitor_fs_flag = FS_SIGNATURE_MONITOR.register(monitor_path,monitor_path_signature)
 		# every attempt loads the skip list again once the job's filesystems are ready, then compares the whole tree
 		startup_args = (job_name, monitor_path, resolve_skip_list_path(reverb_rule.skip_list_file, args.rule_path), reverb_rule.skip_list_file.strip().lower() == 'none')
-		watcher_args = (monitor_fs_flag,monitor_path,to_process,to_process_lock,to_process_flag,irm,min_snapshot_delay_seconds,max_shapshot_delay_seconds)
-		backuper_args = (job_name,to_process,to_process_lock,monitor_path,vault_path,vault_path_signature,to_process_flag,monitor_fs_flag,only_sync_attributes,keep_n_versions,backup_size_limit,args.journal)
-		gate = None
-		if (not os.path.exists(monitor_path) or own_vault_problem(monitor_path, job_vault_path(reverb_rule))) and monitor_path_signature.strip().lower() in ('', 'auto'):
-			gate = MonitorGate(monitor_path, monitor_fs_flag, monitor_path_signature)
-		start_attempt = job_attempt_starter(job_name, startup_args, watcher_args, backuper_args, gate, monitor_path_signature,
+		watcher_args = (monitor_fs_flag,monitor_path,to_process,to_process_lock,to_process_flag,min_snapshot_delay_seconds,max_shapshot_delay_seconds)
+		backuper_args = (job_name,to_process,to_process_lock,monitor_path,vault_path,vault_path_signature,to_process_flag,monitor_fs_flag,only_sync_attributes,keep_n_versions,backup_size_limit)
+		start_attempt = job_attempt_starter(job_name, startup_args, watcher_args, backuper_args, monitor_path_signature,
 			dict(full_comparison_interval=full_comparison_interval))
 		interval_text = f'{full_comparison_interval:.15g}s' if full_comparison_interval else 'off'
 		tl.info(log_text(f'Backup thread will use only sync attributes: {only_sync_attributes}, keep n versions: {keep_n_versions}, backup size limit: {backup_size_limit}, full comparison interval: {interval_text}'))
 		control = JobControl(job_name, monitor_path=monitor_path, job_vault=job_vault_path(reverb_rule), copies=copies)
-		supervisor = threading.Thread(target=supervise_job,args=(results,index,control,start_attempt),name=f'{job_name} supervisor',daemon=True)
-		supervisor.start()
-		supervisors.append(supervisor)
+		threading.Thread(target=supervise_job,args=(results,index,control,start_attempt,wake_main),name=f'{job_name} supervisor',daemon=True).start()
 		tl.teeok(log_text(f'Started job {job_name} watching {monitor_path}:{monitor_path_signature} into vault {vault_path}:{vault_path_signature}'))
-	for supervisor in supervisors:
-		# a wait with an end: the kernel can give a signal to any thread, and Python then only notes it for this one, whose handler runs
-		# when this wait returns (the same for one that comes just before the wait begins). With no end a stop could be lost until
-		# another signal came. POLL_WAIT_SECONDS (3 s, as the daemon's other loops) is the most that adds to such a stop, far under
-		# the 90 s systemd waits before it kills
-		while supervisor.is_alive():
-			supervisor.join(POLL_WAIT_SECONDS)
+	while None in results:
+		# a signal that comes ends this read, and its handler runs then: a stop here as every thread waits is heard at once
+		os.read(woken, 4096)
 	if 'crashed' in results:
 		raise RuntimeError(f'a job supervisor crashed: {results}')
 	if not GREEN_LIGHT.is_set():
@@ -2046,7 +1879,9 @@ def signal_handler(sig, frame):
 		# cleared first: the log call takes LOG_LOCK, which a thread blocked on a full journal may hold, and the shutdown
 		# must start (and a second signal take the other branch) without it
 		GREEN_LIGHT.clear()
-		tl.teeerror(log_text('Ctrl C caught, cleanning up and exiting... ( can take up to 5 seconds )'))
+		tl.teeerror(log_text('Ctrl C caught, cleanning up and exiting... ( can take a few seconds )'))
+		# what a job waits for with no look at GREEN_LIGHT ends too, as the rm of a large version: each command has a process group of its own, which a stop by hand does not reach
+		multiCMD.kill_all()
 	else:
 		tl.teeerror(log_text('Ctrl C caught again, exiting immediately!'))
 		# wait for 0.1 seconds to allow the threads to exit
@@ -2342,7 +2177,11 @@ except (OSError, AttributeError):
 	LIBC_MALLOC_TRIM = None
 
 def trim_heap() -> None:
-	'''Give the free memory glibc's allocators hold back to the system (malloc_trim(0), 0.3 to 4 ms); nothing on a libc without it.'''
+	'''
+	Give the free memory glibc's allocators hold back to the system (malloc_trim(0), 0.3 to 4 ms); nothing on a libc without it. And with it the text of this program, some 2 MB, which Python keeps line by line once
+	a traceback was made.
+	'''
+	linecache.clearcache()
 	if LIBC_MALLOC_TRIM is not None:
 		LIBC_MALLOC_TRIM(0)
 
@@ -2958,7 +2797,7 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 	Args:
 		rule_file (str): The rule file
 		read_only (bool): For the commands: change nothing on disk, so no
-			signature looked up (those cells stay as written) and nothing written back, and a missing or empty
+			signature looked up (an auto cell stays auto) and nothing written back, and a missing or empty
 			rule file raises RuleFileError rather than ending the process
 		looks (bool): False for status, which shows no monitored path: none is looked at, each stays as it is written, so a
 			disk or a server that does not answer holds no status up
@@ -3081,38 +2920,32 @@ def parse_rules(rule_file:str, read_only:bool = False, looks:bool = True):
 			written['vault_path'] = inRule['vault_path']
 		for key, words in RULE_CELL_WORDS.items():
 			inRule[key] = words.get(inRule[key].strip().lower(), inRule[key])
-		# the two signatures, each with the path it is of. what a cell says for: no filesystem is asked for
-		unnamed = ('n/a', 'na', 'none')
+		# the two signatures, each with the path it is of
 		for column, path_column in ((3, 1), (10, 2)):
 			key, name, path = REVERB_RULE_HEADER[column], REVERB_RULE_TSV_HEADER[column], inRule[REVERB_RULE_HEADER[path_column]]
 			word = inRule[key].strip().lower()
-			if word in unnamed:
-				inRule[key] = 'N/A'
 			# a name that is a link (all under /dev/disk/, LVM's /dev/<group>/<volume>, md's /dev/md/<name>) is what no mount records, the device's own name in its place: such a cell names no disk, and the job waits for it, which its own
 			# words say. A /dev/mapper name is a link too, and keeps its disk. Only a kernel's own name (sdb1, md127), a device file itself, can be another disk's after a restart
-			elif word.startswith('/dev/') and not word.startswith('/dev/disk/') and not read_only and not os.path.islink(inRule[key].strip()):
+			if word.startswith('/dev/') and not word.startswith('/dev/disk/') and not read_only and not os.path.islink(inRule[key].strip()):
 				tl.teelog(log_text(f'Warning: Rule {ruleName} has {name} {inRule[key]}, a device path, which another disk can have after a restart: the job runs on whatever disk has it. Write auto into that cell and restart reverberator'),level='warning')
-			if word not in ('', 'auto') and column == 10 and 'vault_path' in written and not ''.join(lines[ruleName][-1][1][column:column + 1]):
+			if word != 'auto' and column == 10 and 'vault_path' in written and not ''.join(lines[ruleName][-1][1][column:column + 1]):
 				# the disk of the path that goes into the row, or that none is asked for: it goes with it, but not over a word the row has there
 				written[key] = inRule[key]
-			if word not in ('', 'auto') or read_only or (column == 3 and not mon_path_exists):
+			if word != 'auto' or read_only or (column == 3 and not mon_path_exists):
 				continue
-			inRule[key] = 'auto'
 			# only from a folder whose disk is there: a bare folder under an unmounted mount point is the root disk's. no folder is made here: the job's start makes the vault's once its disk is there
 			why = signature_folder_problem(path)
-			if why is not None:
+			signatures = get_fs_signatures(path) if why is None else []
+			if not signatures:
+				why = why or ('cannot be entered', 'it can be')
 				tl.teelog(log_text(f'Warning: Rule {ruleName} has {REVERB_RULE_TSV_HEADER[path_column]} {path} which {why[0]}: its {name} stays auto until a start after {why[1]}'),level='warning')
 				continue
-			signatures = get_fs_signatures(path)
-			if signatures and signatures[0]:
-				inRule[key] = signatures[0]
-				# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; a source whose name the cell would read as N/A; and what was read behind a link that another user can turn. behind a
-				# link of one's own it is written, so that a disk not there yet, or another disk that the link is turned to, is waited for and said
-				if not (signatures[0].startswith('/dev/') or signatures[0].strip().lower() in unnamed or column == 3 and linked):
-					written[key] = signatures[0]
-				tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
-			else:
-				tl.teelog(log_text(f'Warning: Rule {ruleName} failed to get the fs signature, disabling fs monitoring for this run...'),level='warning')
+			inRule[key] = signatures[0]
+			# for this start alone, as the next one asks again: a device path, all there is where lsblk failed; a source whose name the cell would read as another word; and what was read behind a link that another user can turn. behind a
+			# link of one's own it is written, so that a disk not there yet, or another disk that the link is turned to, is waited for and said
+			if not (signatures[0].startswith('/dev/') or signatures[0].strip().lower() in SIGNATURE_WORDS or column == 3 and linked):
+				written[key] = signatures[0]
+			tl.teelog(log_text(f'Auto filled {name} for {ruleName}: {inRule[key]}'),level='info')
 		if written:
 			rulesToUpdate[ruleName] = (inRule['job_name'], {REVERB_RULE_HEADER.index(key): cell for key, cell in written.items()})
 		returnReverbRules.append(ReverbRule(**inRule))
@@ -3194,118 +3027,45 @@ def slugify(value, allow_unicode=False):
 	return re.sub(r'[-\s]+', '-', value).strip('-_')
 
 #%% ---- IRM ----
-def raise_open_file_limit() -> int:
+def raise_open_file_limit() -> None:
 	'''
 	The soft limit of open files raised to the hard one, which needs no privilege: a walk holds a folder's handle and its listing a
 	level of the tree while the folder is listed (iter_tree_entries(): two descriptors a level, as the listing is of a duplicate of
 	the handle it keeps for its entries' stats; iter_folder_entries(): one, a listing by path), and a login shell starts a process
-	with 1,024. Returns the hard limit, 0 when the limit cannot be read or raised. The daemon calls it at start
-	(inotify_resource_manager) and restore at its own. history does not: it reads each version by lstat (read_walked()), walks
+	with 1,024. A limit that cannot be read or raised stays. The daemon and restore call it at their start. history does not: it reads each version by lstat (read_walked()), walks
 	no tree and holds no listing a level.
 	'''
+	with contextlib.suppress(OSError, ValueError):
+		hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+		resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+
+# where the kernel keeps its limits on inotify
+INOTIFY_LIMITS_PATH = '/proc/sys/fs/inotify'
+# how many events a queue holds where that limit cannot be read: the kernel's default
+INOTIFY_QUEUE_EVENTS = 16384
+# one job at a time raises a limit: another that was refused at the old one finds it raised, and makes its call again
+INOTIFY_LIMIT_LOCK = threading.Lock()
+# limit -> the value it would have got, of those that could not be raised: each said once for each value
+INOTIFY_LIMITS_TOLD = {}
+
+def raise_inotify_limit(name:str) -> bool:
+	'''
+	Double the kernel's limit fs.inotify.<name>, which was met; whether it could be. Called for each time that it is met, as what this daemon holds says nothing of it: every program of its user counts.
+	Where it cannot be written (a daemon that is not root's, or one in a container) one line says so, with the command for the host.
+	'''
+	path, doubled = os.path.join(INOTIFY_LIMITS_PATH, name), '<twice what it is>'
 	try:
-		soft , hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-		if soft < hard:
-			resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-		return hard
-	except Exception as _:
-		return 0
-
-class inotify_resource_manager:
-	def __init__(self):
-		global DEBUG
-		self.current_user_instances = 0
-		self.current_user_watches = 0
-		self.can_set_max_queued_events = True
-		self.can_set_max_user_instances = True
-		self.can_set_max_user_watches = True
-		self.can_set_max_no_files = True
-		self.can_set_max_no_files_user = True
-		self.debug = DEBUG
-		self.max_queued_events = self.getSysctlValues('fs.inotify.max_queued_events')
-		self.max_user_instances = self.getSysctlValues('fs.inotify.max_user_instances')
-		self.max_user_watches = self.getSysctlValues('fs.inotify.max_user_watches')
-		self.max_no_files = self.getSysctlValues('fs.file-max')
-		self.max_no_files_user = raise_open_file_limit()
-
-	def __iter__(self):
-		for key in self.__dict__.keys():
-			yield key, getattr(self,key)
-
-	def __str__(self):
-		# do not include the can_set in the string representation
-		return str(dict((k, v) for k, v in self.__dict__.items() if not k.startswith('can_set_')))
-	
-	def __repr__(self):
-		return str(dict(self))
-
-	def getSysctlValues(self,field):
-		global tl
-		try:
-			task = multiCMD.run_command(['sysctl',field],timeout=1,quiet=True,return_object=True)
-			rtn = task.stdout
-			if self.debug:
-				# quiet, so multiCMD shows nothing: sysctl's error text is logged here
-				tl.teeprint(log_text(f'sysctl {field}: {rtn}' + (f' {task.stderr}' if task.stderr else '')))
-			if rtn and rtn[0]:
-				return int(rtn[0].split('=')[-1].strip())
-		except Exception as _:
-			import traceback
-			tl.error(log_text(traceback.format_exc()))
-			tl.error(log_text(f'Failed to get {field} value'))
-		return 0
-	
-	def setSysctlValues(self,field,value,value_name):
-		global tl
-		try:
-			if not getattr(self,f'can_set_{value_name}'):
-				return False
-			if value is ...:
-				value = getattr(self,value_name)
-			# a limit is only ever raised above a value just read: a read that fails (sysctl past its timeout under load
-			# gives 0) writes nothing, as doubling an unknown limit would write 0 over the host's
-			rtn = self.getSysctlValues(field)
-			if not rtn:
-				tl.info(log_text(f'Not setting {field} to {value}: its current value cannot be read'))
-				return False
-			if rtn >= value:
-				tl.info(log_text(f'Current {field} is already {rtn}, at least {value}'))
-				setattr(self,value_name,rtn)
-				return False
-			task = multiCMD.run_command(['sudo','sysctl',f'{field}={value}'],timeout=1,quiet=True,return_object=True)
-			rc = task.returncode
-			if self.debug:
-				# quiet, so multiCMD shows nothing: sudo's and sysctl's error text is logged here
-				tl.teeprint(log_text(f'sudo sysctl {field}={value} return code = {rc}' + (f' {task.stderr}' if task.stderr else '')))
-			else:
-				tl.info(log_text(f'sudo sysctl {field}={value} return code = {rc}'))
-			if rc:
-				if self.debug:
-					tl.teeprint(log_text(f'Failed to set {field} to {value}'))
-				else:
-					tl.info(log_text(f'Failed to set {field} to {value}'))
-				setattr(self,f'can_set_{value_name}',False)
-				if rtn:
-					setattr(self,value_name,rtn)
-				return False
-			else:
-				tl.teeok(log_text(f'Increased inotify {field} to {value}'))
-				setattr(self,value_name,value)
-				return True
-		except Exception as _:
-			try:
-				import traceback
-				tl.error(log_text(traceback.format_exc()))
-				tl.teeerror(log_text(f'Failed to set {field} = {value} for {value_name}'))
-				setattr(self,f'can_set_{value_name}',False)
-				rtn = self.getSysctlValues(field)
-				if rtn:
-					setattr(self,value_name,rtn)
-				else:
-					setattr(self,value_name,-1)
-			except Exception as _:
-				tl.teeerror(log_text(f'Failed to set {field} value'))
+		with open(path) as f:
+			doubled = 2 * int(f.read())
+		with open(path, 'w') as f:
+			f.write(str(doubled))
+	except (OSError, ValueError) as e:
+		if INOTIFY_LIMITS_TOLD.get(name) != doubled:
+			INOTIFY_LIMITS_TOLD[name] = doubled
+			tl.teeerror(log_text(f'The limit fs.inotify.{name} of this host is met and cannot be raised from here ({e}): as root on the host, sysctl -w fs.inotify.{name}={doubled}'))
 		return False
+	tl.teeok(log_text(f'Raised fs.inotify.{name} to {doubled}, as it was met'))
+	return True
 
 	def increaseInotifyMaxQueueEvents(self,max_events:int = ...):
 		if not self.can_set_max_queued_events:
@@ -3527,7 +3287,7 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			# the path is checked before it is watched
 			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
-def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False):
+def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,*,job:JobControl,root_returned:bool = False):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
 	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
@@ -3782,7 +3542,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			notes.leaving.discard(wd)
 			if got != wd:
 				gone.append(wd)
-		remove_watches(inotify_obj,wdDic,irm,gone,notes.forget)
+		remove_watches(inotify_obj,wdDic,gone,notes.forget)
 		# 4. the probes' own watches
 		drop_strays(strays)
 		# 5. each folder put in place is watched in full, outermost first and once, as what was made in it while its
@@ -3793,7 +3553,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if not held_at_or_above(place, walked):
 				walked.add(place)
 				# into newDirWDs: the batch holds a create that copies it (this one, or the one whose walk noted it)
-				initializeFolderWatchers(inotify_obj,place,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks)
+				initializeFolderWatchers(inotify_obj,place,wdDic,watch_flags,newDirWDs,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks)
 			if copy and not held_at_or_above(place, copied):
 				copied.add(place)
 				watcherTeeLogToTl(monitor_path,f'Copying {place}: its changes came at another path until the event queue ran empty')
@@ -3829,7 +3589,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		A take goes through the tops in sorted order (a / after each path) from where it starts to the last, then from the first up to
 		where it started, meeting each once. It starts at the first, or, after a take that ended at a refused top, at that top when a
 		watch of its walk failed with ENOSPC or ENOMEM (the watch limit, or the kernel short of memory: no later watch can be had either
-		while that holds, so such a take is that top's look and its walk, which is one add_watch after the look's one listing where its own
+		while that holds, so such a take is that top's look and its walk, which asks for its watch alone ( at_inotify_limit() ) after the look's one listing where its own
 		watch fails), and after it otherwise (a refusal for good, as an LSM's EACCES, or a listing that failed after its look with no watch
 		of its walk failing so): the folders after one refused for good are reached at the next take, and k such folders are each tried
 		every k-th take, one a take. A top kept so that is no top now (gone, or under another) starts the take at the first top past its
@@ -3882,7 +3642,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			under = frozenset(under)
 			failure = []
 			# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come
-			initializeFolderWatchers(inotify_obj,path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=is_root,quiet=under,failure=failure,disks=disks)
+			initializeFolderWatchers(inotify_obj,path,wdDic,watch_flags,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,follow_root=is_root,quiet=under,failure=failure,disks=disks)
 			if folder in unwatched:
 				# refused: its own watch failed (or its listing, since its look). what the walk forgot under it first goes back, still
 				# unwatched, so its lines stay quiet at the next take, which starts at this top while no later watch can be had
@@ -3931,6 +3691,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		seen_takes = to_process.takes
 	# the takes at which the quiet tree's signal was last said
 	said_takes = None
+	# the new folders that got no watch since the last take, as the limit on watches is met: said in one line at the next. A dict for its keys, so one made again under its name is kept once
+	past_limit = {}
 	move_pair_timeout = max(min_snapshot_delay_seconds, MOVE_PAIR_TIMEOUT_SECONDS)
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
@@ -3953,19 +3715,25 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	def store_mount_table(mount_table):
 		with mount_table_lock:
 			latest_mount_table[0] = mount_table
-		if job is not None:
-			# the loop takes the newest table alone, but the job's backups need the inner mounts of each: a disk mounted and gone between the
-			# tables a batch reads itself, which a walk or copy of the batch may have met ( JobControl.note_inner_mounts(), do_backup() ). On
-			# the monitor's thread, which a subscriber must not block, or this watcher's after a folder's rename: string work alone, from the root resolved above and the pool's disks
-			# the loop read last
-			job.note_inner_mounts(inner_mount_rels(mount_table, root_real, None if skip_list is None else skip_list.skips, pool=pool_seen[0], resolved=True))
-	irm = inotify_usage(irm)
-	irm.increaseUserInstances()
-	# the kernel reads its queue limit only when an instance is made: settle() removes at most half of this one's at a time
-	# (16,384, the kernel's default, if the sysctl could not be read)
-	removal_cap = max((irm.max_queued_events if irm.max_queued_events > 0 else 16384) // 2, 1)
-	with irm, inotify_simple.INotify() as inotify_obj, FS_SIGNATURE_MONITOR.subscription(store_mount_table):
-		job_name = None if job is None else job.job_name
+		# the loop takes the newest table alone, but the job's backups need the inner mounts of each: a disk mounted and gone between the
+		# tables a batch reads itself, which a walk or copy of the batch may have met ( JobControl.note_inner_mounts(), do_backup() ). On
+		# the monitor's thread, which a subscriber must not block, or this watcher's after a folder's rename: string work alone, from the root resolved above and the pool's disks
+		# the loop read last
+		job.note_inner_mounts(inner_mount_rels(mount_table, root_real, None if skip_list is None else skip_list.skips, pool=pool_seen[0], resolved=True))
+	# read before the instance is made, as the kernel reads it only then: settle() removes at most half as many watches at a time as its queue holds
+	try:
+		with open(os.path.join(INOTIFY_LIMITS_PATH, 'max_queued_events')) as f:
+			removal_cap = max(int(f.read()) // 2, 1)
+	except (OSError, ValueError):
+		removal_cap = INOTIFY_QUEUE_EVENTS // 2
+	try:
+		inotify_obj = at_inotify_limit(inotify_simple.INotify, errno.EMFILE, 'max_user_instances')
+	except OSError as e:
+		reason = f'{monitor_path} cannot be watched: {e}' + (' (fs.inotify.max_user_instances is met, or this process has as many files open as it may)' if e.errno == errno.EMFILE else '')
+		watcherTeeLogToTl(monitor_path,reason,error=True)
+		job.fail(reason)
+		return WATCH_RESULT_INIT_FAILED
+	with inotify_obj, FS_SIGNATURE_MONITOR.subscription(store_mount_table):
 		# the folder the root watch is set on, for root_difference(): before the watch, not after, so a mount landing between
 		# the two shows as a difference at the next table (one more watch afresh), never as a match over a watch on the folder
 		# below it
@@ -3975,9 +3743,12 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
 			return WATCH_RESULT_INIT_FAILED
 		root_id = (st.st_dev, st.st_ino)
-		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,disks=disks)
+		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,watch_flags,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,disks=disks,failure=(refused := []))
 		if mainWatchDescriptor == -1:
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
+			if refused == [errno.ENOSPC]:
+				# nothing of the job is backed up, so no line speaks of folders that a later backup tries again: the attempt's own failure names the limit and the command
+				job.fail(f'{monitor_path} cannot be watched: fs.inotify.max_user_watches of this host is met (as root on the host: sysctl -w fs.inotify.max_user_watches={INOTIFY_LIMITS_TOLD.get("max_user_watches", "<twice what it is>")})')
 			return WATCH_RESULT_INIT_FAILED
 		if watching is not None:
 			watching.set()
@@ -3986,8 +3757,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# it meanwhile, so the backuper compares the whole tree with the vault, now that its changes are watched
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
 		lastReadTime = time.monotonic()
-		# with a job, also stop once it failed, so its supervisor can join this thread
-		running = GREEN_LIGHT.is_set if job is None else job.should_run
+		# also stop once the job failed, so its supervisor can join this thread
+		running = job.should_run
 		# a mount table held back for a read ( below )
 		held_table = None
 		while running():
@@ -4011,7 +3782,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					# not the events' monTime and isDir, set only below
 					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
 					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
-				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools,renamed=renamed_mounts):
+				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,watch_flags,to_process,to_process_lock,skip_list,job.job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools,renamed=renamed_mounts):
 					# like an event, so the backuper waits for the tree to settle before comparing the folders
 					lastReadTime = time.monotonic()
 				# a watch that its walk met at another path goes there now, not after the read: what comes meanwhile would be told at the old one, and a take meanwhile would pass for none
@@ -4043,6 +3814,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if taken and unwatched and retry_unwatched():
 				# its scans too, as the inner mounts' above: the backuper waits for the tree to settle before comparing them
 				lastReadTime = time.monotonic()
+			if taken and past_limit:
+				# of those that this take could not watch either, none that went or was renamed since
+				say_past_limit(job.job_name, monitor_path, sorted(unwatched.intersection(past_limit)))
+				past_limit.clear()
 			now = time.monotonic()
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
 			for cookie in expired_move_cookies:
@@ -4086,8 +3861,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			for event in events:
 				if event.mask & flags.Q_OVERFLOW:
 					watcherTeeLogToTl(monitor_path,'Queue overflow, event maybe lost',error=True)
-					watcherTeeLogToTl(monitor_path,'Attempting to increase inotify max_queued_events')
-					irm.increaseInotifyMaxQueueEvents(irm.max_queued_events * 2)
+					with INOTIFY_LIMIT_LOCK:
+						raise_inotify_limit('max_queued_events')
 					# events were lost: request a full rescan so the backuper delta-generates against the latest version
 					append_change_event(to_process, to_process_lock, ChangeEvent(monTime,False,'full_scan',monitor_path,None))
 					# nothing tells what the lost events did to the watches: a new instance (which takes the raised limit)
@@ -4104,7 +3879,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					elif event.mask & flags.DELETE_SELF:
 						watcherTeeLogToTl(monitor_path,f'Sub dir delete self event detected, removing watch for {wdDic.get(event.wd,None)}')
 						if wdDic.pop(event.wd, None) is not None:
-							irm.decreaseUserWatches()
 							notes.forget(event.wd)
 						continue
 					elif event.mask & flags.UNMOUNT:
@@ -4114,7 +3888,6 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 						if event.wd in wdDic:
 							watcherTeeLogToTl(monitor_path,f'Sub dir unmount event detected, dropping the watch for {wdDic[event.wd]}')
 							del wdDic[event.wd]
-							irm.decreaseUserWatches()
 							notes.forget(event.wd)
 						elif DEBUG:
 							# follow_inner_mounts already removed it, with every other watch of the disk: one line per folder
@@ -4165,7 +3938,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					continue
 				eventPath = os.path.join(wdDic[event.wd],event.name)
 				skipped = skip_list is not None and skip_list.skips_path(eventPath,isDir)
-				if isDir and event.mask & flags.MOVED_FROM and job is not None:
+				if isDir and event.mask & flags.MOVED_FROM:
 					job.inner_mounts_moved(os.path.relpath(eventPath,monitor_path) + '/')
 				if event.wd in newDirWDs:
 					if event.wd not in discardLoggedWDs:
@@ -4187,12 +3960,12 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 							notes.release(cookie_value.wds)
 							cookieDic[event.cookie] = cookie_value._replace(wds=())
 							if skip_list is not None and skip_list.location_dependent:
-								remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,irm,skip_list,notes.forget)
+								remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,skip_list,notes.forget)
 						forget_unwatched_under(unwatched,cookie_value.path)
 					if isDir and not skipped and event.mask & (flags.CREATE | flags.MOVED_TO):
 						# the recursive copy holds this folder, but it still needs watches for later changes. a watch the walk
 						# finds held at another path stays where the events put it until they bring it, or settle() does
-						initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks if event.mask & flags.MOVED_TO else None)
+						initializeFolderWatchers(inotify_obj,eventPath,wdDic,watch_flags,newDirWDs,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks if event.mask & flags.MOVED_TO else None,at_limit=past_limit)
 						# a take since this read: its copy may have passed this folder before the watch above, so the next batch compares it
 						with to_process_lock:
 							if to_process.takes != seen_takes:
@@ -4215,7 +3988,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 						watcherTeeLogToTl(monitor_path,f'Create event detected for {eventPath}')
 					queue_pending_move_from_at(eventPath,monTime)
 					if isDir:
-						initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False)
+						initializeFolderWatchers(inotify_obj,eventPath,wdDic,watch_flags,newDirWDs,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,follow_root=False,at_limit=past_limit)
 					append_change_event(to_process, to_process_lock, ChangeEvent(monTime,isDir,'create',eventPath,None))
 				elif event.mask & flags.DELETE:
 					if DEBUG:
@@ -4292,12 +4065,12 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 								notes.release(cookie_value.wds)
 								carried = forget_unwatched_under(unwatched,cookie_value.path) and disks is not None
 								if skip_list is not None and skip_list.location_dependent:
-									remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,irm,skip_list,notes.forget)
+									remove_newly_skipped_watches(inotify_obj,eventPath,wdDic,skip_list,notes.forget)
 								# the folder can move before its watches are all in place: renamed before its create was handled
 								# (mkdir d; mv d e), while the walk was inside it, or with a subfolder whose create is handled at
 								# the old path. this walk watches the rest; a watch it finds held at another path stays there
 								# until the events bring it, or settle() does
-								initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,new_folders=newDirWDs,follow_root=False)
+								initializeFolderWatchers(inotify_obj,eventPath,wdDic,watch_flags,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,new_folders=newDirWDs,follow_root=False,at_limit=past_limit)
 								if carried:
 									# what one disk of the pool could not list is unwatched still, and this walk, with the queue held, asks no disk: a take's look does
 									unwatched.add(eventPath)
@@ -4307,7 +4080,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 							watcherTeeLogToTl(monitor_path,f'Treating move as create event for {eventPath}')
 						queue_pending_move_from_at(eventPath,monTime)
 						if isDir:
-							initializeFolderWatchers(inotify_obj,eventPath,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks)
+							initializeFolderWatchers(inotify_obj,eventPath,wdDic,watch_flags,newDirWDs,skip_list=skip_list,job_name=job.job_name,unwatched=unwatched,found=notes.found,follow_root=False,disks=disks,at_limit=past_limit)
 						append_change_event(to_process, to_process_lock, ChangeEvent(monTime,isDir,'create',eventPath,None))
 				elif event.mask & flags.MODIFY:
 					if DEBUG:
@@ -4337,20 +4110,27 @@ def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False,warning=
 	elif ok:
 		tl.teeok(message,callerStackDepth=4)
 	elif warning:
-		# Tee_Logger before 6.42 has no teewarning
-		getattr(tl,'teewarning',tl.teeprint)(message,callerStackDepth=4)
+		tl.teewarning(message,callerStackDepth=5)
 	elif DEBUG:
 		tl.teeprint(message,callerStackDepth=4)
 	else:
 		tl.info(message,callerStackDepth=4)
 
-def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None):
+def say_past_limit(job_name:str, monitor_path:str, folders, quiet = ()):
+	'''The one line on the folders of monitor_path that got no watch, as the kernel's limit on them is met; those of quiet were said before. A folder refused at the top of a walk was not listed, so all under it goes with it.'''
+	if folders := [folder for folder in folders if folder not in quiet]:
+		job_log(job_name, f'NOT BACKED UP: what changes in {len(folders):,} {"folder" if len(folders) == 1 else "folders"} of {monitor_path} and all under {"it" if len(folders) == 1 else "them"}, the first {folders[0]}: '
+			'the limit fs.inotify.max_user_watches of this host is met, so no watch tells of it. Each backup tries them again: what changed is copied once they are watched, or at the next start or full comparison')
+
+def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset(),failure:list = None,disks:tuple = None,at_limit:dict = None):
 	'''
 	Watch monitor_path and every folder under it that the skip list keeps; returns monitor_path's watch, or -1 without one.
 	Each folder's watch is added as the walk reaches it, before the walk reads the folder: a folder made in it afterwards
 	raises its create, and one made before is in the walk, so cp -r or tar x racing the walk leaves nothing unwatched.
 	A folder the walk cannot read gets no watch from it: nothing can be told about what is in it. One whose watch was held
 	before the walk keeps it ( a subfolder renamed after the walk listed its parent ): its own rename or delete event handles it.
+	A watch that the kernel refuses as its limit on them is met has the limit raised ( at_inotify_limit() ). Where that is no help the walk goes on, asking once for each folder, and one NOT BACKED UP line says how many
+	have none ( say_past_limit() ): this walk's, or with at_limit, a dict that they are added to as keys, that of whoever gave it, who gives one to several walks.
 	Each folder left unwatched that is still there (unreadable: any error of the walk's but a folder gone, a FolderGone; or
 	its watch failed other than by being gone) is added to unwatched when given: no event reports a change in it. The walk
 	tells again what under monitor_path is unwatched, so what unwatched held there before goes first ( a folder made again,
@@ -4370,14 +4150,14 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	( follow_inner_mounts(), which gives the whole of unwatched ), is what unwatched held at and under monitor_path when the retry
 	took it as a top at its take or the disk's event came: the walk
 	forgets those, looking through quiet in unwatched's place, and a folder in it, which logged its lines when it was left unwatched,
-	logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s quiet ) or 'Not watching unreadable folder' line now. The
+	logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s quiet ) or 'Not watching unreadable folder' line now, and is not counted in that of the limit. The
 	'Adding watch for' line of monitor_path comes, for every walk, only once this walk adds its own watch: a folder whose own watch keeps
-	failing (its 'Failed to add watch' line is the truer), or one whose watch is held already (a walk's root that could not be listed
-	keeps it, and the root of a pool's new disk's walk), logs no such line at each take ( its 'Watching N sub folders' line comes at each
-	walk that gets as far as that watch ).
-	failure (a list), from a retry, gets the errno of each failed add_watch of the walk, monitor_path's own and those below it (None for an
-	error without one): by it the retry tells the watch limit (ENOSPC) or the kernel short of memory (ENOMEM) from a refusal for good
-	( watchFolder()'s retry_unwatched() ).
+	failing (what says so is the truer line: a 'Failed to add watch', or the limit's), or one whose watch is held already (a walk's root that
+	could not be listed keeps it, and the root of a pool's new disk's walk), logs no such line at each take ( its 'Watching N sub folders' line
+	comes at each walk that gets as far as that watch ).
+	failure (a list), from a retry or the start's walk, gets the errno of each failed add_watch of the walk, monitor_path's own and those below it
+	(None for an error without one): by it the retry tells the watch limit (ENOSPC) or the kernel short of memory (ENOMEM) from a refusal for good
+	( watchFolder()'s retry_unwatched() ), and the start's walk why its top has none. With it, a refused top gets no NOT BACKED UP line here.
 	disks ( disks_to_ask() ), from every walk of what was there already, each of which has a comparison or a copy after it (a start's, a retry's, one at a new mount table, a folder moved in): on a
 	mergerfs pool the walk asks each disk, once it ended, for the folders it did not meet ( folders_missed() ). One that the pool shows by then (one read failed as the walk passed, or it was made
 	since) is walked now; one it does not show, or a disk that cannot list a folder, leaves the folder it is in unwatched, with a line. Not from the walk of a folder just made, nor from the one a
@@ -4388,30 +4168,33 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	root_norm = monitor_path.rstrip('/') or '/'
 	# the watches this walk added, not ones it found held: only those does it take back
 	added = set()
+	# the folders that got none, as the limit on watches is met; at_limit is such a dict of who asked for this walk among others, and says them all
+	past_limit = {} if at_limit is None else at_limit
 	# the walk goes into inner mounts too, so what it drops there it adds back if it still fails
 	forget_unwatched_under(unwatched,root_norm,quiet or None)
 	no_link_flags = watch_flags | inotify_simple.flags.ONLYDIR | inotify_simple.flags.DONT_FOLLOW
 	def watch(folder:str, parent_wd:int = None, follow:bool = False):
-		irm.increaseUserWatches()
 		try:
 			# a path with a trailing / makes the kernel follow a link there whatever the flags
-			wd = inotify_obj.add_watch(folder, watch_flags) if follow else inotify_obj.add_watch(folder.rstrip('/') or '/', no_link_flags)
+			add = functools.partial(inotify_obj.add_watch, folder if follow else folder.rstrip('/') or '/', watch_flags if follow else no_link_flags)
+			# a limit that could not be raised, or was met again right after it was raised, is not raised again while past_limit holds a folder: in this walk, or with at_limit until the next take
+			wd = add() if past_limit else at_inotify_limit(add, errno.ENOSPC, 'max_user_watches')
 		except Exception as e:
 			if failure is not None:
 				failure.append(getattr(e,'errno',None))
 			# a folder made and removed before its watch was added ( ENOENT, or ENOTDIR for one a file or a link replaced )
 			# is a normal race that misses nothing, as the folder is gone: an info line. any other failure leaves it unwatched
 			gone = getattr(e,'errno',None) in (errno.ENOENT, errno.ENOTDIR)
-			if (folder.rstrip('/') or '/') not in quiet:
+			if getattr(e,'errno',None) == errno.ENOSPC:
+				# so may every folder from here on: they are counted, for one line ( say_past_limit() )
+				past_limit[folder.rstrip('/') or '/'] = None
+			elif (folder.rstrip('/') or '/') not in quiet:
 				watcherTeeLogToTl(monitor_path,f'Failed to add watch for {folder}: {e}',error=not gone)
-			# counted above but never taken: an inner mount that keeps failing would add up over a long run
-			irm.decreaseUserWatches()
 			if unwatched is not None and not gone:
 				unwatched.add(folder.rstrip('/') or '/')
 			return None
 		if wd in wdDic:
 			# held already: a folder made while its parent's walk ran is in the walk and raises its create too
-			irm.decreaseUserWatches()
 			if found is not None and wdDic[wd].rstrip('/') != folder.rstrip('/'):
 				# held at another path: the walk sees the tree ahead of the events still queued, which may bring it here
 				# yet, so it stays where they put it, and the watcher settles it once they are read
@@ -4428,10 +4211,13 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 		return wd
 	parentWatchDescriptor = watch(monitor_path, follow=follow_root)
 	if parentWatchDescriptor is None:
+		# a caller that asks for the errno says what its refused top means: the start's walk fails the attempt with it, and a retry's top was said before
+		if at_limit is None and failure is None:
+			say_past_limit(job_name, monitor_path, past_limit, quiet)
 		return -1
 	if parentWatchDescriptor in added:
 		# only a watch this walk added, for every walk: not one held already (the root of a walk that could not list it keeps its watch, and
-		# stays unwatched; a pool's new disk's walk finds the root's held), and a failed add has its own 'Failed to add watch' line
+		# stays unwatched; a pool's new disk's walk finds the root's held), and a failed add has its own line, or is counted
 		watcherTeeLogToTl(monitor_path,f'Adding watch for {monitor_path}')
 	rel_base = '' if skip_list is None else skip_list.folder_rel(monitor_path)
 	errors = []
@@ -4474,18 +4260,19 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 			for new in (newDirWds, new_folders):
 				if new is not None:
 					new.discard(wd)
-			irm.decreaseUserWatches()
 	for folder, child, error in () if disks is None else folders_missed(root_norm, watched, *disks):
 		if child is not None:
 			if child in unwatched or (skip_list is not None and skip_list.skips_path(child, True)):
 				continue
 			if os.path.lexists(child):
 				# a file that the pool shows in place of a disk's folder gets no watch (IN_ONLYDIR)
-				initializeFolderWatchers(inotify_obj,child,wdDic,irm,watch_flags,newDirWds,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=False,quiet=quiet,failure=failure,disks=disks)
+				initializeFolderWatchers(inotify_obj,child,wdDic,watch_flags,newDirWds,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=False,quiet=quiet,failure=failure,disks=disks,at_limit=past_limit)
 				continue
 		if folder not in quiet and folder not in unwatched:
 			watcherTeeLogToTl(monitor_path,f'Not watching every folder in {folder}: {error}; looked at again at each backup',error=True)
 		unwatched.add(folder)
+	if at_limit is None:
+		say_past_limit(job_name, monitor_path, past_limit, quiet)
 	watcherTeeLogToTl(monitor_path,f'Watching {len(watched)} sub folders')
 	return parentWatchDescriptor
 
@@ -4501,7 +4288,7 @@ def watches_under(wdDic:dict,folder_path:str) -> tuple:
 	prefix = folder_norm + '/'
 	return tuple(wd for wd, wd_path in wdDic.items() if wd_path.rstrip('/') == folder_norm or wd_path.startswith(prefix))
 
-def remove_watches(inotify_obj:inotify_simple.INotify,wdDic:dict,irm:inotify_resource_manager,wds,forget = None) -> int:
+def remove_watches(inotify_obj:inotify_simple.INotify,wdDic:dict,wds,forget = None) -> int:
 	'''
 	Remove the watches wds held in wdDic, passing over any it no longer holds; returns how many were removed. forget(wd),
 	when given, is told of each one removed ( WatchNotes.forget() ).
@@ -4517,15 +4304,14 @@ def remove_watches(inotify_obj:inotify_simple.INotify,wdDic:dict,irm:inotify_res
 		except OSError:
 			pass
 		del wdDic[wd]
-		irm.decreaseUserWatches()
 		if forget is not None:
 			forget(wd)
 		removed += 1
 	return removed
 
-def remove_watches_under(inotify_obj:inotify_simple.INotify,wdDic:dict,irm:inotify_resource_manager,folder_path:str,forget = None) -> int:
+def remove_watches_under(inotify_obj:inotify_simple.INotify,wdDic:dict,folder_path:str,forget = None) -> int:
 	'''Remove the watch on folder_path and every watch below it; returns how many were removed.'''
-	return remove_watches(inotify_obj,wdDic,irm,watches_under(wdDic,folder_path),forget)
+	return remove_watches(inotify_obj,wdDic,watches_under(wdDic,folder_path),forget)
 
 def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> bool:
 	'''
@@ -4595,7 +4381,7 @@ def also_shown(mount_table:list, monitor_path:str, were:dict, now:dict, gone:lis
 		places.update({place: path for device, folder in lost if folder for top, (its, shown) in now.items() if its == device and (place := across(folder, shown, top)) not in (None, path)})
 	return places
 
-def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None,renamed:dict = None) -> int:
+def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None,renamed:dict = None) -> int:
 	'''
 	Bring the watches in line with a new mount table. Each inner mount mounted, unmounted or replaced since inner_mounts
 	(path -> fingerprint, updated here) is watched again from what is there now, and gets a 'scan' event so the backuper
@@ -4659,9 +4445,9 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		# what was unwatched already ( retry_unwatched()'s walk of a top; a snapshot, as the walk forgets what it holds at and under folder );
 		# not into newDirWDs: the comparison copies what is there
 		quiet = frozenset(unwatched or ())
-		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet,disks=disks) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
+		if initializeFolderWatchers(inotify_obj,folder,wdDic,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet,disks=disks) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
 			# no walk: the folder answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
-			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it, unless the watch failed as a
+			# (a 'Failed to add watch' line, or at the watch limit none of its own; the folder in unwatched already, and what was dropped under it with it, unless the watch failed as a
 			# folder gone's does, ENOENT or ENOTDIR). The folders the disk brought have no watch, so the
 			# folder is unwatched and what was dropped is put back, so that retry_unwatched() walks it at a take, as it does a root the first walk
 			# could not list. Judged by the look the retry makes, in one call ( quiet_look() ): not for a path gone (its parent no longer lists it,
@@ -4711,7 +4497,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		# a walk met some of these watches at another path, as those of a folder renamed right before, and settle() has not put them there yet: they go all the same, and are missing there
 		if found:
 			met.update((found[wd].rstrip('/') or '/', mount_point) for wd in watches_under(wdDic, mount_point) if wd in found)
-		remove_watches_under(inotify_obj,wdDic,irm,mount_point,forget)
+		remove_watches_under(inotify_obj,wdDic,mount_point,forget)
 		gone.append(mount_point)
 		if fingerprint is None:
 			del inner_mounts[mount_point]
@@ -4767,12 +4553,12 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		queued += 1
 	return queued
 
-def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:str,wdDic:dict,irm:inotify_resource_manager,skip_list:'SkipList',forget = None) -> int:
+def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:str,wdDic:dict,skip_list:'SkipList',forget = None) -> int:
 	'''After a folder moved, remove the watches below it on folders the skip list leaves out at the new location, or that
 	are in one it leaves out; returns how many were removed. The walk of the moved folder watches those it wants there.'''
 	folder_norm = folder_path.rstrip('/')
 	prefix = folder_norm + '/'
-	return remove_watches(inotify_obj,wdDic,irm,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
+	return remove_watches(inotify_obj,wdDic,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
 		and wd_path.rstrip('/') != folder_norm and skips_folder_or_parent(skip_list.skips,skip_list.folder_rel(wd_path))],forget)
 
 def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset(), tell = None, below:str = None):
@@ -5217,8 +5003,6 @@ def check_fs_signature(path:str,signature:str):
 	# not: as findmnt not garenteed to have inode number, and lsblk have more fileds anyway.
 		# use findmnt --json --output SOURCE,TARGET,FSTYPE,LABEL,UUID,PARTLABEL,PARTUUID,SIZE,USE%,FSROOT --target 
 		# if FS UUID is not available / not match, try part uuid, then fs label, then part label, then dev path
-	# df --no-sync --output=source,ipcent,pcent,target for use percentage
-	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
 	if not signature or signature == 'N/A' or signature == 'auto':
 		return True
 	return signature in get_fs_signatures(path)
@@ -5227,12 +5011,12 @@ def get_fs_signatures(path:str) -> list:
 	'''
 	What a rule's cell can name the filesystem that holds path by, what an auto cell gets first: of a disk what lsblk gives of it (its UUID, its label, ...), then its device path, which alone is no name to
 	write down, as another disk can have it after a restart (parse_rules()); of any other the source its mount names. A mergerfs pool answers to mergerfs too, first where its source is the list of its disks,
-	as mergerfs names a pool with no fsname= of its own (one disk's alone is that disk's path): that changes with them. [] where df gives no source.
+	as mergerfs names a pool with no fsname= of its own (one disk's alone is that disk's path): that changes with them. The one name is - where the mount table has none for it, as in a chroot.
+	[] where path is no folder that can be entered now, or the mount table cannot be read: that says nothing of what belongs there. No filesystem is asked how full it is, as df does for the same name: not every one answers.
 	'''
-	# df --no-sync --output=source,ipcent,pcent,target for use percentage
-	# lsblk --raw --paths --output=kname,label,model,name,partlabel,partuuid,uuid,serial,fstype,wwn <dev> for infos
-	rtnHost = multiCMD.run_command(['df','--no-sync','--output=source',path],timeout=60,quiet=True,return_object=True)
-	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
+	# with a slash after it, as only then does the look have an automounter mount what belongs there, and fails where nothing comes. The folder that waits for it is no disk
+	mount_table = current_mount_table() if os.path.isdir(os.path.join(path, '')) else []
+	if not mount_table:
 		return []
 	if not rtnHost.stdout[1].split():
 		return []
@@ -5243,7 +5027,7 @@ def get_fs_signatures(path:str) -> list:
 		# whoever serves it wrote its source, which says nothing of a disk
 		return [deviceName]
 	if mergerfs_mount(mount_table, path) is not None:
-		# the list is told by the mount table's source, which is whole where df's first word is cut at a blank in a disk's path
+		# the list is told by the whole source, as a disk's path can hold a blank
 		return ['mergerfs', deviceName] if ':' in held[1] or held[1].startswith('/') else [deviceName, 'mergerfs']
 	rtnHost = multiCMD.run_command(['lsblk','--raw','--output=uuid,label,partuuid,partlabel,wwn,serial,model,name,kname,pkname','--',deviceName],timeout=60,quiet=True,return_object=True)
 	if rtnHost.returncode != 0 or not rtnHost.stdout or len(rtnHost.stdout) <= 1:
@@ -7888,7 +7672,7 @@ class fs_signature_monitor:
 
 	Replaces a findmnt --poll subprocess (plus its multiCMD threads) per path: /proc/self/mountinfo
 	raises POLLPRI on every mount table change, the same signal findmnt --poll waits on. A pair is
-	only re-checked (df + lsblk) when the mount containing its path changes, like findmnt --target,
+	only re-checked (lsblk) when the mount containing its path changes, like findmnt --target,
 	and rules sharing a path share that check. Every mount table it reads also goes to its subscribers
 	(watchers following the mounts inside their trees).
 	'''
@@ -8029,18 +7813,17 @@ class fs_signature_monitor:
 			mount_table = []
 		else:
 			table_read = True
-			# before the signature checks, so a slow df or lsblk does not hold back a watcher following an inner mount
+			# before the signature checks, so a slow lsblk does not hold back a watcher following an inner mount
 			self.notify(mount_table)
 		with self.lock:
 			keys = list(self.flags)
 		for key in keys:
 			path, signature = key
 			if not table_read:
+				# no disk can be told without the table: a flag that had a look stays as it is for this pass
 				with self.lock:
-					last = self.fingerprints.get(key)
-				# a pool's disks cannot be told without the table: its flag stays as it is for this pass
-				if last is not None and last[1] is not None:
-					continue
+					if key in self.fingerprints:
+						continue
 			with self.lock:
 				generation = self.generations.get(key, 0)
 			try:
@@ -8054,7 +7837,7 @@ class fs_signature_monitor:
 					if self.fingerprints.get(key, ...) == fingerprint and (self.states.get(key) or not recheck_failed):
 						self.note_look(key, None)
 						continue
-				# df and lsblk run only on a whole disk or pool
+				# asked only of a whole disk or pool
 				fs_ok = problem is None and check_fs_signature(path, signature)
 			except Exception as e:
 				# one job's path never ends the look at the others', and its flags stay as they are: a look that raised tells nothing of the disk, and flags cleared by it would pause a job whose
@@ -8637,6 +8420,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 def backuperTeeLogToTl(path:str,message:str,error=False,ok=False,warning=False,debug=False):
 	global tl
 	global DEBUG
+	# callerStackDepth: the log file names the line that called this. teewarning() and teedebug() are one call further from it, as they go through teelog()
 	# the whole line is cut once, so that its notice counts every byte left out
 	message = log_text(f'{BACKUPER_LOG_PREFIX}| {path} | {message}')
 	if error:
@@ -8644,11 +8428,10 @@ def backuperTeeLogToTl(path:str,message:str,error=False,ok=False,warning=False,d
 	elif ok:
 		tl.teeok(message,callerStackDepth=4)
 	elif warning:
-		# Tee_Logger before 6.42 has no teewarning or teedebug
-		getattr(tl,'teewarning',tl.teeprint)(message,callerStackDepth=4)
+		tl.teewarning(message,callerStackDepth=5)
 	elif debug:
 		if DEBUG:
-			getattr(tl,'teedebug',tl.teeprint)(message,callerStackDepth=4)
+			tl.teedebug(message,callerStackDepth=5)
 		else:
 			tl.info(message,callerStackDepth=4)
 	elif DEBUG:
@@ -11169,14 +10952,18 @@ def remove_orphan(job_vault_path:str, path:str, tell = None) -> 'str | None':
 	'''
 	rm -rf of path, a version folder without a change list in job_vault_path: None when it is gone, else why it is not
 	(rm's first stderr line when it failed, as failed_removal() reads it). With tell (PoolGuard.vault_tell) what rm left goes by remove_entry().
+	Once a stop is under way no removal begins, and one that left something is no failure and no refusal of the vault: StepStopped, as a backup that went on would make a version of this number beside it.
 	'''
+	if not GREEN_LIGHT.is_set():
+		raise StepStopped(f'{path} is not removed yet: the next start removes it')
 	backuperTeeLogToTl(job_vault_path, f'Removing incomplete orphan version (no content file): {path}', error=True)
 	cause = None
 	try:
-		task = multiCMD.run_command(['rm', '-rf', path], quiet=True, return_object=True)
-		if task.returncode != 0:
+		# asked once more, as the line above can wait for whoever reads the output
+		task = multiCMD.run_command(['rm', '-rf', path], quiet=True, return_object=True) if GREEN_LIGHT.is_set() else None
+		if task is not None and task.returncode != 0:
 			cause = rm_cause(task)
-			if tell is not None:
+			if tell is not None and GREEN_LIGHT.is_set():
 				# a name that no listing of the pool gives keeps the folder from rm
 				with contextlib.suppress(OSError):
 					remove_entry(path, tell)
@@ -11190,6 +10977,8 @@ def remove_orphan(job_vault_path:str, path:str, tell = None) -> 'str | None':
 	except OSError as e:
 		backuperTeeLogToTl(job_vault_path, f'Cannot tell whether the orphan {path} went: {e}', error=True)
 		return f'it cannot be looked at: {e}'
+	if not GREEN_LIGHT.is_set():
+		raise StepStopped(f'{path} is not removed yet: the next start removes it')
 	backuperTeeLogToTl(job_vault_path, f'Failed to remove the orphan {path}' + (f': {cause}' if cause else ''), error=True)
 	return cause or 'it is still there'
 
@@ -11387,7 +11176,7 @@ def cut_prune_named(job_vault:str, listing:VaultListing, tell = None) -> 'str | 
 
 def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 	'''
-	rm -rf of path, a name in a job vault's staging folder: None when it went, else why not. On a mergerfs pool it runs on each disk
+	rm -rf of path, a name in a job vault's staging folder: None when it went, else why not. Once a stop is under way no rm begins, and what a stop ended is no failure: None, and what is left is the next scan's. On a mergerfs pool it runs on each disk
 	directly, one rm per filesystem of the name under each branch's staging folder (vault_disks() of the staging folder, not of path,
 	whose realpath would follow a staged link), side by side (sync_each_disk()), and the cause is the rm_cause() of each that failed,
 	joined: rm's own line names the path on that disk. Through the pool rm would meet what the kernel keeps of a staged name: mergerfs
@@ -11414,10 +11203,10 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 	def remove(disk, folders) -> 'str | None':
 		paths = [os.path.join(folder, name) for folder in folders]
 		try:
-			task = multiCMD.run_command(['rm', '-rf'] + paths, quiet=True, return_object=True)
+			task = multiCMD.run_command(['rm', '-rf'] + paths, quiet=True, return_object=True) if GREEN_LIGHT.is_set() else None
 		except Exception as e:
 			return f'rm of {", ".join(paths)} could not run: {type(e).__name__}: {e}'
-		return None if task.returncode == 0 else rm_cause(task)
+		return None if not GREEN_LIGHT.is_set() or task.returncode == 0 else rm_cause(task)
 	return '; '.join(cause for cause in sync_each_disk(disks, remove).values() if cause is not None) or None
 
 def empty_staging(job_vault:str, newest:'int | None' = None, pooled:bool = True, *, kept:'set | None' = None, tell = None) -> None:
@@ -15982,32 +15771,17 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 	'''
 	Stop what still runs on mcae, then discard the copies of pending, which will not be finished.
 
-	Running commands are killed and waited for, as a retry removes the uncommitted version_path they write into: for
-	COPY_STOP_WAIT_SECONDS at most, COPY_STOP_GRACE_SECONDS once the daemon is stopping. The ones still running then are
-	named in an error line, with the seconds waited, and no longer waited for (a restore's logger writes nowhere, so its stop says
-	none). Each was signalled (multiCMD 1.80 wakes a stopped command's wait at once and sends its process group SIGINT, then SIGTERM,
-	then SIGKILL after a second, read from its source and run: one that ignores the first two ended 1.01 s after its stop), so a cp
-	stuck in uninterruptible I/O dies as soon as that I/O returns; nothing is expected to be left of its copy:
+	Running commands are killed and waited for, as a retry removes the uncommitted version_path they write into, for COPY_STOP_SECONDS at most. One that no signal ends is given up by multiCMD itself some 3 s after the
+	stop (return code -1, which a command whose fork failed has too, but that one has no start time and is not named), and one still waited for after COPY_STOP_SECONDS is let go then: both are named in an error line, each with a file that it was given, and no longer waited for (a restore's logger writes
+	nowhere, so its stop says none). Each has its SIGKILL, so a cp stuck in uninterruptible I/O dies as soon as that I/O returns; nothing is expected to be left of its copy:
 	discard_copies() has removed it, or the folder that it is in, and what it still writes goes into the removed file.
 	With discard False, pending is only emptied: for a version_path that is never committed now, an orphan the job's next vault scan removes, as it empties staging. A restore gives None for version_path.
 	'''
-	mcae.stop(timeout=0)
-	started = time.monotonic()
-	deadline = started + COPY_STOP_WAIT_SECONDS
-	while mcae.runningThreads:
-		if not GREEN_LIGHT.is_set():
-			deadline = min(deadline, time.monotonic() + COPY_STOP_GRACE_SECONDS)
-		wait = min(POLL_WAIT_SECONDS, deadline - time.monotonic())
-		if wait <= 0:
-			break
-		mcae.wait(timeout=wait)
-	if mcae.runningThreads:
-		# a backup's cp names no file: the first that it was given stands for them
-		of = {id(copy.group.task): f' ( {copy.source_path} and what was queued with it )' for copy in reversed(pending) if copy.group is not None}
-		running = [' '.join(task.command) + of.get(id(task), '') for task in mcae.tasks if task.is_alive()]
-		shown = '; '.join(running[:10]) + (f'; and {len(running) - 10} more' if len(running) > 10 else '')
-		# the wait it made, as the stop's grace cuts it to COPY_STOP_GRACE_SECONDS from the moment the daemon is stopping
-		backuperTeeLogToTl(path=version_path,error=True,message=f'{len(running)} stopped commands still running after {time.monotonic() - started:.0f}s, no longer waiting for them: {shown}')
+	mcae.stop(timeout=COPY_STOP_SECONDS)
+	# a backup's cp names no file: the first that it was given stands for them
+	of = {id(copy.group.task): f' ( {copy.source_path} and what was queued with it )' for copy in reversed(pending) if copy.group is not None}
+	if running := [' '.join(task.command) + of.get(id(task), '') for task in mcae.tasks if task.is_alive() or task.returncode == -1 and task.start_time]:
+		backuperTeeLogToTl(path=version_path,error=True,message=f'{len(running)} stopped commands still running, no longer waiting for them: {"; ".join(running[:10])}')
 	if not discard:
 		pending.clear()
 	else:
@@ -19910,7 +19684,10 @@ LIBC_RENAMEAT2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c
 LIBC_RENAMEAT2.restype = ctypes.c_int
 
 def link_or_copy(source:str, dest:str, link:bool = True) -> bool:
-	'''A hard link at dest of the entry at source, itself even if it is a link; a copy where hard links are refused (NO_HARD_LINK_ERRNOS: EMLINK, say). Whether it is a hard link. link False: a copy.'''
+	'''
+	A hard link at dest of the entry at source, itself even if it is a link; a copy where hard links are refused (NO_HARD_LINK_ERRNOS: EMLINK, say). Whether it is a hard link. link False: a copy.
+	Once a stop is under way no copy begins, and one that it ended is no failure of the job: StepStopped.
+	'''
 	try:
 		if not link:
 			raise OSError(errno.EMLINK, 'this version holds it at another name')
@@ -19919,7 +19696,9 @@ def link_or_copy(source:str, dest:str, link:bool = True) -> bool:
 	except OSError as e:
 		if e.errno not in NO_HARD_LINK_ERRNOS:
 			raise
-		task = multiCMD.run_command(copy_command(source, dest),quiet=True,return_object=True)
+		task = multiCMD.run_command(copy_command(source, dest),quiet=True,return_object=True) if GREEN_LIGHT.is_set() else None
+		if not GREEN_LIGHT.is_set() and (task is None or task.returncode != 0):
+			raise StepStopped(f'{source} is not kept yet: the next start goes on')
 		if task.returncode != 0:
 			raise JobFailure(f'keeping {source} by a copy, as it cannot be hard linked ({e}), failed: ' + ('; '.join(line.strip() for line in task.stderr if line.strip()) or f'cp exited with {task.returncode}')
 				# out_of_room() asks it: cp's word for a full disk, whatever file it names
@@ -23163,10 +22942,10 @@ def log_text(text) -> str:
 # four-byte characters are 64K)
 LOG_LINE_LIMIT = 16384
 
-def cut_line(line:str) -> str:
+def cut_line(line:str, limit:int = LOG_LINE_LIMIT) -> str:
 	'''
 	line, or a start of whole characters that leaves room for a notice of how many bytes were left out (room for as many
-	digits as the line's own byte count has), so that the result is at most LOG_LINE_LIMIT bytes of UTF-8 (a lone
+	digits as the line's own byte count has), so that the result is at most limit bytes of UTF-8 (a lone
 	surrogate counts three) and cutting it again changes nothing.
 	>>> cut_line('plain')
 	'plain'
@@ -23181,13 +22960,13 @@ def cut_line(line:str) -> str:
 	>>> cut_line(cut_line('x' * 20000)) == cut_line('x' * 20000)
 	True
 	'''
-	if len(line) * 4 <= LOG_LINE_LIMIT:
+	if len(line) * 4 <= limit:
 		return line
 	data = line.encode('utf-8', 'surrogatepass')
-	if len(data) <= LOG_LINE_LIMIT:
+	if len(data) <= limit:
 		return line
 	# the notice is at most as long as the one for all the bytes
-	end = LOG_LINE_LIMIT - len(f' \u2026({len(data)} more bytes)'.encode())
+	end = limit - len(f' \u2026({len(data)} more bytes)'.encode())
 	# a continuation byte at the cut belongs to a character that starts before it
 	while data[end] & 0xC0 == 0x80:
 		end -= 1
@@ -27621,7 +27400,6 @@ def restore_command(args) -> int:
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			incomplete = incomplete or unshown_warning(job_vault, on_disks, versions)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
-			warn_past_limit(versions, os.path.join(rule.mon_path, rel), rel)
 			if kind is None:
 				# a cut the daemon's next scan finishes, or a refusal of the vault the daemon recorded [Q129], can be why no version shows the
 				# path: warned of first, under the restore lock as
@@ -27764,7 +27542,7 @@ def run_command(argv:list) -> int:
 	args = get_command_args(argv)
 	old_tl = tl
 	# library logging stays off the output
-	tl = LockedLogger(Tee_Logger.teeLogger(systemLogFileDir='/dev/null', programName='reverberator', compressLogAfterMonths=0, deleteLogAfterYears=0, suppressPrintout=True, noLog=True))
+	tl = Tee_Logger.teeLogger(systemLogFileDir='/dev/null', programName='reverberator', compressLogAfterMonths=0, deleteLogAfterYears=0, suppressPrintout=True, noLog=True)
 	try:
 		return COMMAND_FUNCTIONS[args.command](args)
 	except CommandError as e:

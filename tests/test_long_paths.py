@@ -3174,7 +3174,7 @@ def an_attempt(job, capsys, change=None):
 	is stopped once it has, as its job would wait for events. The reason is shown, as a raw byte in a failed assertion's diff would end a
 	worker of pytest-xdist (shown_failure()): the_line() asks whether the reason itself was.
 	'''
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	queue, queued, ready = rv.ChangeEventQueue(job.monitor), threading.Event(), threading.Event()
 	ready.set()

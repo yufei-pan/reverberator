@@ -374,6 +374,33 @@ def test_a_lone_v0_orphan_is_removed(r_job):
 	assert not os.path.lexists(v0)
 
 
+@pytest.mark.parametrize('when', ['before_the_rm', 'as_its_line_is_written', 'during_the_rm'])
+def test_a_stop_begins_no_removal_of_a_cut_version_and_what_it_ends_is_no_failure(job, monkeypatch, capsys, when):
+	v0 = write_incomplete_version(job, 0, {'a': 'a'})
+	ran = []
+	def rm(command, **kwargs):
+		# the stop's signal comes as it runs: it is killed, and the folder stays
+		ran.append(command[0])
+		rv.GREEN_LIGHT.clear()
+		return FakeTask(-15)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', rm)
+	monkeypatch.setattr(rv, 'remove_entry', lambda *args: ran.append('by Python'))
+	if when == 'before_the_rm':
+		rv.GREEN_LIGHT.clear()
+	elif when == 'as_its_line_is_written':
+		# FAILS on a draft of round 0.56.12: a line can wait for whoever reads the output, and the rm of a large version then began after the stop
+		say = rv.backuperTeeLogToTl
+		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda *args, **kwargs: (say(*args, **kwargs), rv.GREEN_LIGHT.clear()))
+	try:
+		with pytest.raises(rv.StepStopped):
+			rv.remove_orphan(job.job_vault, v0, tell=object())
+	finally:
+		rv.GREEN_LIGHT.set()
+	said = ''.join(capsys.readouterr())
+	assert ran == (['rm'] if when == 'during_the_rm' else []) and os.path.isdir(v0)
+	assert 'Failed to remove' not in said and ('Removing incomplete orphan' in said) == (when != 'before_the_rm'), said
+
+
 @pytest.mark.parametrize('numbers', [[5], [4], [3, 4]], ids=['far ahead', 'one too far', 'two orphans'])
 def test_any_other_orphan_is_an_error(r_job, numbers):
 	expected = build_base(r_job, **KEPT)

@@ -1840,9 +1840,9 @@ def test_a_failed_batch_is_followed_by_a_full_comparison_in_the_job_loop(job, mo
 	monkeypatch.setattr(rv, 'do_reverb_backup', replay)
 	to_process, lock, flag, ready = rv.ChangeEventQueue(m), threading.Lock(), threading.Event(), threading.Event()
 	ready.set()
-	start_attempt = rv.job_attempt_starter(job.job_name, (job.job_name, m), (ready, m, to_process, lock, flag, None, 1, 1),
-		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, ready, True, 0, '0', False))
-	control = rv.JobControl(job.job_name)
+	start_attempt = rv.job_attempt_starter(job.job_name, (job.job_name, m), (ready, m, to_process, lock, flag, 1, 1),
+		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, ready, True, 0, '0'))
+	control = SeenControl(job.job_name)
 	supervisor = threading.Thread(target=lambda: rv.run_job(control, start_attempt), daemon=True)
 	supervisor.start()
 	try:

@@ -652,7 +652,7 @@ def test_backuper_passes_what_each_batch_touched(job, monkeypatch):
 	queue = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
 	flag = threading.Event()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
 		kwargs=dict(job=control), daemon=True)
@@ -857,7 +857,7 @@ def start_backuper(job, queue):
 	import threading
 	lock = threading.Lock()
 	flag = threading.Event()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
 		kwargs=dict(job=control), daemon=True)

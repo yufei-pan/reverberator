@@ -67,7 +67,7 @@ def rm(writer, rel, is_dir=False) -> None:
 	'''
 	mcae, removals = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
 	writer.remove_queued(rel, is_dir, mcae, removals)
-	deadline = time.monotonic() + rv.COPY_STOP_WAIT_SECONDS
+	deadline = time.monotonic() + rv.COPY_STOP_SECONDS
 	while mcae.runningThreads and time.monotonic() < deadline:
 		mcae.wait(timeout=rv.POLL_WAIT_SECONDS)
 	assert not mcae.runningThreads

@@ -31,7 +31,7 @@ class Watch:
 		self.control = rv.JobControl(job.job_name)
 		self.control.start_attempt()
 		self.thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=self.queue,
-			to_process_lock=self.lock, to_process_flag=self.flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=min_snapshot_delay_seconds,
+			to_process_lock=self.lock, to_process_flag=self.flag, min_snapshot_delay_seconds=min_snapshot_delay_seconds,
 			max_shapshot_delay_seconds=60, job=self.control), daemon=True)
 		self.thread.start()
 		probe = os.path.join(job.monitor, '.watch_ready')

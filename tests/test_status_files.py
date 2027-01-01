@@ -6,7 +6,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, write_rule, wait_for_committed_count, wait_until
+from tests.harness import signatures_of, seed_monitor, write_rule, wait_for_committed_count, wait_until
 from tests.test_history import cut_shape, t_b_opening, t_c_opening, the_daemons_job, v3_and_its_list_moved_out, v3_with_no_list, write
 from tests.test_jobs import _attempts
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
@@ -143,28 +143,27 @@ def test_run_job_publishes_retrying_then_stopped(board, read_job, monkeypatch, p
 
 
 @pytest.mark.unit
-def test_a_monitor_gate_wait_shows_what_it_waits_for_now(tmp_path, board, read_job, monkeypatch, poll_fast):
-	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 60)
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: [])
+def test_a_job_whose_folder_is_not_there_yet_shows_what_it_waits_for(tmp_path, board, read_job, monkeypatch, poll_fast):
 	path = str(tmp_path / 'late')
-	gate = rv.MonitorGate(path, threading.Event(), 'auto')
-	job = rv.JobControl('j')
-	job.start_attempt()
-	job.set_state('starting')
-	result = []
-	thread = threading.Thread(target=lambda: result.append(gate.resolve(job)), daemon=True)
+	asked = signatures_of(monkeypatch, path, lambda: [])
+	# the scan of the vault before the wait is not this test's: it has no vault
+	monkeypatch.setattr(rv, 'backuper', lambda *args, **kwargs: None)
+	flag = rv.FS_SIGNATURE_MONITOR.register(path, 'auto')
+	starter = rv.job_attempt_starter('j', ('j', path), (flag, path), (*[None] * 7, flag), 'auto')
+	thread = threading.Thread(target=rv.run_job, args=(rv.JobControl('j'), starter), daemon=True)
 	thread.start()
 	try:
 		wait_until(lambda: (read_job('j') or {}).get('detail') == f'{path}: monitored path not there yet')
-		since = read_job('j')['since']
+		assert read_job('j')['state'] == 'waiting' and asked == []
 		os.makedirs(path)
-		# the path is there, but its disk cannot be told yet
-		wait_until(lambda: (read_job('j') or {}).get('detail') == f'{path}: monitored filesystem signature unknown')
-		assert read_job('j')['state'] == 'waiting' and read_job('j')['since'] == since
+		# the path is there, but its disk cannot be told yet: the next attempt asks again
+		wait_until(lambda: read_job('j')['state'] == 'retrying')
+		assert read_job('j')['detail'] == f'the disk that holds {path} cannot be told' and asked == [os.path.realpath(path)]
 	finally:
-		job.fail('stop')
-		thread.join(timeout=2)
-	assert result == [False] and read_job('j')['state'] == 'starting'
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=10)
+		rv.GREEN_LIGHT.set()
+	assert not thread.is_alive()
 
 
 @pytest.mark.unit

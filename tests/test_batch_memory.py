@@ -354,7 +354,7 @@ def test_a_failed_attempt_gives_back_what_it_held(job, root_records, monkeypatch
 			'N/A', threading.Event()), kwargs=dict(job=control), daemon=True))
 		threads[-1].start()
 		# an attempt's other thread, which ends a while after the attempt was given up: the release waits for it too
-		threads.append(threading.Thread(target=lambda: (wait_until(lambda: not control.running.is_set(), timeout=30), time.sleep(0.3)), daemon=True))
+		threads.append(threading.Thread(target=lambda: (wait_until(lambda: not control.should_run(), timeout=30), time.sleep(0.3)), daemon=True))
 		threads[-1].start()
 		return threads[-2:]
 	runner = threading.Thread(target=lambda: result.append(rv.run_job(rv.JobControl(job.job_name), start_attempt)), daemon=True)

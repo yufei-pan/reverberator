@@ -14,7 +14,7 @@ import time
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, create_job, run_backup, seed_monitor, shm_held, wait_until
+from tests.harness import SeenControl, committed_versions, create_job, run_backup, seed_monitor, shm_held, wait_until
 
 pytestmark = pytest.mark.unit
 
@@ -106,7 +106,7 @@ def test_a_first_backup_too_large_for_its_disk_gives_the_room_back_and_waits(job
 	seed_monitor(job, {f'{number:03}': 'x' * 1000 for number in range(100)})
 	image(job, 'a.img', 20 * MIB)
 	image(job, 'b.img', 60 * MIB)
-	before, control = free(job), rv.JobControl(job.job_name)
+	before, control = free(job), SeenControl(job.job_name)
 	clock[0] = 44 * 60
 	why = attempt(job, control)
 	assert full_disk(why) and why.endswith(WAY_OUT), why
@@ -130,13 +130,11 @@ def test_a_small_backup_beside_one_that_fills_the_disk_does_not_queue_behind_it(
 	image(big, 'b.img', 40 * MIB)
 	# a large copy takes until the small backup is made; one that waited 10 s for it in vain notes that with a line more
 	real, began, made = rv.copy_command, tmp_path / 'began', tmp_path / 'made'
-	# a set for all jobs as small as one job's, so that a job that took its permits there would wait
-	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', threading.Semaphore(2))
 	def command(source, dest):
 		slow = ['sh', '-c', 'echo >> "$0"; for i in $(seq 100); do [ -e "$1" ] && break; sleep 0.1; done; [ -e "$1" ] || echo >> "$0"; shift; exec "$@"', str(began), str(made)] if source.endswith('.img') else []
 		return slow + real(source, dest)
 	monkeypatch.setattr(rv, 'copy_command', command)
-	control, other, said = rv.JobControl('big', copies=2), rv.JobControl('little', copies=2), []
+	control, other, said = SeenControl('big', copies=2), SeenControl('little', copies=2), []
 	thread = threading.Thread(target=lambda: said.append(attempt(big, control)))
 	thread.start()
 	wait_until(lambda: began.exists() and len(began.read_text().splitlines()) == 2)
@@ -158,7 +156,7 @@ def test_a_later_backup_too_large_for_its_disk_gives_the_room_back_and_is_finish
 	image(job, 'a.img', 20 * MIB)
 	image(job, 'b.img', 40 * MIB)
 	os.remove(os.path.join(job.monitor, 'old.txt'))
-	before, control = free(job), rv.JobControl(job.job_name)
+	before, control = free(job), SeenControl(job.job_name)
 	clock[0] = 600
 	why = attempt(job, control)
 	assert full_disk(why) and why.endswith(WAY_OUT) and 4 * 3600 <= control.least_delay < 5 * 3600, why
@@ -184,7 +182,7 @@ def test_a_full_disk_met_as_an_old_copy_is_kept_on_a_vault_with_no_hard_links_is
 	image(job, 'big.img', 20 * MIB)
 	with open(os.path.join(job.vault, 'filler'), 'wb') as f:
 		os.posix_fallocate(f.fileno(), 0, free(job) - 10 * MIB)
-	before, control = free(job), rv.JobControl(job.job_name)
+	before, control = free(job), SeenControl(job.job_name)
 	clock[0] = 600
 	why = attempt(job, control)
 	assert 'by a copy, as it cannot be hard linked' in why and full_disk(why) and why.endswith(WAY_OUT) and control.least_delay and before - free(job) < MIB, why
@@ -201,7 +199,7 @@ def test_a_backup_that_could_not_give_the_room_back_is_tried_again_as_soon_as_an
 	# the next attempt's own scan gives it back then: a longer wait would leave the disk full that long. The line is the full disk's own
 	image(job, 'a.img', 20 * MIB)
 	image(job, 'b.img', 60 * MIB)
-	control, scan, failed = rv.JobControl(job.job_name), rv.get_vault_info, []
+	control, scan, failed = SeenControl(job.job_name), rv.get_vault_info, []
 	def failing(*args, **kwargs):
 		if sys.exc_info()[1] is None:
 			return scan(*args, **kwargs)
@@ -262,7 +260,7 @@ def test_the_room_is_given_back_under_the_jobs_locks(job, clock, monkeypatch, tm
 				os.close(fd)
 		return scan(*args, **kwargs)
 	monkeypatch.setattr(rv, 'get_vault_info', looking)
-	assert full_disk(attempt(job, rv.JobControl(job.job_name))) and held == [True]
+	assert full_disk(attempt(job, SeenControl(job.job_name))) and held == [True]
 
 
 def test_the_next_attempt_waits_at_least_what_the_last_one_asked(monkeypatch, poll_fast):
@@ -281,7 +279,7 @@ def test_the_next_attempt_waits_at_least_what_the_last_one_asked(monkeypatch, po
 			job.least_delay = 3600
 		job.fail('x', permanent=attempt == 3)
 		return []
-	assert rv.run_job(rv.JobControl('j'), start_attempt) == 'stopped'
+	assert rv.run_job(SeenControl('j'), start_attempt) == 'stopped'
 	# asked by that attempt alone: the next failure waits as any, a second one in a row here
 	assert said == pytest.approx([3600, 120], abs=1) and [began[1] - began[0], began[2] - began[1]] == pytest.approx(said, abs=1)
 
@@ -294,7 +292,7 @@ def test_a_disk_that_sqlite_is_the_first_to_meet_is_said_in_one_line(job):
 		os.posix_fallocate(f.fileno(), 0, free(job))
 	for number in range(100):
 		os.remove(os.path.join(job.monitor, f'{number:03}.txt'))
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	why = attempt(job, control)
 	assert why == 'no room is left on a disk, or a quota is used up (database or disk is full)' + WAY_OUT
 
@@ -304,7 +302,7 @@ def test_a_backup_that_failed_for_another_reason_waits_no_longer_than_any(job, c
 	def failing(*args, **kwargs):
 		raise rv.JobFailure('copying it into the vault failed: No space left on device, says its name') from OSError(errno.EIO, 'Input/output error')
 	monkeypatch.setattr(rv, 'finish_copies', failing)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	assert attempt(job, control).endswith('says its name') and control.least_delay == 0
 
 

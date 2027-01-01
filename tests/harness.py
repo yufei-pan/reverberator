@@ -701,6 +701,33 @@ def wait_for_committed_count(job: JobPaths, count: int, timeout: float = 10.0) -
 	return committed_versions(job)
 
 
+def signatures_of(monkeypatch, path:str, answer) -> list:
+	'''rv.get_fs_signatures() of path is answer(), and each call for it is in the list returned; of any other path [], as the monitor that the tests share can hold one that a test before left there.'''
+	asked = []
+	def signatures(p):
+		if p != path:
+			return []
+		asked.append(os.path.realpath(p))
+		return answer()
+	monkeypatch.setattr(rv, 'get_fs_signatures', signatures)
+	return asked
+
+
+class SeenControl(rv.JobControl):
+	'''A JobControl that a test can wait on: committed is set as the attempt commits a backup, or finds nothing to back up, until the test clears it or the next attempt starts.'''
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		self.committed = threading.Event()
+
+	def start_attempt(self, *args):
+		self.committed.clear()
+		super().start_attempt(*args)
+
+	def mark_committed(self):
+		super().mark_committed()
+		self.committed.set()
+
+
 class FakePool:
 	'''
 	mergerfs pools in a fake mount table file: a fuse.mergerfs line per pool and an xfs or f2fs line per branch, mount
@@ -1313,7 +1340,7 @@ def skeleton_on_the_disks(skeleton, pool, held) -> None:
 		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
-def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, timeouts:list = None, **watch_kwargs) -> tuple:
+def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, timeouts:list = None, **watch_kwargs) -> tuple:
 	'''
 	Run rv.watchFolder on monitor, in this thread, with an inotify that returns each item of reads in turn and then stops.
 	An item is a list of (mask, name, cookie) on the root watch (wd 1), or of (mask, name, cookie, wd) on another folder's
@@ -1362,7 +1389,7 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 					del watches[key]
 	next_wd = [2]
 	next_kernel_wd = [1]
-	def initialize(inotify_obj, monitor_path, wdDic, irm, watch_flags, newDirWds=None, **kwargs):
+	def initialize(inotify_obj, monitor_path, wdDic, watch_flags, newDirWds=None, **kwargs):
 		# wd 1 is the root only: any other folder gets a watch of its own, which a scripted event names in its 4th field
 		wd = 1 if monitor_path == monitor else next_wd[0]
 		if wd != 1:
@@ -1375,7 +1402,7 @@ def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, 
 	if watches is None:
 		monkeypatch.setattr(rv, 'initializeFolderWatchers', initialize)
 	try:
-		rv.watchFolder(monitor, queue, threading.Lock(), flag, rv.inotify_resource_manager() if irm is None else irm, **watch_kwargs)
+		rv.watchFolder(monitor, queue, threading.Lock(), flag, **{'job': running_job(), **watch_kwargs})
 	finally:
 		os.close(nothing_queued)
 		os.close(write_end)

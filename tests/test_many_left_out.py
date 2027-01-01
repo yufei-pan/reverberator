@@ -36,7 +36,7 @@ def in_the_log_file(monkeypatch):
 		return real(path, message, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', tee)
 	# the tests' logger writes no log file, which the count line says: here one is taken to be written
-	monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
+	monkeypatch.setattr(rv.tl, 'noLog', False)
 	return seen
 
 
@@ -107,7 +107,7 @@ def test_one_cause_is_counted_as_one_however_it_was_met(capsys, in_the_log_file,
 	rv.say_entry('job', 'UNREADABLE', '/m/f', refused, 'kept', reported, rv.unreadable_kind(refused))
 	assert markers(capsys, 'UNREADABLE') == [] and len(in_the_log_file) == 2
 	# and where no log file is written (--no_log), the count line says that the rest are named nowhere
-	monkeypatch.setattr(rv.tl.wrapped, 'noLog', True)
+	monkeypatch.setattr(rv.tl, 'noLog', True)
 	rv.say_the_rest('job', reported)
 	assert markers(capsys, 'UNREADABLE') == [f'1 more entry, 1 of them in {folder}: {cause}; each is named nowhere, as no log file is written'
 		for folder, cause in (('/m/d', 'the pool did not show'), ('/m', 'Permission denied'))]
@@ -168,7 +168,7 @@ def test_a_comparison_of_folders_with_nothing_to_back_up_counts_the_rest_too(job
 			on_folder_open(monkeypatch, os.path.join(job.monitor, 'd', str(n)), failing)
 		capsys.readouterr()
 		# before the batch comes: the thread can have said it all by the next line here
-		monkeypatch.setattr(rv.tl.wrapped, 'noLog', False)
+		monkeypatch.setattr(rv.tl, 'noLog', False)
 		with lock:
 			queue.append(rv.ChangeEvent(time.monotonic(), True, 'scan', os.path.join(job.monitor, 'd'), None))
 		flag.set()

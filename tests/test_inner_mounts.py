@@ -47,13 +47,13 @@ def _events(queue, lock):
 		return list(queue)
 
 
-def _start(job, irm=None, skip_list=None, watch=None):
+def _start(job, skip_list=None, watch=None):
 	queue = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
 	watching = threading.Event()
 	thread = threading.Thread(target=watch or rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=queue,
-		to_process_lock=lock, to_process_flag=threading.Event(), irm=rv.inotify_resource_manager() if irm is None else irm,
-		min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60, skip_list=skip_list, watching=watching), daemon=True)
+		to_process_lock=lock, to_process_flag=threading.Event(),
+		min_snapshot_delay_seconds=0, max_shapshot_delay_seconds=60, skip_list=skip_list, watching=watching, **({} if watch else {'job': running_job()})), daemon=True)
 	thread.start()
 	# a mount change before the watcher has looked is not one it can see: wait until its watches are in place
 	assert watching.wait(10), 'watcher did not start'
@@ -99,13 +99,12 @@ def test_a_walk_of_the_root_tells_again_what_is_unwatched_in_an_inner_mount(tmp_
 		def fail():
 			raise OSError(errno.EIO, os.strerror(errno.EIO), u)
 		on_folder_open(monkeypatch, u, fail)
-		irm = rv.inotify_resource_manager()
 		wdDic, unwatched = {}, set()
 		with rv.inotify_simple.INotify() as inotify_obj:
-			rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, rv.inotify_simple.flags.CREATE, unwatched=unwatched)
+			rv.initializeFolderWatchers(inotify_obj, root, wdDic, rv.inotify_simple.flags.CREATE, unwatched=unwatched)
 			assert inner + '/' in wdDic.values() and unwatched == {u}
 			# the walk goes into the inner mount, so a walk of the root, which drops what it held under the root, adds u back
-			rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, rv.inotify_simple.flags.CREATE, unwatched=unwatched)
+			rv.initializeFolderWatchers(inotify_obj, root, wdDic, rv.inotify_simple.flags.CREATE, unwatched=unwatched)
 			assert unwatched == {u}
 	finally:
 		subprocess.call(['umount', inner])
@@ -252,9 +251,8 @@ def _kernel_watches(fds):
 @pytest.mark.inotify
 def test_watcher_leaves_skipped_inner_mounts_alone(job, poll_fast, fake_mount_table):
 	seed_monitor(job, {'disk/': None, 'keep/': None})
-	irm = rv.inotify_resource_manager()
 	before = _inotify_fds()
-	thread, queue, lock = _start(job, irm=irm, skip_list=rv.SkipList(job.monitor, ['disk/']))
+	thread, queue, lock = _start(job, skip_list=rv.SkipList(job.monitor, ['disk/']))
 	try:
 		watcher_fds = _inotify_fds() - before
 		fake_mount_table.write(_mount_line(40, os.path.join(job.monitor, 'disk')), _mount_line(41, os.path.join(job.monitor, 'keep')))
@@ -262,23 +260,12 @@ def test_watcher_leaves_skipped_inner_mounts_alone(job, poll_fast, fake_mount_ta
 		fake_mount_table.write()
 		wait_until(lambda: sum(e.event == 'scan' for e in _events(queue, lock)) == 2, timeout=5, message='no scan on unmount')
 		assert [e.path for e in _events(queue, lock) if e.event == 'scan'] == [os.path.join(job.monitor, 'keep')] * 2
-		# re-watching counted what it took and gave back: the root and keep/, as the kernel holds them
-		assert irm.current_user_watches == _kernel_watches(watcher_fds) == 2
+		# the root and keep/, once each
+		assert _kernel_watches(watcher_fds) == 2
 	finally:
 		rv.GREEN_LIGHT.clear()
 		thread.join(timeout=3)
 		rv.GREEN_LIGHT.set()
-	assert irm.current_user_watches == 0
-
-
-@pytest.mark.unit
-def test_a_watch_that_cannot_be_added_is_not_counted(tmp_path):
-	class Refusing:
-		def add_watch(self, path, mask):
-			raise OSError(13, 'Permission denied')
-	irm = rv.inotify_resource_manager()
-	assert rv.initializeFolderWatchers(Refusing(), str(tmp_path), {}, irm, 0) == -1
-	assert irm.current_user_watches == 0
 
 
 from collections import OrderedDict
@@ -373,7 +360,7 @@ def test_backuper_handles_scan_events(job, poll_fast, monkeypatch):
 	_fake_mounts(monkeypatch, job, ['disk/'])
 	_backup(job)[1].close()
 	queue, lock, to_process_flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	flag = threading.Event()
 	flag.set()
@@ -502,7 +489,7 @@ def test_scan_of_a_paused_mount_runs_no_backup(job, poll_fast, monkeypatch):
 	monkeypatch.setattr(rv, 'delta_generate_backup_entries', recording_delta)
 	queue = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	to_process_flag = threading.Event()
 	thread = _run_backuper(job, queue, control, to_process_flag, lock)
@@ -543,7 +530,7 @@ def test_a_changed_monitored_filesystem_fails_the_job_before_comparing(job, poll
 	_backup(job)[1].close()
 	queue = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	to_process_flag = threading.Event()
 	thread = _run_backuper(job, queue, control, to_process_flag, lock)
@@ -689,7 +676,7 @@ def test_an_unreadable_folder_in_a_scanned_disk_is_reported_once(job, poll_fast,
 	lines = []
 	monkeypatch.setattr(rv, 'job_log', lambda job_name, text: lines.append(text) or text)
 	queue, lock, to_process_flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = _run_backuper(job, queue, control, to_process_flag, lock)
 	try:
@@ -1233,7 +1220,7 @@ def _a_watcher_held_in_its_walk(monkeypatch, monitor, control, skip_list=None):
 	os.makedirs(folder, exist_ok=True)
 	on_folder_open(monkeypatch, folder, hold)
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=monitor, to_process=rv.ChangeEventQueue(monitor),
-		to_process_lock=threading.Lock(), to_process_flag=threading.Event(), irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0,
+		to_process_lock=threading.Lock(), to_process_flag=threading.Event(), min_snapshot_delay_seconds=0,
 		max_shapshot_delay_seconds=60, skip_list=skip_list, job=control), daemon=True, name=HELD_WATCHER)
 	thread.start()
 	if not held.wait(10):
@@ -1254,7 +1241,7 @@ def test_every_table_the_monitor_hands_the_watcher_feeds_the_jobs_set(job, tmp_p
 	monitor = os.path.join(pool, 'data')
 	for rel in ('plain', 'cache/x', 'later'):
 		os.makedirs(os.path.join(monitor, rel))
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread, release = _a_watcher_held_in_its_walk(monkeypatch, monitor, control, rv.SkipList(monitor, ['cache/']))
 	try:
@@ -1280,30 +1267,6 @@ def test_every_table_the_monitor_hands_the_watcher_feeds_the_jobs_set(job, tmp_p
 		release.set()
 		thread.join(timeout=5)
 	assert not thread.is_alive()
-
-
-@pytest.mark.inotify
-def test_a_watcher_with_no_job_takes_its_tables_as_before(job, poll_fast, fake_mount_table, monkeypatch):
-	# pin: with no job (tests, outside the daemon) the watcher's subscription feeds nothing and fails at nothing: the monitor logs no error
-	# for a table it hands over, and the watcher follows the inner mount in it as before
-	errors = []
-	real = rv.watcherTeeLogToTl
-	def logged(path, message, error=False, **kwargs):
-		if error:
-			errors.append(message)
-		return real(path, message, error=error, **kwargs)
-	monkeypatch.setattr(rv, 'watcherTeeLogToTl', logged)
-	inner = os.path.join(job.monitor, 'disk')
-	seed_monitor(job, {'disk/': None})
-	thread, queue, lock = _start(job)
-	try:
-		fake_mount_table.write(_mount_line(40, inner))
-		wait_until(lambda: [e.path for e in _events(queue, lock) if e.event == 'scan'] == [inner], timeout=5, message='no scan on mount')
-		assert errors == []
-	finally:
-		rv.GREEN_LIGHT.clear()
-		thread.join(timeout=3)
-		rv.GREEN_LIGHT.set()
 
 
 def _a_backup_for(job, control, entries=None, **kwargs) -> list:
@@ -1366,7 +1329,7 @@ def test_a_mount_only_the_set_holds_is_remembered_where_its_folder_is_empty_and_
 	# case, which has no walk, the look after the wait for the locks), does not keep it either. The job vault's file holds what the vault
 	# database does
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'stick/': None})
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	# running, as its backups' wait for the locks ends when it stops
 	control.start_attempt()
 	if commit == 'first version':
@@ -1398,7 +1361,7 @@ def test_a_first_version_empties_the_set_after_its_scan_right_before_its_look(jo
 	# empty at the commit; walk/, which the set gets while the walk meets it, is. The three folders' files are gone by the look after the walk,
 	# as a disk gone leaves its mount point, so the folder's look at the commit keeps walk/ (to_remember())
 	seed_monitor(job, {'a.txt': 'a', 'before/f.txt': 'f', 'scan/f.txt': 'f', 'walk/f.txt': 'f'})
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	_the_disk_gone_at_the_look(monkeypatch, *(os.path.join(job.monitor, name) for name in ('before', 'scan', 'walk')))
 	control.note_inner_mounts({'before/'})
@@ -1423,7 +1386,7 @@ def test_a_mount_only_the_set_holds_over_a_folder_that_holds_entries_at_the_comm
 	# deleted (8746d84 paused sub/ for good, the newest version keeping x.txt with an info line alone)
 	seed_monitor(job, {'a.txt': 'a', 'sub/x.txt': 'x0'})
 	run_backup(job)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	control.note_inner_mounts({'sub/'})
 	seed_monitor(job, {'a.txt': 'a1'})
@@ -1457,7 +1420,7 @@ def test_a_mount_met_by_a_comparisons_walk_and_gone_by_its_look_has_what_it_foun
 	# finds no change, and the look drops f.txt alone
 	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
 	run_backup(job)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	disk, the_disk = os.path.join(job.monitor, 'disk'), os.path.join(job.root, 'the-disk')
 	os.mkdir(the_disk)
@@ -1562,7 +1525,7 @@ class _AJobsTwoThreads:
 	def __init__(self, job, monkeypatch):
 		from tests.test_jobs import BATCH_THREAD, IdleFlag
 		self.job, self.armed, self.done = job, False, 0
-		self.control = rv.JobControl(job.job_name)
+		self.control = SeenControl(job.job_name)
 		self.control.start_attempt()
 		self.backuper = None
 		self.watcher, self.release = _a_watcher_held_in_its_walk(monkeypatch, job.monitor, self.control)
@@ -1864,7 +1827,7 @@ class _AnInnerPoolsWatcher:
 
 	def follow(self, inotify=None) -> int:
 		return rv.follow_inner_mounts(_InnerWatches(self.queue) if inotify is None else inotify, self.monitor, rv.read_mount_table(), self.inner,
-			self.seen, self.watches, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
+			self.seen, self.watches, 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
 
 	def queued(self) -> list:
 		return [(event.event, event.path) for event in self.queue]
@@ -2237,8 +2200,8 @@ def test_a_relists_folder_held_while_its_look_fails_is_walked_at_the_take_its_lo
 	queue, lock, watching = rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event()
 	events = lambda: [(event.event, event.path) for event in _events(queue, lock)]
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=monitor, to_process=queue, to_process_lock=lock,
-		to_process_flag=threading.Event(), irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.05, max_shapshot_delay_seconds=60,
-		watching=watching), daemon=True)
+		to_process_flag=threading.Event(), min_snapshot_delay_seconds=0.05, max_shapshot_delay_seconds=60,
+		watching=watching, job=running_job()), daemon=True)
 	thread.start()
 	try:
 		assert watching.wait(10), 'the watcher did not start'
@@ -2329,7 +2292,7 @@ class _AnInnerPoolsJob:
 				self.marked.set()
 			return line
 		monkeypatch.setattr(rv, 'job_log', job_log)
-		self.control = rv.JobControl(job.job_name)
+		self.control = SeenControl(job.job_name)
 		self.queue, self.lock, self.flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
 		self.thread = None
 
@@ -2623,7 +2586,7 @@ def test_an_inner_mount_of_another_type_is_not_asked(job, fake_pool, poll_fast, 
 	monkeypatch.setattr(rv, 'read_pool_branches', lambda point: (asked.append(os.path.realpath(point)), read(point))[1])
 	monkeypatch.setattr(rv, 'mergerfs_mount', lambda table, path: (asked.append(os.path.realpath(path)), mount(table, path))[1])
 	assert _inner_pools(rv.read_mount_table(), job.monitor) == []
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
 	try:
@@ -2672,7 +2635,7 @@ def test_a_mount_another_user_names_mergerfs_holds_no_batch(job, fake_pool, caps
 	# is on no pool, and the only mount of the type is a user's own, on a folder of theirs
 	seed_monitor(job, {'top.txt': 'top', 'alice/f': 'f'})
 	mine = _served_as_a_pool(fake_pool, monkeypatch, os.path.join(job.monitor, 'alice', 'm'), 1234)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
 	def waited_for():
@@ -2705,7 +2668,7 @@ def test_a_users_mount_that_fails_roots_look_holds_no_batch_and_reads_nothing_de
 	fake_pool.write()
 	with open(os.path.join(job.monitor, 'top.txt'), 'w') as f:
 		f.write('top changed')
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
 	def waited_for():
@@ -3271,10 +3234,10 @@ class _Mounts:
 		def noted(queue, event):
 			self.queued.append((event.event, os.path.relpath(event.path, self.m)))
 			append(queue, event)
-		def walked(inotify, path, watches, irm, mask, *args, **kwargs):
+		def walked(inotify, path, watches, mask, *args, **kwargs):
 			self.walks += path == job.monitor
 			self.inotify, self.watches, self.mask = inotify, watches, mask
-			return walk(inotify, path, watches, irm, mask, *args, **kwargs)
+			return walk(inotify, path, watches, mask, *args, **kwargs)
 		def was_read(inotify, *args, **kwargs):
 			events = read(inotify, *args, **kwargs)
 			self.reads += 1
@@ -3603,7 +3566,7 @@ def test_a_backup_is_told_of_a_disk_that_a_rename_took_to_another_path(job, monk
 	# FAILS where the watcher alone gets the table that it reads after a rename: the disk unmounted again before the monitor's next one, a backup that met its files at the new path meanwhile takes the bare folder there for an emptied one.
 	# [a table is handed over] FAILS where the old path stays in what left: the job is told of the new path before the watcher has read the rename, so the old one counts as a mount that went
 	seed_monitor(job, {'box/usb/': None})
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	with _Mounts(job, monkeypatch, fake_mount_table, control=control) as mounts:
 		mounts.now({'box/usb': mounts.disk})
@@ -3624,7 +3587,7 @@ def test_a_backup_is_told_of_a_disk_that_a_rename_took_to_another_path(job, monk
 def test_a_folder_renamed_over_and_over_leaves_the_job_one_path_for_the_mount_in_it(job, monkeypatch, fake_mount_table, way):
 	# FAILS where the job keeps the mount's path under each name that the folder has had, in what it has seen and in what left, until its next batch
 	seed_monitor(job, {'box/usb/': None, 'skip/': None})
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	with _Mounts(job, monkeypatch, fake_mount_table, skip_list=rv.SkipList(job.monitor, ['skip/']), control=control) as mounts:
 		mounts.now({'box/usb': mounts.disk})
@@ -4243,7 +4206,7 @@ def test_a_folder_renamed_while_a_batch_runs_keeps_what_cannot_be_read_on_the_di
 	m = job.monitor.rstrip('/')
 	seed_monitor(job, {'box/usb/f': 'F' * 5000, 'box/usb/d/g': 'G' * 5000, 'box/usb/ok': 'O' * 5000, 'keep': 'k'})
 	fake_mount_table.write(*_points(m, {40: 'box/usb'}), tell=False)
-	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), rv.JobControl(job.job_name)
+	queue, lock, flag, control = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), SeenControl(job.job_name)
 	control.start_attempt()
 	mounted, watching, held, go, armed = threading.Event(), threading.Event(), threading.Event(), threading.Event(), []
 	mounted.set()
@@ -4256,7 +4219,7 @@ def test_a_folder_renamed_while_a_batch_runs_keeps_what_cannot_be_read_on_the_di
 			go.wait(20)
 		return done
 	monkeypatch.setattr(rv, 'do_backup', held_once)
-	watcher = threading.Thread(target=Session.watch, kwargs=dict(monitor_path=job.monitor, to_process=queue, to_process_lock=lock, to_process_flag=flag, irm=rv.inotify_resource_manager(),
+	watcher = threading.Thread(target=Session.watch, kwargs=dict(monitor_path=job.monitor, to_process=queue, to_process_lock=lock, to_process_flag=flag,
 		min_snapshot_delay_seconds=0.2, max_shapshot_delay_seconds=60, watching=watching, job=control), daemon=True)
 	backuper = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, mounted), kwargs=dict(job=control), daemon=True)
 	watcher.start()

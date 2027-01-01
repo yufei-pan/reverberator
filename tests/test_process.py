@@ -625,12 +625,6 @@ def test_the_restore_a_waiting_line_prints_names_its_job_where_two_back_one_fold
 	assert sorted(os.listdir(two.monitor)) == ['a.txt', 'sub'] and tree(two.monitor) == {'a.txt': 'v0', 'sub/': None, 'sub/b.txt': 'b'}
 
 
-def test_a_blank_answer_of_df_is_no_signature(tmp_path, monkeypatch):
-	# FAILS on a draft of round 0.56.4: a filesystem whose source is blank raised IndexError
-	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=0, stdout=['Filesystem', '']))
-	assert rv.get_fs_signatures(str(tmp_path)) == []
-
-
 @pytest.mark.parametrize('there', [False, True], ids=['new', 'there_already'])
 def test_a_new_log_folder_is_for_the_daemons_user_alone(there, tmp_path):
 	# the log names every file that is backed up. FAILS on a draft of round 0.56.4 [new]: the folder took the umask's mode (755 here). One that is there keeps its mode
@@ -736,3 +730,239 @@ def test_a_limit_written_otherwise_prunes_no_version(job, tmp_path, process_env,
 		assert size_limit in f.read().splitlines()[1].split('\t')
 	shown = subprocess.run([sys.executable, reverberator_script(), 'status', '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')], env=process_env, capture_output=True, text=True, timeout=60)
 	assert '4 versions (no limit)' in shown.stdout and ' / no limit, ' in shown.stdout, shown
+
+
+IDLE_SCRIPT = '''
+import runpy, sys, threading
+sys.path.insert(0, {root!r})
+import reverberator as rv
+supervise_job = rv.supervise_job
+def noted(*args):
+	with open({noted!r}, 'a') as f:
+		f.write(f'{{threading.get_native_id()}}\\n')
+	supervise_job(*args)
+rv.supervise_job = noted
+runpy.run_path({script!r}, run_name='__main__')
+'''
+
+
+def test_an_idle_daemon_wakes_neither_its_main_thread_nor_a_supervisor(job, tmp_path, run_reverberator, process_env):
+	# FAILS on 0.56.11: each of the five looked every REVERB_POLL_WAIT_SECONDS whether there was something to do
+	process_env['REVERB_POLL_WAIT_SECONDS'] = '0.5'
+	noted, script = tmp_path / 'supervisors', tmp_path / 'idle.py'
+	script.write_text(IDLE_SCRIPT.format(root=os.path.dirname(os.path.abspath(rv.__file__)), noted=str(noted), script=reverberator_script()))
+	jobs = [job] + [create_job(str(tmp_path / name), name) for name in ('two', 'three', 'four')]
+	for one in jobs:
+		seed_monitor(one, {'a.txt': 'a'})
+	write_rule(job, extra_rows=[rule_row(one) for one in jobs[1:]])
+	proc = run_reverberator(job.rule_path, script=str(script))
+	for one in jobs:
+		wait_for_committed_count(one, 1, timeout=30)
+	threads = [proc.pid, *map(int, noted.read_text().split())]
+	assert len(set(threads)) == 5
+	def waits(thread):
+		with open(f'/proc/{proc.pid}/task/{thread}/status') as f:
+			return next(int(line.split()[1]) for line in f if line.startswith('voluntary_ctxt_switches'))
+	time.sleep(2)
+	before = [waits(thread) for thread in threads]
+	time.sleep(10)
+	assert [waits(thread) for thread in threads] == before
+	# and a stop is heard by the thread that sleeps
+	proc.terminate()
+	assert proc.wait(timeout=15) == 0
+
+
+STOPS_SCRIPT = '''
+import json, os, signal, sys, threading, time
+sys.path.insert(0, {root!r})
+import reverberator as rv
+rv.LIBC_SYNCFS = lambda fd: os.fstat(fd) and 0
+rv.INOTIFY_LIMITS_PATH = os.environ['REVERB_TEST_INOTIFY_LIMITS']
+# this thread alone takes the signal: the main one, and every other made after it, block it
+threading.Thread(target=threading.Event().wait, daemon=True).start()
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+handler, took, sent = rv.signal_handler, [], [0]
+def heard(number, frame):
+	took.append(time.monotonic() - sent[0])
+	handler(number, frame)
+rv.signal_handler = heard
+def stop_it():
+	while not os.path.exists({copying!r}):
+		time.sleep(0.01)
+	os.remove({copying!r})
+	sent[0] = time.monotonic()
+	os.kill(os.getpid(), signal.SIGINT)
+sys.argv = ['reverberator.py', '--no_log', '--quiet', '-ld', {logs!r}, {rule!r}]
+for _ in range({stops}):
+	rv.GREEN_LIGHT.set()
+	threading.Thread(target=stop_it, daemon=True).start()
+	rv.run_daemon()
+with open({answer!r}, 'w') as f:
+	json.dump(took, f)
+'''
+
+
+def test_fifty_stops_that_another_thread_is_given_are_each_heard_at_once(job, tmp_path, process_env):
+	# a stop that the kernel gives to a thread that copies is heard by the main thread, which sleeps with no end: one that is lost ends nothing, and the test with it
+	seed_monitor(job, {'a.txt': 'a'})
+	write_rule(job)
+	copying, answer, bin_ = tmp_path / 'copying', tmp_path / 'answer', tmp_path / 'bin'
+	bin_.mkdir()
+	(bin_ / 'cp').write_text(f'#!/bin/sh\n: > {copying}\nexec sleep 60\n')
+	(bin_ / 'cp').chmod(0o755)
+	script = tmp_path / 'stops.py'
+	script.write_text(STOPS_SCRIPT.format(root=os.path.dirname(os.path.abspath(rv.__file__)), copying=str(copying), logs=str(tmp_path / 'logs'), rule=job.rule_path, answer=str(answer), stops=50))
+	ran = subprocess.run([sys.executable, str(script)], env={**process_env, 'PATH': f'{bin_}:{os.environ["PATH"]}'}, capture_output=True, text=True, timeout=600)
+	assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+	took = json.loads(answer.read_text())
+	print(f'heard after {max(took):.4f} s at most')
+	# a second each, with room for a host that is busy
+	assert len(took) == 50 and max(took) < 5
+
+
+@pytest.mark.parametrize('number', [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_while_a_versions_files_are_removed_ends_that_and_the_next_start_finishes_it(job, tmp_path, run_reverberator, process_env, number):
+	# FAILS on 0.56.11: the stop waited for the rm, however long that took, as each command has a process group of its own
+	seed_monitor(job, {'a.txt': '0'})
+	write_rule(job, min_snapshot='0', keep_n_versions='1')
+	removing, bin_, path = tmp_path / 'removing', tmp_path / 'bin', process_env['PATH']
+	bin_.mkdir()
+	(bin_ / 'rm').write_text(f'#!/bin/sh\n: > {removing}\nexec sleep 60\n')
+	(bin_ / 'rm').chmod(0o755)
+	process_env['PATH'] = f'{bin_}:{path}'
+	proc = run_reverberator(job.rule_path)
+	v0 = wait_for_committed_count(job, 1, timeout=20)[0]
+	for count in (1, 2):
+		seed_monitor(job, {'a.txt': str(count) * 9})
+		wait_until(lambda: removing.exists() or len(committed_versions(job)) > count, timeout=20, message='no version')
+	wait_until(removing.exists, timeout=20, message='no version was let go')
+	started = time.monotonic()
+	proc.send_signal(number)
+	assert proc.wait(timeout=30) == 0
+	took = time.monotonic() - started
+	print(f'ended after {took:.2f} s')
+	# some 5 s, with room for a host that is busy; the rm would have taken 60
+	assert took < 15
+	staging = os.path.join(job.job_vault, rv.STAGING_NAME)
+	assert not os.path.lexists(v0) and os.listdir(staging)
+	process_env['PATH'] = path
+	seed_monitor(job, {'a.txt': 'last'})
+	run_reverberator(job.rule_path)
+	wait_until(lambda: committed_versions(job) and open(os.path.join(committed_versions(job)[-1], 'a.txt')).read() == 'last', timeout=20, message='the next start made no version')
+	wait_until(lambda: os.listdir(staging) == [], timeout=20, message='what the prune left is still there')
+	assert len(committed_versions(job)) == 2
+
+def rm_that_hangs(tmp_path, process_env):
+	'''Every rm of the daemons started from here on writes its arguments as a line into the file that is returned, and waits for a minute.'''
+	removing, bin_ = tmp_path / 'removing', tmp_path / 'bin'
+	bin_.mkdir()
+	(bin_ / 'rm').write_text(f'#!/bin/sh\necho "$@" >> {removing}\nexec sleep 60\n')
+	(bin_ / 'rm').chmod(0o755)
+	process_env['PATH'] = f'{bin_}:{process_env["PATH"]}'
+	return removing
+
+
+def stopped(proc, removing):
+	'''SIGTERM to proc once its rm runs: what it has said from the line of the signal on, once it ended with 0.'''
+	wait_until(removing.exists, timeout=30, message='no rm ran')
+	time.sleep(0.2)
+	started = time.monotonic()
+	proc.send_signal(signal.SIGTERM)
+	assert proc.wait(timeout=30) == 0
+	# the rm would have taken 60 s
+	assert time.monotonic() - started < 15
+	for thread in proc._drain_threads:
+		thread.join(10)
+	said = ''.join(proc._out_buf + proc._err_buf)
+	assert 'Ctrl C caught' in said, said
+	return said.partition('Ctrl C caught')[2]
+
+
+def test_a_stop_while_staging_is_emptied_begins_no_further_rm_and_the_next_start_empties_it(job, tmp_path, run_reverberator, process_env):
+	# FAILS on 0.56.11: each rm of the three was waited for in turn, whatever stop had come
+	seed_monitor(job, {'a.txt': '0'})
+	write_rule(job, min_snapshot='0')
+	proc = run_reverberator(job.rule_path)
+	wait_for_committed_count(job, 1, timeout=20)
+	proc.terminate()
+	assert proc.wait(timeout=15) == 0
+	staging, path = os.path.join(job.job_vault, rv.STAGING_NAME), process_env['PATH']
+	for name in ('one', 'two', 'three'):
+		write_tree(os.path.join(staging, name), {'f': 'x'})
+	removing = rm_that_hangs(tmp_path, process_env)
+	said = stopped(run_reverberator(job.rule_path), removing)
+	assert len(removing.read_text().splitlines()) == 1 and sorted(os.listdir(staging)) == ['one', 'three', 'two'] and '[ERROR]' not in said, said
+	process_env['PATH'] = path
+	run_reverberator(job.rule_path)
+	wait_until(lambda: os.listdir(staging) == [], timeout=20, message='what the stop left is still there')
+
+
+def test_a_stop_while_a_cut_first_version_is_removed_is_no_refusal_of_the_vault(job, tmp_path, run_reverberator, process_env):
+	# FAILS where the stop's kill is taken for a removal that failed: ERROR lines, and a refusal that history warns of with exit 1
+	seed_monitor(job, {'a.txt': 'a'})
+	write_rule(job, min_snapshot='0')
+	# as a first backup cut before its change list leaves the vault (test_r_scan.py's lone V0)
+	os.makedirs(job.job_vault)
+	rv.VaultManifest(job.job_vault).close()
+	os.mkdir(os.path.join(job.job_vault, rv.STAGING_NAME))
+	v0 = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
+	write_tree(v0, {'a.txt': 'half'})
+	path = process_env['PATH']
+	removing = rm_that_hangs(tmp_path, process_env)
+	said = stopped(run_reverberator(job.rule_path), removing)
+	assert os.path.isdir(v0) and '[ERROR]' not in said, said
+	history = subprocess.run([sys.executable, reverberator_script(), 'history', f'{job.monitor}/a.txt', '--rule', job.rule_path, '--state_dir', process_env['REVERB_STATE_DIR']],
+		env=process_env, capture_output=True, text=True, timeout=60)
+	assert history.returncode == 0 and 'refusal' not in history.stdout + history.stderr, history
+	process_env['PATH'] = path
+	run_reverberator(job.rule_path)
+	wait_until(lambda: committed_versions(job) and open(os.path.join(committed_versions(job)[0], 'a.txt')).read() == 'a', timeout=20, message='the next start made no version')
+
+
+NO_HARD_LINKS_SCRIPT = '''
+import errno, os, sys
+sys.path.insert(0, {root!r})
+import reverberator as rv
+rv.LIBC_SYNCFS = lambda fd: os.fstat(fd) and 0
+rv.INOTIFY_LIMITS_PATH = os.environ['REVERB_TEST_INOTIFY_LIMITS']
+def refuse(*args, **kwargs):
+	raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+os.link = refuse
+rv.main()
+'''
+
+
+def test_a_stop_while_a_copy_stands_in_for_a_hard_link_is_no_failure_and_the_next_start_goes_on(job, tmp_path, run_reverberator, process_env):
+	# FAILS on a draft of round 0.56.12: the cp that the stop ended was a "Job failed" ERROR line, in a batch and in the roll-forward of the scan after it
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	write_rule(job, min_snapshot='0')
+	script = tmp_path / 'no_hard_links.py'
+	script.write_text(NO_HARD_LINKS_SCRIPT.format(root=os.path.dirname(os.path.abspath(rv.__file__))))
+	# the copies of the vault into itself keep an entry for the version before: each writes its arguments, and from the number in go on waits for a minute
+	go, began, bin_, path = tmp_path / 'go', tmp_path / 'began', tmp_path / 'bin', process_env['PATH']
+	bin_.mkdir()
+	(bin_ / 'cp').write_text(f'#!/bin/sh\nif [ -e "{go}" ]; then case "$*" in *"{job.vault}"*"{job.vault}"*) echo "$@" >> "{began}"; [ $(wc -l < "{began}") -ge $(cat "{go}") ] && exec sleep 60;; esac; fi\nexec /bin/cp "$@"\n')
+	(bin_ / 'cp').chmod(0o755)
+	process_env['PATH'] = f'{bin_}:{path}'
+	def copies():
+		return began.read_text().splitlines() if began.exists() else []
+	def stop_at(number):
+		go.write_text(str(number))
+		proc = run_reverberator(job.rule_path, script=str(script))
+		wait_until(lambda: len(copies()) == number, timeout=30, message='no copy of the kind ran')
+		said = stopped(proc, began)
+		assert len(copies()) == number and '[ERROR]' not in said, said
+		return copies()[-1].split()[-2]
+	proc = run_reverberator(job.rule_path, script=str(script))
+	v0 = wait_for_committed_count(job, 1, timeout=20)[0]
+	proc.terminate()
+	assert proc.wait(timeout=15) == 0
+	seed_monitor(job, {'a.txt': 'changed', 'b.txt': 'changed too'})
+	# a batch: the first entry is kept, and the stop comes to the copy of the second. then the next start's scan, which puts the first back: a copy from the version before
+	assert not stop_at(2).startswith(v0 + '/')
+	assert stop_at(3).startswith(v0 + '/')
+	go.unlink()
+	run_reverberator(job.rule_path, script=str(script))
+	wait_until(lambda: len(committed_versions(job)) == 2 and os.path.exists(os.path.join(v0, 'b.txt')), timeout=30, message='the cut backup was not finished')
+	versions = committed_versions(job)
+	assert [[open(os.path.join(version, name)).read() for name in ('a.txt', 'b.txt')] for version in versions] == [['a', 'b'], ['changed', 'changed too']]

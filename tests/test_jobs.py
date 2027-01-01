@@ -1,9 +1,11 @@
+import contextlib
 import errno
 import os
 import re
 import sys
 import threading
 import time
+import types
 from collections import OrderedDict
 import pytest
 import reverberator as rv
@@ -94,7 +96,7 @@ def test_watcher_failure_stops_only_its_job(job, poll_fast, monkeypatch):
 	flag = threading.Event()
 	flag.set()
 	assert rv.watcher(flag, job.monitor, rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(),
-		rv.inotify_resource_manager(), job=control) is False
+		job=control) is False
 	assert rv.GREEN_LIGHT.is_set() and control.failure is not None
 
 
@@ -145,7 +147,7 @@ def test_a_file_deleted_while_the_manifest_is_lost_is_gone_from_the_attempts_fir
 @pytest.mark.unit
 def test_backuper_marks_committed_and_stops_with_its_job(job, poll_fast):
 	seed_monitor(job, {'a.txt': 'a'})
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.start_attempt()
 	thread, _ = _run_backuper(job, control)
 	assert control.committed.wait(10)
@@ -174,7 +176,7 @@ def test_watch_folder_stops_with_its_job(monkeypatch, poll_fast, tmp_path):
 	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
 	monitor = str(tmp_path)
 	thread = threading.Thread(target=lambda: result.append(rv.watchFolder(monitor, rv.ChangeEventQueue(monitor),
-		threading.Lock(), threading.Event(), rv.inotify_resource_manager(), job=control)), daemon=True)
+		threading.Lock(), threading.Event(), job=control)), daemon=True)
 	thread.start()
 	# its loop runs before the job fails
 	wait_until(lambda: reads, timeout=5, message='the watcher never read')
@@ -217,7 +219,37 @@ def test_run_job_logs_recovered(monkeypatch, poll_fast, capsys):
 	start_attempt, _ = _attempts([('fail', 'disk gone'), ('commit_then_fail', 'x', True)])
 	rv.run_job(rv.JobControl('j'), start_attempt)
 	out = capsys.readouterr()
-	assert 'reverberator job j RECOVERED after 1 failed attempts' in out.out + out.err
+	assert (out.out + out.err).count('reverberator job j RECOVERED after 1 failed attempts') == 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('ending', ['raises', 'returns'])
+@pytest.mark.parametrize('which', ['watcher', 'backuper'])
+def test_a_thread_of_a_job_that_ends_fails_the_attempt_and_the_next_commit_says_recovered(monkeypatch, poll_fast, capsys, which, ending):
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
+	monkeypatch.setattr(threading, 'excepthook', rv.log_thread_exception)
+	ended = []
+	def ends(*args, job, **kwargs):
+		control = job
+		ended.append(control)
+		if len(ended) == 1:
+			if ending == 'raises':
+				raise ValueError('a bug')
+			return
+		control.mark_committed()
+		control.mark_committed()
+		control.fail('the test is over', permanent=True)
+	def runs(*args, job, **kwargs):
+		# the other one ends once its job has failed, whoever says so
+		while job.should_run():
+			time.sleep(0.01)
+	monkeypatch.setattr(rv, which, ends)
+	monkeypatch.setattr(rv, {'watcher': 'backuper', 'backuper': 'watcher'}[which], runs)
+	thread, result = _run_job_in_thread(rv.JobControl('j'), rv.job_attempt_starter('j', ('j', '/m'), (), ()))
+	thread.join(20)
+	text = capsys.readouterr().out
+	assert result == ['stopped'] and f'reverberator job j FAILED: j {which} exited unexpectedly; retrying in' in text
+	assert text.count('reverberator job j RECOVERED after 1 failed attempts') == 1 and ('ValueError: a bug' in text) == (ending == 'raises')
 
 
 @pytest.mark.unit
@@ -267,7 +299,7 @@ def test_run_job_counts_a_thread_that_ends_on_its_own_as_a_failure(monkeypatch, 
 		return [thread]
 	assert rv.run_job(rv.JobControl('j'), start_attempt) == 'stopped'
 	out = capsys.readouterr()
-	assert 'reverberator job j FAILED: j watcher exited unexpectedly; retrying in' in out.out + out.err
+	assert 'reverberator job j FAILED: its threads ended unexpectedly; retrying in' in out.out + out.err
 
 
 @pytest.mark.unit
@@ -314,7 +346,6 @@ def test_run_job_stopped_in_its_retry_delay_exits_and_saves_nothing(job, monkeyp
 	rv.GREEN_LIGHT.set()
 	# the next start compares the whole tree, which covers whatever the failed job had queued
 	assert result == ['exit']
-	assert not os.path.exists(os.path.join(job.job_vault, rv.PENDING_TRANSACTIONS_FILE_NAME))
 
 
 @pytest.mark.unit
@@ -338,49 +369,6 @@ def test_apply_job_timing_from_env(monkeypatch):
 def test_job_retry_delay_survives_months_of_failures(monkeypatch):
 	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.5)
 	assert rv.job_retry_delay(5000) == rv.JOB_RETRY_MAX_SECONDS
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize('ending', ['job stops', 'root watch fails', 'read raises'])
-def test_watch_folder_gives_back_its_inotify_counts(tmp_path, monkeypatch, poll_fast, ending):
-	monitor = str(tmp_path / 'monitor')
-	for rel in ('d1', 'd2/d3'):
-		os.makedirs(os.path.join(monitor, rel))
-	control = rv.JobControl('j')
-	control.start_attempt()
-	irm = rv.inotify_resource_manager()
-	# other jobs' share of the counts
-	irm.current_user_instances, irm.current_user_watches = 3, 10
-	held = []
-	class FakeINotify:
-		wd = 0
-		def __enter__(self):
-			return self
-		def __exit__(self, *args):
-			return False
-		def add_watch(self, path, mask):
-			if ending == 'root watch fails':
-				raise OSError(28, 'No space left on device')
-			FakeINotify.wd += 1
-			return FakeINotify.wd
-		def rm_watch(self, wd):
-			pass
-		def read(self, timeout=None):
-			held.append((irm.current_user_instances, irm.current_user_watches))
-			if ending == 'read raises':
-				raise OSError(5, 'Input/output error')
-			control.fail('backuper failed')
-			return []
-	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
-	try:
-		result = rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), irm, job=control)
-	except OSError:
-		result = 'raised'
-	assert result == {'job stops': rv.WATCH_RESULT_OK, 'root watch fails': rv.WATCH_RESULT_INIT_FAILED, 'read raises': 'raised'}[ending]
-	if ending != 'root watch fails':
-		# the root and its three folders were counted while watched
-		assert held[0] == (4, 14)
-	assert (irm.current_user_instances, irm.current_user_watches) == (3, 10)
 
 
 @pytest.mark.unit
@@ -452,7 +440,7 @@ def _run_watcher_until(control, path, seconds, monkeypatch):
 	flag = threading.Event()
 	flag.set()
 	thread = threading.Thread(target=rv.watcher, args=(flag, path, rv.ChangeEventQueue(path), threading.Lock(), threading.Event(),
-		rv.inotify_resource_manager(), 0, 60), kwargs=dict(job=control), daemon=True)
+		0, 60), kwargs=dict(job=control), daemon=True)
 	thread.start()
 	time.sleep(seconds)
 	control.fail('test done')
@@ -661,112 +649,168 @@ def test_fs_monitor_invalidate_sets_the_flag_again_when_the_check_passes(tmp_pat
 	wait_until(flag.is_set, timeout=3, message='set again')
 
 
+@contextlib.contextmanager
+def _started_with_no_folder(monkeypatch, control, path, args=None):
+	'''
+	A job of control under run_job() whose monitored path was not there as its rule was read, with its first retry after 0.01 s. Yields (its thread, the flag that each attempt's backuper was given for the monitored
+	filesystem, as (flag, the watcher's signature)). args, when given, are the watcher's and the backuper's, which run then; else stand-ins do, that end with their job.
+	'''
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
+	given, signatures = [], []
+	if args is None:
+		def stand_in(*args, job, monitor_signature=None):
+			if len(args) > 8:
+				given.append((args[7], signatures[-1]))
+			else:
+				signatures.append(monitor_signature)
+			while job.should_run():
+				time.sleep(0.01)
+		def backuper(*args, scan_only=False, **kwargs):
+			if scan_only:
+				return
+			wait_until(lambda: len(signatures) > len(given))
+			stand_in(*args, **kwargs)
+		monkeypatch.setattr(rv, 'watcher', stand_in)
+		monkeypatch.setattr(rv, 'backuper', backuper)
+	flag = rv.FS_SIGNATURE_MONITOR.register(path, 'auto')
+	watcher_args, backuper_args = ((flag, path), (control.job_name, None, None, path, 'v', 'N/A', None, flag)) if args is None else args(flag)
+	starter = rv.job_attempt_starter(control.job_name, (control.job_name, path), watcher_args, backuper_args, 'auto')
+	thread = threading.Thread(target=rv.run_job, args=(control, starter), daemon=True)
+	thread.start()
+	try:
+		yield thread, given
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=20)
+		rv.GREEN_LIGHT.set()
+		for signature in [signature for held, signature in rv.FS_SIGNATURE_MONITOR.flags if held == path]:
+			for flag in list(rv.FS_SIGNATURE_MONITOR.flags[(path, signature)]):
+				rv.FS_SIGNATURE_MONITOR.unregister(path, signature, flag)
+		assert not thread.is_alive()
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('check_result', [False, True])
-def test_monitor_gate_registers_the_resolved_signature_before_the_job_starts(tmp_path, monkeypatch, poll_fast, check_result):
-	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.1)
+def test_a_job_whose_folder_was_not_there_is_held_to_the_disk_it_then_finds(tmp_path, monkeypatch, poll_fast, check_result):
 	path = str(tmp_path / 'late')
 	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: ['UUID-A'] if os.path.isdir(p) else [])
 	monkeypatch.setattr(rv, 'check_fs_signature', lambda p, signature: check_result if signature == 'UUID-A' else True)
-	started = []
-	monkeypatch.setattr(rv, 'watcher', lambda *a, **k: started.append(('watcher', a)))
-	monkeypatch.setattr(rv, 'backuper', lambda *a, **k: started.append(('backuper', a)))
-	ungated = rv.FS_SIGNATURE_MONITOR.register(path, 'auto')
-	gate = rv.MonitorGate(path, ungated, 'auto')
-	starter = rv.job_attempt_starter('j', ('j', path), (ungated, path), ('j', None, None, path, 'v', 'N/A', None, ungated), gate)
 	control = rv.JobControl('j')
-	control.start_attempt()
-	result = []
-	thread = threading.Thread(target=lambda: result.append(starter(control, 1)), daemon=True)
-	thread.start()
-	time.sleep(0.3)
-	assert started == [] and thread.is_alive()
-	os.makedirs(path)
-	thread.join(timeout=5)
-	assert not thread.is_alive()
-	for t in result[0]:
-		t.join(timeout=2)
-	assert (path, 'UUID-A') in rv.FS_SIGNATURE_MONITOR.flags
-	assert (path, 'auto') not in rv.FS_SIGNATURE_MONITOR.flags or not rv.FS_SIGNATURE_MONITOR.flags[(path, 'auto')]
-	flag = dict(started)['backuper'][7]
-	assert flag is gate.flag and flag is not ungated
-	if check_result:
-		wait_until(flag.is_set, timeout=3, message='gated flag set')
+	with _started_with_no_folder(monkeypatch, control, path) as (thread, given):
+		time.sleep(0.3)
+		assert given == [] and thread.is_alive()
+		os.makedirs(path)
+		wait_until(lambda: given)
+		flag, signature = given[0]
+		assert signature == 'UUID-A' and rv.FS_SIGNATURE_MONITOR.flags[(path, 'UUID-A')] == [flag] and (path, 'auto') not in rv.FS_SIGNATURE_MONITOR.flags
+		if check_result:
+			wait_until(flag.is_set, timeout=3, message='the flag set')
+		else:
+			time.sleep(0.4)
+			assert not flag.is_set()
+		# and so is each attempt after it, which asks for no signature again
+		monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: ['ANOTHER'])
+		control.fail('disk gone')
+		wait_until(lambda: len(given) == 2)
+		assert given[1] == (flag, 'UUID-A')
+
+
+@pytest.mark.unit
+def test_an_attempt_that_cannot_tell_the_disk_of_a_folder_that_was_not_there_fails_and_the_next_asks_again(tmp_path, monkeypatch, poll_fast, capsys):
+	# the share that an automounter has for the folder does not come at once
+	path, answers = str(tmp_path / 'late'), [[], ['UUID-A']]
+	signatures_of(monkeypatch, path, lambda: answers.pop(0))
+	monkeypatch.setattr(rv, 'check_fs_signature', lambda p, signature: True)
+	with _started_with_no_folder(monkeypatch, rv.JobControl('j'), path) as (_, given):
+		os.makedirs(path)
+		wait_until(lambda: given)
+	assert [signature for _, signature in given] == ['UUID-A'] and answers == []
+	assert f'reverberator job j FAILED: the disk that holds {path} cannot be told; retrying in' in capsys.readouterr().out
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('goes, lsblk', [('between_batches', 'answers'), ('after_a_failed_attempt', 'answers'), ('in_a_retry_delay', 'answers'), ('between_batches', 'knows_none')])
+def test_a_stick_that_comes_after_the_start_and_goes_leaves_no_version_without_its_files(job, monkeypatch, poll_fast, fake_mount_table, goes, lsblk):
+	path, stick, bare = job.monitor, os.path.join(job.root, 'stick'), os.path.join(job.root, 'bare')
+	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+	os.rename(path, stick)
+	def there():
+		return any(point == path for point, _ in rv.current_mount_table())
+	if lsblk == 'answers':
+		monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: ['UUID-STICK', '/dev/sdz1'] if there() else ['UUID-ROOT', '/dev/sda1'])
+		held = 'UUID-STICK'
 	else:
-		time.sleep(0.4)
-		assert not flag.is_set()
-	rv.FS_SIGNATURE_MONITOR.unregister(path, 'UUID-A', flag)
+		# as of a share or a FUSE filesystem: the mount table alone names what is there
+		run = rv.multiCMD.run_command
+		monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, **kwargs: types.SimpleNamespace(returncode=1, stdout=[], stderr=[]) if command[0] == 'lsblk' else run(command, **kwargs))
+		held = '/dev/sdz1'
+	def comes():
+		# never the empty folder and the stick's mount at once, as no mount shows them
+		if os.path.isdir(path):
+			os.rename(path, bare)
+			os.rename(stick, path)
+		fake_mount_table.write(_mount_line(40, path, '/dev/sdz1'))
+		if not os.path.isdir(path):
+			os.rename(stick, path)
+	def leaves():
+		# the folder that it was mounted at stays, empty
+		fake_mount_table.write()
+		os.rename(path, stick)
+		os.mkdir(path)
+	queue, lock, flag = rv.ChangeEventQueue(path), threading.Lock(), threading.Event()
+	def args(fs_flag):
+		return (fs_flag, path, queue, lock, flag, 0.1, 60), (job.job_name, queue, lock, path, job.vault, 'N/A', flag, fs_flag, True, 0, '0')
+	control = rv.JobControl(job.job_name)
+	with _started_with_no_folder(monkeypatch, control, path, args) as (thread, _):
+		wait_until(lambda: control._waits)
+		time.sleep(0.3)
+		assert committed_versions(job) == []
+		comes()
+		v0 = wait_for_committed_count(job, 1, timeout=20)[0]
+		assert sorted(os.listdir(v0)) == ['a.txt', 'd'] and (path, held) in rv.FS_SIGNATURE_MONITOR.flags
+		if goes == 'after_a_failed_attempt':
+			control.fail('disk gone')
+			wait_until(lambda: control.failure is None and control._state == 'running', timeout=20)
+		elif goes == 'in_a_retry_delay':
+			monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 1.5)
+			control.fail('disk gone')
+			wait_until(lambda: control._state == 'retrying', timeout=20)
+		leaves()
+		wait_until(lambda: any(path in wait for wait in control._waits), timeout=20, message='the job does not wait for its stick')
+		time.sleep(1)
+		assert committed_versions(job) == [v0] and sorted(os.listdir(v0)) == ['a.txt', 'd']
+		# back, with a change made elsewhere meanwhile
+		with open(os.path.join(stick, 'a.txt'), 'w') as f:
+			f.write('changed')
+		comes()
+		v1 = wait_for_committed_count(job, 2, timeout=20)[-1]
+		assert open(os.path.join(v1, 'a.txt')).read() == 'changed' and open(os.path.join(v1, 'd', 'b.txt')).read() == 'b'
+		assert thread.is_alive()
+
 
 
 @pytest.mark.unit
-def test_monitor_gate_looks_up_an_unknown_signature_once_per_recheck(tmp_path, monkeypatch, poll_fast):
-	# each lookup runs df and lsblk: a gate that cannot tell the signature yet must not spin on them
-	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.4)
-	calls = []
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: calls.append(p) or [])
-	gate = rv.MonitorGate(str(tmp_path), threading.Event(), 'auto')
-	control = rv.JobControl('j')
-	control.start_attempt()
-	result = []
-	thread = threading.Thread(target=lambda: result.append(gate.resolve(control)), daemon=True)
-	thread.start()
-	time.sleep(1.0)
-	control.fail('stop')
-	thread.join(timeout=1)
-	assert not thread.is_alive() and result == [False]
-	# at 0, 0.4 and 0.8 s
-	assert 2 <= len(calls) <= 4
-
-
-@pytest.mark.unit
-def test_monitor_gate_looks_up_a_path_as_soon_as_it_appears(tmp_path, monkeypatch, poll_fast):
-	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 60)
-	path = str(tmp_path / 'late')
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: ['UUID-A'] if os.path.isdir(p) else [])
-	gate = rv.MonitorGate(path, threading.Event(), 'auto')
-	control = rv.JobControl('j')
-	control.start_attempt()
-	result = []
-	thread = threading.Thread(target=lambda: result.append(gate.resolve(control)), daemon=True)
-	thread.start()
-	time.sleep(0.3)
-	os.makedirs(path)
-	thread.join(timeout=2)
-	try:
-		assert result == [True] and gate.signature == 'UUID-A'
-	finally:
-		control.fail('stop')
-		thread.join(timeout=1)
-		rv.FS_SIGNATURE_MONITOR.unregister(path, gate.signature, gate.flag)
-
-
-@pytest.mark.unit
-def test_monitor_gate_looks_up_no_signature_from_a_bare_folder_under_an_unmounted_fstab_mount(tmp_path, fake_pool, monkeypatch, poll_fast):
+def test_no_signature_is_asked_of_a_bare_folder_under_an_unmounted_fstab_mount(tmp_path, fake_pool, monkeypatch, poll_fast):
 	# an app writes into the bare mount point while the disk is out: that folder's signature is the root disk's
-	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.1)
 	disk = str(tmp_path / 'disk')
 	path = os.path.join(disk, 'data')
 	os.makedirs(disk)
 	write_fstab(disk)
-	asked = []
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: asked.append(p) or ['ROOT-UUID'])
-	gate = rv.MonitorGate(path, threading.Event(), 'auto')
-	control = rv.JobControl('j')
-	control.start_attempt()
-	result = []
-	thread = threading.Thread(target=lambda: result.append(gate.resolve(control)), daemon=True)
-	thread.start()
-	try:
+	control, asked = rv.JobControl('j'), signatures_of(monkeypatch, path, lambda: ['ROOT-UUID'])
+	with _started_with_no_folder(monkeypatch, control, path) as (thread, given):
 		time.sleep(0.2)
 		os.makedirs(path)
 		time.sleep(0.5)
-		assert thread.is_alive() and asked == [] and not gate.resolved
-		# the wait says the disk's own text, once, as wait_for_path does
+		assert thread.is_alive() and asked == [] and given == []
+		# the wait says the disk's own text, once
 		assert [wait[2] for wait in control._waits] == [f'{disk} is not mounted ({rv.FSTAB_PATH} names it)']
 		# mounted: the folder is the disk's (the mount shows its own data folder)
 		fake_pool.add_mount(disk)
-		thread.join(timeout=3)
-		assert result == [True] and asked[:1] == [path] and gate.signature == 'ROOT-UUID'
+		wait_until(lambda: given)
+		assert asked[:1] == [os.path.realpath(path)] and given[0][1] == 'ROOT-UUID'
+
+
+
 	finally:
 		control.fail('stop')
 		thread.join(timeout=1)
@@ -780,41 +824,43 @@ def test_monitor_gate_looks_up_no_signature_behind_a_link_into_the_jobs_own_vaul
 	monkeypatch.setattr(rv, 'FS_RECHECK_SECONDS', 0.1)
 	asked = []
 	monkeypatch.setattr(rv, 'get_fs_signatures', lambda p: asked.append(os.path.realpath(p)) or ['ITS-OWN-UUID'])
+@pytest.mark.unit
+def test_no_signature_is_asked_behind_a_link_into_the_jobs_own_vault(job, monkeypatch, poll_fast):
+	# FAILS on 0.56.5: a job whose folder was missing at the start, with no signature in its row, took that of the vault's filesystem, and once the folder was back on its own it waited for good
+	asked = signatures_of(monkeypatch, job.monitor, lambda: ['ITS-OWN-UUID'])
 	control = a_waiting_job(job)
-	gate = rv.MonitorGate(job.monitor, threading.Event(), 'auto')
 	os.symlink(job.job_vault, job.monitor)
-	result = []
-	thread = threading.Thread(target=lambda: result.append(gate.resolve(control)), daemon=True)
-	thread.start()
-	try:
+	with _started_with_no_folder(monkeypatch, control, job.monitor) as (_, given):
 		time.sleep(0.5)
-		assert result == [] and asked == []
+		assert given == [] and asked == []
 		assert control._waits[0][2].startswith(f"{job.monitor} leads to {os.path.realpath(job.job_vault)}, which is, holds or lies in the job's own folder in the vault")
 		os.unlink(job.monitor)
 		os.makedirs(job.monitor)
-		thread.join(timeout=5)
-		assert result == [True] and asked[0] == os.path.realpath(job.monitor)
-	finally:
-		control.fail('test done')
-		thread.join(timeout=5)
-		if gate.resolved:
-			rv.FS_SIGNATURE_MONITOR.unregister(job.monitor, gate.signature, gate.flag)
+		wait_until(lambda: given)
+		assert asked[0] == os.path.realpath(job.monitor) and given[0][1] == 'ITS-OWN-UUID'
+
 
 
 @pytest.mark.unit
-def test_a_job_that_starts_behind_a_link_into_its_own_vault_holds_the_signature_of_the_folder_brought_back(job, tmp_path, monkeypatch):
-	# FAILS on the base: with the signature auto, a start made no gate for a path that is there, a link, so the folder brought back was backed up with no signature held until the next start
+@pytest.mark.parametrize('stands, cell', [('a link into its own vault', 'auto'), ('nothing', 'auto'), ('nothing', 'AUTO'), ('nothing', ''), ('the folder of a share that does not come at once', 'auto')])
+def test_a_job_whose_rows_disk_cannot_be_told_at_the_start_holds_the_one_its_folder_then_shows(job, tmp_path, monkeypatch, stands, cell):
+	# FAILS on 0.56.5 (the link): with the signature auto, a start did not wait to ask for it where the path is there, a link, so the folder brought back was backed up with no signature held until the next start.
+	# FAILS on 0.56.11 (the share): the job ran held to no disk, and one that went later read as emptied. FAILS on a draft of round 0.56.12 (AUTO): taken for a disk's name, it never matched, and the job waited for good
 	os.makedirs(job.job_vault)
-	os.rmdir(job.monitor)
-	os.symlink(job.job_vault, job.monitor)
-	write_rule(job, mon_fs_signature='auto')
+	answers = []
+	if stands == 'the folder of a share that does not come at once':
+		answers.append([])
+	else:
+		os.rmdir(job.monitor)
+		if stands == 'a link into its own vault':
+			os.symlink(job.job_vault, job.monitor)
+	write_rule(job, mon_fs_signature=cell)
 	monkeypatch.setattr(sys, 'argv', ['reverberator.py', '--no_log', '--quiet', '-ld', str(tmp_path / 'logs'), job.rule_path])
 	monkeypatch.setenv('REVERB_POLL_WAIT_SECONDS', '0.05')
 	# what run_daemon() sets and leaves set
 	for name in ('tl', 'COMPARE_THREADS', 'JOB_RETRY_FIRST_SECONDS', 'JOB_RETRY_MAX_SECONDS', 'DISK_WAIT_GRACE_SECONDS', 'DEBUG', 'STATUS_BOARD'):
 		monkeypatch.setattr(rv, name, getattr(rv, name))
-	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: ['ITS-OWN-UUID'])
-	monkeypatch.setattr(rv, 'check_fs_signature', lambda path, signature: True)
+	monkeypatch.setattr(rv, 'get_fs_signatures', lambda path: answers.pop() if answers else ['ITS-OWN-UUID'])
 	monkeypatch.setattr(rv, 'watcher', lambda *args, **kwargs: None)
 	flags = []
 	def backuper(*args, **kwargs):
@@ -822,12 +868,16 @@ def test_a_job_that_starts_behind_a_link_into_its_own_vault_holds_the_signature_
 		rv.GREEN_LIGHT.clear()
 	monkeypatch.setattr(rv, 'backuper', backuper)
 	def bring_the_folder_back():
-		os.unlink(job.monitor)
-		os.makedirs(job.monitor)
+		if os.path.islink(job.monitor):
+			os.unlink(job.monitor)
+		os.makedirs(job.monitor, exist_ok=True)
 	timer = threading.Timer(0.2, bring_the_folder_back)
+	# a job that waits for good fails the test, and does not hang it
+	end = threading.Timer(20, rv.GREEN_LIGHT.clear)
+	end.start()
 	real_starter = rv.job_attempt_starter
 	def starter(*args, **kwargs):
-		# asked right after the gate is made or not: a slow start cannot find the folder back before that
+		# asked right after the path was looked at: a slow start cannot find the folder back before that
 		timer.start()
 		return real_starter(*args, **kwargs)
 	monkeypatch.setattr(rv, 'job_attempt_starter', starter)
@@ -835,12 +885,13 @@ def test_a_job_that_starts_behind_a_link_into_its_own_vault_holds_the_signature_
 	try:
 		rv.run_daemon()
 	finally:
+		end.cancel()
 		timer.cancel()
 		if timer.is_alive():
 			timer.join()
 		for sig, handler in handlers.items():
 			signal.signal(sig, handler)
-	assert len(flags) == 1 and flags[0] in rv.FS_SIGNATURE_MONITOR.flags.get((job.monitor, 'ITS-OWN-UUID'), [])
+	assert len(flags) == 1 and flags[0] in rv.FS_SIGNATURE_MONITOR.flags.get((job.monitor, 'ITS-OWN-UUID'), []) and not answers
 
 
 @pytest.mark.unit
@@ -870,7 +921,7 @@ def test_watcher_invalidates_its_signature_on_self_destruct_for_an_ordinary_job(
 	monkeypatch.setattr(rv, 'backuper', lambda *a, **k: a[-2].loaded.set())
 	real_watcher = rv.watcher
 	monkeypatch.setattr(rv, 'watcher', lambda *a, **k: started.append(real_watcher(*a, **k)))
-	starter = rv.job_attempt_starter('j', ('j', path), (flag, path, rv.ChangeEventQueue(path), None, None, None, 1, 1), ('j', None, None, path, 'v', 'N/A', None, flag), None, 'UUID-RULE')
+	starter = rv.job_attempt_starter('j', ('j', path), (flag, path, rv.ChangeEventQueue(path), None, None, 1, 1), ('j', None, None, path, 'v', 'N/A', None, flag), 'UUID-RULE')
 	control = rv.JobControl('j')
 	control.start_attempt()
 	for t in starter(control, 1):
@@ -883,7 +934,7 @@ def test_job_attempt_starter_passes_the_backuper_keywords(monkeypatch):
 	got = []
 	monkeypatch.setattr(rv, 'watcher', lambda *a, **k: None)
 	monkeypatch.setattr(rv, 'backuper', lambda *a, **k: got.append(k))
-	starter = rv.job_attempt_starter('j', ('j', '/m'), (None, '/m'), ('j', None, None, '/m', 'v', 'N/A', None, None), None, None,
+	starter = rv.job_attempt_starter('j', ('j', '/m'), (None, '/m'), ('j', None, None, '/m', 'v', 'N/A', None, None), None,
 		dict(full_comparison_interval=3600.0))
 	control = rv.JobControl('j')
 	control.start_attempt()
@@ -987,7 +1038,7 @@ def test_file_bind_mount_is_not_an_inner_mount(tmp_path):
 			pass
 		def add_watch(self, path, mask):
 			return 1
-	rv.follow_inner_mounts(FakeINotify(), str(monitor), table[:2], inner, [None], {}, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+	rv.follow_inner_mounts(FakeINotify(), str(monitor), table[:2], inner, [None], {}, 0, queue, threading.Lock())
 	assert inner == {} and len(queue) == 0
 
 
@@ -1011,16 +1062,25 @@ def test_run_job_counts_an_exception_from_start_attempt_as_a_failure(monkeypatch
 
 
 @pytest.mark.unit
-def test_supervise_job_records_a_crash_and_stops_the_others(monkeypatch):
+@pytest.mark.parametrize('how', ['raises', 'its handler raises too', 'ends by what is no Exception'])
+def test_supervise_job_records_a_crash_and_stops_the_others(monkeypatch, how):
 	def crashing(*args, **kwargs):
-		raise RuntimeError('supervisor bug')
+		raise SystemExit(7) if how == 'ends by what is no Exception' else RuntimeError('supervisor bug')
 	monkeypatch.setattr(rv, 'run_job', crashing)
-	results = [None]
+	if how == 'its handler raises too':
+		def no_room(*args):
+			raise MemoryError()
+		monkeypatch.setattr(rv, 'daemon_error_log', no_room)
+	results, (woken, wake_main) = [None], os.pipe()
+	# the main thread waits for the byte with no end: none would leave the daemon asleep for good
+	os.set_blocking(woken, False)
 	try:
-		rv.supervise_job(results, 0, rv.JobControl('j'), None)
-		assert results == ['crashed'] and not rv.GREEN_LIGHT.is_set()
+		with contextlib.suppress(MemoryError, SystemExit):
+			rv.supervise_job(results, 0, rv.JobControl('j'), None, wake_main)
+		assert results == ['crashed'] and not rv.GREEN_LIGHT.is_set() and os.read(woken, 10) == b'\0'
 	finally:
 		rv.GREEN_LIGHT.set()
+		os.close(woken), os.close(wake_main)
 
 
 def _firewatcher_matches(message, identifier='python[8776]'):

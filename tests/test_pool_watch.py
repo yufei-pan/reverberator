@@ -612,6 +612,6 @@ def test_the_walk_for_a_disk_listed_anew_leaves_a_watch_held_elsewhere_to_settle
 	old, new, found = os.path.join(top, 'old'), os.path.join(top, 'new'), {}
 	wd = _InnerWatches.wd(new)
 	watcher.watches[wd] = old
-	rv.follow_inner_mounts(_InnerWatches(watcher.queue), watcher.monitor, rv.read_mount_table(), watcher.inner, watcher.seen, watcher.watches, rv.inotify_resource_manager(), 0, watcher.queue,
+	rv.follow_inner_mounts(_InnerWatches(watcher.queue), watcher.monitor, rv.read_mount_table(), watcher.inner, watcher.seen, watcher.watches, 0, watcher.queue,
 		threading.Lock(), unwatched=watcher.unwatched, found=found, inner_pools=watcher.pools)
 	assert ({key: path.rstrip('/') for key, path in found.items()}, watcher.watches[wd]) == ({wd: new}, old)

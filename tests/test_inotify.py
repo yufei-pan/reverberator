@@ -371,7 +371,7 @@ def test_recreated_monitored_root_is_compared_with_the_vault(job, poll_fast, mon
 		return result
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', counting_init)
 	thread = threading.Thread(target=rv.watcher, args=(flag, job.monitor, to_process, lock, threading.Event(),
-		rv.inotify_resource_manager(), 0, 60), kwargs=dict(job=control, monitor_signature='N/A'), daemon=True)
+		0, 60), kwargs=dict(job=control, monitor_signature='N/A'), daemon=True)
 	thread.start()
 	try:
 		wait_until(lambda: len(watched) == 1, message='root not watched')
@@ -618,13 +618,12 @@ def test_an_unreadable_folder_gives_its_watch_back_and_is_left_unwatched(tmp_pat
 		os.makedirs(tmp_path / rel)
 	root, k, u = str(tmp_path), str(tmp_path / 'k'), str(tmp_path / 'u')
 	_fail_open(monkeypatch, u)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, WATCH_FLAGS, unwatched=unwatched) != -1
 		# nothing can be told about what is in u: neither it nor v is watched
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [root, k, os.path.join(k, 's')]
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+		assert len(wdDic) == _kernel_watches(inotify_obj)
 	assert unwatched == {u}
 
 
@@ -651,12 +650,11 @@ def test_the_watchers_walk_logs_no_unreadable_line_for_a_subfolder_gone_before_i
 	root, k, u = str(tmp_path), str(tmp_path / 'k'), str(tmp_path / 'u')
 	_removed_at_its_listing(monkeypatch, u)
 	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, WATCH_FLAGS, unwatched=unwatched) != -1
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [root, k, os.path.join(k, 's')]
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+		assert len(wdDic) == _kernel_watches(inotify_obj)
 	assert unwatched == set()
 	assert [message for message, error in lines if error] == []
 	assert len([message for message, _ in lines if message.startswith(f'{u} was gone when the walk reached it: ')]) == 1
@@ -670,10 +668,9 @@ def test_a_new_folder_gone_before_its_walk_opens_it_is_one_info_line(tmp_path, m
 	os.makedirs(os.path.join(new, 'sub'))
 	_removed_at_its_listing(monkeypatch, new)
 	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		rv.initializeFolderWatchers(inotify_obj, new, wdDic, irm, WATCH_FLAGS, unwatched=unwatched)
+		rv.initializeFolderWatchers(inotify_obj, new, wdDic, WATCH_FLAGS, unwatched=unwatched)
 	assert unwatched == set()
 	assert [message for message, error in lines if error] == []
 	assert len([message for message, _ in lines if message.startswith(f'{new} was gone when the walk reached it: ')]) == 1
@@ -690,14 +687,13 @@ def test_a_walk_again_of_a_folder_that_keeps_its_watch_logs_no_second_adding_wat
 	os.makedirs(os.path.join(d, 'x'))
 	listing = _listing_fails(monkeypatch, d)
 	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
 		for quiet in (frozenset(), frozenset({d})):
-			assert rv.initializeFolderWatchers(inotify_obj, d, wdDic, irm, WATCH_FLAGS, unwatched=unwatched, follow_root=False, quiet=quiet) != -1
+			assert rv.initializeFolderWatchers(inotify_obj, d, wdDic, WATCH_FLAGS, unwatched=unwatched, follow_root=False, quiet=quiet) != -1
 			assert unwatched == {d} and [path.rstrip('/') for path in wdDic.values()] == [d]
 		assert listing['count'] == 2, 'the stand-in was not reached by both walks'
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+		assert len(wdDic) == _kernel_watches(inotify_obj)
 	assert [message for message, _ in lines if message.startswith('Adding watch for ')] == [f'Adding watch for {d}']
 
 
@@ -736,14 +732,13 @@ def test_a_folder_replaced_by_a_link_is_never_watched_through_it(tmp_path, monke
 	else:
 		on_folder_open(monkeypatch, d, swap_d)
 	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, WATCH_FLAGS, unwatched=unwatched) != -1
 		assert os.path.islink(d)
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [root]
 		# the map holds the root alone, and the kernel holds no watch the map does not: none on the outside folder or its subfolder
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+		assert len(wdDic) == _kernel_watches(inotify_obj)
 	assert unwatched == set()
 	assert [message for message, error in lines if error] == []
 
@@ -815,12 +810,11 @@ def test_a_folder_whose_watch_fails_is_left_unwatched_unless_it_is_gone(tmp_path
 			return self.inner.add_watch(path, mask)
 		def rm_watch(self, wd):
 			return self.inner.rm_watch(wd)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		rv.initializeFolderWatchers(Failing(inotify_obj), root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched)
+		rv.initializeFolderWatchers(Failing(inotify_obj), root, wdDic, WATCH_FLAGS, unwatched=unwatched)
 		assert f not in {path.rstrip('/') for path in wdDic.values()}
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+		assert len(wdDic) == _kernel_watches(inotify_obj)
 	assert unwatched == ({f} if left_unwatched else set())
 
 
@@ -831,10 +825,9 @@ def test_a_tree_1200_levels_deep_is_watched_to_its_bottom(tmp_path, monkeypatch)
 	root = str(tmp_path / 'm')
 	bottom = deep_tree(root, 1200)
 	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify_obj, root, wdDic, WATCH_FLAGS, unwatched=unwatched) != -1
 		assert len(wdDic) == 1201
 		assert [message for message, error in lines if error] == []
 		assert unwatched == set()
@@ -846,13 +839,12 @@ def test_a_tree_1200_levels_deep_is_watched_to_its_bottom(tmp_path, monkeypatch)
 
 def test_a_folder_watched_twice_is_counted_once(tmp_path):
 	os.makedirs(tmp_path / 'k' / 's')
-	irm = rv.inotify_resource_manager()
 	wdDic = {}
 	with rv.inotify_simple.INotify() as inotify_obj:
-		rv.initializeFolderWatchers(inotify_obj, str(tmp_path), wdDic, irm, WATCH_FLAGS)
+		rv.initializeFolderWatchers(inotify_obj, str(tmp_path), wdDic, WATCH_FLAGS)
 		# a folder made while its parent's walk ran is in the walk and raises its create, which watches it again
-		rv.initializeFolderWatchers(inotify_obj, str(tmp_path / 'k'), wdDic, irm, WATCH_FLAGS)
-		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj) == 3
+		rv.initializeFolderWatchers(inotify_obj, str(tmp_path / 'k'), wdDic, WATCH_FLAGS)
+		assert len(wdDic) == _kernel_watches(inotify_obj) == 3
 
 
 def test_a_walk_tells_again_what_under_its_folder_is_unwatched(tmp_path, monkeypatch):
@@ -860,19 +852,18 @@ def test_a_walk_tells_again_what_under_its_folder_is_unwatched(tmp_path, monkeyp
 		os.makedirs(tmp_path / rel)
 	root, u, k = str(tmp_path), str(tmp_path / 'u'), str(tmp_path / 'k')
 	stop = _fail_open(monkeypatch, u)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		rv.initializeFolderWatchers(inotify_obj, root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched)
+		rv.initializeFolderWatchers(inotify_obj, root, wdDic, WATCH_FLAGS, unwatched=unwatched)
 		assert unwatched == {u}
 		# u readable again, w not: a walk of u drops what it had and adds back what still fails; k is not walked
 		unwatched.add(k)
 		stop()
 		stop = _fail_open(monkeypatch, os.path.join(u, 'w'))
-		rv.initializeFolderWatchers(inotify_obj, u, wdDic, irm, WATCH_FLAGS, unwatched=unwatched)
+		rv.initializeFolderWatchers(inotify_obj, u, wdDic, WATCH_FLAGS, unwatched=unwatched)
 		assert unwatched == {os.path.join(u, 'w'), k}
 		stop()
-		rv.initializeFolderWatchers(inotify_obj, u, wdDic, irm, WATCH_FLAGS, unwatched=unwatched)
+		rv.initializeFolderWatchers(inotify_obj, u, wdDic, WATCH_FLAGS, unwatched=unwatched)
 		assert unwatched == {k}
 
 
@@ -1116,10 +1107,9 @@ def test_a_folder_its_parent_lists_and_its_open_cannot_find_is_counted_unwatched
 	run_backup(job)
 	d = os.path.join(job.monitor, 'd')
 	_fail_open(monkeypatch, d, errno.ENOENT)
-	irm = rv.inotify_resource_manager()
 	wdDic, unwatched = {}, set()
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(inotify_obj, job.monitor, wdDic, irm, WATCH_FLAGS, unwatched=unwatched) != -1
+		assert rv.initializeFolderWatchers(inotify_obj, job.monitor, wdDic, WATCH_FLAGS, unwatched=unwatched) != -1
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [job.monitor.rstrip('/')]
 	assert unwatched == {d}
 	unwatched = _unwatched(monkeypatch)
@@ -1147,8 +1137,8 @@ def test_a_watcher_whose_walk_raises_fails_its_job_with_the_traceback(job, poll_
 	to_process, lock, flag, ready = rv.ChangeEventQueue(m), threading.Lock(), threading.Event(), threading.Event()
 	ready.set()
 	# the job's two threads as the daemon starts them (watcher(), backuper()), through run_job()
-	starter = rv.job_attempt_starter(job.job_name, (job.job_name, m), (ready, m, to_process, lock, flag, rv.inotify_resource_manager(), 0.2, 60),
-		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, ready, True, 0, '0', False))
+	starter = rv.job_attempt_starter(job.job_name, (job.job_name, m), (ready, m, to_process, lock, flag, 0.2, 60),
+		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, ready, True, 0, '0'))
 	attempts = []
 	def start_attempt(control, attempt):
 		attempts.append(attempt)
@@ -1502,9 +1492,21 @@ def test_a_folder_only_the_watchers_walk_could_not_list_is_watched_at_a_later_ta
 		wait_until(lambda: not unwatched(), message='a folder is still taken for unwatched')
 
 
+def _never_raised(monkeypatch):
+	'''The limit on watches is not raised, nor asked about a second time (tests/test_sysctl_limits.py has that): each try of a folder is one add_watch.'''
+	monkeypatch.setattr(rv, 'at_inotify_limit', lambda call, refusal, name: call())
+
+
+def _markers(monkeypatch):
+	'''The texts given to rv.job_log() from now on.'''
+	said, real = [], rv.job_log
+	monkeypatch.setattr(rv, 'job_log', lambda job_name, text: said.append(text) or real(job_name, text))
+	return said
+
+
 def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, poll_fast, monkeypatch):
-	# FAILS: a and b, folders whose add_watch a stand-in fails with ENOSPC (the watch limit), are left unwatched by the start's walk, each with
-	# its 'Failed to add watch' line. At each of three takes the watcher tries a alone, sorted first: its look, then one add_watch, refused
+	# FAILS: a and b, folders whose add_watch a stand-in fails with ENOSPC (the watch limit), are left unwatched by the start's walk, with
+	# one line for both. At each of three takes the watcher tries a alone, sorted first: its look, then one add_watch, refused
 	# quietly (no line, no 'Adding watch for' line), and the take's tries end there, so b is never tried. Once the stand-in lets a, the next
 	# take watches a and queues its scan, then tries b, still refused, quietly; once it lets b, the take after watches b and queues its scan,
 	# and no folder is unwatched. 0.55.8 never tries either again (no add_watch at a take)
@@ -1520,7 +1522,8 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
 		return real_add(self, path, mask)
 	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
-	lines = _watcher_lines(monkeypatch)
+	_never_raised(monkeypatch)
+	lines, markers = _watcher_lines(monkeypatch), _markers(monkeypatch)
 	def said(start, folder):
 		# the lines that begin with start and name folder, with or without its trailing /
 		return [message for message, _ in lines if message.startswith(start) and message[len(start):].split(': ')[0].rstrip('/') == folder]
@@ -1532,7 +1535,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 		for take in range(3):
 			_takes(job, to_process, lock, flag, 1)
 			assert tries[3 + take:] == [a], tries
-		assert len(said('Failed to add watch for ', a)) == len(said('Failed to add watch for ', b)) == 1
+		assert len(markers) == 1 and markers[0].startswith(f'NOT BACKED UP: what changes in 2 folders of {job.monitor} and all under them, the first '), markers
 		assert said('Adding watch for ', a) == said('Adding watch for ', b) == []
 		assert unwatched()
 		refused.discard(a)
@@ -1545,7 +1548,7 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 		assert tries[8:] == [b], tries
 		assert [e.path for e in _events(to_process, lock) if e.event == 'scan'] == [b]
 		assert len(said('Adding watch for ', b)) == 1
-		assert len(said('Failed to add watch for ', a)) == len(said('Failed to add watch for ', b)) == 1
+		assert len(markers) == 1 and markers[0].startswith(f'NOT BACKED UP: what changes in 2 folders of {job.monitor} and all under them, the first '), markers
 		wait_until(lambda: not unwatched(), timeout=3, message='a folder is still taken for unwatched')
 		late = [os.path.join(folder, 'late.txt') for folder in (a, b)]
 		for path in late:
@@ -1556,10 +1559,10 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 
 def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log_nothing_again(job, poll_fast, monkeypatch):
 	# FAILS: t and t/b, whose add_watch a stand-in fails with ENOSPC (the watch limit), and t/u and t.x, whose listings fail (a stand-in, EIO),
-	# are left unwatched by the start's walk, each with its lines. A take starts at the kept top t and tries it, refused, quietly (t.x, still
+	# are left unwatched by the start's walk, with one line for the two and each of the others with its own. A take starts at the kept top t and tries it, refused, quietly (t.x, still
 	# failing, comes after the wrap). Once the stand-in lets t alone (the limit lifted in part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay
 	# unwatched with no line again; once it lets t/b, a later take watches t/b. On 8296162 t's refused
-	# try forgot t/b and t/u from unwatched before its own watch failed, so t's walk logs t/b's 'Failed to add watch' and t/u's 'Error
+	# try forgot t/b and t/u from unwatched before its own watch failed, so t's walk says t/b's line and t/u's 'Error
 	# scanning' and 'Not watching unreadable folder' again. t.x sorts between t and t/b in a plain sort: a grouping by sorted() alone, not
 	# with a / after each path, makes t/b and t/u tops of their own, out of t's walk's quiet, and t's walk logs their lines again
 	seed_monitor(job, {'a.txt': 'a', 't/x.txt': 'x', 't/b/y.txt': 'y', 't/u/z.txt': 'z', 't.x/w.txt': 'w'})
@@ -1577,13 +1580,14 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
 	_fail_open(monkeypatch, u)
 	_fail_open(monkeypatch, tx)
-	lines = _watcher_lines(monkeypatch)
+	_never_raised(monkeypatch)
+	lines, markers = _watcher_lines(monkeypatch), _markers(monkeypatch)
 	def said(start, folder):
 		# the lines that begin with start and name folder, with or without its trailing /
 		return [message for message, _ in lines if message.startswith(start) and message[len(start):].split(': ')[0].rstrip('/') == folder]
 	def each_said_once():
-		for start, folder in (('Failed to add watch for ', t), ('Failed to add watch for ', b), ('Error scanning ', u), ('Not watching unreadable folder ', u),
-				('Error scanning ', tx), ('Not watching unreadable folder ', tx)):
+		assert len(markers) == 1 and f'in 2 folders of {job.monitor} and all under them, the first {t}: ' in markers[0], markers
+		for start, folder in (('Error scanning ', u), ('Not watching unreadable folder ', u), ('Error scanning ', tx), ('Not watching unreadable folder ', tx)):
 			assert len(said(start, folder)) == 1, (start, folder, lines)
 	unwatched = _unwatched(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
@@ -1621,6 +1625,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 def _refusing(monkeypatch, refusals, counted):
 	'''INotify.add_watch stood in: a folder whose path refusals holds (path -> errno; a test takes a path out to let its watch through) is
 	refused with that errno. Each try of a folder in counted, refused or not, is appended to the list returned, in order.'''
+	_never_raised(monkeypatch)
 	tries = []
 	real_add = rv.inotify_simple.INotify.add_watch
 	def add_watch(self, path, mask):
@@ -1960,8 +1965,8 @@ def test_a_refused_top_that_went_with_no_take_to_retry_does_not_start_the_next_t
 
 def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkeypatch):
 	# FAILS: rv.initializeFolderWatchers() takes no quiet on 3f5e755. A walk given quiet (what unwatched held under the folder at a retry's
-	# take) logs no 'Error scanning' or 'Not watching unreadable folder' line for u, whose listing fails (a stand-in, EIO), and no 'Failed to
-	# add watch' line for w, whose add_watch fails (ENOSPC), both in it, and leaves both unwatched; v, unreadable too and not in it, keeps its
+	# take) logs no 'Error scanning' or 'Not watching unreadable folder' line for u, whose listing fails (a stand-in, EIO), and no line
+	# for w, whose add_watch fails (ENOSPC), both in it, and leaves both unwatched; v, unreadable too and not in it, keeps its
 	# lines. 8296162 still logged 'Error scanning' for u (iter_tree_entries() took no quiet)
 	for rel in ('u/x', 'v/y', 'w/z', 'k'):
 		os.makedirs(tmp_path / rel)
@@ -1977,16 +1982,15 @@ def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkey
 			return self.inner.add_watch(path, mask)
 		def rm_watch(self, wd):
 			return self.inner.rm_watch(wd)
-	lines = _watcher_lines(monkeypatch)
-	irm = rv.inotify_resource_manager()
+	lines, markers = _watcher_lines(monkeypatch), _markers(monkeypatch)
 	wdDic, unwatched = {}, {u, w}
 	with rv.inotify_simple.INotify() as inotify_obj:
-		assert rv.initializeFolderWatchers(Refusing(inotify_obj), root, wdDic, irm, WATCH_FLAGS, unwatched=unwatched, quiet=frozenset(unwatched)) != -1
+		assert rv.initializeFolderWatchers(Refusing(inotify_obj), root, wdDic, WATCH_FLAGS, unwatched=unwatched, quiet=frozenset(unwatched)) != -1
 		# the walk goes on past w's failed watch, as it always has
 		assert sorted(path.rstrip('/') for path in wdDic.values()) == [root, os.path.join(root, 'k'), os.path.join(w, 'z')]
 	assert unwatched == {u, v, w}
 	said = [message.split(': ')[0].rstrip('/') for message, _ in lines if message.startswith(('Not watching unreadable folder ', 'Failed to add watch for ', 'Error scanning '))]
-	assert said == [f'Error scanning {v}', f'Not watching unreadable folder {v}']
+	assert said == [f'Error scanning {v}', f'Not watching unreadable folder {v}'] and markers == []
 
 
 def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a_later_take(job, tmp_path, poll_fast, monkeypatch):
@@ -2245,12 +2249,12 @@ def _a_supervised_job(job, monkeypatch, monitor=None, min_snapshot_delay_seconds
 	to_process, lock, flag = rv.ChangeEventQueue(m), threading.Lock(), threading.Event()
 	run.queue = (to_process, lock, flag)
 	fs_flag = rv.FS_SIGNATURE_MONITOR.register(m, 'N/A')
-	starter = rv.job_attempt_starter(job.job_name, (job.job_name, m), (fs_flag, m, to_process, lock, flag, rv.inotify_resource_manager(), min_snapshot_delay_seconds, 60),
-		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, fs_flag, True, 0, '0', False), None, 'N/A')
+	starter = rv.job_attempt_starter(job.job_name, (job.job_name, m), (fs_flag, m, to_process, lock, flag, min_snapshot_delay_seconds, 60),
+		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, fs_flag, True, 0, '0'), 'N/A')
 	def start_attempt(control, attempt):
 		run.attempts.append(attempt)
 		return starter(control, attempt)
-	control = run.control = rv.JobControl(job.job_name)
+	control = run.control = SeenControl(job.job_name)
 	supervisor = threading.Thread(target=lambda: rv.run_job(control, start_attempt), daemon=True)
 	supervisor.start()
 	try:

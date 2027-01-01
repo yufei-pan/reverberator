@@ -163,7 +163,7 @@ def test_the_watcher_keeps_queuing_while_the_vault_pool_is_out(job, fake_pool, g
 	monitor_flag = threading.Event()
 	monitor_flag.set()
 	watcher = threading.Thread(target=rv.watcher, args=(monitor_flag, job.monitor, to_process, lock, to_process_flag,
-		rv.inotify_resource_manager(), 0, 60), kwargs=dict(job=control), daemon=True)
+		0, 60), kwargs=dict(job=control), daemon=True)
 	watcher.start()
 	backuper = _run_backuper(job, control, to_process, lock, to_process_flag)
 	try:
@@ -893,7 +893,7 @@ def test_the_watcher_compares_it_when_it_is_mounted_again(tmp_path, fake_pool):
 	inner, watches = {}, {}
 	seen = [None]
 	def follow():
-		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, 0, queue, threading.Lock())
 	assert follow() == 1
 	fake_pool.drop(disk)
 	assert follow() == 1 and inner == {}
@@ -924,7 +924,7 @@ def test_the_watcher_reads_the_branch_list_alone_and_keeps_the_last_one_when_a_r
 	seen = [rv.watched_pool(monitor, rv.read_mount_table(), None)]
 	assert [branch for branch, _ in seen[0].ids] == [os.path.realpath(os.path.join(tmp_path, 'disks', 'disk1'))]
 	def follow():
-		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+		return rv.follow_inner_mounts(FakeINotify(), monitor, rv.read_mount_table(), inner, seen, watches, 0, queue, threading.Lock())
 	assert follow() == 1 and list(inner) == [os.path.join(monitor, 'sub')]
 	assert reads == []
 	fake_pool.unreadable(pool, errno.ENOTCONN)
@@ -1285,7 +1285,7 @@ def _a_monitored_pool(tmp_path, fake_pool):
 
 def _follow(monitor, seen, queue):
 	'''The watcher's follow_inner_mounts() of monitor at the mount table now, seen its pool_seen: how many it queued.'''
-	return rv.follow_inner_mounts(_NoWatches(), monitor, rv.read_mount_table(), {}, seen, {}, rv.inotify_resource_manager(), 0, queue, threading.Lock())
+	return rv.follow_inner_mounts(_NoWatches(), monitor, rv.read_mount_table(), {}, seen, {}, 0, queue, threading.Lock())
 
 
 def _text(path):
@@ -1354,7 +1354,7 @@ def test_the_folders_a_disk_listed_again_brings_are_watched_before_the_compariso
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
 	unwatched = {refused}
 	fake_pool.come_back(pool, 'b')
-	assert rv.follow_inner_mounts(Recording(), monitor, rv.read_mount_table(), {}, seen, {}, rv.inotify_resource_manager(), 0, queue,
+	assert rv.follow_inner_mounts(Recording(), monitor, rv.read_mount_table(), {}, seen, {}, 0, queue,
 		threading.Lock(), unwatched=unwatched, found={}) == 1
 	assert (only_b, 0) in asked and (deeper, 0) in asked, asked
 	assert [(event.event, event.path) for event in queue] == [('full_scan', monitor)]
@@ -1400,7 +1400,7 @@ def test_a_walk_that_cannot_start_leaves_the_root_unwatched_for_the_retry(tmp_pa
 		shutil.rmtree(monitor)
 	with monkeypatch.context() as patch:
 		patch.setattr(os, 'stat', stat)
-		assert rv.follow_inner_mounts(Inotify(), monitor, rv.read_mount_table(), {}, seen, {}, rv.inotify_resource_manager(), 0, queue,
+		assert rv.follow_inner_mounts(Inotify(), monitor, rv.read_mount_table(), {}, seen, {}, 0, queue,
 			threading.Lock(), unwatched=unwatched, found={}) == 1
 	assert [(event.event, event.path) for event in queue] == [('full_scan', monitor)]
 	assert lines[0] == _POOL_LISTS.format(pool, 'disk', fake_pool.branch_path('b'))

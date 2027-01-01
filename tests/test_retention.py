@@ -3,7 +3,7 @@ import types
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import run_backup, seed_monitor, committed_versions
+from tests.harness import SeenControl, run_backup, seed_monitor, committed_versions
 from tests.test_jobs import _run_backuper
 from tests.vault_oracle import read_view
 
@@ -201,7 +201,7 @@ def test_a_starts_warning_takes_a_percentage_of_the_disk_that_holds_the_jobs_own
 	for n in range(1, 4):
 		run_backup(job, _modify(job, str(n) * HALF_MIB))
 	warned = _warnings(monkeypatch)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	control.vault_looked_at = True
 	control.start_attempt()
 	thread, _ = _run_backuper(job, control, backup_size_limit='25%')
@@ -225,7 +225,7 @@ def test_a_start_over_a_limit_says_that_the_next_backup_removes_the_oldest(job, 
 	for n in range(1, versions):
 		run_backup(job, _modify(job, str(n) * HALF_MIB))
 	warned = _warnings(monkeypatch)
-	control = rv.JobControl(job.job_name)
+	control = SeenControl(job.job_name)
 	# the vault of a test can be entered by others; and once a start, over all its attempts
 	control.vault_looked_at = True
 	for _ in range(2):
