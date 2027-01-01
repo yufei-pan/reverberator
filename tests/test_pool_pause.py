@@ -11,7 +11,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events, put_text
-from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, recording_renames, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count,
+from tests.harness import (write_scan_leftover, change_list_of, committed_versions, compare_folders, create_job, latest_version, recording_renames, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count,
 	wait_until, write_fstab, write_incomplete_version, write_rule)
 from tests.test_pool_writer import actions_reason, backuper_on, Captured, exdev_pool, goes_on_line, MERGERFS_OPTIONS, needs_mergerfs, real_pool, set_pool_option
 from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, roll_forward, tree_of, vault_wrong
@@ -861,8 +861,7 @@ def test_its_files_deleted_while_it_is_mounted_are_deleted(job, tmp_path, fake_p
 	os.remove(os.path.join(monitor, 'sub', 'f.txt'))
 	table = rv.read_mount_table()
 	entries = OrderedDict()
-	_, manifest, full = rv.compare_scanned_folders(entries, [os.path.join(monitor, 'sub')], job.job_name, monitor, job.vault,
-		vaultInfo=rv.get_vault_info(job.job_vault), pool_guard=rv.PoolGuard([job.job_vault, monitor], mount_table=table), mount_table=table)
+	_, manifest, full = compare_folders(job, entries, [os.path.join(monitor, 'sub')], mount_table=table, pool_guard=rv.PoolGuard([job.job_vault, monitor], mount_table=table))
 	manifest.close()
 	assert not full and entries[os.path.join(monitor, 'sub', 'f.txt')].event == 'delete'
 	run_backup(job)
@@ -2269,10 +2268,10 @@ def test_a_disk_turning_read_only_after_the_tree_rename_fails_the_second_flush(j
 
 @pytest.mark.unit
 def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output):
-	# [Q75] pin: 0.55.9's behaviour, kept where the modes cannot be read. Disk b holds part of the job vault, is writable by its mount, and has
+	# pin: a mergerfs that gives no modes has no disk read-only by one. Disk b holds part of the job vault, is writable by its mount, and has
 	# its mode set to RO (the stand-in keeps it, as a mergerfs given the mode at mount may); the pool's control file answers ENODATA for
 	# user.mergerfs.branches (a mergerfs that does not give it), so the mode alone cannot be seen: the job does not wait, its scan runs and
-	# its batch commits. (The INFO line is the next test's.) The last two assertions hold for the new look only (the base reads no modes and
+	# its batch commits. The last two assertions hold for the new look only (the base reads no modes and
 	# asks no statvfs): it asked the modes' read and b's statvfs
 	orphan, b, _ = _vault_on_a_pool_holding(job, fake_pool)
 	fake_pool.set_mode(job.vault, b, 'RO')
@@ -2296,16 +2295,14 @@ def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output
 
 
 @pytest.mark.unit
-def test_no_branch_modes_says_so_once(job, fake_pool, grace, monkeypatch, capsys):
-	# [Q75] FAILS: the base reads no modes and logs no such line. The pool's control file answers ENODATA for user.mergerfs.branches: the
-	# daemon says so in one INFO line for the pool over two batches (every look of the job vault meets it), and history and restore, which read
-	# the modes too (vault_pool_warning()) through a command's read-only record, print none and exit 0
+def test_a_pool_that_gives_no_branch_modes_holds_no_job_and_has_no_line(job, fake_pool, grace, monkeypatch, capsys):
+	# FAILS: an INFO line said that a disk set read-only by its mode is not seen. The pool's control file answers ENODATA for user.mergerfs.branches, as a mergerfs that has no modes does, so no disk is
+	# read-only by its mode: the job backs up two batches, and history and restore, which read the modes too (vault_pool_warning()), print nothing of it and exit 0
 	write_rule(job)
 	orphan, _, pool = _vault_on_a_pool_holding(job, fake_pool)
 	fake_pool.set_mode(job.vault, None, None)
 	logger = _InfoLines(rv.tl)
 	monkeypatch.setattr(rv, 'tl', logger)
-	said = f'Pool {pool} gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen'
 	to_process = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
 	to_process_flag = threading.Event()
@@ -2320,7 +2317,6 @@ def test_no_branch_modes_says_so_once(job, fake_pool, grace, monkeypatch, capsys
 		wait_for_committed_count(job, 3)
 	finally:
 		_stop(control, thread)
-	assert [line for line in logger.lines if 'user.mergerfs.branches' in line] == [said]
 	read_by_the_daemon = fake_pool.mode_reads
 	assert read_by_the_daemon
 	# as a command's process has it
@@ -2340,12 +2336,12 @@ def test_no_branch_modes_says_so_once(job, fake_pool, grace, monkeypatch, capsys
 	with open(os.path.join(restored, 'c.txt'), 'rb') as f:
 		assert f.read() == b'c'
 	assert fake_pool.mode_reads > read_by_the_daemon
-	assert [line for line in logger.lines if 'user.mergerfs.branches' in line] == [said]
+	assert [line for line in logger.lines if 'user.mergerfs.branches' in line] == []
 
 
 @pytest.mark.unit
 def test_no_branch_modes_still_waits_for_a_read_only_mount(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
-	# [Q75] FAILS: the base never asks statvfs. The pool's control file answers ENODATA for user.mergerfs.branches, and disk b, holding part of
+	# FAILS: the base never asks statvfs. The pool's control file answers ENODATA for user.mergerfs.branches, and disk b, holding part of
 	# the job vault, is read-only by its mount (ST_RDONLY): the job waits as in the first test, from the statvfs alone, and goes on once b is
 	# writable
 	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)

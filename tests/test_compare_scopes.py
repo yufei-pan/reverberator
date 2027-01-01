@@ -1,6 +1,11 @@
+import errno
+import itertools
 import os
 import shutil
-from collections import OrderedDict
+import threading
+import time
+from collections import Counter, OrderedDict, deque
+from types import SimpleNamespace
 import pytest
 import reverberator as rv
 from tests.harness import mark_unchecked_by_hand, seed_monitor, run_backup, latest_version
@@ -245,7 +250,6 @@ def test_a_path_named_both_ways_is_compared_once(job):
 
 
 def test_a_path_that_cannot_be_looked_at_keeps_its_row(job, monkeypatch):
-	import errno
 	_, manifest = backed_up(job, {'a.txt': 'a', 'b.txt': 'b'})
 	os.remove(os.path.join(job.monitor, 'b.txt'))
 	failing = os.path.join(job.monitor, 'a.txt')
@@ -267,6 +271,22 @@ def test_paths_in_paused_or_skipped_folders_give_nothing(job):
 	skip = lambda rel: rel == 'S/'
 	scopes = rv.TouchedScopes([], ['P/x.txt', 'S/y.txt', 'S/z.txt', 'P/', 'k.txt'])
 	assert compare(job, manifest, scopes, skip=skip, paused={'P/'}) == {'k.txt': 'delete'}
+
+
+@pytest.mark.parametrize('way', ['skipped', 'paused'])
+def test_a_scan_of_a_folder_that_is_left_out_says_only_that(job, monkeypatch, way):
+	# FAILS where the empty comparison is run: a transaction for nothing, and `Compared 0 tracked entries` behind the line
+	v0, manifest = backed_up(job, {'D/E/x.txt': 'x'})
+	info, said = latest_version(job), []
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **level: said.append(message))
+	monkeypatch.setattr(manifest, 'begin', lambda *args: pytest.fail('a transaction was opened'))
+	skip_list = SimpleNamespace(skips=lambda rel: rel == 'D/') if way == 'skipped' else None
+	found = OrderedDict()
+	for rel in ('D/', 'D/E/'):
+		assert rv.delta_generate_backup_entries(found, info, job.monitor, manifest=manifest, skip_list=skip_list, scope_rel=rel, paused={'D/'} if way == 'paused' else set()) is manifest
+	assert not found
+	assert said == [f'Not comparing {rel}: it is skipped or in an unmounted inner mount' for rel in ('D/', 'D/E/')]
+	manifest.close()
 
 
 def test_paused_mounts_under_several_subtrees_keep_their_rows(job):
@@ -374,4 +394,228 @@ def test_a_mount_table_that_cannot_be_read_as_something_goes_raises_before_any_d
 		with pytest.raises(rv.JobFailure, match=f'cannot read {job.monitor}: the mount table cannot be read'):
 			compare(job, manifest, rv.TouchedScopes([''], []), v0)
 	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {'c.txt': 'delete'}
+	manifest.close()
+
+
+@pytest.fixture
+def handed_over(monkeypatch):
+	'''How many entries each hand-over of a comparison to its threads holds, in turn.'''
+	sizes = []
+	class Pool(rv.ThreadPoolExecutor):
+		def submit(self, call, entries):
+			sizes.append(len(entries))
+			return super().submit(call, entries)
+	monkeypatch.setattr(rv, 'ThreadPoolExecutor', Pool)
+	return sizes
+
+
+def test_a_comparison_hands_its_entries_over_in_parts_that_grow(job, monkeypatch, handed_over):
+	# FAILS where each entry is handed over by itself, which costs more than the look at one that did not change. What is found, and its order, is as before
+	tree = {f'd{n % 3}/f{n:03}': str(n) for n in range(600)}
+	v0, manifest = backed_up(job, tree)
+	handed_over.clear()
+	monkeypatch.setattr(rv, 'COMPARE_THREADS', 2)
+	seed_monitor(job, {'d1/f001': 'changed', 'd2/new': 'n', 'a/new': 'n', 'd1/f598': 'changed'})
+	os.unlink(os.path.join(job.monitor, 'd0/f000'))
+	found = compare(job, manifest, rv.TouchedScopes([''], []), v0)
+	assert found == {'a/': 'create', 'a/new': 'create', 'd1/f001': 'modify', 'd1/f598': 'modify', 'd2/new': 'create', 'd0/f000': 'delete'}
+	assert list(found).index('a/') < list(found).index('a/new') and list(found)[-1] == 'd0/f000'
+	# (the first part has one entry to look at, and those of the three new ones that the walk came to before it)
+	assert handed_over[0] <= 4 and rv.COMPARE_PART // 2 < max(handed_over) <= rv.COMPARE_PART and len(handed_over) < len(tree) / 10
+	manifest.close()
+
+
+def test_what_needs_no_look_and_the_last_entry_that_does_take_no_thread(job, handed_over):
+	# (a batch of one change starts no thread.) FAILS: the one entry that is looked at is handed over
+	v0, manifest = backed_up(job, {'a.txt': 'a', 'D/x.txt': 'x', 'D/y.txt': 'y'})
+	handed_over.clear()
+	seed_monitor(job, {'a.txt': 'changed', 'E/new': 'n', 'E/newer': 'n'})
+	assert compare(job, manifest, rv.TouchedScopes(['D/', 'E/'], ['a.txt']), v0, trusted={'D/', 'D/x.txt', 'D/y.txt'}) == {'E/': 'create', 'E/new': 'create', 'E/newer': 'create', 'a.txt': 'modify'}
+	assert handed_over == []
+	manifest.close()
+
+
+def test_a_small_batch_is_looked_at_side_by_side(job, monkeypatch):
+	# FAILS where a part is as large for 60 entries as for 600,000: on a vault that answers slowly they would be waited for one after another. Here as many looks as there are threads wait for each other
+	v0, manifest = backed_up(job, {f'f{n:02}': str(n) for n in range(60)})
+	together, look, count = threading.Barrier(rv.COMPARE_THREADS), rv.compare_entry, iter(range(60))
+	def looking(*args, **kwargs):
+		if next(count) < rv.COMPARE_THREADS:
+			together.wait(20)
+		return look(*args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_entry', looking)
+	assert compare(job, manifest, rv.TouchedScopes([], [f'f{n:02}' for n in range(60)]), v0) == {}
+	assert not together.broken
+	manifest.close()
+
+
+def test_an_error_of_the_walk_ends_what_was_handed_over(job, monkeypatch):
+	# FAILS where all that was handed over is looked at before the attempt fails: each part ends at its next entry. (a look keeps its own errors: compare_entry())
+	v0, manifest = backed_up(job, {f'f{n:04}': '' for n in range(1000)})
+	monkeypatch.setattr(rv, 'COMPARE_THREADS', 2)
+	raised, after, look, lookup, looks, walked = [], [], rv.compare_entry, manifest.lookup, itertools.count(), itertools.count()
+	def fails(rel):
+		raised.append(rel)
+		raise rv.JobFailure(f'no answer at {rel}')
+	def looking(entry, rel, *args, **kwargs):
+		if raised:
+			after.append(rel)
+		if next(looks) > 600:
+			time.sleep(0.02)
+		return look(entry, rel, *args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_entry', looking)
+	# the 900th entry that the walk comes to, whatever the order in which the filesystem lists them
+	monkeypatch.setattr(manifest, 'lookup', lambda rel: fails(rel) if next(walked) == 900 else lookup(rel))
+	with pytest.raises(rv.JobFailure, match='no answer at f'):
+		compare(job, manifest, rv.TouchedScopes([''], []), v0)
+	# (one that began beside the error, for each thread and the walk's own)
+	assert len(raised) == 1 and len(after) <= 2 * (rv.COMPARE_THREADS + 1), after
+	monkeypatch.undo()
+	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {}
+	manifest.close()
+
+
+def test_a_stop_ends_what_was_handed_over(job, monkeypatch):
+	# FAILS where a part goes on once the daemon is stopping: all that was handed over is looked at first, on a disk that may be slow
+	v0, manifest = backed_up(job, {f'f{n:04}': '' for n in range(3000)})
+	after, look, count = [], rv.compare_entry, iter(range(3000))
+	def looking(entry, rel, *args, **kwargs):
+		if next(count) == 1500:
+			rv.GREEN_LIGHT.clear()
+		elif not rv.GREEN_LIGHT.is_set():
+			after.append(rel)
+		time.sleep(0.001)
+		return look(entry, rel, *args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_entry', looking)
+	try:
+		compare(job, manifest, rv.TouchedScopes([''], []), v0)
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert len(after) <= rv.COMPARE_THREADS, len(after)
+	manifest.close()
+
+
+def test_a_comparison_holds_no_more_than_two_parts_a_thread(job, monkeypatch):
+	# FAILS where the walk goes on while the oldest part is waited for: it would hold every entry of the tree
+	v0, manifest = backed_up(job, {f'f{n:04}': '' for n in range(4000)})
+	monkeypatch.setattr(rv, 'COMPARE_THREADS', 2)
+	walked, held, look, lookup = [], [], rv.compare_entry, manifest.lookup
+	def looking(entry, rel, *args, **kwargs):
+		# the 1,500th that the walk came to, whatever the order in which the filesystem lists them
+		if len(walked) > 1500 and rel == walked[1500]:
+			before = -1
+			while len(walked) != before:
+				before = len(walked)
+				time.sleep(0.5)
+			held.append(len(walked) - 1500)
+		return look(entry, rel, *args, **kwargs)
+	def counting(rel):
+		walked.append(rel)
+		return lookup(rel)
+	monkeypatch.setattr(rv, 'compare_entry', looking)
+	monkeypatch.setattr(manifest, 'lookup', counting)
+	assert compare(job, manifest, rv.TouchedScopes([''], []), v0) == {}
+	assert held and held[0] <= (2 * rv.COMPARE_THREADS + 2) * rv.COMPARE_PART, held
+	manifest.close()
+
+
+def test_a_part_that_needs_no_look_takes_no_thread(job, handed_over):
+	# FAILS where a full part goes to a thread though all in it was just copied
+	names = [f'D/f{n:03}' for n in range(200)]
+	v0, manifest = backed_up(job, {name: '' for name in names})
+	handed_over.clear()
+	assert compare(job, manifest, rv.TouchedScopes(['D/'], []), v0, trusted={'D/', *names}) == {}
+	assert handed_over == []
+	manifest.close()
+
+
+def test_the_database_is_read_ahead_for_the_whole_tree_alone(job, monkeypatch):
+	# FAILS: a batch whose events cancel out, and a scan of one folder, read all of it for their few lookups
+	v0, manifest = backed_up(job, {'a.txt': 'a', 'D/x.txt': 'x'})
+	manifest.close()
+	read, real = [], rv.VaultManifest.prefetch
+	monkeypatch.setattr(rv.VaultManifest, 'prefetch', lambda self: (read.append(self.path), real(self))[1])
+	assert run_backup(job, touched=rv.TouchedScopes(['D/x.txt/'], ['D/x.txt'])) == [v0] and read == []
+	seed_monitor(job, {'D/x.txt': 'changed'})
+	entries = OrderedDict()
+	manifest = compare_folders(job, entries, [os.path.join(job.monitor, 'D')])[1]
+	manifest.close()
+	assert events(job, entries) == {'D/x.txt': 'modify'} and read == []
+	assert len(run_backup(job)) == 2 and len(read) == 1
+
+
+def test_a_scan_of_a_folder_asks_for_the_whole_tree_where_there_is_no_version_or_a_cut_backup(job):
+	seed_monitor(job, {'D/x.txt': 'x'})
+	entries, folder = OrderedDict(), [os.path.join(job.monitor, 'D')]
+	assert compare_folders(job, entries, folder, rv.VaultInfo({}))[1:] == (None, True)
+	run_backup(job)
+	seed_monitor(job, {'D/x.txt': 'changed'})
+	info = rv.get_vault_info(job.job_vault)
+	assert compare_folders(job, entries, folder, info._replace(tree=latest_version(job).path))[1:] == (None, True)
+	assert not entries
+	_, manifest, whole = compare_folders(job, entries, folder, info)
+	manifest.close()
+	assert events(job, entries) == {'D/x.txt': 'modify'} and whole is False
+
+
+@pytest.mark.parametrize('found_by', ['events', 'comparison'])
+def test_the_log_of_a_batch_holds_each_entry_once(job, monkeypatch, found_by):
+	# FAILS: twice, by the merge of the events, or by the comparison that found it gone, and by its replay. a folder that goes or comes whole is one line, its own
+	seed_monitor(job, {'changed.txt': 'c', 'gone.txt': 'g', 'old/a': 'a', 'old/s/b': 'b'})
+	run_backup(job)
+	seed_monitor(job, {'changed.txt': 'changed', 'made.txt': 'm', 'new/a': 'a', 'new/s/b': 'b'})
+	os.unlink(os.path.join(job.monitor, 'gone.txt'))
+	shutil.rmtree(os.path.join(job.monitor, 'old'))
+	batch = deque(rv.ChangeEvent(time.monotonic(), rel.endswith('/'), event, os.path.join(job.monitor, rel.rstrip('/')), None) for rel, event in (('changed.txt', 'modify'), ('gone.txt', 'delete'), ('made.txt', 'create'),
+		('old/a', 'delete'), ('old/s/b', 'delete'), ('old/s/', 'delete'), ('old/', 'delete'), ('new/', 'create'), ('new/a', 'create'), ('new/s/', 'create'), ('new/s/b', 'create')))
+	said, log = [], rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **level: (said.append(message), log(path, message, **level)))
+	def lines():
+		# (a folder's count takes in every line that names something in it)
+		return {rel: sum(os.path.join(job.monitor, rel) in line for line in said) for rel in ('changed.txt', 'gone.txt', 'made.txt', 'old/', 'new/')}
+	run_backup(job, rv.change_events_to_backup_entries(batch, job.monitor) if found_by == 'events' else None)
+	assert lines() == {'changed.txt': 1, 'gone.txt': 1, 'made.txt': 1, 'old/': 1, 'new/': 1}
+	# the merge's come with --verbose
+	monkeypatch.setattr(rv, 'DEBUG', True)
+	said.clear()
+	rv.change_events_to_backup_entries(batch, job.monitor)
+	assert min(lines().values()) >= 1
+
+
+@pytest.mark.parametrize('way', ['there', 'gone', 'a_link'])
+def test_a_sweep_looks_at_each_folder_on_the_way_once(job, monkeypatch, way):
+	# FAILS: a batch of 1,000 files in a folder 300 deep looks 300,000 times. What a link stands for is asked once too, and one that is not there once a place; nothing below either is looked at
+	deep = '/'.join('d' * 300)
+	v0, manifest = backed_up(job, {f'{deep}/f{n:03}': '' for n in range(1000)} if way == 'there' else {'keep': 'k'})
+	if way == 'a_link':
+		os.symlink(job.monitor, os.path.join(v0, 'd'))
+	looks, lstat = Counter(), os.lstat
+	def counting(path, *args, **kwargs):
+		looks[path] += 1
+		return lstat(path, *args, **kwargs)
+	scopes = rv.TouchedScopes([f'{deep}/f{n:03}/' for n in range(1000)], [])
+	manifest.begin()
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', counting)
+		assert rv.sweep_version_folder(manifest, v0, scopes) == ([], [])
+	manifest.rollback()
+	manifest.close()
+	on_the_way = [os.path.join(v0, *'d' * depth) for depth in range(1, 301)]
+	assert [looks[path] for path in on_the_way] == ([1] * 300 if way == 'there' else [1 if way == 'a_link' else 1000] + [0] * 299)
+
+
+def test_a_sweep_asks_again_for_a_folder_that_was_not_there(job, monkeypatch):
+	# FAILS: one look that finds nothing, as a pool answers while a disk does not read, has every later place below the folder taken as missing, and copied again
+	v0, manifest = backed_up(job, {'d/a': 'a', 'd/b': 'b'})
+	lstat, missed = os.lstat, []
+	def once(path, *args, **kwargs):
+		if path == os.path.join(v0, 'd') and not missed:
+			missed.append(path)
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return lstat(path, *args, **kwargs)
+	manifest.begin()
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'lstat', once)
+		assert rv.sweep_version_folder(manifest, v0, rv.TouchedScopes(['d/a/', 'd/b/'], [])) == ([], ['d/a'])
+	manifest.rollback()
 	manifest.close()

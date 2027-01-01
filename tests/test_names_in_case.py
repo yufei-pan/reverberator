@@ -106,7 +106,7 @@ class Vault:
 		'''backup() of what a comparison of these folders finds, as the backuper hands on a batch of scans, which names no place that it touched.'''
 		self.said.clear()
 		entries = OrderedDict()
-		info, manifest, whole = rv.compare_scanned_folders(entries, [os.path.join(self.job.monitor, folder) for folder in folders], self.job.job_name, self.job.monitor, self.job.vault)
+		info, manifest, whole = compare_folders(self.job, entries, [os.path.join(self.job.monitor, folder) for folder in folders])
 		# (its caller's to close, as the backuper does, where the attempt fails)
 		with contextlib.closing(manifest):
 			assert not whole and run_do_backup(self.job, entries, self.options, vaultInfo=info, manifest=manifest) is True

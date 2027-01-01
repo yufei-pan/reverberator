@@ -9,7 +9,7 @@ from collections import OrderedDict
 import pytest
 
 import reverberator as rv
-from tests.harness import committed_versions, event_entry, run_backup, seed_monitor
+from tests.harness import committed_versions, compare_folders, event_entry, run_backup, seed_monitor
 from tests.vault_oracle import landing, read_view
 
 pytestmark = pytest.mark.unit
@@ -86,7 +86,7 @@ def test_a_second_daemons_comparison_takes_no_version_it_did_not_make(job, monke
 	with pytest.raises(rv.JobFailure, match='V1--.*another one backs up into it. Stop one of the two'):
 		if kind == 'folder':
 			entries = OrderedDict()
-			other.info, other.manifest, _ = rv.compare_scanned_folders(entries, [os.path.join(job.monitor, 'd')], job.job_name, job.monitor, job.vault, vaultInfo=other.info, manifest=other.manifest)
+			compare_folders(job, entries, [os.path.join(job.monitor, 'd')], other.info, other.manifest)
 			other.back_up(entries)
 		else:
 			other.back_up(OrderedDict())

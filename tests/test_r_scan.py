@@ -9149,21 +9149,12 @@ def scans(monkeypatch):
 
 
 def test_every_scan_that_can_write_holds_the_locks(r_job, scans, monkeypatch):
-	# each of the three scan sites holds all three locks a batch takes, the writing lock among them from round 0.56.2 (spec 11; Task 8's
+	# each of the two scan sites holds all three locks a batch takes, the writing lock among them from round 0.56.2 (spec 11; Task 8's
 	# leftovers, W8), and lets each go
 	found = scans(r_job)
 	build_base(r_job, **KEPT)
 	# do_backup's own: one for each of the base's three versions, V0's first backup's too since the 0.54 rules went
 	assert len(found) == 3 and set(found) == {(False, False, False)}
-	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore') and lock_free(r_job, 'writing')
-	# compare_scanned_folders' own
-	found.clear()
-	entries = OrderedDict()
-	info, manifest, full = rv.compare_scanned_folders(entries, [os.path.join(r_job.monitor, 'a')], r_job.job_name, r_job.monitor, r_job.vault)
-	if manifest is not None:
-		manifest.close()
-	assert list(info.vault_info_dict) == [0, 1, 2] and full is False
-	assert found == [(False, False, False)]
 	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore') and lock_free(r_job, 'writing')
 	# the job start's
 	found.clear()

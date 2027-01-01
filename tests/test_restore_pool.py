@@ -571,7 +571,7 @@ def test_in_place_onto_a_pool_with_a_disk_mounted_at_the_folders_own_place_is_re
 
 
 def test_in_place_onto_a_pool_that_gives_no_modes_goes_on_and_meets_the_split_as_before(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# [Q75] a mergerfs that gives no user.mergerfs.branches: a disk read-only by its mode alone is not seen, by the wait either, so the look goes
+	# a mergerfs that gives no user.mergerfs.branches has no disk that is read-only by its mode, for the wait either, so the look goes
 	# on (FAILS on 9e8215c, which looks at the target after the move and says its long line). The stand-in splits as a read-only disk does, and
 	# the restore's next step is 0.56.1's, the folder's mkdir, which never writes over a name that shows: its line, exit 1, disk a's part moved
 	# aside and disk b's left under the target's name

@@ -630,7 +630,7 @@ def test_fingerprint_is_the_utf8_hash_of_the_patterns(tmp_path):
 	(['*.tmp'], None),
 ], ids=['a_folder_with_all_in_it', 'two_files', 'one_file', 'nothing_held'])
 def test_what_the_list_leaves_out_of_the_next_version_is_said_once(job, poll_fast, capsys, lines, said):
-	# FAILS but the last: only 'Deleted file/folder', a line an entry, as of what is gone from the tree
+	# FAILS but the last: only a line an entry, as of what is gone from the tree
 	seed_monitor(job, {'a.log': 'a', 'gone': 'g', 'www/b.log': 'b', 'www/c': 'c'})
 	_backup(job)[1].close()
 	# one that is only gone is not counted

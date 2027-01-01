@@ -904,10 +904,8 @@ def test_a_comparison_of_scanned_folders_leaves_a_cut_batch_to_the_whole_compari
 	restore(vault)
 	assert cut_batch(vault, total // 2).killed
 	entries = OrderedDict()
-	info, manifest, full = rv.compare_scanned_folders(entries, [os.path.join(vault.job.monitor, 'a')], vault.job.job_name, vault.job.monitor, vault.job.vault)
-	if manifest is not None:
-		manifest.close()
-	assert full is True and info.tree is not None and not entries
+	info, manifest, full = compare_folders(vault.job, entries, [os.path.join(vault.job.monitor, 'a')])
+	assert full is True and info.tree is not None and manifest is None and not entries
 
 
 def test_a_cut_batch_that_held_moves_ends_exact_after_its_roll_forward(plain_r_vault):

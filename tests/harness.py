@@ -630,6 +630,22 @@ def run_backup(job: JobPaths, entries=None, **kwargs) -> list:
 	return committed_versions(job)
 
 
+def compare_folders(job: JobPaths, entries: dict, folders: list, info=None, manifest=None, mount_table=None, **kwargs) -> tuple:
+	'''
+	What a comparison of folders (paths) finds, taken into entries as the backuper has it done, on its scan (info) and its database, or on ones made here: (the scan, the database, whether the
+	whole tree is to be compared). The database is the caller's to close, None where one was not given and there is nothing to compare with.
+	'''
+	info = info or rv.get_vault_info(job.job_vault)
+	opened = manifest is None and info.vault_info_dict and info.tree is None
+	manifest = rv.VaultManifest(job.job_vault) if opened else manifest
+	try:
+		return info, manifest, rv.compare_scanned_folders(entries, folders, job.job_name, job.monitor, job.vault, info, manifest, mount_table or rv.current_mount_table(), **{'job': running_job(job.job_name), **kwargs})
+	except BaseException:
+		if opened:
+			manifest.close()
+		raise
+
+
 def commit_with_a_subfolder_unlisted(job: JobPaths, monkeypatch, folder: str, subfolder: str) -> list:
 	'''
 	One committed batch that creates folder (a path ending with /) while the copy walk's open of subfolder (below it) fails with EIO,
@@ -1202,7 +1218,7 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None, only=
 	def split(at, to):
 		'''
 		The rename through the pool of the folder at onto to as mergerfs makes one under a rename policy that picks one disk (pool-P1, on
-		2.42.0: epmfs and the like; or a disk read-only by its mode where the pool gives no modes): the first of disks holding a part of at (the harness's own model, not a measurement: docs/deps.md's VM (1) saw a folder held on two disks, renamed into a folder only one disk
+		2.42.0: epmfs and the like; or a disk that turned read-only): the first of disks holding a part of at (the harness's own model, not a measurement: docs/deps.md's VM (1) saw a folder held on two disks, renamed into a folder only one disk
 		holds, move only the part on that destination's disk, and the first disk holding a part is not always that one)
 		renames it to the destination's place on that disk, every other disk keeps its part under the old name, and it answers done. The
 		view's entry at at, what was written through the pool, goes onto to as carried() takes it; then, as a pool shows a place while any

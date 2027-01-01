@@ -104,7 +104,8 @@ class Session:
 		scopes = rv.touched_scopes(batch, self.job.monitor)
 		if scans:
 			root_mount = rv.mount_fingerprint(rv.current_mount_table(), os.path.realpath(self.job.monitor))
-			info, manifest, _ = rv.compare_scanned_folders(entries, scans, self.job.job_name, self.job.monitor, self.job.vault, skip_list=self.skip_list, root_mount=root_mount, **(self.given or {}))
+			given = self.given or {}
+			info, manifest, _ = compare_folders(self.job, entries, scans, given.get('vaultInfo'), given.get('manifest'), skip_list=self.skip_list, root_mount=root_mount)
 			if self.given is None:
 				manifest.close()
 			else:

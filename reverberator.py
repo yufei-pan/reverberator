@@ -166,33 +166,16 @@ def real_path(path:str) -> str:
 	at, reason = follow_links(path)
 	return at if reason is None else os.path.abspath(path)
 
-def strip_suffix(s, suffix):
+def rel_in(path:str, folder:str) -> str:
 	'''
-	Remove a trailing suffix when present.
+	os.path.relpath(path, folder), cut off path where it begins as folder is written, as nearly every path of a batch does: a quarter of the calls, and it is asked once a file at several places.
 
 	Examples:
-		>>> strip_suffix('hello.txt', '.txt')
-		'hello'
-		>>> strip_suffix('hello', '.txt')
-		'hello'
-		>>> strip_suffix('hello.txt', '')
-		'hello.txt'
+		>>> [rel_in('/m/' + rel, '/m') for rel in ('a/b', 'a/', '..a/.b', '', 'a//b', 'a/../b')], rel_in('/m', '/m/'), rel_in('/m/a', '/m/./'), rel_in('/ma', '/m')
+		(['a/b', 'a', '..a/.b', '.', 'a/b', 'b'], '.', 'a', '../ma')
 	'''
-	return s[:-len(suffix)] if suffix and s.endswith(suffix) else s
-
-def strip_prefix(s, prefix):
-	'''
-	Remove a leading prefix when present.
-
-	Examples:
-		>>> strip_prefix('V12--2026-01-01', 'V')
-		'12--2026-01-01'
-		>>> strip_prefix('hello', 'V')
-		'hello'
-		>>> strip_prefix('hello', '')
-		'hello'
-	'''
-	return s[len(prefix):] if prefix and s.startswith(prefix) else s
+	rel = path[len(top := folder.rstrip('/') + '/'):].rstrip('/')
+	return os.path.relpath(path, folder) if not path.startswith(top) or '//' in (names := f'/{rel}/') or '/./' in names or '/../' in names else rel
 
 def as_folder_entry(rel_path:str) -> str:
 	'''
@@ -1621,6 +1604,9 @@ BACKUPER_LOG_PREFIX = '📥'
 HASH_SIZE = 1<<16
 # threads per job comparing entries in delta generation: the vault disks serve many lookups at once
 COMPARE_THREADS = 32
+# the entries that a comparison hands to one of them at a time, at the most: a hand-over costs more than the look at an entry that did not change, while slow looks that lie together are taken one after another. the smallest of 8, 16, 32 and 64 whose CPU time is
+# within a tenth of 64's (100,500 entries, none changed: 1.67, 1.56, 1.50 and 1.47 s; 64 looks of 40 ms after 12,000 others take 0.6, 0.9, 1.6 and 2.8 s)
+COMPARE_PART = 16
 # manifest rows written or read per statement: enough to amortise sqlite calls, little to hold. also how many copies and removals of a batch
 # wait to be put in place at once, as each is held until then (some 1.5 KB). parts of 1,000 would hold next to nothing less at the peak (100,000 files
 # made: 636 B a file against 651) and take longer, as each part waits for its slowest copy (20,000 files, one in 500 taking 3 s: 31.7 s in one part, 34.5 in two, 74.8 in twenty;
@@ -5508,16 +5494,16 @@ def disks_tell(folder:str, mount_table:list, pools:list, name:str = None, out = 
 
 def with_pools_below(states:list, mount_table:list) -> list:
 	'''
-	states (PoolStates of pools), and after them each pool that a branch of one lies on, and those below it in turn: such a pool lists short what a disk of its own cannot, so its disks are asked too. Only a pool of root's or this process's
+	states (PoolStates of pools, a list of the caller's own), and after them each pool that a branch of one lies on, and those below it in turn: such a pool lists short what a disk of its own cannot, so its disks are asked too. Only a pool of root's or this process's
 	user is read, as pools_to_ask() asks them alone: the list of another user's is their word. No branch is looked up where the table has no pool but these.
 	'''
-	states = list(states)
-	others = {point for point, mount in dict(mount_table).items() if mount[4:5] == (MERGERFS_FSTYPE,)} - {state.pool for state in states} - other_users_mounts(mount_table).keys()
+	others = {point: mount for point, mount in dict(mount_table).items() if mount[4:5] == (MERGERFS_FSTYPE,)}
+	others = others.keys() - {state.pool for state in states} - other_users_mounts(others).keys()
 	# the list grows while it is gone through
 	for state in states if others else ():
 		for branch, _ in state.ids:
-			# a branch is resolved already, so the table alone says which pool holds it
-			if (pool := (mount_holding(mount_table, branch) or ('',))[0]) in others:
+			# a branch is resolved already, so the table alone says which pool holds it: it is gone through for one whose path begins as another pool's alone, as this is asked at every look at a pool
+			if branch.startswith(tuple(others)) and (pool := (mount_holding(mount_table, branch) or ('',))[0]) in others:
 				others.remove(pool)
 				states.append(watched_pool(branch, mount_table, None))
 	return states
@@ -5818,14 +5804,13 @@ def parse_branch_modes(value:str) -> tuple:
 			read_only.append(path)
 	return tuple(read_only)
 
-def read_only_branches(mount_point:str) -> 'tuple | None':
+def read_only_branches(mount_point:str) -> tuple:
 	'''
 	The branches of the mergerfs pool mounted at mount_point whose mode in its list is RO (parse_branch_modes() of user.mergerfs.branches, one
-	getxattr through read_pool_option()), each resolved as pool_state() resolves the branch list's. None for ENODATA, a mergerfs that does not
-	give it; raises any other OSError.
+	getxattr through read_pool_option()), each resolved as pool_state() resolves the branch list's. None of them for ENODATA: a mergerfs that does not
+	give the list has no modes (they came together, in 2.25.0). Raises any other OSError.
 	'''
-	value = read_pool_option(mount_point, 'branches')
-	return None if value is None else tuple(real_path(branch) for branch in parse_branch_modes(value))
+	return tuple(real_path(branch) for branch in parse_branch_modes(read_pool_option(mount_point, 'branches') or ''))
 
 def lists_as_its_server(pool:str) -> bool:
 	'''
@@ -6262,8 +6247,7 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 	remounted at its disk's mount point, which a remount takes where a folder is refused: read_only_way_out()); its text is the daemon's,
 	with its wait, or for a command's record (read-only: vault_pool_warning()) what was seen and what a read shows, as left_text() gives
 	the command's voice. An error of the lstat or a statvfs is the disk's cannot-be-read problem, its mount id None, as a
-	failed statx is. [Q75] A mergerfs that gives no modes (ENODATA): a disk read-only by its mode alone is not seen, and a record that is
-	the daemon's says so once per pool (PoolBranches.modes_not_read()).
+	failed statx is.
 	'''
 	if mount_table is None:
 		try:
@@ -6291,15 +6275,9 @@ def pool_state(path:str, mount_table:list = None, fstab:dict = None, record:'Poo
 	rel = None
 	if vault:
 		try:
-			found = read_only_branches(pool)
+			modes = read_only_branches(pool)
 		except OSError as e:
 			unread_modes = f'the modes of the disks of pool {pool} cannot be read: {e.strerror or e}'
-		else:
-			if found is not None:
-				modes = found
-			# [Q75] no modes from this mergerfs: a disk read-only by its mode alone is not seen; the daemon says so once per pool
-			elif record is not None:
-				record.modes_not_read(pool)
 	ids = []
 	unmounted = []
 	failed = []
@@ -6822,7 +6800,7 @@ class PoolGuard:
 		self.states = [(path, state) for path, state in ((path, unread or pool_state(path, mount_table, fstab, vault=path == self.vault))
 			for path in map(os.path.normpath, paths)) if state is not None]
 		# the table without the mounts that another user serves, whatever type they give themselves, built only where a pool is asked, and once
-		seen = functools.cache(lambda: [mount for mount in mount_table or () if not other_users_mounts([mount])])
+		seen = functools.cache(lambda: [mount for mount in mount_table or () if not (mount[1][5:] and other_users_mounts([mount]))])
 		def tell_of(vault):
 			states = with_pools_below([state for path, state in self.states if (path == self.vault) == vault], mount_table or [])
 			pools = pools_to_ask(states, mount_table)
@@ -6849,7 +6827,7 @@ class PoolGuard:
 
 	def mounted(self, mount_table:list) -> set:
 		'''The mounts of mount_table that belong into mounts, those that only their own user can look into left out (private_mount()).'''
-		mount_table = [mount for mount in mount_table if not private_mount(mount[1])]
+		mount_table = self.held and [mount for mount in mount_table if not private_mount(mount[1])]
 		return {place + '/' for path, state in self.held for place in pool_inner_mounts(mount_table, real_path(path), state)}
 
 	def out(self, place:str) -> 'str | None':
@@ -7205,8 +7183,9 @@ def as_shown(rels, monitor_path:str, held:list) -> dict:
 	{each of rels, inner mount points (paused_inner_mounts()): the folder rel at which monitor_path shows it}: itself, or for one below a disk of a pool where that pool shows it, mounted or not ('' where it shows as monitor_path, or as a
 	folder above it). held gives the pools, as (a path, the PoolState of the pool that holds it, or None): of monitor_path, and of the pools mounted in it (PoolGuard.held).
 	'''
-	root, mounts = real_path(monitor_path), [(rel[:-1], ()) for rel in rels if rel.startswith('/')]
-	shown = {place: path for at, pool in held if pool is not None for place, path in pool_inner_mounts(mounts, real_path(at), pool).items()}
+	mounts = [(rel[:-1], ()) for rel in rels if rel.startswith('/')]
+	shown = {place: path for at, pool in held if mounts and pool is not None for place, path in pool_inner_mounts(mounts, real_path(at), pool).items()}
+	root = shown and real_path(monitor_path)
 	return {**{rel: rel for rel in rels}, **{place + '/': '' if path == root else os.path.relpath(path, root) + '/' for place, path in shown.items()}}
 
 def gives_rights(shown:tuple, held:tuple) -> bool:
@@ -7272,9 +7251,9 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	any disk. Not where a place below a disk is remembered for it, which answers for itself, nor for a rel of alone, which no commit remembered: no file of it is known to be in the vault. alerts, when given (the batch's start, do_backup()), gets
 	{rel: (the folder asked, what mount_out() said of it)} for each whose pause hides entries, or may (report_paused_places()).
 	'''
-	root = real_path(monitor_path)
+	root = remembered and real_path(monitor_path)
 	# what the pool shows of a disk mounted below one of its own is mounted, and asked at that place alone
-	shown = set() if pool is None else {*pool_inner_mounts(mount_table, root, pool).values()} - {point for point, _ in mount_table}
+	shown = set() if pool is None or not remembered else {*pool_inner_mounts(mount_table, root, pool).values()} - {point for point, _ in mount_table}
 	places = as_shown(remembered, monitor_path, [(monitor_path, pool)])
 	known = {places[rel] for rel in remembered if rel.startswith('/')}
 	paused = set()
@@ -7299,7 +7278,7 @@ def carried_along(remembered:list, backup_entries:dict, monitor_path:str, mount_
 	not, and the replay takes along what the vault holds of them. A folder that one of pools (PoolGuard.pools) shows was renamed on each disk of that pool too, but where the disks say otherwise; not in a pool that another user serves,
 	as which disks it has is that user's word (pools_to_ask()).
 	'''
-	root, carried, pools = real_path(monitor_path), remembered, pools_to_ask(pools, mount_table)
+	root, carried, pools = remembered and real_path(monitor_path), remembered, pools_to_ask(pools if remembered else [], mount_table)
 	def places(folder:str) -> list:
 		rel = os.path.relpath(folder, monitor_path)
 		return [place + '/' for place in (rel, *disk_places(os.path.join(root, rel), mount_table, pools))]
@@ -7820,7 +7799,7 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str,
 	# is open already, a comparison's, is left open
 	opened = not manifest.in_transaction
 	manifest.begin()
-	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(os.path.relpath(path, monitor_path))]
+	untracked = [path for path, values in backup_entries.items() if values.event == 'delete' and not manifest.tracks(rel_in(path, monitor_path))]
 	for path in untracked:
 		del backup_entries[path]
 	# apart: the folders that tell the cases apart, as nearly all do, of which one new file with an ASCII name is asked. A share's client can go on saying that nothing is at a name it removed, which says nothing of the folder: so no word is
@@ -7828,11 +7807,11 @@ def fit_to_rows(backup_entries:dict, manifest:'VaultManifest', monitor_path:str,
 	listings, apart, taken = {}, set(), set() if touched is None else {rel.lower() for rel in touched.left}
 	# the files, in the order of their paths: a share's client answers from a folder's listing once it has one, so what is asked first tells what the folder does
 	for path in sorted(path for path in backup_entries if not path.endswith('/')):
-		values, rel = backup_entries[path], os.path.relpath(path, monitor_path)
+		values, rel = backup_entries[path], rel_in(path, monitor_path)
 		held = manifest.lookup(rel) is not None
 		if values.event == 'create' and held:
 			backup_entries[path] = values._replace(event='modify')
-		elif values.event == 'modify' and values.source_path is not None and not held and manifest.lookup(os.path.relpath(values.source_path, monitor_path)) is None:
+		elif values.event == 'modify' and values.source_path is not None and not held and manifest.lookup(rel_in(values.source_path, monitor_path)) is None:
 			backup_entries[path] = values._replace(event='create')
 		if not held and touched is not None and values.event != 'delete' and GREEN_LIGHT.is_set() and (os.path.dirname(rel) not in apart or not os.path.basename(rel).isascii()) and os.path.basename(rel) not in listings.get(os.path.dirname(path), ((),))[0]:
 			# one that cannot be looked at stays as it is named
@@ -8139,9 +8118,9 @@ class fs_signature_monitor:
 FS_SIGNATURE_MONITOR = fs_signature_monitor()
 
 #%% ---- Backup ----
-def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,monitor_path:str,vault_path:str,vaultInfo:VaultInfo = None,
-			 manifest:'VaultManifest' = None,skip_list:'SkipList' = None,root_mount = None,reported:set = None,pool_guard:'PoolGuard' = None,job:JobControl = None,
-			 mount_table:list = None, files:list = ()) -> tuple:
+def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,monitor_path:str,vault_path:str,vaultInfo:VaultInfo,
+			 manifest:'VaultManifest',mount_table:list,skip_list:'SkipList' = None,root_mount = None,reported:set = None,pool_guard:'PoolGuard' = None,*,job:JobControl,
+			 files:list = ()) -> bool:
 	'''
 	Fold a batch's scan events (scan_folders, the folders they name) and the files its look found readable again (files, absolute paths,
 	unread_to_scan()) into its backup_entries: each scanned folder is compared with the latest version, and so is each file not at or
@@ -8151,78 +8130,58 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 	a file is not replayed beside its compare, and a move from it becomes a create of its target. A folder inside another scanned one is
 	compared with it, and so is a file under one; one in a paused inner mount compares nothing, and neither does one at or under a folder that the batch renames, at either name. With neither a folder nor a file nothing
 	is compared. The line names the folders, and the files as a count.
-	Returns (vaultInfo, manifest, full_comparison): full_comparison asks for the whole tree instead, for a scan of the
+	Returns whether the whole tree is to be compared instead: for a scan of the
 	monitored path itself, a vault with no version yet or a cut batch to roll forward. JobFailure is raised, before anything is compared, when the
 	monitored path no longer shows the filesystem root_mount fingerprints. reported holds the unreadable paths this batch
 	already logged. pool_guard goes to each comparison (delta_generate_backup_entries()), and its state of the pool holding
-	monitor_path to the paused inner mounts (paused_inner_mounts()). With no vaultInfo the vault is
-	scanned, which can change it, so under the job's locks: job (a JobControl) is whose wait that is, and a stop during it
-	returns with nothing compared. mount_table is the batch's (backuper()), read when None; the vault's time unit is read from it once a manifest is
-	there (VaultManifest.time_unit, vault_time_unit(), by pool_guard's state of the job vault's pool), and each comparison takes a monitored time
+	monitor_path to the paused inner mounts (paused_inner_mounts()). vaultInfo and manifest are the job's scan of the vault and its open
+	database (manifest None only where vaultInfo has a cut batch to roll forward), and mount_table the batch's (backuper()): the vault's time unit is read from it
+	(VaultManifest.time_unit, vault_time_unit(), by pool_guard's state of the job vault's pool), and each comparison takes a monitored time
 	against one the vault keeps at it.
 	'''
 	scopes = scan_scopes(monitor_path,scan_folders)
 	if scopes == ['']:
-		return vaultInfo, manifest, True
+		return True
 	if not scopes and not files:
-		return vaultInfo, manifest, False
-	if mount_table is None:
-		mount_table = current_mount_table()
+		return False
 	check_monitored_mount(monitor_path,mount_table,root_mount)
 	job_vault = os.path.join(vault_path,job_name)
-	if not vaultInfo or not vaultInfo.vault_info_dict:
-		locks = BackupLocks(job_name, job=job)
-		if not locks.take():
-			return vaultInfo, manifest, False
-		try:
-			vaultInfo = get_vault_info(job_vault_path=job_vault,manifest=manifest)
-		finally:
-			locks.release()
 	if not vaultInfo.vault_info_dict or vaultInfo.tree is not None:
 		# nothing to compare with: the first backup copies the whole tree. a cut batch's tree is compared whole by its roll-forward
-		return vaultInfo, manifest, True
-	# a manifest opened here is closed here if the comparison raises, as the caller never gets it back
-	opened_manifest = manifest is None
-	if opened_manifest:
-		manifest = VaultManifest(job_vault)
-	try:
-		# the pool the vault is on and its time unit, from the batch's looks, on the manifest given or opened here: do_backup() sets both again
-		manifest.pool = None if pool_guard is None else pool_guard.state_of(job_vault)
-		manifest.time_unit = vault_time_unit(mount_table, job_vault, manifest.pool)
-		latest_version_info = vaultInfo.vault_info_dict[next(reversed(vaultInfo.vault_info_dict))]
-		# the batch's guard holds the pool of the monitored path, whose disks' mounts below its place are inner mounts too
-		remembered = carried_along(remembered_inner_mounts(manifest,latest_version_info.path),backup_entries,monitor_path,mount_table,[] if pool_guard is None else pool_guard.pools)
-		paused = paused_inner_mounts(monitor_path,remembered,mount_table,None if skip_list is None else skip_list.skips,pool=None if pool_guard is None else pool_guard.state_of(monitor_path))
-		if job is not None and paused:
-			# mounted, and its device does not answer: what is left out here is compared once it does ( told_paused() )
-			job.unread_mounts.update(paused & inner_mount_rels(mount_table,monitor_path,pool=None if pool_guard is None else pool_guard.state_of(monitor_path)))
-		# not a folder that the batch renames, at either name: compared here, before the replay, it would read as deleted at the old one and made anew at the new one. The check after the replay compares both whole ( touched_scopes() )
-		renamed = {os.path.relpath(name,monitor_path) + '/' for path, values in backup_entries.items() if values.event == 'move' and path.endswith('/') for name in (path,values.source_path)}
-		scopes = [rel for rel in scopes if not at_or_under(rel,renamed)]
-		# the files a scope's walk does not compare
-		alone = [path for path in files if not at_or_under(os.path.relpath(path,monitor_path) + '/',scopes)]
-		rels = [os.path.relpath(path,monitor_path) for path in alone]
-		what = [', '.join(scopes)] if scopes else []
-		if rels:
-			what.append(f'{len(rels)} file{"" if len(rels) == 1 else "s"}')
-		if what:
-			backuperTeeLogToTl(job_name,f'Comparing {" and ".join(what)} with the vault')
-		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes] + [path + '/' for path in alone])
-		if reported is None:
-			reported = set()
-		# with reported, a file that fails again is fed again, as a folder is
-		for scope_rel in scopes + ([TouchedScopes([rel + '/' for rel in rels], rels)] if rels else []):
-			if not GREEN_LIGHT.is_set():
-				break
-			found = OrderedDict()
-			delta_generate_backup_entries(found,latest_version_info,monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,
-				reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard)
-			backup_entries.update(found)
-	except BaseException:
-		if opened_manifest:
-			manifest.close()
-		raise
-	return vaultInfo, manifest, False
+		return True
+	# the pool the vault is on and its time unit, from the batch's looks: do_backup() sets both again
+	manifest.pool = None if pool_guard is None else pool_guard.state_of(job_vault)
+	manifest.time_unit = vault_time_unit(mount_table, job_vault, manifest.pool)
+	latest_version_info = vaultInfo.vault_info_dict[next(reversed(vaultInfo.vault_info_dict))]
+	# the batch's guard holds the pool of the monitored path, whose disks' mounts below its place are inner mounts too
+	remembered = carried_along(remembered_inner_mounts(manifest,latest_version_info.path),backup_entries,monitor_path,mount_table,[] if pool_guard is None else pool_guard.pools)
+	paused = paused_inner_mounts(monitor_path,remembered,mount_table,None if skip_list is None else skip_list.skips,pool=None if pool_guard is None else pool_guard.state_of(monitor_path))
+	if paused:
+		# mounted, and its device does not answer: what is left out here is compared once it does ( told_paused() )
+		job.unread_mounts.update(paused & inner_mount_rels(mount_table,monitor_path,pool=None if pool_guard is None else pool_guard.state_of(monitor_path)))
+	# not a folder that the batch renames, at either name: compared here, before the replay, it would read as deleted at the old one and made anew at the new one. The check after the replay compares both whole ( touched_scopes() )
+	renamed = {os.path.relpath(name,monitor_path) + '/' for path, values in backup_entries.items() if values.event == 'move' and path.endswith('/') for name in (path,values.source_path)}
+	scopes = [rel for rel in scopes if not at_or_under(rel,renamed)]
+	# the files a scope's walk does not compare
+	alone = [path for path in files if not at_or_under(os.path.relpath(path,monitor_path) + '/',scopes)]
+	rels = [os.path.relpath(path,monitor_path) for path in alone]
+	what = [', '.join(scopes)] if scopes else []
+	if rels:
+		what.append(f'{len(rels)} file{"" if len(rels) == 1 else "s"}')
+	if what:
+		backuperTeeLogToTl(job_name,f'Comparing {" and ".join(what)} with the vault')
+	drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes] + [path + '/' for path in alone])
+	if reported is None:
+		reported = set()
+	# with reported, a file that fails again is fed again, as a folder is
+	for scope_rel in scopes + ([TouchedScopes([rel + '/' for rel in rels], rels)] if rels else []):
+		if not GREEN_LIGHT.is_set():
+			break
+		found = OrderedDict()
+		delta_generate_backup_entries(found,latest_version_info,monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,
+			reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard)
+		backup_entries.update(found)
+	return False
 
 def command_to_close(job_vault:str) -> str:
 	'''
@@ -8431,7 +8390,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		with to_process_lock:
 			to_process.take()
 		to_process_flag.clear()
-		full_comparison = True
+		# and the mount table that shares_in() was last asked by
+		full_comparison, shares_table = True, None
 		# the start's scan: the first batch does not scan again
 		vaultInfo = scanned
 		# the scan, with the paths a cut batch had recorded, is let go with the first batch
@@ -8512,9 +8472,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				folders, scan_files = unread_to_scan(unread, monitor_path, inner_rels, pool_guard.tell, reported)
 				scan_folders += folders
 			if (scan_folders or scan_files) and not full_comparison:
-				vaultInfo,manifest,full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
-					vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,reported=reported,pool_guard=pool_guard,job=job,
-					mount_table=table[0].mount_table,files=scan_files)
+				full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
+					vaultInfo=vaultInfo,manifest=manifest,mount_table=table[0].mount_table,skip_list=skip_list,root_mount=root_mount,reported=reported,
+					pool_guard=pool_guard,job=job,files=scan_files)
 				if not running():
 					break
 				walked = not full_comparison
@@ -8729,9 +8689,8 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	'''
 	root = os.path.abspath(monitor_path)
 	def rel_of(path):
-		rel = os.path.relpath(os.path.abspath(path), root)
 		# the root itself, or a path outside it, is None
-		return None if rel == '.' or rel == '..' or rel.startswith('../') else rel
+		return None if (rel := rel_in(path, root)) in ('.', '..') or rel.startswith('../') else rel
 	subtrees = set()
 	paths = set()
 	folders = WrittenFolders()
@@ -8741,8 +8700,8 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	for event in events:
 		if event.event in ('scan', 'full_scan', 'self_destruct'):
 			continue
-		named_root = named_root or os.path.abspath(event.path) == root
 		rels = [rel_of(event.path)]
+		named_root = named_root or rels[0] is None and os.path.abspath(event.path) == root
 		if event.event == 'move' and event.moved_from:
 			rels.append(rel_of(event.moved_from))
 		if event.event in ('create', 'delete', 'move'):
@@ -9204,7 +9163,9 @@ def change_events_to_backup_entries(change_events:deque, monitor_path:str = None
 		if to_add:
 			# derive the wall clock time of this specific event from its monotonic timestamp
 			iso_time = (datetime.datetime.now() - datetime.timedelta(seconds=time.monotonic() - changeEvent.monotonic_time)).isoformat()
-			backuperTeeLogToTl(abs_path,f'Adding {event} on {abs_path} at {iso_time} with source {abs_moved_from}')
+			# (the replay logs it, or the folder above it that takes it along: a folder made or deleted whole is one line)
+			if DEBUG:
+				backuperTeeLogToTl(abs_path,f'Adding {event} on {abs_path} at {iso_time} with source {abs_moved_from}')
 			backup_entries[abs_path] = BackupEntryValues(iso_time,event,abs_moved_from)
 			entry_when[abs_path] = carry_bound if carried_on else when
 			# one carried by a later move goes after the moves, at its place once they are made
@@ -14542,7 +14503,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	# has no row of it ( untracked_folder_above() ). the parents found real are kept, as an entry's siblings share the lstat
 	real_parents = set()
 	def under_untracked_folder(path):
-		parts = os.path.relpath(path, monitor_path).split('/')[:-1]
+		parts = rel_in(path, monitor_path).split('/')[:-1]
 		if not parts:
 			return False
 		parent = os.path.join(newest_path, *parts)
@@ -14573,8 +14534,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	def folder_counts(key, path, st):
 		# whether a folder's create or modify whose lstat st found a folder changes the version (spec 9): the first of rules 1 to 5 below that
 		# holds. none does: it drops out, with the lines of the names the walk would leave out, and its UNREADABLE line when it cannot be listed
-		rel = os.path.relpath(path, monitor_path)
-		# the lines of the listed names a rule leaves out, and the listing's error
+		rel = rel_in(path, monitor_path)
+		# the lines of the listed names the rule leaves out, and the listing's error
 		left, error = [], None
 		try:
 			# opened as the walk opens a folder below its root, never through a link put at its place since the lstat ( iter_tree_entries() )
@@ -14628,11 +14589,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
-		rel = os.path.relpath(path, monitor_path)
-		copied = not key.endswith('/')
+		rel = rel_in(path, monitor_path)
 		if values.event == 'move':
 			source = values.source_path.rstrip('/')
-			source_rel = os.path.relpath(source, monitor_path)
+			source_rel = rel_in(source, monitor_path)
 			if manifest.tracks(source_rel):
 				answer = refused(source_rel, manifest.tracks)
 				if answer is not None or vault_path_too_long(kept_bytes, source_rel, False):
@@ -14701,7 +14661,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			if folder_counts(key, path, st):
 				return False
 			continue
-		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
+		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(rel_in(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
 		# an entry the vault cannot keep for what it is ( a file too long, a FIFO, a socket or a device node ): its copy is left out with its line ( copy_entry() ), so
@@ -14750,14 +14710,14 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			continue
 		finally:
 			os.close(fd)
-		if values.event == 'attrib' and matches_row(path, st, os.path.relpath(path, monitor_path), tail=tail, copy=True):
+		if values.event == 'attrib' and matches_row(path, st, rel_in(path, monitor_path), tail=tail, copy=True):
 			# spec 9 (p2e): an attrib of a file whose row, tail, extended attributes and copy in the version are what it is changes nothing. the
 			# compare hashes the tail read above (st is that handle's), opening nothing more: an OSError of it is a change, never the file's
 			# UNREADABLE line
 			continue
 		return False
 	for path in links:
-		rel = os.path.relpath(path, monitor_path)
+		rel = rel_in(path, monitor_path)
 		if kind_in_version(os.path.join(newest_path, rel)) is not None:
 			return False
 		try:
@@ -16271,7 +16231,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 		else:
 			answers = dict(answer for copies in groups.values() for answer in left_out(copies))
 		for copy in pending:
-			rel = os.path.relpath(copy.dest_path, version_path)
+			rel = rel_in(copy.dest_path, version_path)
 			# a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
 			real = real_folders_to(version_path, rel, missing_ok=True, strict=True)
 			side, error = outcome(copy)
@@ -18170,7 +18130,7 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, folder_times:bool = False, unit:int = 1, many_names = None, job_name:str = ''):
 	'''
-	Compare one tracked entry for delta generation, on the compare pool. One that shows the inode number and the change time its row keeps is what it was when it was last found the same as its copy, or was copied: it is
+	Compare one tracked entry for delta generation, on a thread of the comparison's or on the job's own. One that shows the inode number and the change time its row keeps is what it was when it was last found the same as its copy, or was copied: it is
 	compared by its lstat alone, and nothing of it is opened. Of any other file the last HASH_SIZE bytes are compared with the row's (compare_monitor_entry()). One that shows a change time that is not the row's has its
 	first bytes compared with the copy's too (same_start()), and any entry that does its extended attributes (xattrs_differ(): an attrib where they alone differ). A user's symlink, which keeps none here, and a row of
 	a 0.54 referenced backup's link have neither compared, and keep no look. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
@@ -18569,28 +18529,35 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			os.stat(monitor_path)
 		except OSError as e:
 			raise JobFailure(f'cannot read {monitor_path}: {e}')
-	pending = deque()
+	# the entries met, in the order of the walk, in parts: those handed over, each with what it came to or the Future of it, and the one being filled. of each entry: (the entry, its rel, its row, what is known of it with no look, else None)
+	pending, part = deque(), []
 	# {the rel of each entry met: the look that its row is to get, of one that was opened and found the same as its copy, NO_LOOK for any other}
 	seen = {}
 	compared = 0
 	recorded = 0
+	# how many entries were handed over to be looked at, and how many of part are to be; what is said of one that is not; and whether the comparison ended, as by an error
+	looked, to_look, untold, ended = 0, 0, (None, None, None), threading.Event()
 	walk_errors = []
 	path_errors = []
 	renamed = renamed_to.__contains__
 	def settle(limit):
 		nonlocal recorded
-		while len(pending) > limit:
-			monitor_entry, rel, outcome = pending.popleft()
-			event, found, look = outcome.result() if isinstance(outcome, Future) else outcome
-			if found is not None:
-				manifest.set_records(((rel, found),))
-				recorded += 1
-			seen[rel] = look or NO_LOOK
+		# (what no thread was given is there to be taken)
+		while pending and (len(pending) > limit or not isinstance(pending[0][1], Future)):
+			entries, outcomes = pending.popleft()
+			for (monitor_entry, rel, _, _), (event, found, look) in zip(entries, outcomes.result() if isinstance(outcomes, Future) else outcomes):
+				if found is not None:
+					manifest.set_records(((rel, found),))
+					recorded += 1
+				seen[rel] = look or NO_LOOK
+				if event:
+					backup_entries[monitor_entry] = kinds[event]
 			if len(seen) >= MANIFEST_BATCH_SIZE:
 				manifest.mark_seen(seen, seen.values())
 				seen.clear()
-			if event:
-				backup_entries[monitor_entry] = kinds[event]
+	def judged(entries:list) -> list:
+		# what each came to. once an error ended the comparison (the walk's: a look keeps its own), or the daemon is stopping, nothing more is looked at: a slow disk would hold the job for all that was handed over
+		return [known or (compare_entry(monitor_entry, rel, record, version_path, folder_times, manifest.time_unit, many_names, job_name) if GREEN_LIGHT.is_set() and not ended.is_set() else untold) for monitor_entry, rel, record, known in entries]
 	def walk(rel):
 		return iter_scope_entries(monitor_path,rel,skip=skip,errors=walk_errors,renamed=renamed) if rel else iter_tree_entries(monitor_path,skip=skip,errors=walk_errors)
 	# a subtree as a file, before it became a folder: no row under the subtree, so not found deleted there
@@ -18598,21 +18565,24 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	# the tracked paths gone from the tree, or now of the other kind
 	gone = []
 	# results are taken in walk order, so a new tree still lists each folder before its contents
-	with ThreadPoolExecutor(max_workers=COMPARE_THREADS) as pool:
+	with ThreadPoolExecutor(max_workers=COMPARE_THREADS) as pool, contextlib.ExitStack() as leaving:
+		leaving.callback(ended.set)
 		def compare(monitor_entry, rel):
-			nonlocal compared
+			nonlocal compared, looked, to_look, part
 			record = manifest.lookup(rel)
-			if record is None:
-				pending.append((monitor_entry, rel, ('create', None, None)))
-			else:
-				compared += 1
-				if rel in trusted:
-					# this backup just copied it from the tree, as the kind its rel tells
-					pending.append((monitor_entry, rel, (None, None, None)))
-				else:
-					pending.append((monitor_entry, rel, pool.submit(compare_entry, monitor_entry, rel, record, version_path, folder_times,
-						manifest.time_unit, many_names, job_name)))
-			settle(COMPARE_THREADS * 4)
+			compared += record is not None
+			# one of trusted this backup just copied from the tree, as the kind its rel tells
+			known = ('create', None, None) if record is None else untold if rel in trusted else None
+			# a part is as large as keeps the threads busy, up to COMPARE_PART: of a few entries each is one of its own, as every look can wait for a slow vault, and the last part, looked at after the
+			# others were handed over, takes no longer than a quarter of what they do
+			if len(part) == COMPARE_PART or to_look > looked // (COMPARE_THREADS * 4):
+				pending.append((part, pool.submit(judged, part) if to_look else judged(part)))
+				looked += to_look
+				part, to_look = [], 0
+				# (a second part for each thread, so that none is idle while the oldest is waited for)
+				settle(COMPARE_THREADS * 2)
+			part.append((monitor_entry, rel, record, known))
+			to_look += known is None
 		# the entries the paths found, as X and X/ name the same one
 		path_entries = set()
 		# subtrees and paths in the order of their rels: a folder named only as a path comes before a subtree under it
@@ -18633,6 +18603,8 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 				compare(entry[0], entry[1])
 			if (entry is None or entry[1] != rel) and len(path_errors) == errors and manifest.lookup(rel) is not None:
 				gone.append(rel)
+		# the last part, all there is of one entry, is looked at here, with no thread
+		pending.append((part, judged(part)))
 		settle(0)
 	manifest.mark_seen(seen, seen.values())
 	root_error = next((error for rel, error in walk_errors if not rel), None)
@@ -18690,14 +18662,13 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 			# nor is anything taken in where a kept name was, as of another disk's file where a folder of that name was
 			drop_entries_under(backup_entries, [os.path.join(monitor_path, rel).rstrip('/') + '/' for rel in kept])
 			deleted = [rel for rel in deleted if rel not in kept and kept.isdisjoint(scope_folders(rel))]
-		# what the newest version holds and the list leaves out now is not gone from the tree: the list, or how it is read, changed, and its lines below would not tell
+		# what the newest version holds and the list leaves out now is not gone from the tree: the list, or how it is read, changed, which the replay's line for such a delete would not tell
 		left_out = {rel for rel in deleted if given_skip is not None and given_skip(rel)}
 		skipped = [rel for rel in deleted if rel in left_out or inside_folders(rel, left_out)]
 		if skipped:
 			more, it = (f' and {len(skipped) - 1:,} more', 'them') if skipped[1:] else ('', 'it')
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'The skip list leaves out {os.path.join(monitor_path,skipped[0])}{more}, which the newest version holds: the next version is made without {it}, and older ones keep {it}')
 		for rel in deleted:
-			backuperTeeLogToTl(path=monitor_path,message=f'Deleted file/folder {os.path.join(monitor_path,rel)}')
 			backup_entries[os.path.join(monitor_path,rel)] = kinds['delete']
 	if paths or len(subtrees) != 1:
 		count = len(subtrees) + len(paths)
@@ -18744,6 +18715,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 	walked = []
 	# (path, rel) of what no row tracks
 	doomed = []
+	# {each folder on the way to a scope that a look found: whether it is a real one}: looked at once, as scopes share it and nothing goes before every walk ended. one that is not there is asked again: a pool answers so while a disk does not read, and every later place below it would be taken as missing
+	real = {}
 	for scope in sorted(subtrees):
 		if scope and inside_folders(scope, subtrees):
 			continue
@@ -18755,11 +18728,15 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 		if not scope:
 			folders.append((version_path, ''))
 		else:
-			parent_real = True
 			parts = scope.rstrip('/').split('/')
-			for depth in range(1, len(parts)):
+			above = '/'.join(parts[:-1])
+			parent_real = real.get(above, True)
+			for depth in range(1, len(parts)) if above not in real else ():
+				way = '/'.join(parts[:depth])
 				try:
-					parent_real = stat.S_ISDIR(os.lstat(os.path.join(version_path, *parts[:depth])).st_mode)
+					if way not in real:
+						real[way] = stat.S_ISDIR(os.lstat(os.path.join(version_path, way)).st_mode)
+					parent_real = real[way]
 				except FileNotFoundError:
 					parent_real = False
 				except OSError as e:
@@ -18767,7 +18744,7 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 						# a path past Linux's limit is one the length rule leaves out whole ( vault_path_too_long() ), and a name the vault's
 						# filesystem cannot store one the name rule leaves out whole ( VaultNames, [Q60]: EINVAL or EILSEQ at a rel that
 						# name_unstored() knows ): nothing is there to look at. The same errors at any other rel keep their line
-						backuperTeeLogToTl(path=version_path,error=True,message=f'Cannot look at {os.path.join(version_path, *parts[:depth])}: {e}')
+						backuperTeeLogToTl(path=version_path,error=True,message=f'Cannot look at {os.path.join(version_path, way)}: {e}')
 					parent_real = False
 					unlisted.append(scope)
 				if not parent_real:
@@ -18894,19 +18871,14 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 		manifest = VaultManifest(os.path.dirname(os.path.abspath(latest_version_info.path)))
 	skips = None if skip_list is None else skip_list.skips
 	scopes = scope_rel if isinstance(scope_rel, TouchedScopes) else TouchedScopes([scope_rel], [])
-	if scope_rel:
-		# checked before the transaction, as a scope compared nothing in leaves the manifest as it is. compare_scopes()
-		# passes over each touched scope that is skipped
-		if not isinstance(scope_rel, TouchedScopes) and skips_folder_or_parent(skip_paused(skips, paused), scope_rel):
-			backuperTeeLogToTl(path=monitor_path,message=f'Not comparing {scope_rel}: it is skipped or in an unmounted inner mount')
-			return manifest
-		try:
-			# a scope missing along with the monitored root is not a deleted scope
-			os.stat(monitor_path)
-		except OSError as e:
-			raise JobFailure(f'cannot read {monitor_path}: {e}')
+	# a scan's folder that is left out: nothing is opened for it (compare_scopes() passes over each touched scope that is)
+	if isinstance(scope_rel, str) and skips_folder_or_parent(skip_paused(skips, paused), scope_rel):
+		backuperTeeLogToTl(path=monitor_path,message=f'Not comparing {scope_rel}: it is skipped or in an unmounted inner mount')
+		return manifest
 	version_path = latest_version_info.path
-	manifest.prefetch()
+	if '' in scopes.subtrees:
+		# the places of a batch or of one folder are looked up row by row: reading the whole database ahead would cost more, but where the places are very many and scattered over it, as of a large batch whose entries all fell away
+		manifest.prefetch()
 	manifest.begin(latest_version_info.version_number)
 	said = []
 	many_names = itertools.count()
@@ -19288,16 +19260,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	return total_size, total_inodes
 
 def get_path_fs_info(path:str):
-	# this function gets the filesystem usage information of a path
-	# df --no-sync --output=size,itotal <path>
-	# rtn = multiCMD.run_command(['df','--no-sync','--output=size,itotal',path],quiet=True)
-	# if rtn and rtn[-1]:
-	# 	try:
-	# 		size, inodes = rtn[-1].split(maxsplit=1)
-	# 		return int(size), int(inodes)
-	# 	except:
-	# 		pass
-	# use os.statvfs instead
+	'''The (bytes, inodes) that the filesystem of path has in all, used or not; (0, 0), with an ERROR line, where it cannot be asked.'''
 	try:
 		result = os.statvfs(path)
 		size = result.f_frsize * result.f_blocks
@@ -21733,8 +21696,8 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	renamed in, a flush. Between the two renames newest_path is not there: a reader waits (read_walked()), and a cut leaves the scan to
 	finish it (repair_pool_vault()). The rename from staging can move the folder's mtime, so its times are set again. On a pool each
 	rename's old name is looked at before the flush after it (part_left(), round 0.56.1, spec section 9), as a batch's other folder renames
-	there are (a record's, a folder move, the prune's): a disk read-only by its mode where the pool gives no modes, or a rename policy that
-	picks one disk, renames one disk's part and answers done, so a part still there holding entries raises JobFailure, a cut the next
+	there are (a record's, a folder move, the prune's): a disk that turned read-only meanwhile, or a rename policy that
+	picks one disk, leaves a disk's part behind and answers done, so a part still there holding entries raises JobFailure, a cut the next
 	attempt's scan finishes (finish_tree_rename(), finish_skeleton_rename()), where 0.56 could commit a version that reads wrong. The
 	other renames' looks take whatever is left at the old name for a part, an empty folder on a disk too; these two do not, on purpose,
 	each for its own reason: after the tree's rename, an empty folder at the old name is what finish_tree_rename() leaves on a disk and
@@ -21784,14 +21747,14 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 		writer.flush()
 		os.rename(newest_path, new_path)
 		if pooled and part_left(newest_path):
-			raise JobFailure(f'a disk of the pool left part of {newest_path} behind when it was renamed to {new_path} (a disk read-only by its mode '
-				f"where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename{KEEP_CUT_FOLDER}")
+			raise JobFailure(f'a disk of the pool left part of {newest_path} behind when it was renamed to {new_path} (a disk that turned read-only '
+				f"meanwhile, or a rename policy that picks one disk): the next attempt's scan finishes the rename{KEEP_CUT_FOLDER}")
 		writer.flush()
 		os.rename(skeleton, newest_path)
 		os.utime(newest_path, ns=times, follow_symlinks=False)
 		if pooled and part_left(skeleton):
-			raise JobFailure(f'a disk of the pool left part of the skeleton of {newest_path} in staging when it was renamed in (a disk read-only by its '
-				"mode where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
+			raise JobFailure(f'a disk of the pool left part of the skeleton of {newest_path} in staging when it was renamed in (a disk that turned '
+				"read-only meanwhile, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
 		writer.flush()
 	return writer
 
@@ -22386,7 +22349,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				# nothing of a stopped batch is committed: no more of it is queued
 				return refused
 			backuperTeeLogToTl(path=monitor_path,message=f'Processing {event_source_real_path} {event_values}')
-			event_relative_path = os.path.relpath(path=event_source_real_path,start=monitor_path)
+			event_relative_path = rel_in(event_source_real_path,monitor_path)
 			file_vault_target_path = os.path.join(backup_folder,event_relative_path)
 			isDir = event_source_real_path.endswith('/')
 			# create, modify, attrib, move, delete
@@ -22497,7 +22460,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# also where the vault refused an attribute, as a folder's ( TreeWriter.folder_meta() ). a copy brings its own ( finish_copies() ), and a link keeps no look
 						manifest.set_looks([(*look_of(source),event_relative_path)])
 			elif event_values.event == 'move':
-				link_source_relative_path = os.path.relpath(event_values.source_path,monitor_path)
+				link_source_relative_path = rel_in(event_values.source_path,monitor_path)
 				link_target_relative_path = event_relative_path
 				# we need to wait for copy threads to finish to allow rename, and the copies they made are recorded under
 				# the names they were made for before those rows move
@@ -27774,8 +27737,7 @@ def refuse_pool_split(target:str) -> None:
 	Of the wait's questions it does not ask the create policy (the aside is in target's own folder, which every disk holding a part of target
 	holds too), nor the daemon's record of the disks a pool's mount listed: a disk taken out of the list while mounted refuses no move, and what it
 	holds of target is said by warn_left_copies(). It goes on over a mount table that cannot be read (current_mount_table() gives [], so no pool is
-	named; the commands' pool warning says so) and a mergerfs that gives no modes ([Q75]: a disk read-only by its mode alone is not seen, by the wait
-	either).
+	named; the commands' pool warning says so).
 
 	Of the action policies it asks rename's alone, by the wait's rule (pool_action_policies_problem()): the move is one rename, and the folder that takes
 	target's place is handed over on each disk itself, whatever the policies (hand_over_folders()). Refused wider than the harm: a folder whole on one disk.

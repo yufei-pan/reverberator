@@ -5815,20 +5815,20 @@ def test_a_time_before_1970_on_an_ntfs_vault_makes_no_version(job, fake_pool, ro
 
 
 @pytest.mark.parametrize('typed', ['ntfs3', 'xfs'])
-def test_a_scan_of_a_folder_takes_the_vaults_unit_on_a_manifest_it_opens(job, fake_pool, root_records, monkeypatch, typed):
+def test_a_scan_of_a_folder_sets_the_vaults_unit_on_the_manifest(job, fake_pool, root_records, monkeypatch, typed):
 	# FAILS: [ntfs3] 0.56 compares each file of d with its cut copy exactly (the stand-in's cut, L1): the scan finds a modify of d/c.
 	# pin: [xfs] the same scan finds d/c as a modify, as the exact compare finds the cut copy different (it passes on 0.56 too), which shows
 	# the scan compares and the cut moves a time.
 	# The scan the watcher asks for of a folder (the backuper passes it the manifest it opened at its start, whose unit is 1, its default, until the
-	# scan sets it; this test gives none, as tests/test_r_scan.py does, so the scan opens one, also at unit 1): V0 of L1's shape, its copies cut,
-	# then rv.compare_scanned_folders() as tests/test_r_scan.py calls it, for d. On a vault typed ntfs3 it finds no entry, as the unit it sets from
+	# scan sets it; so has the one that the harness opens here): V0 of L1's shape, its copies cut,
+	# then rv.compare_scanned_folders() for d. On a vault typed ntfs3 it finds no entry, as the unit it sets from
 	# the batch's mount table, before the first comparison, is 100 ns; typed xfs it keeps unit 1 and finds d/c
 	fake_pool.add_mount(job.vault, typed)
 	cut = cut_to_100_ns(monkeypatch, job.job_vault)
 	l1_first_version(job)
 	assert cut
 	entries = OrderedDict()
-	_, manifest, full = rv.compare_scanned_folders(entries, [at(job, 'd')], job.job_name, job.monitor, job.vault)
+	_, manifest, full = compare_folders(job, entries, [at(job, 'd')])
 	assert not full and manifest is not None
 	manifest.close()
 	if typed == 'ntfs3':

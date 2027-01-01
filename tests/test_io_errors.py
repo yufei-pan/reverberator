@@ -6016,7 +6016,7 @@ def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fas
 	# lstats at the look of the next batch and is moved into d right after it (a stand-in wraps rv.unread_to_scan()), the move's event in that
 	# batch (a stand-in for a look made before the move, whose rename comes after the batch's events were queued: no real ordering, which
 	# test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_alone has). Its own compare drops the batch's entries at its
-	# path first, which turns the move into a create of d/top.txt (drop_entries_under()), and finds it gone (compare_scopes()'s "Deleted file/folder" line): the version holds d/top.txt with the new
+	# path first, which turns the move into a create of d/top.txt (drop_entries_under()), and finds it gone (the delete's line in the replay): the version holds d/top.txt with the new
 	# contents and no top.txt, with no walk of the root and no UNREADABLE or error line for the gone path; the check after the replay has
 	# nothing to fix, where the move replayed as a move would take the vault's old top.txt to d/top.txt, for that check to copy again
 	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't', 'd/keep.txt': 'k'})
@@ -6044,7 +6044,7 @@ def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fas
 	assert _whole_tree(scopes) == []
 	newest = committed_versions(job)[-1]
 	assert _read(newest, 'd/top.txt') == 't, changed' and not os.path.lexists(os.path.join(newest, 'top.txt'))
-	assert f'Deleted file/folder {path}' in [message for message, _ in lines]
+	assert [message for message, _ in lines if message.startswith(f'Processing {path} ') and "event='delete'" in message]
 	assert [message for message, _ in lines if message.startswith('Fixed ')] == []
 	assert [message for message, error in lines if error and path in message] == []
 	out = capsys.readouterr()
@@ -6077,6 +6077,7 @@ def test_a_file_read_again_unchanged_says_compared_paths_match_the_vault(job, po
 	finally:
 		backuper.stop()
 	assert scopes == [(['top.txt/'], ['top.txt'])]
+	assert any(message == 'Not comparing disk/: it is skipped or in an unmounted inner mount' for message, _ in lines)
 	assert [message for message, _ in lines if 'match the vault' in message] == ['Compared paths match the vault; no new version for this batch']
 	assert committed_versions(job) == versions
 

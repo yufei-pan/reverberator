@@ -305,7 +305,7 @@ def _back_up_batch(job, to_process, lock, flag, skip_list):
 	scopes = rv.touched_scopes(batch, job.monitor)
 	if scans:
 		root_mount = rv.mount_fingerprint(rv.current_mount_table(), os.path.realpath(job.monitor))
-		rv.compare_scanned_folders(entries, scans, job.job_name, job.monitor, job.vault, skip_list=skip_list, root_mount=root_mount)[1].close()
+		compare_folders(job, entries, scans, skip_list=skip_list, root_mount=root_mount)[1].close()
 	run_backup(job, entries, skip_list=skip_list, touched=scopes if scopes.subtrees or scopes.paths else None)
 
 
