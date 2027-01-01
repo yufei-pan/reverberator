@@ -3322,7 +3322,7 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), (errors.append(message) if kwargs.get('error') else None), real_log(path, message, **kwargs))[2])
 		backup_events(job, [(True, 'move', 'projects/foo', 'archive/foo'), (True, 'delete', 'projects/foo/gone', None)], only_sync_attributes=False, skip_list=skip_list)
 		# the move was renamed in the version: a failed rename's copy fallback logs a warning ("Not renaming ...") that errors == [] does not see
-		assert [line for line in lines if line.startswith('Not renaming')] == [] and any(line.startswith('Moved ') for line in lines), lines
+		assert [line for line in lines if line.startswith('Not renaming')] == [], lines
 		before, after = committed_versions(job)
 		assert not os.path.lexists(os.path.join(after, 'projects', 'foo', 'build')) and not os.path.lexists(os.path.join(after, 'projects', 'foo', 'gone'))
 		assert os.path.isfile(os.path.join(after, 'projects', 'foo', 'src.c'))

@@ -65,7 +65,7 @@ def test_a_walk_lists_nothing_through_a_link_above_its_root(tmp_path, monkeypatc
 		monkeypatch.setattr(os, 'open', opening)
 		backup(job, OrderedDict([event_entry(job, 'box/home/', 'attrib')]), touched=rv.TouchedScopes(['box/home/'], []))
 	else:
-		# the replay's walk, after the batch's estimate
+		# the replay's walk, after the hand-over
 		replay = rv.do_reverb_backup
 		def replaying(*args, **options):
 			monkeypatch.setattr(os, 'open', opening)
@@ -122,7 +122,7 @@ def test_a_folder_that_a_walk_is_in_is_walked_as_what_stands_there(tmp_path, mon
 	capsys.readouterr()
 	lines = []
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda monitor_path, message, error=False, **options: lines.append((message, error)))
-	# the walk that copies, which has made the folder in its version by then, and not the estimate's before it
+	# the walk that copies, which has made the folder in its version by then, and no walk before it
 	turned = turned_in(monkeypatch, folder, turn, when=lambda: glob.glob(os.path.join(glob.escape(job.job_vault), 'V*', 'd')))
 	assert backup(job, OrderedDict([event_entry(job, 'd/', 'create')]) if walk == 'its create' else None)
 	assert turned
@@ -621,7 +621,7 @@ def test_a_leased_file_is_judged_from_what_was_opened(tmp_path, monkeypatch, cap
 		time.sleep(1)
 		fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
 	def vouches(record, source, *args, **options):
-		# the replay's judgement, not the estimate's look by path before it: the file is taken under a lease as it begins
+		# the replay's judgement, not a look by path before it: the file is taken under a lease as it begins
 		if not isinstance(source, rv.Opened):
 			return real(record, source, *args, **options)
 		with held_by_a_lease(path) as leases:
@@ -1686,7 +1686,7 @@ def test_attributes_are_synced_from_the_file_that_was_judged(tmp_path, monkeypat
 	real, turned = rv.record_vouches, []
 	def vouches(record, source, *args, **options):
 		answer = real(record, source, *args, **options)
-		# the replay's judgement, not the estimate's look by path before it
+		# the replay's judgement, not a look by path before it
 		if answer and not turned and isinstance(source, rv.Opened):
 			turned.append(1)
 			rv.rename_exchange(path, other)

@@ -475,7 +475,7 @@ def test_a_restore_onto_a_filesystem_that_takes_less_than_the_file_says_so_once(
 
 @pytest.mark.unit
 def test_the_vault_is_asked_about_a_length_once_a_batch(job, not_read_whole, monkeypatch, takes_1_gib):
-	# pin: the size estimate, the drop-out look and each copy share one answer, so a batch writes one probe for each length
+	# pin: what a batch wants, the drop-out look and each copy share one answer, so a batch writes one probe for each length
 	seed_monitor(job, {'keep': '0'})
 	run_backup(job, backup_size_limit='1Gi')
 	for name in ('x', 'y'):

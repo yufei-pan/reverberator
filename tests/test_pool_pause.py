@@ -457,7 +457,7 @@ def test_a_pool_mounted_again_lets_its_disk_go_with_one_info_line(job, fake_pool
 @pytest.mark.unit
 def test_a_disk_still_out_while_another_joins_the_pool_is_still_waited_for(job, fake_pool, poll_fast, tmp_path):
 	# Task 8's test gap (its second opinion's item 3): a disk taken out of the pool's list, and while it is out another disk joins the
-	# list (mergerfs's control file). The record adds what a list of the same mount shows (PoolBranches.look(), held | listed), so the
+	# list (mergerfs's control file). The record keeps each disk that this mount has listed (PoolBranches.look()), so the
 	# look that reads the new list keeps the disk still out: the job's wait goes on until it is listed again, and the disk that joined
 	# is held from then on. A record that took each list in place of what it held would forget the disk at that look, and the wait end
 	_, b = fake_pool.add(job.vault, ['a', 'b'])

@@ -766,8 +766,7 @@ def another_in_the_place_of_one_moved_away(vault):
 	vault.write({'README': 'new'})
 	vault.move('k', 'kept')
 	vault.backup(('move', 'old', 'readme'), ('create', 'README'), ('move', 'kept', 'k'))
-	newest = os.path.join(vault.job.job_vault, vault.versions()[-1])
-	assert f'Moved {newest}/k to {newest}/kept' in vault.lines
+	assert ('move', 'kept', 'k') in vault.rows()
 	vault.move('Photos', 'album')
 	vault.write({'photos/a': 'other'})
 	vault.backup(('move', 'album/', 'Photos/'), ('create', 'photos/'))

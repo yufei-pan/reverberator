@@ -2461,10 +2461,8 @@ def flush_vault_disks(job_vault:str, job_name:str) -> list:
 # the list's write [Q105]; a whole list whose version folder does not show, on a pool as off one: what that folder held of the version before is
 # found gone by the next comparison, VaultManifest.hold_to_folder()). From round 0.56.1 on its name
 # begins with WHOLE_LIST_FOLDER_PREFIX, which begins with this prefix: every look by this prefix (the scan's removal, finish_r_commit()'s
-# look for a list the database names, the naming of a version's private lists by T-A and T-B) takes both kinds, an older release's too;
-# T-C's naming takes both kinds only where current_version names the folder, and none elsewhere, as the placement of a whole list by its
-# folder's name, whatever the records name, runs before T-C and takes the marked kind alone (place_lone_private_list(), read_job_vault_r();
-# round 0.56.2)
+# look for a list the database names, the naming of a version's private lists by T-B) takes both kinds, an older release's too.
+# Where one without the mark holds a list of a version folder that has none, the scan refuses the vault (read_job_vault()), so nothing after that meets one
 CHANGE_LIST_FOLDER_PREFIX = '.reverberator-change-list-'
 # [Q105] the name a change list is written under in its private folder, before its fsync and its rename to the list's own name
 # (prepare_change_list()). It ends in the list's extension, as tsvz takes its separator from the file's name (.nsv NUL, .csv a comma, .psv a
@@ -3072,114 +3070,32 @@ def raise_inotify_limit(name:str) -> bool:
 	tl.teeok(log_text(f'Raised fs.inotify.{name} to {doubled}, as it was met'))
 	return True
 
-	def increaseInotifyMaxQueueEvents(self,max_events:int = ...):
-		if not self.can_set_max_queued_events:
-			return False
-		return self.setSysctlValues('fs.inotify.max_queued_events',max_events,'max_queued_events')
+def inotify_limit_met() -> bool:
+	'''Whether the kernel has no inotify instance or no watch left for this process's user, asked by one of each of its own, on /: the filesystem that holds a folder can answer a look at it by the same number.'''
+	try:
+		with inotify_simple.INotify() as own:
+			own.add_watch('/', inotify_simple.flags.DELETE_SELF)
+	except OSError:
+		return True
+	return False
 
-	def increaseInotifyMaxUserInstances(self,max_instances:int = ...):
-		if not self.can_set_max_user_instances:
-			return False
-		return self.setSysctlValues('fs.inotify.max_user_instances',max_instances,'max_user_instances')
-
-	def increaseInotifyMaxUserWatches(self,max_watches:int = ...):
-		if not self.can_set_max_user_watches:
-			return False
-		rtn = self.setSysctlValues('fs.inotify.max_user_watches',max_watches,'max_user_watches')
-		rtn2 = self.increaseNoFiles(max_watches)
-		return rtn and rtn2
-
-	def increaseNoFiles(self,nofile:int = ...):
-		global tl
-		if not self.can_set_max_no_files_user:
-			return False
-		if nofile is ...:
-			nofile = self.max_no_files
-		# attempt to increase the open file limit
+def at_inotify_limit(call, refusal:int, name:str):
+	'''
+	What call() gives. Where it fails with the error number refusal and the kernel's limit fs.inotify.<name> is met ( inotify_limit_met() ), that limit is doubled and call() made once more. Where it is not met, another job
+	can have raised it, so call() is made once more too, and what refuses it then is the folder's own filesystem: EIO. Any other OSError is raised, and so is that of the last call.
+	'''
+	for again in (True, False):
 		try:
-			# check if the current value is less
-			if resource.getrlimit(resource.RLIMIT_NOFILE)[0] > nofile:
-				if self.debug:
-					tl.teeprint(log_text(f'Current open file limit is already higher than {nofile}'))
-				else:
-					tl.info(log_text(f'Current open file limit is already higher than {nofile}'))
-				self.max_no_files = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-				return False
-			rtn = self.__increaseSystemNoFiles(nofile)
-			resource.setrlimit(resource.RLIMIT_NOFILE, (nofile, nofile))
-			tl.teeok(log_text(f'Increased open file limit to {nofile}'))
-			self.max_no_files = nofile
-			return rtn
-		except Exception as _:
-			import traceback
-			tl.error(log_text(traceback.format_exc()))
-			tl.teeerror(log_text(f'Failed to increase open file limit to {nofile}'))
-			self.can_set_max_no_files_user = False
-			return False
-
-	def __increaseSystemNoFiles(self,nofile:int):
-		if not self.can_set_max_no_files:
-			return False
-		return self.setSysctlValues('fs.file-max',nofile,'max_no_files')
-
-	def increaseUserInstances(self,count:int = 1):
-		self.current_user_instances += count
-		if self.max_user_instances <= self.current_user_instances:
-			self.increaseInotifyMaxUserInstances(self.max_user_instances * 2)
-		return self.current_user_instances
-	
-	def decreaseUserInstances(self,count:int = 1):
-		self.current_user_instances -= count
-		return self.current_user_instances
-	
-	def increaseUserWatches(self,count:int = 1):
-		self.current_user_watches += count
-		if self.max_user_watches <= self.current_user_watches:
-			self.increaseInotifyMaxUserWatches(self.max_user_watches * 2)
-		return self.current_user_watches
-	
-	def decreaseUserWatches(self,count:int = 1):
-		self.current_user_watches -= count
-		return self.current_user_watches
-
-class inotify_usage:
-	'''
-	What one watchFolder run took from the shared inotify_resource_manager, which it forwards everything to.
-	Closing a run's inotify instance frees all of its watches, so leaving the with block gives back exactly what the run
-	counted, however it ends: a job's retries do not add up in the shared counts.
-	'''
-	def __init__(self, irm:inotify_resource_manager):
-		self.irm = irm
-		self.instances = 0
-		self.watches = 0
-
-	def __getattr__(self, name):
-		return getattr(self.irm, name)
-
-	def __enter__(self):
-		return self
-
-	def __exit__(self, *exc_info):
-		self.irm.decreaseUserWatches(self.watches)
-		self.irm.decreaseUserInstances(self.instances)
-		self.watches = self.instances = 0
-		return False
-
-	def increaseUserInstances(self,count:int = 1):
-		self.instances += count
-		return self.irm.increaseUserInstances(count)
-
-	def decreaseUserInstances(self,count:int = 1):
-		self.instances -= count
-		return self.irm.decreaseUserInstances(count)
-
-	def increaseUserWatches(self,count:int = 1):
-		self.watches += count
-		return self.irm.increaseUserWatches(count)
-
-	def decreaseUserWatches(self,count:int = 1):
-		self.watches -= count
-		return self.irm.decreaseUserWatches(count)
+			return call()
+		except OSError as e:
+			if e.errno != refusal:
+				raise
+			# under the lock the kernel alone is asked, never the filesystem of a folder: one that does not answer would hold up every job
+			with INOTIFY_LIMIT_LOCK:
+				if (met := inotify_limit_met()) and not (again and raise_inotify_limit(name)):
+					raise
+			if not (met or again):
+				raise OSError(errno.EIO, f'{e.strerror}, as its filesystem answers') from e
 
 class WatchNotes:
 	'''
@@ -5014,11 +4930,10 @@ def get_fs_signatures(path:str) -> list:
 	mount_table = current_mount_table() if os.path.isdir(os.path.join(path, '')) else []
 	if not mount_table:
 		return []
-	if not rtnHost.stdout[1].split():
-		return []
-	deviceName = rtnHost.stdout[1].split()[0]
-	mount_table = current_mount_table()
 	held = mount_holding(mount_table, real_path(path))
+	# the table writes a blank in a name as \040. with a ? for each control character the first word alone is the name, as releases that took it from df wrote it into rows
+	words = [] if held is None else re.sub(rb'[\x00-\x1f\x7f]', b'?', unescape_octal(os.fsencode(held[1]))).decode(errors='backslashreplace').split()
+	deviceName = words[0] if words else '-'
 	if held is not None and held[0] in other_users_mounts(mount_table):
 		# whoever serves it wrote its source, which says nothing of a disk
 		return [deviceName]
@@ -5785,10 +5700,14 @@ def disk_failed(mount_table:list, mount_point:str, read:'bool | Callable' = Fals
 			backuperTeeLogToTl(mount_point, f'Cannot tell whether the f2fs disk {mount_point} has failed: {os.path.join(F2FS_SYSFS_PATH, device, "stat", "cp_status")} is not there. Taking it for whole', warning=True)
 		return False
 
+# how many disks the record of a pool takes in beyond one list: many times what any pool has, so that lists that go on changing do not grow it for ever
+POOL_DISKS_HELD = 1000
+
 class PoolBranches:
 	'''
 	The disks each mergerfs pool mount has listed, in the daemon (POOL_BRANCHES): pools maps a pool's mount point to (its
-	mount id, the frozenset of every branch, resolved, that this mount has listed). pool_state() hands it each branch list it
+	mount id, the frozenset of the branches, resolved, that this mount has listed).
+	pool_state() hands it each branch list it
 	reads (look()), so a disk taken out of the list through mergerfs's control file, while still mounted, is a problem of the
 	pool at every look of every job on it, a step's or between steps, until the pool lists it again or is mounted again (a new
 	mount id, whose entry starts from its own list). Nothing is parsed: what mergerfs listed is what is kept, so disks added
@@ -5800,8 +5719,6 @@ class PoolBranches:
 	the lock stays whole.
 	read_only: a command's copy of the daemon's file (vault_pool_warning(), warn_left_copies()), which only answers: its look() never feeds the
 	record, its load() logs nothing and keeps an unreadable file's problem as load_error, and nothing writes it.
-	modes_unread: the pools whose branch list gave no modes to a look of a job vault (modes_not_read()), each said once in an
-	INFO line, in memory alone, touched under the lock.
 	'''
 	def __init__(self, unique_ids:bool = True, read_only:bool = False):
 		self.unique_ids = unique_ids
@@ -5812,22 +5729,6 @@ class PoolBranches:
 		self.lock = threading.Lock()
 		self.pools = {}
 		self.changed = threading.Event()
-		self.modes_unread = set()
-
-	# [Q75] the INFO line of a pool whose mergerfs gives no modes
-	def modes_not_read(self, pool:str) -> None:
-		'''
-		[Q75] The look of a job vault on the pool mounted at pool found no user.mergerfs.branches (read_only_branches() gave None: a
-		mergerfs that does not give it): one INFO line, the first time for the pool in this record (once per pool and daemon run), says that a
-		disk of it set read-only by its mode is not seen there. Read-only (a command's), it logs nothing.
-		'''
-		if self.read_only:
-			return
-		with self.lock:
-			if pool in self.modes_unread:
-				return
-			self.modes_unread.add(pool)
-		tl.info(log_text(f'Pool {pool} gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen'))
 
 	def load(self, path:str, boot:str) -> None:
 		'''
@@ -5882,7 +5783,8 @@ class PoolBranches:
 		branches this mount listed and the list lacks. A mount new to the record (no entry, or one of another id, which this
 		list replaces) lacks none: when the entry it replaces held a branch the list lacks, one INFO line says reverberator
 		no longer waits for it. Read-only, it only answers: the record is neither fed nor replaced, nothing is logged, and
-		changed is not set.
+		changed is not set. A branch that joins the list while another is lacking is held too: files can be moved onto it meanwhile, and would read as deleted once it left again. But once POOL_DISKS_HELD are held,
+		the first list that is whole again has it. With a mount new to the record the pools that are not mounted go.
 		'''
 		listed = frozenset(branches)
 		with self.lock:
@@ -5891,12 +5793,14 @@ class PoolBranches:
 				return sorted(entry[1] - listed) if entry is not None and entry[0] == pool_id else []
 			if entry is not None and entry[0] == pool_id:
 				held = entry[1]
-				if not listed <= held:
-					held = held | listed
+				if not listed <= held and (held < listed or len(held) < POOL_DISKS_HELD):
+					held |= listed
 					self.pools[pool] = (pool_id, held)
 					self.changed.set()
 				return sorted(held - listed)
-			self.pools[pool] = (pool_id, listed)
+			# the table read now, not a caller's: that one can be older than an entry another job made since, which would go. one that cannot be read keeps all
+			mounted = dict(current_mount_table())
+			self.pools = {**{at: kept for at, kept in self.pools.items() if not mounted or at in mounted}, pool: (pool_id, listed)}
 			self.changed.set()
 			let_go = [] if entry is None else sorted(entry[1] - listed)
 		if let_go:
@@ -8069,6 +7973,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	waited = False
 	try:
 		job_vault = os.path.join(vault_path,job_name)
+		if scan_only and not os.path.lexists(job_vault) and vault_disk_problem(job_vault) is None:
+			# no vault to scan, and no disk known to be out that can hold one: none is made for a folder that may never come
+			return
 		def let_go_of_the_vault():
 			# nothing of a job that waits, for its vault or its monitored path, may hold the vault's disk, which has to be unmounted before it can be mounted again (an XFS is refused
 			# beside itself); between batches the database alone does
@@ -8135,6 +8042,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if scanned is not None and not job.limits_told:
 			job.limits_told = True
 			say_limits_passed(job_name,job_vault,scanned,keep_n_versions,backup_size_limit)
+		if scan_only:
+			return
 		wait_for_path(job, monitor_fs_flag, monitor_path, MONITORED_NOT_READY)
 		# batches are compared with the vault only while the monitored path shows the filesystem it shows now
 		root_mount = mount_fingerprint(current_mount_table(),real_path(monitor_path))
@@ -9889,7 +9798,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	7. otherwise: read as R, make_staging when staging is not there.
 	The answer on a pool can be false while a disk leaves (a vault read whole, or a cut tree hidden): the daemon asks its guard after
 	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
-	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
+	(ENOENT, ENOTDIR), which a command reads as no version folder, and a list that cannot be read, or is gone since that listing, which names nothing.
 	Each refusal says what is wrong and the way out, and says that nothing is changed (but a hot journal beside the database, which
 	the daemon's first read-write open of the database rolls back before this check: recorded_layout() when check_vault_layout() opens it,
 	the manifest's own open when the caller has one; a command's read-only open rolls nothing back: said once here, not in each text): the first
@@ -11970,10 +11879,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	scan, with a guard of its own made once every disk is back, never gets the view of a scan taken with a disk gone. What goes by its name
 	alone (the private list folders, staging once
 	repaired, those links aside) is removed once the scan's refusals have passed, unchecked, the named version's list placed first where the
-	database names one above the newest listed (finish_r_commit()), and a whole private list of the orphan whatever it names (above); each
-	refusal's step keeps the version's private list it names (T-A, T-B, T-C), as the removal would take it; T-C names a list of a folder of
-	0.56's prefix only where current_version names the folder, so one elsewhere goes with its folder at that removal (round 0.56.1, [Q105]). So
-	does a whole list whose version folder does not show, on a pool too, where a disk out of its list can hide that folder: the
+	database names one above the newest listed (finish_r_commit()), and a whole private list of the orphan whatever it names (above); the
+	step of T-B keeps the version's private lists it names, as the removal would take them. A whole list
+	whose version folder does not show goes at that removal, on a pool too, where a disk out of its list can hide that folder: the
 	version before, whose files went with that folder, is held against its own at the next comparison (below). A
 	removal that fails is logged and its folder left, the tree rolled forward all the same, as 0.56 had it (remove_unfinished_change_lists():
 	no whole list of the orphan is left there to place, round 0.56.2).
@@ -12770,7 +12678,10 @@ def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1, listings:d
 	if alike is not None and not fits(old_place(version_path, alike, listings)):
 		alike = None
 	parts = rel.split('/')
-	alone = next(iter(names.values())) if len(names) == 1 else None
+	# the name of the one delete, where there is one alone: a roll-forward's keys ( deleted_files() ) come after those names, and are none
+	keys = iter(names)
+	first = next(keys)
+	alone = names[first] if isinstance(first, str) and not isinstance(next(keys, None), str) else None
 	if alone is None:
 		for i, part in enumerate(parts):
 			if names.get(part) is not None:
@@ -15553,15 +15464,13 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 	else:
 		discard_copies(pending)
 
-def entry_metadata(path:'str | int | Opened') -> tuple:
+def entry_metadata(path:'str | Opened') -> tuple:
 	'''
-	What copy_file_meta() copies, except its access time and the names a driver lists of its own, of the entry at path, by lstat, never
-	followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of the kernel's namespaces
-	(xattr_names()) as sorted (name, value) pairs, a long value told by its digest, but the access list's: xattr_told()), so two entries with equal ones need no copy between them. The access time is left out on
-	purpose: a renamed move keeps the old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A
-	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out too: on an ntfs3 vault a moved file is
-	linked, not copied. A filesystem without extended attributes has none. path may be an open file's descriptor: then the file it names, by
-	fstat and through it. Raises OSError.
+	What keeps_rights() compares of a folder: what copy_file_meta() copies, except its access time and the names a driver lists of its own, of the
+	entry at path, by lstat, never followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of
+	the kernel's namespaces (xattr_names()) as sorted (name, value) pairs, a long value told by its digest, but the access list's: xattr_told()). A
+	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out. A filesystem without extended attributes has
+	none. path may be an entry as it was opened (Opened): then that very entry, whatever is at its name by now. Raises OSError.
 
 	Examples:
 		>>> import tempfile
@@ -15571,9 +15480,9 @@ def entry_metadata(path:'str | int | Opened') -> tuple:
 		...     entry_metadata(os.path.join(folder, 'l'))[0], entry_metadata(os.path.join(folder, 'a'))[0] == os.lstat(os.path.join(folder, 'a')).st_mode
 		('link', True)
 	'''
-	if not isinstance(path, str):
-		# a descriptor names its file, and Python refuses follow_symlinks beside one (ValueError)
-		st, no_follow = path.st if isinstance(path, Opened) else os.fstat(path), {}
+	if isinstance(path, Opened):
+		# by its /proc path, which names the very entry: no follow_symlinks, as that would stop at the /proc link
+		st, no_follow = path.st, {}
 	else:
 		path = path.rstrip('/') or path
 		st, no_follow = os.lstat(path), {'follow_symlinks': False}
@@ -19408,8 +19317,8 @@ class BatchSizes:
 	path, that count drops by one, and a failed copy leaves it. So one look at each one at the end tells them all, and no drop
 	anywhere in the tree needs to know. Going by a path would be wrong: mv x y, then a new x, replaces nothing the previous version
 	holds. Nothing but the record's own link, the tree letting its name go (a copy put in its place, a removal of it or of a folder
-	above it) and the no-copy move's link (TreeWriter.link_kept(), which tells linked()) changes that count during a batch, as the
-	prune runs before the hand-over and a version's entry is recorded once. The bytes it is told of a file are what vault_room() gives,
+	above it) and the no-copy move's link (TreeWriter.link_kept(), which tells linked()) changes that count during a batch, as a
+	prune comes before the hand-over or after the commit, never between them, and a version's entry is recorded once. The bytes it is told of a file are what vault_room() gives,
 	from the lstat its caller has: each is of a copy an earlier batch made.
 
 	A user's link kept by a hard link counts its inode in each version holding it, as measure_previous() and the oracle do.
@@ -21800,16 +21709,14 @@ def walk_folder(job_vault:str, folder_name:str, rel:str, listed:dict = None, tel
 					return nowhere(f'{part} is a symlink in {name}')
 				if not at_end and not stat.S_ISDIR(st.st_mode):
 					return nowhere()
-		except (FileNotFoundError, NotADirectoryError):
-			# the first disk that holds the name, or cannot tell
-			untold = next((error for _, error in tell(os.path.dirname(path), name=os.path.basename(path))), None) if tell else None
-			return nowhere() if untold is None else Walked('unreadable', path, None, followed, str(untold))
 		except OSError as e:
-			if e.errno == errno.ENAMETOOLONG:
-				# a name or path too long to use: the daemon reaches its copies by path, so none it made is behind it; one an older release or a moved vault
-				# left past PATH_LIMIT can be, which the reason says
-				past = f', but its path in the vault is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a shorter path of the vault shows whether it is there'
-				return nowhere(f'{"/".join(parts)} is not in {name}{past if len(os.fsencode(path)) > PATH_LIMIT else ""}')
+			if e.errno == errno.ENAMETOOLONG and len(os.fsencode(path)) > PATH_LIMIT:
+				# the daemon reaches its copies by path, so none it made is behind it. one an older release or a moved vault left there can be, so what the version holds there cannot be told, never that it holds nothing
+				return Walked('unreadable', path, None, followed, f'its path in the vault is past the limit of {PATH_LIMIT:,} bytes, where no look reaches: a shorter path of the vault shows whether it is there')
+			if isinstance(e, (FileNotFoundError, NotADirectoryError)) or e.errno == errno.ENAMETOOLONG:
+				# not there, or a name too long to use. the first disk that holds the name, or cannot tell: an older release's entry can lie on a disk of a pool whose own path is longer, past the limit there alone
+				untold = next((error for _, error in tell(os.path.dirname(path), name=os.path.basename(path))), None) if tell else None
+				return nowhere() if untold is None else Walked('unreadable', path, None, followed, str(untold))
 			# a name the vault's filesystem cannot store is at no path of it: a share answers a look at one EINVAL, where no copy of it was ever made. but
 			# one that its folder lists is there: ntfs3 answers EINVAL too for a damaged record
 			if e.errno in NAME_UNSTORED_ERRORS and folder_gone(path):

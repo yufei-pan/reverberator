@@ -4328,12 +4328,12 @@ def ntfs3_names(monkeypatch, root, extra=()) -> dict:
 	return calls
 
 
-@pytest.mark.parametrize('listing', ['xattr_names', 'xattrs_differ', 'entry_metadata', 'entry_metadata_of_a_descriptor', 'extended_attributes'])
+@pytest.mark.parametrize('listing', ['xattr_names', 'xattrs_differ', 'entry_metadata', 'entry_metadata_of_an_opened_entry', 'extended_attributes'])
 def test_a_listing_leaves_out_a_name_without_a_kernel_namespace(tmp_path, monkeypatch, listing):
 	# FAILS: 0.56.1 counts $LXUID, $LXGID, $LXMOD and $KERNEL.PURGE.ESBCACHE as the entry's own; a name of each of the eight namespaces counted.
 	# Spec section 7's test 1: a regular file under a root whose entries list ntfs3's own names (ntfs3_names()), beside one name of each of the eight
 	# namespaces (the stand-in's too: the container refuses most of them to uid 65534). Each listing reads the eight and none of ntfs3's:
-	# xattr_names(), entry_metadata() of the path and of a descriptor, extended_attributes(); xattrs_differ() reads the values of the eight alone
+	# xattr_names(), entry_metadata() of the path and of an opened entry, extended_attributes(); xattrs_differ() reads the values of the eight alone
 	# (the names it compares) and finds no difference between the file and a twin under the root at another mode, which ntfs3 lists as $LXMOD
 	root = tmp_path / 'root'
 	root.mkdir()
@@ -4350,12 +4350,8 @@ def test_a_listing_leaves_out_a_name_without_a_kernel_namespace(tmp_path, monkey
 		found = [name for name, where in calls['get'] if where == path]
 	elif listing == 'entry_metadata':
 		found = [name for name, _ in rv.entry_metadata(path)[4]]
-	elif listing == 'entry_metadata_of_a_descriptor':
-		fd = os.open(path, os.O_RDONLY)
-		try:
-			found = [name for name, _ in rv.entry_metadata(fd)[4]]
-		finally:
-			os.close(fd)
+	elif listing == 'entry_metadata_of_an_opened_entry':
+		found = [name for name, _ in rv.entry_metadata(rv.Opened(path, str(root)))[4]]
 	else:
 		found = list(rv.extended_attributes(path))
 	# a host that labels new files lists security.selinux too, which extended_attributes() leaves out and the others read: not a name this test sets

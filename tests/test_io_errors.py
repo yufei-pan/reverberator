@@ -735,7 +735,7 @@ def test_an_unreadable_file_beside_a_real_change_commits(job, poll_fast, capsys)
 
 
 def test_a_one_file_batch_checks_its_file_once_and_probes_nothing(job, poll_fast, monkeypatch):
-	# fails on main, which makes no check: one lstat, one open and one close of the file before the estimate, and no probe
+	# fails on main, which makes no check: one lstat, one open and one close of the file before the hand-over, and no probe
 	seed_monitor(job, {'a.txt': 'a'})
 	_settled(job)
 	path = os.path.join(job.monitor, 'a.txt')

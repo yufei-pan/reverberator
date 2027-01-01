@@ -368,3 +368,59 @@ def test_the_daemons_start_reads_the_record(job, run_reverberator, tmp_path):
 	assert output.count(line) == 1 and "; starting with no record of the pools' disks" in output
 
 
+@pytest.mark.unit
+def test_the_record_of_a_pool_has_an_end_and_goes_with_the_pool(monkeypatch):
+	# FAILS where the record of a pool whose lists go on changing has no end, or where one is kept for a pool that is gone. Past the end a whole list still takes in what joined
+	monkeypatch.setattr(rv, 'POOL_DISKS_HELD', 5)
+	record, first = rv.PoolBranches(), ['/mnt/a', '/mnt/b']
+	assert record.look('/srv/one', 1, first) == []
+	for n in range(100):
+		assert record.look('/srv/one', 1, ['/mnt/b', f'/mnt/{n}'])[-1] == '/mnt/a'
+	held = [*first, '/mnt/0', '/mnt/1', '/mnt/2']
+	assert record.pools == {'/srv/one': (1, frozenset(held))}
+	assert record.look('/srv/one', 1, [*held, '/mnt/c']) == [] and record.look('/srv/one', 1, held) == ['/mnt/c']
+	# the mount table now, which the record reads as a pool comes in
+	table = [(point, ()) for point in ('/', '/srv/one', '/srv/two', '/srv/three')]
+	mounted = [table]
+	monkeypatch.setattr(rv, 'current_mount_table', lambda: mounted[0])
+	record.look('/srv/two', 2, first)
+	assert sorted(record.pools) == ['/srv/one', '/srv/two']
+	mounted[0] = [mount for mount in table if mount[0] != '/srv/one']
+	record.look('/srv/two', 3, first)
+	assert record.pools == {'/srv/two': (3, frozenset(first))}
+	# a table that cannot be read says of no pool that it is gone
+	mounted[0] = []
+	record.look('/srv/three', 4, first)
+	assert sorted(record.pools) == ['/srv/three', '/srv/two']
+
+
+@pytest.mark.unit
+def test_a_disk_that_joins_a_pool_while_another_is_out_and_leaves_it_again_is_waited_for(job, fake_pool, tmp_path):
+	# FAILS on a draft of round 0.56.12: once the first was back the job went on, and the files that somebody had moved onto the other one meanwhile were in the next version as deleted
+	pool = job.monitor
+	a, _ = fake_pool.add(pool, [fake_pool.add_mount(str(tmp_path / 'mnt' / name)) for name in ('a', 'b')], fstype=None)
+	assert rv.vault_disk_problem(pool) is None
+	fake_pool.leave(pool, a)
+	assert rv.vault_disk_problem(pool) == left_text(pool, a)
+	c = fake_pool.add_mount(str(tmp_path / 'mnt' / 'c'))
+	fake_pool.come_back(pool, c)
+	assert rv.vault_disk_problem(pool) == left_text(pool, a)
+	fake_pool.leave(pool, c)
+	fake_pool.come_back(pool, a)
+	assert rv.vault_disk_problem(pool) == left_text(pool, c)
+	fake_pool.come_back(pool, c)
+	assert rv.vault_disk_problem(pool) is None
+
+
+@pytest.mark.unit
+def test_a_pool_recorded_since_the_callers_mount_table_is_kept(fake_pool, tmp_path):
+	# FAILS where the pools to keep are those of the caller's table: a job whose first look at a pool is slow drops the entry that another job made meanwhile of a pool mounted since, and a disk that then leaves it is not waited for
+	one, two = str(tmp_path / 'one'), str(tmp_path / 'two')
+	fake_pool.add(one, ['a', 'b'])
+	older = rv.read_mount_table()
+	_, branch = fake_pool.add(two, ['c', 'd'])
+	record = rv.PoolBranches()
+	rv.pool_state(os.path.join(two, 'x'), record=record)
+	rv.pool_state(os.path.join(one, 'x'), older, record=record)
+	fake_pool.leave(two, branch)
+	assert rv.pool_state(os.path.join(two, 'x'), record=record).left == (os.path.realpath(branch),)

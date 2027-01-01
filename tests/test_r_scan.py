@@ -7904,7 +7904,7 @@ def test_a_disk_gone_during_the_walk_fails_the_attempt_with_nothing_said_or_writ
 @pytest.mark.parametrize('batch', ['of_a_changed_file', 'after_lost_events', 'the_first', 'the_first_as_its_scan_ends'])
 @pytest.mark.parametrize('gone', ['its_folder', 'its_folder_and_list', 'its_list_and_a_part'])
 def test_a_running_job_whose_newest_version_went_with_a_disk_is_refused_with_a_step(r_job, root_records, fake_pool, monkeypatch, capsys, poll_fast, gone, batch):
-	# FAILS where that batch does not scan the vault first: a traceback (the batch's estimate asks a folder that is not there), or, [its_list_and_a_part], a V3 left cut by
+	# FAILS where that batch does not scan the vault first: a traceback (the batch asks a folder that is not there), or, [its_list_and_a_part], a V3 left cut by
 	# the batch, which finds the list gone only as it commits; and [the_first_as_its_scan_ends] where the attempt first looks at the pool's disks after its scan. A running job's pool is mounted
 	# again without b, which held V2's whole folder, its folder and its change list, or its list and a part of the folder: the next batch, whatever it is (one of events, a whole
 	# comparison, or the attempt's first, whose monitored folder was away since its scan, or whose scan b outlived by a moment), scans the vault first, as an attempt's start does, and is

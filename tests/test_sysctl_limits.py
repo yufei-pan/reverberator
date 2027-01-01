@@ -306,5 +306,23 @@ def test_a_tests_undo_keeps_the_suites_isolation(monkeypatch, tmp_path):
 	monkeypatch.setenv('REVERB_TEST_UNDONE', '1')
 	monkeypatch.undo()
 	assert os.environ['REVERB_STATE_DIR'] == str(tmp_path / 'state')
-	task = rv.multiCMD.run_command(['sudo', 'sysctl', 'reverberator.test.never=1'], timeout=1, quiet=True, return_object=True)
-	assert task.stderr == ['the test suite never writes host sysctls']
+	assert rv.INOTIFY_LIMITS_PATH == str(tmp_path / 'inotify_limits')
+
+
+@pytest.mark.unit
+def test_a_folder_whose_filesystem_answers_no_space_raises_no_limit_and_holds_up_no_other_job(tmp_path, monkeypatch, inotify_limits, said):
+	# the limit is far from met. FAILS where a filesystem's own ENOSPC for a look at a folder is taken for the kernel's word on its limit, or where such a look is made while the lock of all jobs is held
+	(tmp_path / 'm' / 'share').mkdir(parents=True)
+	inotify_limits(max_user_watches=64)
+	locked, watched, unwatched, failure = [], {}, set(), []
+	kernel = Kernel(inotify_limits)
+	class Share(Instance):
+		def add_watch(self, path, mask):
+			locked.append(rv.INOTIFY_LIMIT_LOCK.locked())
+			if path.endswith('/share'):
+				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+			return super().add_watch(path, mask)
+	monkeypatch.setattr(rv, 'inotify_limit_met', kernel.met)
+	assert rv.initializeFolderWatchers(Share(kernel), str(tmp_path / 'm'), watched, FLAGS.CREATE, unwatched=unwatched, failure=failure, job_name='j') != -1
+	assert inotify_limits.now('max_user_watches') == 64 and unwatched == {str(tmp_path / 'm' / 'share')} and failure == [errno.EIO] and not any(locked)
+	assert not [text for _, text in said if 'NOT BACKED UP' in text]

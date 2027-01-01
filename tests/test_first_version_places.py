@@ -309,7 +309,7 @@ def test_a_name_listed_twice_by_a_later_versions_walk(job, monkeypatch, kind, un
 	def listing(path='.'):
 		if not isinstance(path, int):
 			return scandir(path)
-		# the walk that writes alone meets the name again: the estimate lists the folder as it is
+		# the walk that writes alone meets the name again: any other listing of the folder is as it is
 		writing = os.readlink(f'/proc/self/fd/{path}') == os.path.realpath(f'{mon}/d') and 'copy_path' in [frame.name for frame in traceback.extract_stack()]
 		return Listing(scandir(path), ['a', 'b0'], again if writing else ())
 	with monkeypatch.context() as patched:

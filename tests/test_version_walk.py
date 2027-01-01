@@ -188,6 +188,22 @@ def test_a_folder_that_cannot_be_looked_at_is_unreadable(vault, monkeypatch):
 	assert walked.kind == 'unreadable' and 'Input/output error' in walked.detail
 
 
+@pytest.mark.parametrize('error', [errno.ENOENT, errno.ENAMETOOLONG])
+def test_a_name_that_a_pool_does_not_give_is_asked_of_its_disks_before_it_is_missing(vault, monkeypatch, error):
+	# FAILS with ENAMETOOLONG up to 0.56.11: an entry of an older release that lies on a disk whose own path is longer than the pool's, past the limit there alone, read as missing with no word
+	write_version(vault, 1, {'d/': None, 'd/f': 'f'})
+	path, asked = at(vault, 1, 'd/f'), []
+	failing_at(monkeypatch, 'lstat', path, error)
+	def tell(folder, name):
+		asked.append((folder, name))
+		return answers
+	answers = [('/mnt/a', OSError(errno.ENAMETOOLONG, 'File name too long', '/mnt/a/longer/d/f'))]
+	assert rv.walk_version(vault, 1, 'd/f', tell=tell)._replace(st=None) == rv.Walked('unreadable', path, None, [], str(answers[0][1]))
+	assert asked == [(os.path.dirname(path), 'f')]
+	answers = []
+	assert rv.walk_version(vault, 1, 'd/f', tell=tell).kind == rv.walk_version(vault, 1, 'd/f').kind == 'missing'
+
+
 def test_a_link_turned_real_as_it_is_read_is_walked_again(vault, monkeypatch):
 	# a record: lstat saw the forward link, and readlink finds the folder it became
 	forward_chain(vault, 1, 2, {'a/x': 'held'})
@@ -506,8 +522,9 @@ def command(job, capsys, *argv):
 
 def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(job, capsys, tmp_path, monkeypatch):
 	# FAILS: 68ffb80 reads T1's vault backward, by its chain link's text (history exits 0). T5: history and restore of T1's vault exit 1 with the
-	# refusal and write nothing; a vault on R that lost its database and staging is read by its links, with nothing written; a walk or a staging
-	# look that fails is the commands' 'cannot be read' line, exit 1, no traceback; a folder removed during the walk reads as missing
+	# refusal and write nothing, also where its lists cannot be opened (its links tell); a vault on R that lost its database and staging is read
+	# by its change lists, or by its links where those cannot be opened, with nothing written; a staging look that fails is the commands' 'cannot
+	# be read' line, exit 1, no traceback
 	rel, version = hand_made_054(job)
 	write_rule(job)
 	before = untouched(job.job_vault)
@@ -519,7 +536,18 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 	code, out, err = command(job, capsys, 'restore', os.path.join(job.monitor, rel), str(dest), '--version', '1')
 	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [refusal])
 	assert os.listdir(dest) == [] and untouched(job.job_vault) == before
-	# on R, its database and staging lost: V0 holds a/ for real (its x.txt changed in V1) and forwards b.txt, so the walk lists V0/a first
+	# the same vault, none of its lists to be opened
+	real = open
+	lists = [version.change_list for version in rv.list_versions(job.job_vault)]
+	def refused(path, *args, **kwargs):
+		if path in lists:
+			raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'open', refused, raising=False)
+		code, out, err = command(job, capsys, 'history', os.path.join(job.monitor, rel))
+	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [refusal])
+	# on R, its database and staging lost
 	r_job = create_job(str(tmp_path / 'r'))
 	seed_monitor(r_job, {'a/x.txt': 'x1', 'b.txt': 'b'})
 	run_backup(r_job)
@@ -544,23 +572,21 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 	with open(dest / 'x.txt') as f:
 		assert f.read() == 'x1'
 	assert untouched(vault) == before
-	# a staging look or a listing of the walk that fails: the commands' own line, no traceback
-	for name, failing in (('lstat', staging), ('scandir', held)):
-		calls = []
-		with monkeypatch.context() as patched:
-			failing_at(patched, name, failing, calls=calls)
-			code, out, err = command(r_job, capsys, 'history', path)
-		assert calls
-		assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [f'The vault {vault} cannot be read: cannot read {failing} to tell the layout of {vault}: {os.strerror(errno.EIO)}'])
-	# a folder removed during the walk is passed over as missing: the next entry's forward link answers
-	calls = []
+	# a staging look that fails: the commands' own line, no traceback
 	with monkeypatch.context() as patched:
-		failing_at(patched, 'scandir', held, errno.ENOENT, calls=calls)
+		failing_at(patched, 'lstat', staging, calls=[])
 		code, out, err = command(r_job, capsys, 'history', path)
-	assert calls and (code, err) == (0, '')
-	# a/ is passed over as missing and the next entry's forward link answers: the same rows
-	assert history_rows(out) == [('V1', 'modified'), ('V0', 'oldest kept copy')], out
-	assert untouched(vault) == before
+	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [f'The vault {vault} cannot be read: cannot read {staging} to tell the layout of {vault}: {os.strerror(errno.EIO)}'])
+	# the newest list cannot be opened: history reads the vault all the same
+	def opening(path, *args, **kwargs):
+		if path == newest:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'open', opening, raising=False)
+		code, out, err = command(r_job, capsys, 'history', path)
+	# exit 1 by the warning of the list, as for any list that history cannot read
+	assert history_rows(out)[-1:] == [('V0', 'oldest kept copy')] and 'the change list of V1 cannot be read' in err and 'to tell the layout' not in err, (code, out, err)
 
 
 def history_rows(out) -> list:

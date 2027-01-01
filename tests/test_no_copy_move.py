@@ -8,7 +8,7 @@ move through do_backup() with raw events (spec sections 3 to 6): what a batch wa
 links (copy_or_link() in do_reverb_backup()), the size books after it, and the line.
 '''
 import errno, functools, os, shutil, stat, subprocess, threading, time
-from collections import deque
+from collections import OrderedDict, deque
 from types import SimpleNamespace                       # old_copy()'s test below builds a key with it; Task 4's helpers use it too
 
 import pytest
@@ -17,7 +17,7 @@ import reverberator as rv
 from tests import harness
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events, raw_events
-from tests.harness import committed_versions, run_backup
+from tests.harness import jobs_take, committed_versions, counted, run_backup, wanted, wants_of_the_batches
 from tests.test_r_readers import needs_root
 from tests.vault_oracle import check_vault, forward_text, paths_sharing_an_inode, read_view, sizes_by_newest_holder, snapshot_tree
 
@@ -630,7 +630,7 @@ def test_same_file_compares_the_user_attributes_read_through_its_handles(tmp_pat
 	assert rv.same_file(source, kept, buffers(), permits=threading.Semaphore(1)) == inode_of(kept)
 
 
-def test_entry_metadata_and_xattr_names_take_an_open_fd(tmp_path, monkeypatch):     # FAILS: entry_metadata() calls .rstrip() on an int
+def test_entry_metadata_takes_an_opened_entry_and_xattr_names_an_open_fd(tmp_path, monkeypatch):
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	source, _ = a_pair(str(tmp_path), 4096)
 	user_xattrs_or_skip(source)
@@ -644,7 +644,7 @@ def test_entry_metadata_and_xattr_names_take_an_open_fd(tmp_path, monkeypatch): 
 			raise OSError(code, os.strerror(code))
 		return listxattr
 	with open(source, 'rb') as f:
-		assert rv.entry_metadata(f.fileno()) == rv.entry_metadata(source)
+		assert rv.entry_metadata(rv.Opened(source, str(tmp_path))) == rv.entry_metadata(source)
 		assert rv.xattr_names(f.fileno()) == rv.xattr_names(source) == ['user.x']
 		monkeypatch.setattr(os, 'listxattr', answering(errno.ENOTSUP))
 		assert rv.xattr_names(f.fileno()) == [] and calls
@@ -1623,7 +1623,7 @@ def filled_over(path, pieces) -> None:
 
 def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	# FAILS: the stand-in is never reached on the base. An old_copy() stand-in that acts only on its first call made while replaying().on
-	# (the estimate asks old_copy() first, before the hand-over: acting there would remove the file before the replay's walk, and the test
+	# (batch_wants() can ask old_copy() first, before the hand-over: acting there would remove the file before the replay's walk, and the test
 	# would pass without the copy step's own handling) removes the monitored file and calls the real one: copy_path()'s lstat
 	# has seen the file, the open for the compare does not, so nothing is compared and the file goes to the copy, which finds no
 	# source: today's line, no row, no link
@@ -2088,8 +2088,8 @@ def test_a_failed_look_at_the_version_before_is_a_copy(job, monkeypatch):
 
 def test_the_verification_links_too(job, monkeypatch):
 	# FAILS: a copy is another inode on the base. An iter_tree_entries() stand-in, armed by replaying().on and one-shot, leaves n/big/a out of
-	# the first listing made while replaying whose root is n's: that is the replay's walk of n, which the estimate's own walk of n (made before
-	# the hand-over) cannot take away; the verification, which lists n after it, finds the file missing and links it
+	# the first listing made while replaying whose root is n's: that is the replay's walk of n, which a walk of n made before
+	# the hand-over cannot take away; the verification, which lists n after it, finds the file missing and links it
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
 	state, real, left, dropped = replaying(monkeypatch), rv.iter_tree_entries, [], []
@@ -2140,6 +2140,32 @@ def test_a_roll_forward_links_what_the_cut_batch_moved(job, monkeypatch):
 	assert_right(job, expected)
 
 
+@pytest.mark.parametrize('case', ['deletes_alone', 'deletes_and_a_new_file'])
+def test_a_roll_forward_asks_for_the_deleted_files_only_where_the_batch_can_copy(job, monkeypatch, case):
+	# FAILS where a batch of deletes keeps two keys a deleted file: a removed folder can hold a million. The folders that stay come as 'attrib' entries, as their times changed
+	expected = first_version(job, {'d/a': os.urandom(5000), 'd/b': os.urandom(5000), 'k': 'k'})
+	os.remove(at(job, 'd/a'))
+	if case == 'deletes_and_a_new_file':
+		put(job.monitor, 'new', 'n')
+	asked, real = [], rv.deleted_files
+	monkeypatch.setattr(rv, 'deleted_files', lambda *args: asked.append(args) or real(*args))
+	cut_then_rolled_forward(job, expected, [(False, 'delete', 'd/a', None)])
+	assert bool(asked) == (case == 'deletes_and_a_new_file')
+	assert_right(job, expected)
+
+
+def test_a_stop_ends_the_look_at_the_deleted_files_and_at_what_a_batch_wants(job, monkeypatch):
+	# FAILS where either walk goes on past a stop: a removed folder of a million files is a look a file that `systemctl stop` would wait for
+	first_version(job, {'old/a': os.urandom(5000)})
+	entries = OrderedDict([(at(job, 'old/a'), rv.BackupEntryValues('t', 'delete', None))])
+	put(job.monitor, 'new', 'n')
+	created = OrderedDict([(at(job, 'new'), rv.BackupEntryValues('t', 'create', None))])
+	tree = committed_versions(job)[-1]
+	assert rv.deleted_files(entries, job.monitor, tree, 1) and wanted(job, created) != (0, 0)
+	monkeypatch.setattr(rv, 'GREEN_LIGHT', threading.Event())
+	assert rv.deleted_files(entries, job.monitor, tree, 1) == {} and wanted(job, created) == (0, 0)
+
+
 def test_a_roll_forward_tells_files_of_one_size_and_time_apart_by_their_names(job):
 	# FAILS where size and time alone say which file moved, as the parts of a large file unpacked from an archive have the same: one of them is linked, and the others are copied whole. No name of the folder is left here
 	expected = first_version(job, {f'old/part{n}': os.urandom(5000) for n in range(4)})
@@ -2149,6 +2175,27 @@ def test_a_roll_forward_tells_files_of_one_size_and_time_apart_by_their_names(jo
 	assert_right(job, expected)
 
 
+def test_a_roll_forward_links_each_of_two_alike_files_of_a_renamed_folder_from_its_own(job, monkeypatch):
+	# FAILS where the keys that a roll-forward adds count as deletes' names: the one name that was deleted was then not looked under, both files were taken for one old file and the other was copied whole, which a disk that is full cannot take
+	put(job.monitor, 'old/one/f', os.urandom(5000))
+	shutil.copytree(at(job, 'old/one'), at(job, 'old/two'))
+	expected = first_version(job, {})
+	mv(job, 'old', 'new')
+	wants = wants_of_the_batches(job, monkeypatch)
+	cut_then_rolled_forward(job, expected, into_new('old', 'new'))
+	assert one_inode(job, 'old/one/f', 'new/one/f') and one_inode(job, 'old/two/f', 'new/two/f')
+	assert wants[-1] == folders_charge(job, 'new')
+	assert_right(job, expected)
+
+
+def test_a_roll_forward_with_no_deleted_name_goes_by_size_and_time_and_the_files_own_names(job):
+	# FAILS where the one key of a file deleted stands for the one deleted name: two folders of one name moved give no name, and each part, alike in size and time with the others, is told by its own name alone
+	parts = {f'a/old/part{n}': os.urandom(5000) for n in range(2)} | {f'b/old/part{n}': os.urandom(5000) for n in range(2, 4)}
+	expected = first_version(job, parts)
+	mv(job, 'a/old', 'a/new')
+	mv(job, 'b/old', 'b/new')
+	cut_then_rolled_forward(job, expected, into_new('a/old', 'a/new') + into_new('b/old', 'b/new'))
+	assert all(one_inode(job, rel, rel.replace('/old/', '/new/')) for rel in parts)
 	assert_right(job, expected)
 
 
@@ -2258,7 +2305,7 @@ def test_a_source_whose_look_fails_beside_a_delete_is_copied(job, monkeypatch, k
 @pytest.mark.parametrize('gone', ['x/gone', 'x/dir'])
 def test_one_unrelated_delete_costs_no_look_a_changed_file(job, tmp_path, monkeypatch, gone):
 	# FAILS on a draft of 0.56.6: a name alone was looked for at every part of every changed file's path, once in the estimate and once
-	# at the copy. A file or a folder deleted alone is looked at once in each, and the batch's lstats beside it do not grow with its
+	# at the copy. A file or a folder deleted alone is looked at once, and the batch's lstats beside it do not grow with its
 	# changed files (counted: the ones reverberator.py makes, with the delete less without it, for 2 changed files and for 20)
 	import sys
 	extra = []
