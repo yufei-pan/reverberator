@@ -1,6 +1,6 @@
 # Reference
 
-What reverberator does, by subject. The [README](../README.md) is for the first hour; [limitations.md](limitations.md) says of each limit why it is there. A link `[more]` in the text leads to its entry there. Everything here is true of release 0.56.12.
+What reverberator does, by subject. The [README](../README.md) is for the first hour; [limitations.md](limitations.md) says of each limit why it is there. A link `[more]` in the text leads to its entry there. Everything here is true of release 0.56.13.
 
 To look something up in a terminal: `grep -n '^##' docs/reference.md` lists the headings, and a line of the log is found by its first words.
 
@@ -216,7 +216,7 @@ Give this cell to a job that backs up a network share, or a folder that other ma
 Forms: `200G`, `1.5T`, `5%`, `i500000` (inodes), `i5%`, or several with a comma: `500G,i5%`. Of two sizes, or two `i` limits, the smaller counts; a size and an `i` limit both hold. `0` is none. `G` is 1000³ bytes, `GiB` 1024³.
 
 - Write a decimal point, no thousands separator, and a unit or `%`. A count with no unit goes last (`5%,i500`). Of a cell that cannot be read (`1,500GB`) **no limit applies**, and each start warns.
-- A percentage is of the disk that holds the job's own folder in the vault.
+- A percentage is of the disk that holds the job's own folder in the vault. Of a filesystem that does not say how full it is (some FUSE ones) it limits nothing: write a size. Where `df` says `Function not implemented` of it, the log has an ERROR line (`Error getting filesystem info for …`) at each start and after each backup, whatever the limit; the backup is made all the same.
 - On ZFS write a size, no percentage: the size of a dataset shrinks as the pool fills, and the limit with it, down to removing versions.
 - Write no `i%` on XFS or ZFS where other data can nearly fill the disk, for the same reason. On btrfs `i%` limits nothing.
 - The limit is looked at after each backup, by what each version really takes. The oldest versions go first, for good. While a backup runs the vault holds one version more, and can be over its limit by it. A backup that fails or changes nothing removes none. (Once a job has found its disk full it is otherwise: "A full disk".) A start that finds the vault over a limit says so before the next backup removes them (`The vault holds <size> (limit <limit>): the next backup counts it again …`): to keep them, raise the limit and restart at once.
@@ -365,7 +365,7 @@ Files are copied one after the other. A database that is written meanwhile (SQLi
 A job waits while a disk that it needs is not there, so that a bare folder never gets a backup, and what lies on a missing disk never counts as deleted. While it waits it writes nothing and removes no version; the daemon goes on noting changes. The other jobs run.
 
 - `status` shows the job as waiting, with the reason, at once. The log has it after 15 minutes, then once an hour: `reverberator job <name> FAILED: waiting <N> min for <path>: <reason>`. When a wait that was logged ends, one line says that the job goes on.
-- The disk is looked for every 3 seconds. Nothing is to be restarted when it comes back. The job then reads the vault again and compares the whole folder.
+- The disk is looked for every 3 seconds. Nothing is to be restarted when it comes back: the job then reads the vault again and compares the whole folder. Only a share that systemd mounts on demand can need two `systemctl` commands first ([more][on-demand]).
 
 A disk counts as not there when
 
@@ -603,6 +603,8 @@ What NTFS does not hold:
 **sshfs:** mount it with `-o no_contain_symlinks` where your sshfs knows that option. A newer sshfs refuses links with `..` in them otherwise, and older versions are made of those: the job stops with `cannot look at …: Operation not permitted` once the vault has a second version. Nothing is lost, and with the option it goes on.
 
 **NFS:** a vault there was tried little. Mount it with `vers=4.1`: with 4.2 some kernels give each copy the time at which it was copied, and a restore then gives your files that time ([more][nfs-times]). Let the export not squash root (`no_root_squash`), or no owner is kept. Where it does all the same, see "Who can read a vault".
+
+**Mounted on demand** (`x-systemd.automount`), a share of either kind: while its server is off systemd can give the mount up for good, and the job then waits on after the server is back ([more][on-demand]).
 
 ### Names that differ in case or accents
 
@@ -870,7 +872,7 @@ A version that was made before cell 2 was edited is read by the path of then, an
 
 1. Stop reverberator. Mount the new disk.
 2. Make the monitored folder, empty and yours (root's). An empty `lost+found` may stay. On a pool it has to be empty on each disk.
-3. Run `reverberator restore --in-place <the job's path>`. It shows which filesystem that is, how much is free and how much the version takes, and asks `Continue? [y/N]` (`--yes` answers it; needed where there is no terminal). **Look at the mount point that it shows:** with the disk not mounted, that is the disk below. It refuses where less is free than the version takes.
+3. Run `reverberator restore --in-place <the job's path>`. It shows which filesystem that is, how much is free and how much the version takes, and asks `Continue? [y/N]` (`--yes` answers it; needed where there is no terminal). **Look at the mount point that it shows:** with the disk not mounted, that is the disk below. It refuses where less is free than the version takes, and so a folder on a filesystem that does not say how full it is (some FUSE ones): restore into a folder there.
 4. Write `auto` into cell 4 where it names the old disk, and start reverberator.
 
 - With the daemon running, the job backs the restore up as one large change.
@@ -1057,12 +1059,12 @@ A version that a release before 0.56.6 (a monitored pool) or 0.56.7 (a vault on 
 
 ### Going back to an older release
 
-`git checkout v0.56.11` in the program's folder (or another release's tag), `.venv/bin/pip install .`, `systemctl restart reverberator`. Before the next update: `git checkout main`, then `git pull`.
+`git checkout v0.56.12` in the program's folder (or another release's tag), `.venv/bin/pip install .`, `systemctl restart reverberator`. Before the next update: `git checkout main`, then `git pull`.
 
 - `pip install .` of 0.56.6 and older leaves the program out: have the unit start `/opt/reverberator/.venv/bin/python /opt/reverberator/reverberator.py` in place of the installed command, and type `status`, `history` and `restore` so too.
 - 0.56.6 and older read a duration in cells 5 and 6 (`1h`) as the default, `none` in cell 10 as `5%`, and only `N/A` as "any disk". Write seconds, `0` and `N/A`.
 - They know no pool as `mergerfs`: set a cell that holds that word to `auto`.
-- 0.56.11 and older cannot name the disk of a nested btrfs subvolume, nor a FUSE filesystem that does not say how full it is: set the cell of such a disk to `auto` before you go back, or the job waits. A vault on such a FUSE filesystem they cannot use at all: each backup fails (`Errno 38`).
+- 0.56.11 and older cannot name the disk of a nested btrfs subvolume, nor a FUSE filesystem that does not say how full it is: set the cell of such a disk to `auto` before you go back, or the job waits. A vault on such a FUSE filesystem they cannot use at all: each backup fails (`Errno 38`). 0.56.12 can use it, but there a backup of something that was renamed can fail, and its next tries too: restart reverberator, and it is made.
 
 [nfs-times]: limitations.md#a-vault-on-nfs-42-can-lose-the-time-of-each-file
 [own-form-link]: limitations.md#a-symlink-like-the-vaults-own-that-a-version-before-0567-holds
@@ -1148,6 +1150,7 @@ A version that a release before 0.56.6 (a monitored pool) or 0.56.7 (a vault on 
 [cifs-owners]: limitations.md#a-vault-on-a-cifs-share-keeps-no-owners
 [samba-short]: limitations.md#a-samba-share-lists-a-few-names-that-windows-reserves-under-short-ones
 [distant]: limitations.md#a-first-version-on-a-distant-samba-vault-takes-longer-than-up-to-0567
+[on-demand]: limitations.md#a-share-that-systemd-mounts-on-demand-while-its-server-is-off
 [case-edge]: limitations.md#two-names-that-differ-in-case-alone-on-a-vault-that-takes-them-for-one
 [accents]: limitations.md#two-names-that-differ-in-case-alone-on-a-vault-that-takes-them-for-one
 [own-folder-link]: limitations.md#the-vault-in-the-place-of-the-folder-it-backs-up-or-in-it-by-a-link

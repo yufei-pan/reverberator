@@ -193,9 +193,9 @@ def long_folder(job, length=EDGE, name='d'):
 
 @contextlib.contextmanager
 def an_older_release(monkeypatch):
-	'''The daemon as before 0.56.12, which backed up a path of some 4,000 bytes where the vault's own path was short, as these tests' is: what such a vault holds, with its rows.'''
+	'''The daemon as before 0.56.12, whose limit was what the vault's own path left of 4,095 bytes: it makes such a vault, with its rows.'''
 	with monkeypatch.context() as patch:
-		patch.setattr(rv, 'LONGEST_REL', 4000)
+		patch.setattr(rv, 'LONGEST_REL', 4095)
 		yield
 
 
@@ -329,8 +329,9 @@ def longest_job_vault(job):
 	'''job with a job vault of 474 bytes, the longest whose database SQLite opens.'''
 	vault, rest = job.vault, 474 - len(os.fsencode(job.job_vault))
 	while rest > 201:
-		vault += '/' + 'v' * 200
-		rest -= 201
+		# two bytes stay for the last folder: with one it would have no name
+		vault += '/' + 'v' * (min(201, rest - 2) - 1)
+		rest -= min(201, rest - 2)
 	vault += '/' + 'v' * (rest - 1)
 	os.makedirs(vault)
 	job = job._replace(vault=vault, job_vault=os.path.join(vault, job.job_name))
@@ -844,7 +845,7 @@ def test_a_move_of_an_entry_that_the_rule_keeps_to_a_target_that_cannot_be_copie
 	try:
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
-			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'move', 'x')]), job.monitor, version, job.job_vault, None, job.job_name, set(), manifest, True, vault_names=refusing('x'))
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'move', 'x')]), job.monitor, version, job.job_vault, None, job.job_name, set(), manifest, vault_names=refusing('x'))
 	finally:
 		manifest.close()
 	out = capsys.readouterr()
@@ -1921,7 +1922,7 @@ def test_the_check_gives_a_delete_the_version_holds_nothing_of_no_line_and_a_hel
 	manifest = rv.VaultManifest(job.job_vault)
 	def check(rel, limit):
 		names.limit = names.threshold = limit
-		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'delete')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=names)
+		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'delete')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, vault_names=names)
 	try:
 		capsys.readouterr()
 		assert check('x' * 101, 100) is True

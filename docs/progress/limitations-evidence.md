@@ -1014,6 +1014,22 @@ From "A file whose read fails only between its first and its last 64 KiB makes a
   clause of a disk mounted outside /etc/fstab at the job's place on a pool's disk: chief's decision, 2026-12-17 (Q120 (a)); undo words: "keep a record
   for a disk mounted outside fstab at a job's place on a pool's disk".
 
+### A share that systemd mounts on demand, while its server is off
+
+- **0.56.12, in the test VM** (systemd 257; NFS 4.2 and Samba served by the VM to itself, cut off by its firewall; the daemon run by hand, not as a
+  service):
+  - Given up after 3.5 to 8 s and five mounts: NFS with `retry=0` and Samba, each refused (the NFS share itself, a folder below it and the vault below
+    it), and a plain NFS line whose server name does not resolve. Not given up: a plain NFS line refused (three tries of 90 s in 210 s) and a silent
+    server with a mount timeout of 20 s; both jobs went on once the server was back.
+  - `StartLimitIntervalSec=0` on the `.mount` unit: not given up, and the same daemon went on within seconds of the server's return, with no deletion;
+    34 to 58 mounts and about 200 to 350 journal lines a minute until then. On the `.automount` unit alone: given up as before. Set after systemd had
+    given up, with `daemon-reload` alone the automount stayed inactive. A reboot with the setting in place was not tried.
+  - `nofail,bg` (NFS): mounted 3 s after the server was back, some 3 minutes out (one run; a boot with it was not tried). `nofail` alone: not mounted
+    100 s after the server was back, until `mount -a`.
+  - `reset-failed` for both units, then `restart` of the `.automount`, the server back: mounted in 0.5 s, the next version 1.5 s later.
+  - A stop of the daemon: 43 to 103 s with a silent server and a mount timeout of 20 s; over 200 s with the plain NFS line refused (then killed by the
+    test). That systemd's stop timeout ends such a stop is what systemd does, not run.
+
 ### A disk that is out while its folder is renamed, and rare mounts
 
 - **Approved:** chief's decision, 2026-12-29 (Q262, Q263); undo words: "name the case that may not stay". The point on a folder renamed twice as it

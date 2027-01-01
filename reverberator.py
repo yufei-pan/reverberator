@@ -1665,7 +1665,7 @@ def run_daemon():
 	raise RuntimeError(f'job supervisors ended without a stop: {results}')
 
 def signal_handler(sig, frame):
-	'''Stop the daemon at SIGINT or SIGTERM: run_daemon() sets it for both. A second signal ends the process at once.'''
+	'''Stop the daemon at SIGINT or SIGTERM: run_daemon() sets it for both. A second signal waits for no job, only for the call that a worker thread is in, as the hash of a large file.'''
 	global GREEN_LIGHT
 	global tl
 	if GREEN_LIGHT.is_set():

@@ -31,7 +31,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, seed_base, UNREADABLE
 from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_own_group, kill_run, retry, run_do_backup
-from tests.harness import running_job, compare_folders, create_job, is_a_copy, long_rel
+from tests.harness import running_job, committed_versions, compare_folders, create_job, is_a_copy, long_rel
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, unlisted_changes, version_number
 
 pytestmark = [pytest.mark.unit, pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')]
@@ -888,6 +888,8 @@ def test_the_locks_are_free_between_the_scan_and_the_roll_forward(plain_r_vault,
 		# it comes back: the batch takes the locks again and finishes
 		monitor_fs_flag.set()
 		wait_until(lambda: any(rv.change_list_names(name, os.path.basename(tree)) for name in os.listdir(job_vault)), 60)
+		# a stop right after the commit would leave V0, which Keep N 3 removes then
+		wait_until(lambda: len(committed_versions(job)) == 3)
 	finally:
 		rv.GREEN_LIGHT.clear()
 		monitor_fs_flag.set()

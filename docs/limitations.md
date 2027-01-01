@@ -826,7 +826,9 @@ Find it under:
   folder's mode, so such a daemon can shut itself out of its own copies. The job then fails at every attempt with `[Errno 13] Permission denied`, also
   once the monitored folder is open again:
   - after a folder was made 0644 while the daemon was down, or 000 and then opened again;
-  - after a folder that is the daemon's own lacks write for its owner (0555), at every change below it.
+  - after a folder that is the daemon's own lacks write for its owner (0555), at every change below it;
+  - after the folder around one that was backed up closed (000) is renamed;
+  - after a folder was closed (000) and moved, and the daemon was killed in that backup.
 
   A removed version that holds such a folder leaves its space taken, with a line at each scan,
   `Cannot remove <staged>, what is left of <the version's path>, for now: <cause>`. An attribute that the vault refused, on a file without write for
@@ -838,7 +840,7 @@ Find it under:
   does not run in.
 - **Revisit when:** reverberator is to run as a user other than root.
 - **Approved:** chief's decision, 2026-12-09 (Q68 (a)). The 0555 folder: chief's decision, 2026-12-15 (Q83 (a)). The retry without owner write:
-  chief's decision, 2026-12-15 (Q86 (1)).
+  chief's decision, 2026-12-15 (Q86 (1)). The folder around a closed one, and the kill: chief's decision, 2027-01-01 (Q304 (a)).
 
 ## Size limits, full disks and versions that change nothing
 
@@ -1007,28 +1009,27 @@ attributes](#owners-modes-times-and-attributes).
   2026-12-07 (Q42 (a)); compared once the disk is back: chief's decision, 2026-12-07 (Q41 (a)), built another way: chief's decision, 2026-12-09. Round
   0.55.9's clauses. The job's place on a pool's disk: chief's decision, 2026-12-17 (Q120 (a)); for the monitored pool it ended with 0.56.10.
 
-### A vault on a FUSE filesystem that does not say how full it is fails once at each batch that moves something
+### A share that systemd mounts on demand, while its server is off
 
-- **Kind:** deferred, to the release after 0.56.12.
-- **What the operator sees:** the vault is on a FUSE filesystem that answers no question about its room (`df` on it: `Function not implemented`, or all
-  zeros). A backup of something that was renamed, as by each save of many editors, fails once with that error, and the next attempt, a minute later,
-  goes through. Once the filesystem was full, every backup fails until reverberator is restarted. Nothing is lost. (0.56.11 and older cannot back up
-  into such a vault at all.)
-- **Way out:** have the vault on another filesystem. sshfs, rclone and mergerfs all say how full they are.
-- **Why:** before a batch that moves something the room is asked for, and the answer is not expected to fail.
-- **Revisit when:** the release after 0.56.12 is built.
-
-### A share that systemd mounts on demand, and that is out when reverberator starts, is not asked for again
-
-- **Kind:** deferred, to the release after 0.56.12.
-- **What the operator sees:** the monitored folder is a share with `x-systemd.automount` in `/etc/fstab`, and its server is off as the machine starts. The
-  job waits, as it should, and no version is made of the bare folder. But it does not go on once the server is back: reverberator looks at the folder
-  each few seconds, each look asks systemd for the mount, and after six within ten seconds systemd gives the automount unit up
-  (`mount-start-limit-hit`).
-- **Way out:** mount the share without `x-systemd.automount`, with `nofail`. Or, once the server is back, `systemctl reset-failed` and then
-  `systemctl restart` for its `.automount` and `.mount` units: so systemd's manual has it; it was not tried.
-- **Why:** the looks of a waiting job do not know yet that such a folder mounts something when it is looked at.
-- **Revisit when:** the release after 0.56.12 is built: a job that waits for such a folder should look at it once a minute.
+- **Kind:** known limitation.
+- **What the operator sees:** the monitored folder or the vault is on an `x-systemd.automount` share whose mount fails at once while the server is off (a
+  refused Samba share, a server name that does not resolve, NFS with `retry=0`). After five such mounts within ten seconds systemd gives the unit up
+  (`mount-start-limit-hit`): the job waits on after the server is back, and no version is made of the bare folder. It says so: `status` shows it as
+  waiting, with the reason, at once, and the log has `FAILED: waiting <N> min for <path>: ...` after 15 minutes and then each hour. Where a try takes long instead, a
+  stop of reverberator waits for several such tries (40 to 100 s with a silent server and a mount timeout of 20 s, over 200 s with a plain NFS line to
+  a server that refuses): systemd kills the daemon after its stop timeout, 90 s by default, and the next start goes on as after any kill.
+- **Way out,** for a share at `/mnt/share`. Its units are `mnt-share.mount` and `mnt-share.automount`; `systemd-escape -p --suffix=mount /mnt/share`
+  prints the name. Put it in quotes, as a `-` in the path comes out as `\x2d`.
+  - Once the server is back: `systemctl reset-failed 'mnt-share.automount' 'mnt-share.mount'`, then `systemctl restart 'mnt-share.automount'`.
+    reverberator needs no restart.
+  - So that systemd never gives up again: `mkdir -p '/etc/systemd/system/mnt-share.mount.d'`, then
+    `printf '[Unit]\nStartLimitIntervalSec=0\n' > '/etc/systemd/system/mnt-share.mount.d/limit.conf'`, then `systemctl daemon-reload`. Where it has given
+    up already, the two commands above come after it. On the `.automount` unit the setting does nothing. While the server is out it costs some 35 to 60
+    mounts and 200 to 350 journal lines a minute.
+  - For NFS, `nofail,bg` in place of `x-systemd.automount` mounts by itself once the server is back. With `nofail` alone nothing mounts by itself.
+- **Why:** a setting of systemd's own ends it, and a change in reverberator covered only some of its looks.
+- **Revisit when:** somebody meets it and no way out serves.
+- **Approved:** chief's decision, 2027-01-01 (Q303).
 
 ### A disk mounted by hand under an unmounted fstab mount point waits
 
@@ -1336,19 +1337,20 @@ attributes](#owners-modes-times-and-attributes).
 
 ### What waited for a failing disk below another disk's mount point is taken at the next whole comparison
 
-- **Kind:** deferred, to the release after 0.56.12.
+- **Kind:** known limitation.
 - **What the operator sees:** the monitored folder is on a pool, and a disk is mounted below one of the pool's disks (`/mnt/disk1/usb`, shown at
   `/srv/pool/usb`). Another disk of the pool has a folder there too, and cannot be read for a while. What you remove, or close with `chmod`, in that
   folder meanwhile is rightly left alone, with one `UNREADABLE` line. But once the disk reads again it is not taken at the next backup, as it is
   everywhere else: the new versions keep what you removed, and the old mode, until the next whole comparison. Nothing is lost.
 - **Way out:** restart reverberator once the disk reads again.
-- **Why:** a place below a mount point is not asked again, as a mount that no longer answers would hold up every backup. The pool's other disks could be
-  asked all the same.
-- **Revisit when:** the release after 0.56.12 is built.
+- **Why:** a place below a mount point is not asked again, as a mount that no longer answers would hold up every backup. To ask the pool's other disks
+  alone takes a list of what was asked, or the whole tree is compared after every backup while the mounted disk itself is what fails.
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2027-01-01 (Q302).
 
 ### The mode of a pool's own folder is not held while a disk of an inner pool fails
 
-- **Kind:** deferred, to the release after 0.56.12.
+- **Kind:** known limitation.
 - **What the operator sees:** a pool is a branch of another pool, or is mounted inside the monitored folder with such a branch, and a disk of the inner
   one fails while it stays mounted, or is out and `/etc/fstab` does not name it. Where the folders at the top of those disks have different modes, owners
   or access lists, the pool shows those of a disk that answers, and a backup made then takes them for the pool's own folder, with no line. For a
@@ -1356,7 +1358,8 @@ attributes](#owners-modes-times-and-attributes).
   pool mounted inside it the next whole comparison does.
 - **Way out:** give the top folders of a pool's disks the same mode, owner and access list. Or restart reverberator once the disk is well.
 - **Why:** the disks are asked about a folder by its name in the folder above, and above a pool's own folder there is no disk of it.
-- **Revisit when:** the release after 0.56.12 is built.
+- **Revisit when:** somebody meets it.
+- **Approved:** chief's decision, 2027-01-01 (Q303).
 
 ### A mergerfs pool that another user mounted is not asked disk by disk
 
