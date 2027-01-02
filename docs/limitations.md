@@ -53,6 +53,21 @@ Find it under:
   cases", then "Keep it, round 11 (Recommended)", and for the scheduled comparison "Configurable per job and default off"; 2026-10-28, on what is left
   after 0.47: "Known limitation, as listed (Recommended)".
 
+### A large file changed in its middle alone, its time put back, beside a folder that moves
+
+- **Kind:** deferred, to the release after 0.56.13.
+- **What the operator sees:** a program changes a file of more than 128 KiB between its first and last 64 KiB, and puts its size and modification time
+  back. Where that falls together with one of these, the versions can keep the file's old contents, with no line, until it is written again:
+  - a backup begins right as a folder that the file is in is made or moved, or its folder is compared anew, as after a disk below it came back;
+  - its folder is moved into another one, which leaves the monitored folder, is changed there and comes back, all in one backup;
+  - its folder is moved by way of a place where the skip list leaves a part of it out.
+
+  Any other change is backed up, as it moves the file's time. So it is in 0.56.11 and 0.56.12 too. Nobody is known to have met it.
+- **Way out:** `touch` the file.
+- **Why:** only the write's own event tells of such a change, as a comparison reads the first and last 64 KiB of a file whose size and time are the
+  same; and in these states the comparison's answer takes the place of the event.
+- **Revisit when:** the release after 0.56.13 is built.
+
 ### A file with more than one name, changed through one of them
 
 - **Kind:** known limitation.
